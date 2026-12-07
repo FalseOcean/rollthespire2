@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Models;
+using RolltheSpire2.Bootstrap;
 
 namespace RolltheSpire2.Ui.Icons;
 
@@ -9,7 +10,7 @@ internal static class NativeCardPortraits
 {
     private static readonly ConditionalWeakTable<CardModel, Texture2D> DisplayPortraits = new();
 
-    internal static void Install(Harmony harmony) => harmony.Patch(
+    internal static void Install(StartupPatchInstallation group) => group.Patch(
         AccessTools.PropertyGetter(typeof(CardModel), nameof(CardModel.Portrait))
             ?? throw new MissingMethodException(typeof(CardModel).FullName, nameof(CardModel.Portrait)),
         prefix: new HarmonyMethod(typeof(NativeCardPortraits), nameof(UseDisplayPortrait)));

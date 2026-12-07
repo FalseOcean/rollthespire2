@@ -96,8 +96,16 @@ internal static class GpuRootWindow
             return PrivateOrdinalBuffer.Capacity;
         // A terminal R reserves one public ordinal per input. At 2^26 its two
         // principal buffers together are 512 MiB and leave room for later bindings.
-        return stages.Count == 1 || stages.Any(s => s.FamilyId == RelicFamily.Id) ? 1 << 26 : Maximum;
+        int maximum = stages.Count == 1 || stages.Any(s => s.FamilyId == RelicFamily.Id) ? 1 << 26 : Maximum;
+        while (maximum > PrivateOrdinalBuffer.Capacity &&
+            MinimumDenseStorageBytes(stages[0], maximum) > GpuRootStorageBudget.Limit)
+            maximum /= 2;
+        return maximum;
     }
+
+    internal static long MinimumDenseStorageBytes(FilterBodyDescription dense, int window) =>
+        (long)window * sizeof(uint) +
+        (long)dense.DenseGpuCheckpointBytesAtBaseWindow * window / PrivateOrdinalBuffer.Capacity;
 
     internal static void Dispatch(RenderingDevice rd, long list, uint groups)
     {
@@ -125,7 +133,7 @@ internal sealed class GpuStorageAllocationRefused(string message) : InvalidOpera
 internal sealed class GpuRootStorageBudget(int rootCapacity) : IDisposable
 {
     internal int RootCapacity { get; } = rootCapacity;
-    private const long Limit = 768L << 20;
+    internal const long Limit = 768L << 20;
     [ThreadStatic] internal static GpuRootStorageBudget? Current;
     private sealed class DeviceStorage
     {
@@ -141,18 +149,17 @@ internal sealed class GpuRootStorageBudget(int rootCapacity) : IDisposable
     }
     // Local RenderingDevice queues the buffers retired by FreeRid until a frame
     // completes. Called only after every old GPU invocation has been disposed.
-    internal static void DrainRetiredWindowIfNeeded(RenderingDevice rd, int window)
+    internal static void DrainRetiredWindowIfNeeded(RenderingDevice rd, int window, long nextDenseBytes)
     {
         long recorded = Devices.GetValue(rd, static _ => new DeviceStorage()).Bytes;
         ulong total = rd.GetMemoryUsage(RenderingDevice.MemoryType.Total);
-        long nextOrdinalBytes = (long)window * sizeof(uint);
-        if (Math.Max((ulong)recorded, total) <= (ulong)(Limit - nextOrdinalBytes)) return;
+        if (Math.Max((ulong)recorded, total) + (ulong)nextDenseBytes <= (ulong)Limit) return;
         ulong buffers = rd.GetMemoryUsage(RenderingDevice.MemoryType.Buffers);
         rd.Submit();
         rd.Sync();
         ulong totalAfter = rd.GetMemoryUsage(RenderingDevice.MemoryType.Total);
         ulong buffersAfter = rd.GetMemoryUsage(RenderingDevice.MemoryType.Buffers);
-        RolltheSpire2.Bootstrap.RuntimeLog.TryBackgroundInfo($"adaptiveGpuWindowReleaseDrain=true;window={window};tracked={recorded};buffersBefore={buffers};totalBefore={total};buffersAfter={buffersAfter};totalAfter={totalAfter};ordinalBytes={nextOrdinalBytes};limit={Limit}");
+        RolltheSpire2.Bootstrap.RuntimeLog.TryBackgroundInfo($"adaptiveGpuWindowReleaseDrain=true;window={window};tracked={recorded};buffersBefore={buffers};totalBefore={total};buffersAfter={buffersAfter};totalAfter={totalAfter};nextDenseBytes={nextDenseBytes};limit={Limit}");
     }
     internal void Check(RenderingDevice rd, int bytes)
     {

@@ -32,6 +32,12 @@ public static partial class FamilyExecutionCoordinator
         foreach (var child in children.Take(model.CompiledSearch.Context.Party!.Players.Count))
         {
             arrivals[child.Authority.PlayerSlotIndex] = (niche, potions);
+            if (child.CombatRewardRoutePolicy.ExactPolicy == CombatRewardExactRoutePolicy.UnpinnedVerifyAnyRealRoute)
+            {
+                // Which opening this seat takes is decided by the whole-table witness.
+                niche = potions = null;
+                continue;
+            }
             if (!hasCombat || child.CompiledSearch.NormalizedQuery.OpeningRoute is null) continue;
             try
             {

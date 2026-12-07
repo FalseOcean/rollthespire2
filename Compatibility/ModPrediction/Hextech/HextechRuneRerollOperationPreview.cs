@@ -24,6 +24,7 @@ internal static class HextechRuneRerollOperationPreview
         if (snapshot.FullState?.NoiseSlot != null && sequence.Groups.Any(group => group.Depth > 1))
             notices.Add("UiText:operation.hextechRune.noiseStep");
         var sections = ImmutableArray.CreateBuilder<OperationPreviewSection>();
+        bool showsKnownPool = false;
         foreach (var depth in sequence.Groups.GroupBy(group => group.Depth).OrderBy(group => group.Key))
         {
             var rows = ImmutableArray.CreateBuilder<OperationPreviewRow>();
@@ -33,8 +34,11 @@ internal static class HextechRuneRerollOperationPreview
                 var outcome = group.Result;
                 if (outcome.Outcome is HextechRuneRerollOutcome.Unknown or HextechRuneRerollOutcome.Unavailable ||
                     outcome.NextPanel.IsDefaultOrEmpty || outcome.Slot < 0 || outcome.Slot >= outcome.NextPanel.Length) continue;
-                rows.Add(new(OperationPreviewAction.Result, [outcome.NextPanel[outcome.Slot]], [], false)
+                showsKnownPool |= outcome.KnownPoolOnly;
+                rows.Add(new(OperationPreviewAction.Result, [outcome.NextPanel[outcome.Slot]], [], outcome.KnownPoolOnly)
                 { Label = RouteLabel(group.Orders[0], outcome.Outcome) });
+                if (group.Depth == 1 && !outcome.UnverifiedAlternatives.IsEmpty)
+                    rows.Add(new(OperationPreviewAction.Result, outcome.UnverifiedAlternatives, [], true));
             }
             if (rows.Count == 0) continue;
             sections.Add(new(snapshot.Source, rows.ToImmutable(), [])
@@ -44,9 +48,10 @@ internal static class HextechRuneRerollOperationPreview
             });
         }
         if (sections.Count > 0) notices.Insert(0, "UiText:operation.hextechRune.routeMeaning");
+        if (showsKnownPool) notices.Add("UiText:operation.hextechRune.knownPool");
         return new(snapshot.Source, [], [], false,
             sections.Count == 0 ? [] : [new([], sections.ToImmutable(), [],
-                sequence.Groups.Sum(group => group.Orders.Length), !sequence.Truncated && !sequence.Unknown)], [])
+                sequence.Groups.Sum(group => group.Orders.Length), !sequence.Truncated && !sequence.Unknown && !showsKnownPool)], [])
         { Style = OperationDisplayPolicy.A1, Notices = notices.ToImmutable() };
     }
 

@@ -105,7 +105,7 @@ internal static partial class UiSurfaceChecks
             () => (deck[0], deck[1]) = (deck[1], deck[0]));
         var upgradable = deck.First(c => c.IsUpgradable && c.CurrentUpgradeLevel == 0 && c.Enchantment == null);
         Mutation("deck-upgrade", () => { upgradable.UpgradeInternal(); upgradable.FinalizeUpgradeInternal(); },
-            upgradable.DowngradeInternal);
+            () => upgradable.DowngradeInternal());
         int points = SaveManager.Instance.Progress.WongoPoints;
         Mutation("account-wongo", () => SaveManager.Instance.Progress.WongoPoints = points + 1,
             () => SaveManager.Instance.Progress.WongoPoints = points);

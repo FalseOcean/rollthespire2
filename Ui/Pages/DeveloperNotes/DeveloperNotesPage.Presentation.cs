@@ -170,7 +170,7 @@ internal sealed partial class DeveloperNotesPage
         _acknowledgement.Hide();
         _chapterFooter.Hide();
         RuntimeLog.Fault($"developerNotesPresentationFailed=true;chapter={_selectedChapterId};locale={_resolvedLocale};block={_nextBlock};revision={_presentationRevision}", ex);
-        _articlePreparation.Text = JsonUiTextProvider.CreateUi13(_uiText?.LanguageCode ?? "en").Get("shell.page_failed") + "\n" + ex.Message;
+        _articlePreparation.Text = JsonUiTextProvider.CreateUi13(_uiText?.LanguageCode ?? "en").Get("shell.page_failed");
         _articlePreparation.Show();
     }
 

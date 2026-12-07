@@ -102,15 +102,15 @@ internal static partial class PredictorOperationCapture
     }
 
     internal static PredictorOperationSnapshot Capture(RunState run, string version, Node? root,
-        out string observationStamp, CaptureTiming timing)
-        => Capture(run, version, root, true, out observationStamp, timing);
+        out string observationStamp, CaptureTiming timing, long? shopEntryId = null)
+        => Capture(run, version, root, true, out observationStamp, timing, shopEntryId: shopEntryId);
 
     internal static PredictorOperationSnapshot Capture(RunState run, string version, Node? root, CaptureTiming timing)
         => Capture(run, version, root, false, out _, timing);
 
     private static PredictorOperationSnapshot Capture(RunState run, string version, Node? root,
         bool includeObservationStamp, out string observationStamp, CaptureTiming? timing = null,
-        PredictorOperationSnapshot? previous = null, bool selectionCatalog = false)
+        PredictorOperationSnapshot? previous = null, bool selectionCatalog = false, long? shopEntryId = null)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
         ArgumentNullException.ThrowIfNull(run);
@@ -192,7 +192,8 @@ internal static partial class PredictorOperationCapture
         var hoarder = run.Modifiers.OfType<MegaCrit.Sts2.Core.Models.Modifiers.Hoarder>().SingleOrDefault();
         var hoarderIds = hoarder == null ? ImmutableArray<long>.Empty : (HoarderSkipCards(hoarder) ?? [])
             .Select(CardId).ToImmutableArray();
-        var scene = CaptureScene(run, player, catalog, root, context.VersionResolution.SemanticProfileId);
+        var scene = CaptureScene(run, player, catalog, root, context.VersionResolution.SemanticProfileId,
+            shopEntryId ?? (previous?.Scene as PredictorOperationShopScene)?.HoveredEntryId);
         if (HasPendingNativeObtain(player) && scene is not PredictorOperationObtainScene &&
             scene is not PredictorOperationShopScene { PendingRelic: not null })
             throw new NotSupportedException("OperationActiveObtainContinuationNotCaptured");
@@ -260,13 +261,25 @@ internal static partial class PredictorOperationCapture
         CrystalSphereCatalogCapture.CapturePools? pools = null)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
-        ImmutableArray<PredictorOperationPotionCard> Copy(IEnumerable<CardModel> pool) => pool.Select(c =>
-            new PredictorOperationPotionCard(Card(c, catalog) with { Id = 0 }, c.Rarity.ToString(), c.CanBeGeneratedInCombat,
-                c.MultiplayerConstraint.ToString()) { MelodyTags = PredictorOperationPotionTargetCapture.MelodyTags(c) }).ToImmutableArray();
+        ImmutableArray<PredictorOperationPotionCard> Copy(string name, Func<IEnumerable<CardModel>> read)
+        {
+            try
+            {
+                return read().Select(c => new PredictorOperationPotionCard(Card(c, catalog) with { Id = 0 },
+                    c.Rarity.ToString(), c.CanBeGeneratedInCombat, c.MultiplayerConstraint.ToString())
+                    { MelodyTags = PredictorOperationPotionTargetCapture.MelodyTags(c) }).ToImmutableArray();
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                RolltheSpire2.Bootstrap.RuntimeLog.WarnException("operationPotionPool=" + name + ";player=" + player.NetId, error);
+                return default;
+            }
+        }
         IEnumerable<CardModel> Pool(CardPoolModel pool) => pools == null
             ? pool.GetUnlockedCards(player.UnlockState, ((IRunState)run).CardMultiplayerConstraint) : pools.Read(pool);
-        return new(Copy(Pool(player.Character.CardPool)), Copy(Pool(ModelDb.CardPool<MegaCrit.Sts2.Core.Models.CardPools.ColorlessCardPool>())))
-        { MelodyCards = Copy(PredictorOperationPotionTargetCapture.MelodyCards(player, Pool)) };
+        return new(Copy("Character", () => Pool(player.Character.CardPool)),
+            Copy("Colorless", () => Pool(ModelDb.CardPool<MegaCrit.Sts2.Core.Models.CardPools.ColorlessCardPool>())))
+            { MelodyCards = Copy("Melody", () => PredictorOperationPotionTargetCapture.MelodyCards(player, Pool)) };
     }
 
     private static IEnumerable<long> SceneRewardIds(PredictorOperationScene scene) => scene switch
@@ -308,19 +321,22 @@ internal static partial class PredictorOperationCapture
         ?? throw new NotSupportedException("OperationNativeNonCombatGenerationUnavailable");
 
     internal static ImmutableArray<PredictorStreamState> CaptureStreams(IRunState run, Player player, PredictorContext context) =>
-        PredictorSeedState.Streams(context).Select(s => CrystalSphereLiveCapture.RngState(s, s switch
+        PredictorSeedState.Streams(context).Select(stream => CrystalSphereLiveCapture.RngState(stream,
+            NativeStream(run, player, stream) ?? throw new NotSupportedException("OperationNativeStreamUnavailable:" + stream))).ToImmutableArray();
+
+    internal static Rng? NativeStream(IRunState run, Player player, PredictorStream stream) => stream switch
         {
             PredictorStream.Rewards => player.PlayerRng.Rewards,
             PredictorStream.Shops => player.PlayerRng.Shops,
             PredictorStream.Transformations => player.PlayerRng.Transformations,
-            PredictorStream.NonCombatGeneration => NonCombatGeneration(player),
+            PredictorStream.NonCombatGeneration => TryNonCombatGeneration(player),
             PredictorStream.UpFront => run.Rng.UpFront,
             PredictorStream.Niche => run.Rng.Niche,
             PredictorStream.UnknownMapPoint => run.Rng.UnknownMapPoint,
             PredictorStream.TreasureRoomRelics => run.Rng.TreasureRoomRelics,
             PredictorStream.CombatPotionGeneration => run.Rng.CombatPotionGeneration,
             _ => throw new InvalidOperationException("OperationStreamUnmapped")
-        })).ToImmutableArray();
+        };
 
     private static string NativeStamp(RunState run, Player player, Node? root, bool captureSort) => Hash(new
     {

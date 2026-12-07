@@ -1,6 +1,6 @@
-using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.World;
+using RolltheSpire2.Core.World.Snapshots;
 
 namespace RolltheSpire2.Core.Prediction;
 
@@ -13,6 +13,8 @@ public sealed record AncientPremiseObservationFailure(int Act, ModelKey Ancient,
 /// </summary>
 public sealed class SeedAncientPremiseVariants
 {
+    private delegate AncientPredictionResult? MenuForAct(int act, AncientOptionConditionProfile conditions);
+
     private sealed record Variants(ModelKey[] Keys, AncientPredictionResult[] Results)
     {
         internal AncientPredictionResult Select(AncientOptionConditionProfile conditions)
@@ -33,53 +35,49 @@ public sealed class SeedAncientPremiseVariants
     {
         _request = request; _facts = facts;
         var failures = new List<AncientPremiseObservationFailure>();
-        IRuntimeProfile profile = request.Authority.ProfileId switch
-        {
-            RuntimeProfileId.Beta111 => Beta111Profile.Instance,
-            RuntimeProfileId.Beta110 => Beta110Profile.Instance,
-            RuntimeProfileId.Beta109 => Beta109Profile.Instance,
-            RuntimeProfileId.Stable107 => Stable107Profile.Instance,
-            _ => UnsupportedProfile.Instance
-        };
         bool conditionalWorld = facts.ModelAssumptions.ContainsKey(SeedPredictionDomainSelection.World);
 
-        WorldPredictionResult Project(Authority.RuntimeContextAuthoritySnapshot authority, AncientOptionConditionProfile conditions) =>
-            request.TrustedRootHashInput is { } input
-                ? WorldPredictionEngine.PredictFromRootHash(profile, input.RootHash, input.SeedIdentity,
-                    request.Ascension, request.PlayerSlotIndex, request.Character.CharacterKey,
-                    authority.WorldAuthority, authority.EffectAuthority, conditions)
-                : WorldPredictionEngine.Predict(profile, facts.CanonicalSeed,
-                    request.Ascension, request.PlayerSlotIndex, request.Character.CharacterKey,
-                    authority.WorldAuthority, authority.EffectAuthority, conditions);
+        MenuForAct BindMenus(WorldAuthoritySnapshot? world, IReadOnlyList<AncientPredictionResult> identities)
+        {
+            if (identities.Count == 0) return (_, _) => null;
+            var project = WorldPredictionEngine.BindAncientMenu(request, facts.CanonicalSeed, world!);
+            return (act, conditions) =>
+            {
+                var known = identities.FirstOrDefault(a => a.Act == act);
+                return known is { AncientKey.IsValid: true } ? project(known, conditions) : known;
+            };
+        }
+
+        var strict = new Lazy<MenuForAct>(() => BindMenus(request.Authority.WorldAuthority,
+            facts.AncientMenuSources?.Observed ?? facts.World?.Ancients ?? []));
+        var conditionalMenus = new Lazy<MenuForAct>(() =>
+        {
+            if (facts.AncientMenuSources is not { } sources)
+                throw new InvalidOperationException("AncientPremiseConditionalInputsUnavailable");
+            var estimated = BindMenus(sources.ModeledWorld, sources.Modeled);
+            return (act, conditions) =>
+            {
+                var observed = strict.Value(act, conditions);
+                return estimated(act, conditions) is { } estimate ? SeedAnalysisModelResults.CombineAncient(observed, estimate) : observed;
+            };
+        });
 
         foreach (var ancient in facts.World?.Ancients ?? [])
         {
-            var keys = AncientOptionConditionProfile.AuthoredOptionKeys
-                .Where(k => AncientForOption(k) == ancient.AncientKey.Entry).ToArray();
+            var keys = AncientOptionConditionProfile.OptionsForAncient(ancient.AncientKey).ToArray();
             if (keys.Length == 0) continue;
             try
             {
-                var modeled = request.Authority;
-                bool conditional = conditionalWorld || ancient.OptionReplayAssumption.Length > 0;
-                if (conditional)
-                {
-                    if (!SeedModelAssumptions.TryCreate(request.Authority, out modeled, out _))
-                        throw new InvalidOperationException("AncientPremiseConditionalInputsUnavailable");
-                }
+                var menu = conditionalWorld || ancient.OptionReplayAssumption.Length > 0 ? conditionalMenus.Value : strict.Value;
                 var results = new AncientPredictionResult[1 << keys.Length];
                 for (int mask = 0; mask < results.Length; mask++)
                 {
                     var conditions = request.AncientOptionConditions;
                     for (int i = 0; i < keys.Length; i++)
                         conditions = conditions.WithOptionEligibility(keys[i], (mask & (1 << i)) != 0);
-                    var world = Project(modeled, conditions);
-                    if (conditional)
-                    {
-                        var strict = request.Authority.NoRunModifiers == false ? null : Project(request.Authority, conditions);
-                        world = SeedAnalysisModelResults.CombineWorld(strict, world, out _)!;
-                    }
-                    results[mask] = world.Ancients.FirstOrDefault(a => a.Act == ancient.Act && a.AncientKey == ancient.AncientKey)
-                        ?? throw new InvalidOperationException("AncientPremiseIdentityUnavailable");
+                    var revised = menu(ancient.Act, conditions);
+                    results[mask] = revised?.AncientKey == ancient.AncientKey
+                        ? revised : throw new InvalidOperationException("AncientPremiseIdentityUnavailable");
                 }
                 _variants[(ancient.Act, ancient.AncientKey)] = new(keys, results);
             }
@@ -111,7 +109,7 @@ public sealed class SeedAncientPremiseVariants
         ArgumentNullException.ThrowIfNull(conditions);
         return (_facts.World?.Ancients ?? []).All(ancient =>
             _variants.ContainsKey((ancient.Act, ancient.AncientKey)) ||
-            !AncientOptionConditionProfile.AuthoredOptionKeys.Where(k => AncientForOption(k) == ancient.AncientKey.Entry)
+            !AncientOptionConditionProfile.OptionsForAncient(ancient.AncientKey)
                 .Any(k => conditions.TryGetOptionEligibility(k, out bool next) &&
                     _request.AncientOptionConditions.TryGetOptionEligibility(k, out bool previous) && next != previous));
     }
@@ -134,15 +132,4 @@ public sealed class SeedAncientPremiseVariants
                 ? d with { Value = request.RequestId.Serialized } : d).ToArray()
         });
     }
-
-    private static string AncientForOption(ModelKey key) => key.Entry switch
-    {
-        "PAELS_CLAW" or "PAELS_LEGION" or "PAELS_TOOTH" => "PAEL",
-        "ARCHAIC_TOOTH" or "TOUCH_OF_OROBAS" => "OROBAS",
-        "NUTRITIOUS_SOUP" => "TEZCATARA",
-        "BEAUTIFUL_BRACELET" => "NONUPEIPE",
-        "TRI_BOOMERANG" => "TANX",
-        "PANDORAS_BOX" => "DARV",
-        _ => ""
-    };
 }

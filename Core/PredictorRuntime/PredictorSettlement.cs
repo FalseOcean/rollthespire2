@@ -17,6 +17,8 @@ internal sealed record PredictorReward(
     bool CardSelectionEntered = false, bool RelicSubscriptionActive = true, long? ContentInstanceId = null,
     bool ManuallySetCards = false)
 {
+    // Fixed tutorial offers may include cards outside this seat's unlocked pool.
+    internal ImmutableArray<ModelKey> SearchFixedCardKeys { get; init; }
     internal bool Mandatory => Origin == PredictorRewardOrigin.BonesInternal && Kind == PredictorRewardKind.Relic;
     public long SubscriptionOrder { get; init; }
     public bool IsWaxRelic { get; init; }

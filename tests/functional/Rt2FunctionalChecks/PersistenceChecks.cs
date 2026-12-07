@@ -59,12 +59,85 @@ internal static class PersistenceChecks
         {
             if (notesOnly && !name.StartsWith("notes-", StringComparison.Ordinal)) return;
             if (featurePreferencesOnly && name is not ("in-run-console-preferences" or "in-run-feature-preferences" or
-                "in-run-explicit-preferences" or "retired-appearance-migration" or "interface-font-preference")) return;
+                "in-run-explicit-preferences" or "in-run-launcher-preferences" or
+                "retired-appearance-migration" or "interface-font-preference")) return;
             string directory = Path.Combine(root, name);
             Directory.CreateDirectory(directory);
             try { action(directory); Console.WriteLine("PASS " + name); }
             catch (Exception ex) { failures++; Console.WriteLine($"FAIL {name}: {ex}"); }
         }
+
+        Case("record-display-ranges", directory =>
+        {
+            var store = Workspace(directory);
+            var now = new SearchEnvironmentSignature { GameVersionIdentity = "0.114.0", VanillaData = false,
+                SemanticSchemaVersion = 1, SemanticDomains = RuntimeAuthorityDomains.Schema1SemanticDomains
+                    .ToDictionary(domain => domain, domain => "current-" + domain),
+                CaptureComplete = true, Fingerprint = "today", RuntimeContentFingerprint = "catalog-B" };
+            store.EnsureEnvironment(now);
+            foreach (var page in Enum.GetValues<RecordDisplayPage>())
+                Check(store.GetDisplayRange(page) == RecordDisplayRange.SameRules, "Each record page defaults to the current rules");
+            var legacyDirectory = Path.Combine(directory, "legacy");
+            string legacyState = Path.Combine(legacyDirectory, "RolltheSpire2", "state");
+            Directory.CreateDirectory(legacyState);
+            string legacyFile = Path.Combine(legacyState, "user_preferences.json");
+            File.WriteAllText(legacyFile, "{\"FavoriteSeedsRange\":0,\"SearchResultsRange\":0,\"SearchHistoryRange\":2}");
+            var legacy = Workspace(legacyDirectory);
+            Check(legacy.GetDisplayRange(RecordDisplayPage.Favorites) == RecordDisplayRange.SameRules &&
+                legacy.GetDisplayRange(RecordDisplayPage.Results) == RecordDisplayRange.SameRules &&
+                legacy.GetDisplayRange(RecordDisplayPage.History) == RecordDisplayRange.All,
+                "Legacy defaults migrate to same rules and the all-records preference is preserved");
+            legacy.SetDisplayRange(RecordDisplayPage.Favorites, RecordDisplayRange.Current);
+            Check(Workspace(legacyDirectory).GetDisplayRange(RecordDisplayPage.Favorites) == RecordDisplayRange.Current,
+                "An explicit current-environment selection survives reopening");
+            File.WriteAllText(legacyFile, "{\"FavoriteSeedsRange\":2}");
+            Check(Workspace(legacyDirectory).GetDisplayRange(RecordDisplayPage.Favorites) == RecordDisplayRange.All,
+                "An existing all-records preference survives the new default");
+            store.SetDisplayRange(RecordDisplayPage.Favorites, RecordDisplayRange.All);
+            store.SetDisplayRange(RecordDisplayPage.Results, RecordDisplayRange.SameRules);
+            var reopened = Workspace(directory);
+            Check(reopened.GetDisplayRange(RecordDisplayPage.Results) == RecordDisplayRange.SameRules &&
+                reopened.GetDisplayRange(RecordDisplayPage.Favorites) == RecordDisplayRange.All &&
+                reopened.GetDisplayRange(RecordDisplayPage.History) == RecordDisplayRange.SameRules, "Independent ranges survive reopening");
+
+            var saved = now.Snapshot();
+            saved.Fingerprint = "yesterday"; saved.RuntimeContentFingerprint = "catalog-A";
+            Check(store.DisplayContentChange(saved, "en") == "", "An opaque execution fingerprint cannot establish a content change");
+            saved.SemanticDomains[RuntimeAuthorityDomains.Cards] = "earlier-cards";
+            saved.SemanticDomains[RuntimeAuthorityDomains.Relics] = "earlier-relics";
+            Check(store.InDisplayRange(RecordDisplayRange.Current, saved, null) &&
+                store.DisplayContentChange(saved, "zh") == "内容变化 · 卡牌、遗物" &&
+                store.DisplayContentChange(saved, "en") == "Content changed · Cards, Relics",
+                "Changed data on two modded installations is a row mark");
+            saved.VanillaData = true;
+            Check(!store.InDisplayRange(RecordDisplayRange.Current, saved, null) &&
+                store.InDisplayRange(RecordDisplayRange.SameRules, saved, null), "Switching vanilla and modded expands at same rules");
+            saved.VanillaData = false; saved.SemanticSchemaVersion = 0; saved.SemanticDomains.Clear();
+            Check(store.DisplayContentChange(saved, "en") == "" && RecordDisplayEnvironment.VanillaClass(saved) is null,
+                "The old aggregate's negative vanilla label cannot identify changed content");
+            Check(!store.InDisplayRange(RecordDisplayRange.Current, saved, null), "Legacy changed data cannot establish a vanilla label");
+            saved.RuntimeContentFingerprint = now.RuntimeContentFingerprint;
+            Check(store.InDisplayRange(RecordDisplayRange.Current, saved, null), "An older matching content stamp still works");
+            saved.RngRuleIdentity = "PreviousRules";
+            Check(!store.InDisplayRange(RecordDisplayRange.SameRules, saved, null) &&
+                store.InDisplayRange(RecordDisplayRange.All, saved, null), "A recorded rule change on the same game patch remains historical");
+            Check(store.InDisplayRange(RecordDisplayRange.SameRules, null, "0.113.0") &&
+                store.InDisplayRange(RecordDisplayRange.SameRules, null, "0.114.0") &&
+                !store.InDisplayRange(RecordDisplayRange.SameRules, null, "0.111.1") &&
+                !store.InDisplayRange(RecordDisplayRange.SameRules, null, "0.115.0"),
+                "0.114 shows the 0.113-0.114 rule group");
+            Check(!store.InDisplayRange(RecordDisplayRange.Current, null, "0.114.0") &&
+                !store.InDisplayRange(RecordDisplayRange.SameRules, null, null) &&
+                store.InDisplayRange(RecordDisplayRange.All, null, null), "Missing old evidence remains accessible");
+            foreach (var (version, same, different) in new[] {
+                ("0.111.1", "0.109.0", "0.108.0"), ("0.108.0", "0.107.1", "0.109.0") })
+            {
+                var current = new SearchEnvironmentSignature { GameVersionIdentity = version };
+                Check(RecordDisplayEnvironment.Includes(RecordDisplayRange.SameRules, current, null, same) &&
+                    !RecordDisplayEnvironment.Includes(RecordDisplayRange.SameRules, current, null, different),
+                    "Historical rule boundaries " + version);
+            }
+        });
 
         Case("actual-environment-identity-and-migration", directory =>
         {
@@ -93,6 +166,23 @@ internal static class PersistenceChecks
             SearchEnvironmentSignature Capture(string diagnostics, string version = "0.111.0") =>
                 SearchEnvironmentSignatureBuilder.FromCapturedInputs(version, runtime, effect, world, unlocks, diagnostics, startingDecks);
             var original = Capture("RT2:mvid=A;UiMod:version=1");
+            Check(original.VanillaData == false && Capture("same modules", "0.107.0").VanillaData is null,
+                "Only comparable same-version gameplay observations support a vanilla label");
+            var baseline = VerifiedVanillaBaselineRegistry.GetAll().Single(b => b.GameVersion == runtime.GameVersion);
+            var vanilla = runtime with { Fingerprint = runtime.Fingerprint with {
+                DomainHashes = baseline.DomainHashes, Complete = false, OverallSemanticHash = "", UnlockUniverseHash = "" } };
+            Check(SearchEnvironmentSignatureBuilder.FromCapturedInputs(runtime.GameVersion, vanilla, effect, world, unlocks,
+                moduleDiagnostics: "UI-only mod present", startingDecks: startingDecks).VanillaData == true,
+                "All seven verified vanilla domains stay vanilla with additional UI modules and missing unlock evidence");
+            var oldVanilla = new SearchEnvironmentSignature { GameVersionIdentity = runtime.GameVersion, VanillaData = true };
+            var cardOnly = original.Snapshot();
+            cardOnly.SemanticDomains = new(baseline.DomainHashes);
+            cardOnly.SemanticDomains[RuntimeAuthorityDomains.Cards] = "changed";
+            cardOnly.SemanticDomains.Remove(RuntimeAuthorityDomains.Relics);
+            Check(RecordDisplayEnvironment.ChangedDomains(oldVanilla, cardOnly).SequenceEqual([RuntimeAuthorityDomains.Cards]) &&
+                !RecordDisplayEnvironment.HaveSameDomains(oldVanilla, cardOnly), "Verified legacy baseline recovers proven differences despite partial current evidence");
+            cardOnly.SemanticSchemaVersion++;
+            Check(RecordDisplayEnvironment.ChangedDomains(oldVanilla, cardOnly).Count == 0, "Different observation schemas cannot prove a domain changed");
             Check(original.CaptureComplete && original.Fingerprint.Length > 0, "Copied actual content and unlock fixtures provide a complete environment");
             var recaptured = SearchEnvironmentSignatureBuilder.FromCapturedInputs("0.111.0", runtime,
                 effect with { CapturedAtUtc = DateTimeOffset.UtcNow, SnapshotFingerprint = "new-execution",
@@ -125,7 +215,9 @@ internal static class PersistenceChecks
             var moreUnlocks = JsonSerializer.Deserialize<MegaCrit.Sts2.Core.Unlocks.SerializableUnlockState>(JsonSerializer.Serialize(unlocks))!;
             moreUnlocks.NumberOfRuns++;
             var unlockChange = SearchEnvironmentSignatureBuilder.FromCapturedInputs("0.111.0", runtime, effect, world, moreUnlocks, startingDecks: startingDecks);
-            Check(SearchEnvironmentIdentity.Compare(original, unlockChange).Reasons.SequenceEqual(["UnlockStateChanged"]),
+            Check(RecordDisplayEnvironment.HaveSameDomains(original, unlockChange) &&
+                RecordDisplayEnvironment.ChangeLabel(original, unlockChange, "en") == "" &&
+                SearchEnvironmentIdentity.Compare(original, unlockChange).Reasons.SequenceEqual(["UnlockStateChanged"]),
                 "Actual saved unlock/discovery progress participates independently");
             var secondRun = JsonSerializer.Deserialize<MegaCrit.Sts2.Core.Unlocks.SerializableUnlockState>(JsonSerializer.Serialize(moreUnlocks))!;
             secondRun.NumberOfRuns = 2;
@@ -154,7 +246,8 @@ internal static class PersistenceChecks
                 "Captured starting deck evidence does not retain mutable game-model collections");
             var missingDeck = SearchEnvironmentSignatureBuilder.FromCapturedInputs("0.111.0", runtime, effect, world, unlocks,
                 startingDecks: startingDecks.Take(1).ToArray());
-            Check(!missingDeck.CaptureComplete && SearchEnvironmentIdentity.Compare(original, missingDeck).Status == SearchEnvironmentComparisonStatus.Unknown,
+            Check(!missingDeck.CaptureComplete && RecordDisplayEnvironment.HaveSameDomains(original, missingDeck) &&
+                SearchEnvironmentIdentity.Compare(original, missingDeck).Status == SearchEnvironmentComparisonStatus.Unknown,
                 "Missing one actual character's deck is unavailable evidence rather than a comparable partial environment");
             StartingDeckModelDb.AllCharacters = [silent, new MissingStartingDeckCharacter(BaseGameModelKeys.Characters.Ironclad)];
             Check(RuntimeAuthoritySnapshotCapture.CaptureCharacterStartingDecks(typeof(StartingDeckModelDb)) is null,
@@ -190,10 +283,9 @@ internal static class PersistenceChecks
             var partiallyKnown = SearchEnvironmentIdentity.Compare(legacy, original);
             Check(partiallyKnown.Status == SearchEnvironmentComparisonStatus.Changed && partiallyKnown.Reasons.Contains("GameVersionChanged") &&
                 partiallyKnown.Reasons.Contains("EnvironmentComponentsUnavailable"), "A proven old version difference does not invent missing content comparisons");
-            Check(SearchEnvironmentIdentity.Describe(SearchEnvironmentIdentity.Compare(original, propertyChange), false)
-                    .StartsWith("此记录与当前游戏环境不同：", StringComparison.Ordinal) &&
-                SearchEnvironmentIdentity.Describe(SearchEnvironmentIdentity.Compare(null, original), false).Contains("无法判定", StringComparison.Ordinal),
-                "Historical notices identify this record and distinguish changed from uncomparable");
+            Check(RecordDisplayEnvironment.ChangedDomains(original, propertyChange).SequenceEqual([RuntimeAuthorityDomains.Cards]) &&
+                RecordDisplayEnvironment.ChangeLabel(null, original, "zh") == "",
+                "Only a known content difference produces a player-facing change notice");
 
             var store = Workspace(directory); var draft = Workbench();
             store.EnsureEnvironment(original); store.BindPreparedResultWorkspace(store.PrepareResultWorkspace("original", draft));
@@ -511,7 +603,7 @@ internal static class PersistenceChecks
             store.AppendResult(PersistableCandidate("000000000111"), "run");
             string originalKey = QueryHistoryIdentity.Key(preset.Workbench!);
             var history = store.RecentQueries.Single();
-            var changed = store.Presets.UpdateUserEnvironment(preset.Id, "new-environment");
+            var changed = store.Presets.UpdateUserEnvironment(preset.Id, new() { Fingerprint = "new-environment", CaptureComplete = true });
             store.FlushAll(); store = Workspace(directory);
             var loaded = store.Presets.GetAll().Single(p => p.Id == preset.Id);
             Check(loaded.EnvironmentFingerprint == "new-environment" && loaded.Id == preset.Id && loaded.Title == preset.Title &&
@@ -521,7 +613,7 @@ internal static class PersistenceChecks
                 store.QueriesForPreset(loaded).Single().RuntimeEnvironmentFingerprint == "original-environment",
                 "Refreshing preset environment never relabels historical results");
             bool refused = false;
-            try { store.Presets.UpdateUserEnvironment(preset.Id, ""); } catch (InvalidOperationException) { refused = true; }
+            try { store.Presets.UpdateUserEnvironment(preset.Id, new()); } catch (InvalidOperationException) { refused = true; }
             Check(refused && store.Presets.GetAll().Single(p => p.Id == preset.Id).EnvironmentFingerprint == "new-environment", "Unavailable current environment preserves the old marker");
         });
 
@@ -558,26 +650,72 @@ internal static class PersistenceChecks
         {
             var store = Workspace(directory);
             var draft = Workbench();
-            var current = new SearchEnvironmentSignature { CaptureComplete = true, Fingerprint = "current-marker" };
+            var baseline = VerifiedVanillaBaselineRegistry.GetAll().First();
+            var current = new SearchEnvironmentSignature {
+                CaptureComplete = true, Fingerprint = "current-marker", GameVersionIdentity = baseline.GameVersion,
+                SemanticSchemaVersion = baseline.FingerprintSchemaVersion, SemanticOverallHash = baseline.OverallSemanticHash,
+                SemanticDomains = new(baseline.DomainHashes)
+            };
             store.EnsureEnvironment(current);
-            var saved = store.Presets.SaveUserPreset("marker fixture", "", [], Capture(Intent) with { Workbench = draft });
-            Check(store.RecentQueries.Count == 0 && SearchEnvironmentIdentity.PresetMarkerNoticeKey(saved, current).EndsWith("preset_marker_missing", StringComparison.Ordinal),
-                "A new preset without a marker has its own missing marker notice without inventing historical evidence");
-            var same = store.Presets.UpdateUserEnvironment(saved.Id, current.Fingerprint);
-            Check(store.RecentQueries.Count == 0 && SearchEnvironmentIdentity.PresetMarkerNoticeKey(same, current).EndsWith("preset_marker_same", StringComparison.Ordinal),
-                "A saved matching marker is comparable without first running this query");
-            var changed = current.Snapshot(); changed.Fingerprint = "different-marker";
-            Check(SearchEnvironmentIdentity.PresetMarkerNoticeKey(same, changed).EndsWith("preset_marker_different", StringComparison.Ordinal),
-                "A different preset marker reports only the marker difference");
-            var failed = current.Snapshot(); failed.CaptureComplete = false; failed.CaptureIssue = "FixtureCaptureFailure";
-            Check(SearchEnvironmentIdentity.PresetMarkerNoticeKey(same, failed).EndsWith("current_unavailable", StringComparison.Ordinal) &&
+            var capture = Capture(Intent) with { Workbench = draft };
+            var saved = store.Presets.SaveUserPreset("marker fixture", "", [], capture);
+            string Notice(SearchPresetDefinition preset, SearchEnvironmentSignature env) =>
+                SearchEnvironmentIdentity.PresetMarkerNoticeKey(preset, env, out _).Split('.').Last();
+            Check(store.RecentQueries.Count == 0 && Notice(saved, current) == "preset_marker_missing",
+                "A preset without comparable content evidence remains usable without inventing a run");
+            _ = store.Presets.UpdateUserEnvironment(saved.Id, current);
+            store = Workspace(directory);
+            var same = store.Presets.GetAll().Single(p => p.Id == saved.Id);
+            Check(store.RecentQueries.Count == 0 && Notice(same, current) == "preset_marker_same",
+                "Seven-domain marker survives refresh and reopen independently of historical runs");
+            var changed = current.Snapshot();
+            changed.Fingerprint = "unlocks-or-captured-inputs-changed";
+            changed.UnlockFingerprint = "other-unlocks"; changed.RuntimeModuleDiagnostics = "visual-mod";
+            changed.SemanticOverallHash = "another-unlock-universe";
+            Check(Notice(same, changed) == "preset_marker_same",
+                "Module details, unlocks and aggregate fingerprints alone leave seven-domain content unchanged");
+            changed.SemanticDomains = new(current.SemanticDomains) { [RuntimeAuthorityDomains.Cards] = new string('b', 64) };
+            Check(SearchEnvironmentIdentity.PresetMarkerNoticeKey(same, changed, out var marker).EndsWith("preset_marker_different", StringComparison.Ordinal) &&
+                RecordDisplayEnvironment.ChangedDomains(marker, changed).SequenceEqual([RuntimeAuthorityDomains.Cards]),
+                "One changed card definition is attributed to cards only");
+            var legacy = saved with { Provenance = saved.Provenance with { GameVersion = baseline.GameVersion,
+                FingerprintSchemaVersion = baseline.FingerprintSchemaVersion, SemanticFingerprint = baseline.OverallSemanticHash } };
+            Check(Notice(legacy, current) == "preset_marker_same" && Notice(legacy, changed) == "preset_marker_different",
+                "An unmarked legacy preset can recover the corresponding verified baseline domains");
+            var custom = legacy with { Provenance = legacy.Provenance with { SemanticFingerprint = "custom-overall" } };
+            var oldCapture = current.Snapshot();
+            oldCapture.SemanticOverallHash = "custom-overall"; oldCapture.SemanticDomains.Clear();
+            Check(Notice(custom, oldCapture) == "preset_marker_same" && Notice(custom, changed) == "preset_marker_missing",
+                "A saved custom semantic total proves equality only, never the changed domain");
+            Check(Notice(legacy with { EnvironmentFingerprint = current.Fingerprint }, current) == "preset_marker_same" &&
+                Notice(legacy with { EnvironmentFingerprint = "unknown-refresh" }, changed) == "preset_marker_missing",
+                "An opaque refreshed marker cannot borrow the original preset's vanilla domains");
+            var reMarked = store.Presets.UpdateUserEnvironment(saved.Id, changed);
+            var renamedMarker = store.Presets.UpdateUserMetadata(saved.Id, "renamed marker", "", []);
+            var copied = store.Presets.SaveUserPresetFromExisting("copied marker", "", [], renamedMarker);
+            Check(Notice(reMarked, changed) == "preset_marker_same" && Notice(copied, current) == "preset_marker_different" &&
+                copied.Provenance == saved.Provenance, "Explicit refresh, rename and copy preserve the right comparison point");
+            var failed = new SearchEnvironmentSignature { CaptureIssue = "FixtureCaptureFailure" };
+            Check(Notice(same, failed) == "current_unavailable" &&
                 SearchEnvironmentIdentity.Compare(current, failed).Reasons.Contains("CurrentEnvironmentUnavailable") &&
                 SearchEnvironmentIdentity.Compare(null, current).Reasons.Contains("HistoricalEnvironmentUnavailable"),
-                "Current capture failure and missing historical evidence remain distinct reasons");
-            Check(SearchEnvironmentIdentity.Describe(SearchEnvironmentIdentity.Compare(current, failed), true).Contains("FixtureCaptureFailure", StringComparison.Ordinal),
-                "Current capture failure retains the actual capture reason");
-            Check(SearchEnvironmentIdentity.PresetMarkerNoticeKey(same with { Source = SearchPresetSource.BuiltIn }, failed) == "",
+                "Unavailable current capture and missing historical evidence remain distinct reasons");
+            Check(SearchEnvironmentIdentity.Compare(current, failed).CurrentCaptureIssue == "FixtureCaptureFailure",
+                "Current capture failure retains its actual diagnostic cause");
+            Check(Notice(same with { Source = SearchPresetSource.BuiltIn }, failed) == "",
                 "Developer presets do not claim a personal saved marker");
+            store.Presets.DeleteUserPreset(copied.Id);
+            var partial = changed.Snapshot();
+            partial.SemanticDomains = new() { [RuntimeAuthorityDomains.Cards] = changed.SemanticDomains[RuntimeAuthorityDomains.Cards] };
+            partial.SemanticOverallHash = ""; partial.Fingerprint = ""; partial.CaptureComplete = false;
+            var partialSave = store.Presets.SaveUserPreset("partial new capture", "", [],
+                capture with { MarkedEnvironment = SearchPresetContentMarker.From(partial) });
+            store = Workspace(directory);
+            partialSave = store.Presets.GetAll().Single(p => p.Id == partialSave.Id);
+            Check(Notice(partialSave, current) == "preset_marker_different" && Notice(partialSave, changed) == "preset_marker_missing",
+                "Saving a partially observed preset can prove the changed card domain without certifying the other six");
+            store.Presets.DeleteUserPreset(partialSave.Id);
+            same = store.Presets.GetAll().Single(p => p.Id == saved.Id);
             string key = store.QueryKeyForPreset(same);
             var links = store.PresetsForQuery(key);
             var catalog = store.Presets.GetAll();
@@ -725,12 +863,40 @@ internal static class PersistenceChecks
             Check(store.RecentQueries.Single().IdentityVersion == 1 && !store.RecentQueries.Single().EnvironmentKnown,
                 "Migration does not assign current environment evidence to old results");
             store.FlushAll();
-            var future = JsonNode.Parse(File.ReadAllText(file))!; future["QueryHistory"]![0]!["Draft"]!["Version"] = 999;
-            string original = future.ToJsonString(); File.WriteAllText(file, original);
+            var future = JsonNode.Parse(File.ReadAllText(file))!;
+            var rows = future["QueryHistory"]!.AsArray();
+            var good = rows[0]!;
+            var unknown = good.DeepClone();
+            unknown["Id"] = "future-active";
+            unknown["Draft"]!["Version"] = 999;
+            rows.Add(unknown);
+            var brokenFrontier = good.DeepClone();
+            brokenFrontier["Id"] = "incomplete-frontier";
+            brokenFrontier["RetainedContinuations"] = new JsonArray(new JsonObject { ["NextOrdinal"] = 18 });
+            rows.Add(brokenFrontier);
+            rows.Add(new JsonObject { ["Id"] = "broken-json-type", ["IdentityVersion"] = "unreadable" });
+            future["ActiveHistoryId"] = "future-active";
+            File.WriteAllText(file, future.ToJsonString(), new System.Text.UTF8Encoding(true));
+            byte[] original = File.ReadAllBytes(file);
             store = Workspace(directory);
-            Check(store.QueryHistoryIssue.Length > 0, "Unsupported historical query reports an issue without crashing the workbench");
-            store.BindPreparedResultWorkspace(store.PrepareResultWorkspace("new", Workbench())); store.FlushAll();
-            Check(File.ReadAllText(file) == original, "Unknown history payload remains protected from overwrite");
+            Check(store.QueryHistoryIssue.Length > 0 && store.RecentQueries.Single().Results.Single().Seed == "000000000001" &&
+                store.Workspace.ActiveHistoryId.Length == 0 && store.Workspace.Results.Count == 0,
+                "Good history survives unreadable typed and future rows; bad active mirror is detached");
+            store.BindPreparedResultWorkspace(store.PrepareResultWorkspace("new", Workbench() with { Ascension = 8 }));
+            store.AppendResult(PersistableCandidate("000000000003"), "new");
+            var pending = new SearchPendingCandidate(5, "000000000005", "Exact", "CandidateFault", "preserved cause",
+                "new", "snapshot", Captured);
+            var continuation = new SearchContinuationSnapshot("new", "snapshot", 17, [pending], [3UL]);
+            store.SaveCheckpoint(new(SearchRunState.Completed, 17, 1, 17, 1, 0, 0, SearchDisposition.Match, "", false),
+                continuation, 17);
+            store.FlushAll();
+            store = Workspace(directory);
+            string backup = Directory.GetFiles(Path.GetDirectoryName(file)!, "search_workspace.json.recovery-*").Single();
+            Check(File.ReadAllBytes(backup).SequenceEqual(original) && store.QueryHistoryIssue.Length == 0 &&
+                store.CurrentNextCursorOrdinal == 17 && store.DisplayPendingCandidates.Single() == pending &&
+                store.RecentQueries.SelectMany(h => h.Results).Select(r => r.Seed).Order()
+                    .SequenceEqual(new[] { "000000000001", "000000000003" }),
+                "Byte-exact original retained beside a writable workspace; both good searches survive reopening");
         });
 
         Case("notes-independent-acknowledgements", directory =>
@@ -741,7 +907,7 @@ internal static class PersistenceChecks
             var zh = zhResult.Document!;
             var en = enResult.Document!;
             Check(zh is not null && en is not null, $"Both indexed bundled languages load: {zhResult.Issue}; {enResult.Issue}");
-            Check(zh!.Chapters.Select(c => c.Id).SequenceEqual(new[] { "release", "next", "positioning", "devlog", "contributors" }), "Contributors remains a permanent final notes chapter");
+            Check(zh!.Chapters.Select(c => c.Id).SequenceEqual(new[] { "release", "archive", "next", "positioning", "devlog", "contributors" }), "Past updates follow current notes and contributors remain last");
             Check(zh.Chapters.Select(c => (c.Id, c.RequiresAcknowledgement, c.AcknowledgementVersion))
                 .SequenceEqual(en!.Chapters.Select(c => (c.Id, c.RequiresAcknowledgement, c.AcknowledgementVersion))), "Languages share acknowledgement metadata");
             var store = Workspace(directory);
@@ -834,6 +1000,60 @@ internal static class PersistenceChecks
             Check(!store.Preferences.ShowInRunConsole && store.Preferences.InRunConsoleVerticalPercent == 50 &&
                 store.Preferences.InRunConsoleScalePercent == 100 && !store.Preferences.ShowInRunPredictionEntry,
                 "Missing console preference defaults off while preserving the existing prediction setting");
+        });
+
+        Case("in-run-launcher-preferences", directory =>
+        {
+            string empty = Path.Combine(directory, "empty");
+            Check(SearchWorkspace.ReadInRunLauncherPreferences(empty) == InRunLauncherPreferences.Defaults &&
+                !Directory.Exists(empty), "An untouched directory supplies the established defaults without creating state");
+            string state = Path.Combine(directory, "RolltheSpire2", "state");
+            Directory.CreateDirectory(state);
+            string preferencePath = Path.Combine(state, "user_preferences.json");
+            const string prefs = """{"PersistentSearch":true,"ShowInRunPredictionEntry":false,"LanguageOverride":"zh","ShowInRunConsole":true,"InRunConsoleVerticalPercent":-1,"InRunConsoleScalePercent":999,"Appearance":null}""";
+            File.WriteAllText(preferencePath, prefs);
+            string[] unrelated = ["search_workspace.json", "search_cursor.json", "predictor_context.json", "search_environment.json"];
+            foreach (string file in unrelated) File.WriteAllText(Path.Combine(state, file), "{broken");
+
+            var cold = SearchWorkspace.ReadInRunLauncherPreferences(directory);
+            Check(cold is { ShowPrediction: true, LanguageOverride: "zh", ShowConsole: true,
+                ConsoleVerticalPercent: 10, ConsoleScalePercent: 125 },
+                "Cold loading combines the entry and search toggles and applies the old console limits");
+            Check(File.ReadAllText(preferencePath) == prefs &&
+                unrelated.All(name => File.ReadAllText(Path.Combine(state, name)) == "{broken") &&
+                Directory.GetFiles(state).Length == unrelated.Length + 1,
+                "Attaching the launchers leaves malformed unrelated documents and saved preferences untouched");
+
+            var live = SearchWorkspace.Open(directory);
+            Check(unrelated.All(name => !File.Exists(Path.Combine(state, name)) &&
+                Directory.EnumerateFiles(state, name + ".corrupt-*").Any()),
+                "Opening the actual workspace still performs its existing recovery");
+
+            string savedCopy = preferencePath + ".fixture-backup";
+            File.Move(preferencePath, savedCopy);
+            Directory.CreateDirectory(preferencePath);
+            try
+            {
+                live.SetPersistentSearch(false);
+                live.SetLanguageOverride("en");
+                live.SetInRunConsole(false, 94, 60);
+                Check(live.LastPersistenceFailure is IOException or UnauthorizedAccessException,
+                    "Blocked preference writes leave the changed settings available in memory");
+            }
+            finally
+            {
+                Directory.Delete(preferencePath);
+                File.Move(savedCopy, preferencePath);
+            }
+
+            var warm = SearchWorkspace.ReadInRunLauncherPreferences(Path.Combine(directory, ".") + Path.DirectorySeparatorChar);
+            Check(warm is { ShowPrediction: false, LanguageOverride: "en", ShowConsole: false,
+                ConsoleVerticalPercent: 90, ConsoleScalePercent: 75 },
+                "Reused directory shares current settings including unsaved changes and normalized placement");
+            var disk = SearchWorkspace.ReadFeaturePreferences(directory);
+            Check(disk is { PersistentSearch: true, LanguageOverride: "zh", ShowInRunConsole: true },
+                "The explicit disk reader still returns its own saved evidence");
+            GC.KeepAlive(live);
         });
 
         Case("language-preferences-live-cache", directory =>
@@ -1008,13 +1228,10 @@ internal static class PersistenceChecks
             store.SetSearchWorkerBudget(5);
             store = Workspace(directory);
             Check(store.Preferences.SearchWorkerBudget == 5, "Edited worker budget persists");
-            var runtimeSettings = new RolltheSpire2.Ui.Settings.RuntimePredictionSettings();
-            store.ApplyPreferencesToRuntimeSettings(runtimeSettings);
-            Check(runtimeSettings.SearchWorkerCount == 5, "Worker preference reaches captured runtime settings");
+            Check(store.SearchWorkers == 5, "Workbench resolves the saved worker budget");
             store.SetSearchWorkerBudget(null);
             store = Workspace(directory);
-            store.ApplyPreferencesToRuntimeSettings(runtimeSettings);
-            Check(store.Preferences.SearchWorkerBudget is null && runtimeSettings.SearchWorkerCount ==
+            Check(store.Preferences.SearchWorkerBudget is null && store.SearchWorkers ==
                 SearchWorkspace.ResolveSearchWorkers(null, Environment.ProcessorCount), "Reset restores automatic budget after reopen");
             store.SetSearchWorkerBudget(0);
             Check(Workspace(directory).Preferences.SearchWorkerBudget == 1, "Worker editor minimum is persisted");
@@ -1203,7 +1420,7 @@ internal static class PersistenceChecks
                 Check(failed?.InnerException is IOException or UnauthorizedAccessException &&
                     store.LastPersistenceFailure is IOException or UnauthorizedAccessException &&
                     store.Workspace.AuxiliaryIssues.Any(detail => detail.StartsWith("DraftSave: ", StringComparison.Ordinal)) &&
-                    store.Workspace.AuxiliaryIssues.Any(detail => detail.StartsWith("Persistence:query_workbench.json: ", StringComparison.Ordinal)),
+                    store.Workspace.AuxiliaryIssues.Any(detail => detail.StartsWith($"Persistence:{Path.GetFileName(path)}: ", StringComparison.Ordinal)),
                     "A real failed write retains its original cause and both current save notices");
             }
             store.SaveWorkbench(Workbench() with { Ascension = 7 });
@@ -1507,7 +1724,7 @@ internal static class PersistenceChecks
                 Check(store.HasUnsavedSearchState, "Failed workspace commit remains explicitly unsaved");
                 var saveFailure = store.LastPersistenceFailure;
                 Check(saveFailure is IOException or UnauthorizedAccessException &&
-                    saveFailure.StackTrace?.Contains("SearchPersistenceFile.WriteAtomic", StringComparison.Ordinal) == true &&
+                    saveFailure.StackTrace?.Contains("AtomicFile.WriteAllBytes", StringComparison.Ordinal) == true &&
                     store.AuxiliaryFailures.Any(detail => detail.EndsWith(saveFailure.ToString(), StringComparison.Ordinal)),
                     "Uncommitted search state retains the concrete original file failure, stack and full diagnostic text");
                 Check(JsonSerializer.Deserialize<SearchCursorDocument>(File.ReadAllText(cursor), Json)!.NextCursor == 3 &&
@@ -1768,6 +1985,44 @@ internal static class PersistenceChecks
             Check(store.LoadWorkbench()!.Ascension == 3 && File.Exists(path), "A repaired file supersedes a prepared parse error without quarantining the repair");
         });
 
+        Case("workbench-mode-isolated-preparation-and-recovery", directory =>
+        {
+            var store = Workspace(directory);
+            const SeedSearchEnvironment ordinary = SeedSearchEnvironment.Ordinary, compatible = SeedSearchEnvironment.Compatible;
+            string ordinaryPath = WorkbenchPath(directory, ordinary), compatiblePath = WorkbenchPath(directory, compatible);
+            var ordinaryDraft = Workbench() with { Environment = ordinary, Ascension = 7 };
+            store.SaveWorkbench(ordinaryDraft);
+            byte[] ordinaryBytes = File.ReadAllBytes(ordinaryPath);
+            byte[] legacyBytes = System.Text.Encoding.UTF8.GetBytes("{\"Query\":");
+            File.WriteAllBytes(compatiblePath, legacyBytes);
+
+            var preparedOrdinary = store.PrepareWorkbenchRead();
+            store.AdoptPreparedWorkbenchRead(preparedOrdinary);
+            Check(store.SearchEnvironment == ordinary && store.LoadWorkbench() is { Ascension: 7, Environment: ordinary } &&
+                File.ReadAllBytes(compatiblePath).SequenceEqual(legacyBytes) && store.LastPersistenceFailure is null,
+                "Opening ordinary reads only its draft and leaves the unselected legacy body intact");
+
+            store.SetSearchEnvironment(compatible);
+            var preparedCompatible = store.RefreshPreparedWorkbenchRead(preparedOrdinary);
+            Check(preparedCompatible.Error is JsonException && File.ReadAllBytes(compatiblePath).SequenceEqual(legacyBytes) &&
+                store.LastPersistenceFailure is null,
+                "Changing mode invalidates the other file's receipt and preparing the bad file is still side-effect-free");
+            store.AdoptPreparedWorkbenchRead(preparedCompatible);
+            InvalidDataException? rejected = null;
+            try { store.LoadWorkbench(); } catch (InvalidDataException exception) { rejected = exception; }
+            string quarantined = Directory.GetFiles(Path.GetDirectoryName(compatiblePath)!, Path.GetFileName(compatiblePath) + ".corrupt-*").Single();
+            Check(rejected?.InnerException == preparedCompatible.Error && File.ReadAllBytes(quarantined).SequenceEqual(legacyBytes) &&
+                File.ReadAllBytes(ordinaryPath).SequenceEqual(ordinaryBytes),
+                "Opening compatible retains the original parse exception and quarantines only its own original bytes");
+
+            store.RecoverWorkbench(Workbench() with { Environment = compatible, Ascension = 2 });
+            var reopened = Workspace(directory);
+            Check(reopened.LoadWorkbench() is { Ascension: 2, Environment: compatible } &&
+                reopened.LoadWorkbench(ordinary) is { Ascension: 7, Environment: ordinary } &&
+                File.ReadAllBytes(ordinaryPath).SequenceEqual(ordinaryBytes) && File.ReadAllBytes(quarantined).SequenceEqual(legacyBytes),
+                "Explicit compatibility recovery and disk reopen preserve the ordinary draft and the quarantined evidence");
+        });
+
         Case("workbench-solo-and-party", directory =>
         {
             var store = Workspace(directory);
@@ -1800,8 +2055,11 @@ internal static class PersistenceChecks
             legacy["Version"] = 1;
             legacy.AsObject().Remove("AncientEditor");
             legacy.AsObject().Remove("Players");
-            File.WriteAllText(WorkbenchPath(directory), legacy.ToJsonString());
-            Check(Workspace(directory).LoadWorkbench() is { Version: 1, Players.Count: 0 }, "v1 optional fields retain defaults");
+            File.WriteAllText(WorkbenchPath(directory, SeedSearchEnvironment.Compatible), legacy.ToJsonString());
+            Check(Workspace(directory).LoadWorkbench()?.Version == solo.Version, "The ordinary workbench leaves the legacy slot untouched");
+            store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
+            Check(Workspace(directory).LoadWorkbench() is { Version: 1, Players.Count: 0, Environment: null },
+                "The compatible workbench keeps unmarked v1 intent and its optional defaults");
         });
 
         foreach (string shape in new[] { "truncated", "null", "unknown", "missing-query", "null-query", "invalid-key" })
@@ -1813,12 +2071,13 @@ internal static class PersistenceChecks
                 if (shape == "null-query") node["Query"] = null;
                 if (shape == "invalid-key") node["Character"] = "not-a-model-key";
                 string raw = shape == "truncated" ? "{\"Query\":" : shape == "null" ? "null" : node.ToJsonString();
-                Directory.CreateDirectory(Path.GetDirectoryName(WorkbenchPath(directory))!);
-                File.WriteAllText(WorkbenchPath(directory), raw);
+                string path = WorkbenchPath(directory);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, raw);
                 bool rejected = false;
                 try { Workspace(directory).LoadWorkbench(); } catch (InvalidDataException) { rejected = true; }
                 Check(rejected, "Invalid document must signal load failure");
-                Check(Directory.GetFiles(Path.GetDirectoryName(WorkbenchPath(directory))!, "query_workbench.json*").Any(p => File.ReadAllText(p) == raw),
+                Check(Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + "*").Any(p => File.ReadAllText(p) == raw),
                     "Original invalid bytes retained");
             });
 
@@ -1827,10 +2086,25 @@ internal static class PersistenceChecks
             string path = Path.Combine(directory, "RolltheSpire2", "state", "search_workspace.json");
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             // This format is read compatibility only; current starts write result/history state.
-            File.WriteAllText(path, JsonSerializer.Serialize(new SearchWorkspaceDocument
-            { CharacterKey = Character.Serialized, Ascension = 10, Draft = Intent,
-                RunDraft = new("000000000000", 1, 1, 1) }, Json));
-            Check(Same(Intent, Workspace(directory).Workspace.Draft), "Legacy workspace semantic draft round trip");
+            var legacy = new SearchWorkspaceDocument
+            {
+                CharacterKey = BaseGameModelKeys.Characters.Ironclad.Serialized, Ascension = 7, Draft = Intent,
+                RunDraft = new("000000000000", 1, 1, 1)
+            };
+            File.WriteAllText(path, JsonSerializer.Serialize(legacy, Json));
+            var legacyStore = Workspace(directory);
+            Check(Same(Intent, legacyStore.Workspace.Draft), "Legacy workspace semantic draft round trip");
+            legacyStore.EnsureEnvironment(new() { CaptureComplete = true, GameVersionIdentity = "0.114.0",
+                Fingerprint = "ordinary-fixture", CardCatalogFingerprint = "vanilla-cards" });
+            legacyStore.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
+            legacyStore.EnsureEnvironment(new() { CaptureComplete = true, GameVersionIdentity = "0.114.0",
+                Fingerprint = "compatible-fixture", CardCatalogFingerprint = "modded-cards" });
+            legacyStore.FlushAll();
+            var archived = Workspace(directory).Workspace;
+            Check(legacyStore.EnvironmentResetOccurred && legacyStore.EnvironmentResetReason.Contains("CardCatalogChanged", StringComparison.Ordinal) &&
+                archived.CharacterKey == legacy.CharacterKey && archived.Ascension == legacy.Ascension &&
+                Same(archived.Draft, legacy.Draft) && Same(archived.RunDraft, legacy.RunDraft),
+                "A detected environment change preserves all four archived request fields after disk reopen");
             var node = JsonNode.Parse(File.ReadAllText(path))!;
             node["SchemaVersion"] = 99;
             string future = node.ToJsonString(); File.WriteAllText(path, future);
@@ -1904,7 +2178,7 @@ internal static class PersistenceChecks
                 bool rejected = false;
                 try { store.LoadWorkbench(); } catch (InvalidDataException) { rejected = true; }
                 Check(rejected, "Recovery begins from a visible load failure");
-                string[] quarantined = Directory.GetFiles(Path.GetDirectoryName(path)!, "query_workbench.json.corrupt-*");
+                string[] quarantined = Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".corrupt-*");
                 bool originalInPlace = File.Exists(path);
                 if (originalInPlace)
                 {
@@ -1915,7 +2189,7 @@ internal static class PersistenceChecks
                 var fresh = Workbench() with { Query = SearchQuery.Empty, Ascension = 0 };
                 store.RecoverWorkbench(fresh);
                 Check(Same(fresh, Workspace(directory).LoadWorkbench()), "Explicit recovery commits the new draft");
-                string[] backups = Directory.GetFiles(Path.GetDirectoryName(path)!, "query_workbench.json.recovery-*");
+                string[] backups = Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".recovery-*");
                 Check(originalInPlace ? backups.Length == 1 && File.ReadAllText(backups[0]) == raw : quarantined.Length > 0,
                     "Original intent is backed up before replacement or remains quarantined");
                 Check(quarantined.All(p => File.Exists(p) && File.ReadAllText(p) == raw), "Recovery leaves existing corrupt evidence intact");
@@ -1941,7 +2215,7 @@ internal static class PersistenceChecks
                 }
                 Check(File.ReadAllText(path) == raw, "Failed preservation or commit leaves original bytes untouched");
                 Check(!Directory.EnumerateFiles(Path.GetDirectoryName(path)!, "*.tmp-*").Any(), "Failed recovery cleans only its temporary output");
-                string[] backups = Directory.GetFiles(Path.GetDirectoryName(path)!, "query_workbench.json.recovery-*");
+                string[] backups = Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".recovery-*");
                 Check(allowBackupRead ? backups.Length == 1 && File.ReadAllText(backups[0]) == raw : backups.Length == 0,
                     "Successful backup survives a later commit failure");
                 bool stillProtected = false;
@@ -1949,7 +2223,7 @@ internal static class PersistenceChecks
                 Check(stillProtected && File.ReadAllText(path) == raw, "Recovery failure does not silently release protection");
                 store.RecoverWorkbench(Workbench());
                 Check(Workspace(directory).LoadWorkbench()!.Version == 3, "Explicit recovery retries after lock release");
-                Check(Directory.GetFiles(Path.GetDirectoryName(path)!, "query_workbench.json.recovery-*").All(p => File.ReadAllText(p) == raw),
+                Check(Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".recovery-*").All(p => File.ReadAllText(p) == raw),
                     "Recovery retry never replaces previous backup evidence");
             });
 
@@ -2377,7 +2651,9 @@ internal static class PersistenceChecks
             Model = ContinuationFixture.Value.Model with {
                 CompiledSearch = ContinuationFixture.Value.Model.CompiledSearch with { SemanticFingerprint = semanticFingerprint } } };
     private static SearchWorkspace Workspace(string directory) => new(directory, false);
-    private static string WorkbenchPath(string directory) => Path.Combine(directory, "RolltheSpire2", "state", "query_workbench.json");
+    private static string WorkbenchPath(string directory, SeedSearchEnvironment environment = SeedSearchEnvironment.Ordinary) =>
+        Path.Combine(directory, "RolltheSpire2", "state", environment == SeedSearchEnvironment.Ordinary
+            ? "query_workbench.ordinary.json" : "query_workbench.json");
     private static WorkbenchSearchDraft Workbench() => new(Character, 10, SearchQuery.Empty with { OpeningRoute = new(Relic) }, AncientOptionConditionProfile.BroadDefault);
     // Only AppendResult's persisted DTO fields are populated; no prediction runs.
     private static SearchCandidate PersistableCandidate(string seed) => new(seed, RuntimeProfileId.Beta111, Character, 10, "fixture",

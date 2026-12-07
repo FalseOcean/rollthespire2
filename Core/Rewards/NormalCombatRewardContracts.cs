@@ -122,16 +122,18 @@ public sealed record NormalCombatRewardBattleResult(
     float PotionOddsBefore,
     float PotionOddsAfter,
     float CardRarityOffsetBefore,
-    float CardRarityOffsetAfter,
+    float? CardRarityOffsetAfter,
     PredictionPrecision Precision,
     SourceAuthority Authority,
     SnapshotCompleteness Completeness,
     string RngStream,
     int RngCallCountBefore,
-    int RngCallCountAfter,
+    int? RngCallCountAfter,
     string ReasonCode,
     EvidenceCode EvidenceCode)
 {
+    // The terminal cursor exists only after every reward group was generated.
+    public bool CardRewardsComplete => RngCallCountAfter.HasValue;
     public IReadOnlyList<NormalCombatRewardRngTraceEntry> RngTrace { get; init; } =
         Array.Empty<NormalCombatRewardRngTraceEntry>();
 

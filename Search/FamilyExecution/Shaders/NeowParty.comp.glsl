@@ -1,4 +1,10 @@
 #version 450
+/*__PARTY_FIXED_PICKUP__*/
+#ifdef PARTY_FIXED_PICKUP
+#define PARTY_SOURCE(id) ((id) == PARTY_FIXED_PICKUP)
+#else
+#define PARTY_SOURCE(id) 1
+#endif
 #define N_PARTY_DIRECT_DRAW 0
 #define N_DENSE_PREFIX_TABLE 0
 #define BONES_K_MODE __RT2_BONES_K_MODE__
@@ -61,10 +67,13 @@ bool local_operator(uint source, inout RouteRngState state) {
     bool predicate = (flags & 0x80000000u) != 0u;
     uint streams = plan_value(82u);
     bool rewards = (streams & 1u) != 0u, niche = (streams & 2u) != 0u;
+#if PARTY_SOURCE(3) || PARTY_SOURCE(28)
     if (source == 3u || source == 28u) {
         if (rewards) { next_float(state.rewards); if (source == 3u) next_float(state.rewards); }
         return true;
     }
+#endif
+#if PARTY_SOURCE(14)
     if (source == 14u) {
 #if N_DIRECT_NESTED == 101
         if(predicate && !bones_kaleidoscope_rarity_gate(state.rewards,count)) return false;
@@ -74,16 +83,35 @@ bool local_operator(uint source, inout RouteRngState state) {
             : execute_kaleidoscope_route(count,t0,t1,predicate,state);
         if (niche) { shuffled_opening_pool_order(plan_value(9u),state); shuffled_opening_pool_order(plan_value(9u),state); }
     }
+#endif
+#if PARTY_SOURCE(19)
     if (source == 19u && (uses_child_shuffle() ? (streams & 4u) != 0u : niche)) return execute_new_leaf_route(t0,predicate,state);
+#endif
+#if PARTY_SOURCE(4)
     if (source == 4u && (streams & 4u) != 0u) return execute_leafy_route(count,t0,t1,predicate,state);
+#endif
+#if PARTY_SOURCE(20)
     if (source == 20u && (streams & 8u) != 0u) return execute_phial_holster_route(count,t0,t1,predicate,state);
+#endif
     if (!rewards) return true;
+#if PARTY_SOURCE(17)
     if (source == 17u) return execute_massive_scroll_route(t0,predicate,state);
+#endif
+#if PARTY_SOURCE(10)
     if (source == 10u) return execute_arcane_scroll_route(t0,predicate,state);
+#endif
+#if PARTY_SOURCE(2)
     if (source == 2u) return execute_hefty_tablet_route(t0,predicate,state);
+#endif
+#if PARTY_SOURCE(15)
     if (source == 15u) return execute_lead_paperweight_route(t0,predicate,state);
+#endif
+#if PARTY_SOURCE(16)
     if (source == 16u) return execute_lost_coffer_route(count,t0,t1,predicate,state);
+#endif
+#if PARTY_SOURCE(22)
     if (source == 22u) return execute_scroll_boxes_route(count,t0,t1,t2,flags & 0x7fffffffu,predicate,state);
+#endif
     return true;
 }
 #if N_LEAFY_PRE_GATE
@@ -148,8 +176,11 @@ bool route(uint64_t root, RngState rewards, uint a, uint b) {
 
 #endif
 bool pair_identity(uint64_t root, inout RngState rewards, out uint a, out uint b) {
-    bool identity = true;
     a = plan_value(81u); b = 255u;
+#ifdef PARTY_FIXED_PICKUP
+    return true;
+#else
+    bool identity = true;
     bool has_bones = (plan_value(56u) & 2u) != 0u;
     if (has_bones) {
         bool child_shuffle = uses_child_shuffle();
@@ -184,6 +215,7 @@ bool pair_identity(uint64_t root, inout RngState rewards, out uint a, out uint b
         }
     }
     return identity;
+#endif
 }
 /*__RT2_BONES_K__*/
 bool local_matches(uint64_t root, RngState rewards, uint a, uint b) {
@@ -207,6 +239,9 @@ bool local_matches(uint64_t root, RngState rewards, uint a, uint b) {
     return bones_capsule_composite(a,b,rewards,root);
 #endif
     if (NR_CAPSULE==0 && plan_value(84u)==0u && plan_value(83u)==0u) return true;
+#ifdef PARTY_FIXED_PICKUP
+    return route(root,rewards,uint(PARTY_FIXED_PICKUP),255u);
+#else
     bool forward=route(root,rewards,a,b);
 #if N_DIRECT_NESTED == 100 || N_DIRECT_NESTED == 101
     if(forward) return true;
@@ -214,6 +249,7 @@ bool local_matches(uint64_t root, RngState rewards, uint a, uint b) {
     if ((plan_value(56u) & 2u)==0u || plan_value(12u)!=255u) return forward;
     bool reverse=route(root,rewards,b,a);
     return forward || reverse;
+#endif
 #else
     return true;
 #endif

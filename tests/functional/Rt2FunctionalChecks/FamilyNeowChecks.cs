@@ -25,6 +25,7 @@ internal static partial class FamilyNeowChecks
         var gpuFixtures = new List<object>();
         var rfullFixtures = new List<object>();
         CheckCoreIsolation();
+        CheckKaleidoscopeDrawGate();
         CheckPhysicalPreparationIsolation();
         if (Environment.GetEnvironmentVariable("RT2_GROUPED_CAPSULE_UI_FIXTURES") == "1")
         {
@@ -570,7 +571,7 @@ internal static partial class FamilyNeowChecks
         Span<ushort> offers = stackalloc ushort[6];
         Span<byte> matched = stackalloc byte[1];
         matched.Clear();
-        if (!NeowLocalOperators.GenerateKaleidoscopeOffers(10, catalog, ref rewards, ref nonCombat, offers,
+        if (!OpeningRewardDraws.GenerateKaleidoscopeOffers(10, catalog, ref rewards, ref nonCombat, offers,
                 semanticProfile: RngSemanticProfileId.Modern113) || offers.IndexOfAnyExcept(ownId) >= 0)
             throw new InvalidOperationException("Kaleidoscope effective donor replay mismatch.");
         NeowLocalOperators.MatchKaleidoscopeConditions([condition], offers, matched);
@@ -623,6 +624,36 @@ internal static partial class FamilyNeowChecks
         if (!mixedCatalog.TryGetDenseId(ownCard.CardKey, out ushort normalId) || mixedCatalog.CardRarityByDenseId[normalId] != 1 ||
             !NeowSingleplayerGpuPlan.TryCreate(mixedPlan, out var gpu, out _) || gpu is null || gpu.DirectNestedMode is >= 1 and <= 3)
             throw new InvalidOperationException("Kaleidoscope's varying donor rarities were flattened into one rarity gate.");
+    }
+
+    private static void CheckKaleidoscopeDrawGate()
+    {
+        var pools = new[] {
+            new Beta110FastCardPool([1, 2, 3], [4], [5, 6, 7]),
+            new Beta110FastCardPool([8], [9], [10])
+        };
+        foreach (int ascension in new[] { 0, 10 })
+        {
+            if (!NeowKaleidoscopeDrawGate.TryPack(pools, ascension, 2, 6, out var bounds))
+                throw new InvalidOperationException("Kaleidoscope unique supplying ranks missing");
+
+            float rare = ascension >= 7 ? 0.0149f : 0.03f;
+            ulong rareEnd = Beta110GpuCombatRewardHotLoopCompiler.FindNextFloatCutoff(rare, false);
+            ulong uncommonEnd = Beta110GpuCombatRewardHotLoopCompiler.FindNextFloatCutoff(rare + 0.37f, false);
+            ulong minRank = NeowStaticDrawGateCompiler.Boundary(1, 3), endRank = NeowStaticDrawGateCompiler.Boundary(2, 3);
+            if (bounds[0] != uncommonEnd >> 21 || bounds[1] != uint.MaxValue ||
+                bounds[4] != 0 || bounds[5] != (rareEnd - 1) >> 21 ||
+                bounds[2] != minRank >> 21 || bounds[3] != (endRank - 1) >> 21 ||
+                bounds[2] != bounds[6] || bounds[3] != bounds[7])
+                throw new InvalidOperationException("Kaleidoscope interval omitted an endpoint bucket");
+        }
+        if (!NeowKaleidoscopeDrawGate.TryPack(pools, 10, 2, 2, out var repeated) ||
+            !repeated.AsSpan(0, 4).SequenceEqual(repeated.AsSpan(4)) ||
+            NeowKaleidoscopeDrawGate.TryPack(pools, 10, 2, 99, out _) ||
+            NeowKaleidoscopeDrawGate.TryPack([pools[0] with { Common = [1, 2, 2] }], 10, 2, 6, out _) ||
+            NeowKaleidoscopeDrawGate.TryPack([pools[0], pools[1] with { Rare = [2] }], 10, 2, 6, out _) ||
+            NeowKaleidoscopeDrawGate.TryPack([pools[0] with { Uncommon = [] }], 10, 2, 6, out _))
+            throw new InvalidOperationException("Kaleidoscope supplying rank or rarity fallback eligibility");
     }
 
     private static void CheckPhysicalPreparationIsolation()
@@ -952,7 +983,7 @@ internal static partial class FamilyNeowChecks
             return withSequence
                 ? result with { Model = result.Model with { Evaluation = result.Model.Evaluation with {
                     RelicSequenceConditions = [new(RelicSequenceKind.Common, SearchSequenceRangeMode.FirstN, 2,
-                        new([], [Key(1, 0)], []))] } } }
+                        new([], [Key(1, 1)], []))] } } }
                 : result;
         }
         // Closed-form three-item lane oracle, independent of the scenario-union implementation.
@@ -972,13 +1003,21 @@ internal static partial class FamilyNeowChecks
                 [BaseGameModelKeys.Relics.SmallCapsule,BaseGameModelKeys.Relics.LargeCapsule],out double p,out _,out string issue) ||
                 Math.Abs(p-sample.P)>1e-10) throw new Exception($"GroupedProbability:{sample.Targets.Length}:{pickup}:{p}!={sample.P}:{issue}");
         }
-        var shared=WithSmallRelicLanes(Grouped([Key(1,0)],false));
-        shared=shared with { Model = shared.Model with {Evaluation=shared.Model.Evaluation with {RelicSequenceConditions=[new(RelicSequenceKind.Common,SearchSequenceRangeMode.ExactSlot,1,new([], [Key(1,0)], []))]}} };
-        if(!RolltheSpire2.Search.Selectivity.CapsuleRelicProbabilityEstimator.TryEstimateBonesNestedCapsules(
-            RolltheSpire2.Search.Selectivity.SearchSelectivityInput.From(shared),shared.Model.Evaluation.StructuredNeowEffects,true,
-            [BaseGameModelKeys.Relics.SmallCapsule,BaseGameModelKeys.Relics.LargeCapsule],out double sharedP,out _,out string sharedIssue) ||
-            Math.Abs(sharedP-(1-Math.Pow(.5,3))/3)>1e-10) throw new Exception($"GroupedSharedBag:{sharedP}:{sharedIssue}");
-        Console.WriteLine("GroupedCapsuleProbability=PASS;16 closed-form partial/full/mixed/duplicate/pickup/shared-lane cases");
+        // The declared common relic is drawn with probability 1/2. Once it
+        // is removed, either of the two other common items leads equally often.
+        var groupedCommon = WithSmallRelicLanes(Grouped([Key(1, 0)], false));
+        foreach (var (remaining, expected) in new[] { (Key(1, 0), 0d), (Key(1, 1), .25d) })
+        {
+            var model = groupedCommon.Model;
+            var shared = groupedCommon with { Model = model with { Evaluation = model.Evaluation with {
+                RelicSequenceConditions = [new(RelicSequenceKind.Common, SearchSequenceRangeMode.ExactSlot, 1,
+                    new([], [remaining], []))] } } };
+            if (!RolltheSpire2.Search.Selectivity.CapsuleRelicProbabilityEstimator.TryEstimateBonesNestedCapsules(
+                RolltheSpire2.Search.Selectivity.SearchSelectivityInput.From(shared), shared.Model.Evaluation.StructuredNeowEffects, true,
+                [BaseGameModelKeys.Relics.SmallCapsule, BaseGameModelKeys.Relics.LargeCapsule], out double actual, out _, out string issue) ||
+                Math.Abs(actual - expected) > 1e-10) throw new Exception($"GroupedSharedBag:{remaining}:{actual}!={expected}:{issue}");
+        }
+        Console.WriteLine("GroupedCapsuleProbability=PASS;17 closed-form partial/full/mixed/duplicate/pickup/shared-lane cases");
         AddRfullFixtures(Grouped([Key(1, 0), Key(1, 1), Key(1, 2)], false),
             "BonesGroupedSameRarity", rfullFixtures);
         AddRfullFixtures(Grouped([Key(1, 0), Key(2, 0), Key(3, 0)], false),
@@ -1429,6 +1468,8 @@ internal static partial class FamilyNeowChecks
         var world = source.Model.Authority.WorldAuthority!;
         var preview = RelicSequencePredictor.PredictFromRootHash(Beta110Profile.Instance, 0, "fixture", world, 10);
         ModelKey target = preview.Lanes.First(l => l.Kind == RelicSequenceKind.Common).Entries[0].RelicKey;
+        ModelKey remainingTarget = preview.Lanes.First(l => l.Kind == RelicSequenceKind.Common).Entries
+            .First(entry => entry.RelicKey != target).RelicKey;
         foreach (bool bones in new[] { false, true })
         foreach (bool reverse in new[] { false, true })
         {
@@ -1439,7 +1480,7 @@ internal static partial class FamilyNeowChecks
                 RequiredBonesAcquisitionOrder = bones ? new[] { a, b } : [],
                 StructuredNeowEffects = [new(a, reverse ? NeowStructuredConditionKind.ExactUnorderedPair : NeowStructuredConditionKind.ExactSingle,
                     NeowStructuredEffectScope.NestedRelics, NeowStructuredOutputKind.Relic, [target])],
-                RelicSequenceConditions = [new(RelicSequenceKind.Common, SearchSequenceRangeMode.FirstN, 2, new([], [target], []))]
+                RelicSequenceConditions = [new(RelicSequenceKind.Common, SearchSequenceRangeMode.FirstN, 2, new([], [remainingTarget], []))]
             };
             var context = source.Model.CompiledSearch.Context;
             if (bones) context = context with { Authority = source.Model.Authority.WithEffectAuthority(source.Model.Authority.EffectAuthority! with {
@@ -1471,7 +1512,9 @@ internal static partial class FamilyNeowChecks
                         while (lane < 3 && consumed[lane] == lanes[lane].Length) lane++;
                         outputs.Add(lane < 3 ? lanes[lane][consumed[lane]++] : plan.Authority.EffectCatalog.KeyOf(plan.Authority.EffectCatalog.CapsuleCircletId));
                     }
-                    expected = lanes[0].Take(2).Contains(target) && outputs.Contains(target);
+                    var remaining = lanes[0].ToList();
+                    remaining.Remove(target);
+                    expected = remaining.Take(2).Contains(remainingTarget) && outputs.Contains(target);
                 }
                 bool actual = replay.Matches(root);
                 if (actual != expected) throw new Exception($"R Capsule/core sequence mismatch: bones={bones};reverse={reverse};seed={i}");

@@ -8,6 +8,7 @@ using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Neow;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Transformation;
+using RolltheSpire2.Core.Rng;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Semantics;
 
@@ -57,14 +58,6 @@ internal static class TransformationAggregateValidator
                 var entry = EventResultTransformSemantics.Entry(kind);
                 string source = "E." + entry;
                 int count = EventResultTransformSemantics.DrawCount(kind);
-                if (scenario.Targets.Count < count)
-                {
-                    if (kind == EventResultConditionKind.TrialNondescriptInitialBasicsContains &&
-                        Beta111TrialTinkerProjector.TrialCase(root, authority.PlayerSlotIndex) != (int)TrialCaseTarget.Nondescript)
-                        return null;
-                    AddUnknownOutputs(events, count, source);
-                    continue;
-                }
                 var projection = ProjectEvent(root, kind, scenario);
                 if (projection is { Count: 0 }) return null;
                 if (projection is null) AddUnknownOutputs(events, count, source);
@@ -78,6 +71,12 @@ internal static class TransformationAggregateValidator
         List<Output>? knownEvents = null)
     {
         if (request.Evaluation.TransformationAggregate is not { } condition) return SearchQueryEvaluation.Match();
+        if (CustomWorldRules.ClearsDeck(request.CompiledSearch.Context.AppliedCustomRun))
+        {
+            if (condition.UsesEvents) return SearchQueryEvaluation.NoMatch("CustomRun.EventInitialBasicsRemoved");
+            if (condition.AncientSource == TransformationAncientSource.PandorasBox)
+                return SearchQueryEvaluation.NoMatch("CustomRun.DarvPandoraUnavailable");
+        }
         if (authority.ProfileId != RuntimeProfileId.Beta111 || authority.PlayersCount != 1)
             return SearchQueryEvaluation.Unsupported("TransformationAggregate.SinglePlayerBeta111Required");
 
@@ -101,13 +100,45 @@ internal static class TransformationAggregateValidator
         ModelKey? opening = condition.UsesNeow ? condition.RequiredOpeningKey : condition.UsesAncient ? boundOpening : null;
 
         SearchQueryEvaluation Witness(OpeningTransformationContinuation? continuation, string route,
-            IReadOnlyList<ModelKey>? pickup, IEnumerable<PredictedEffectGroup>? groups, string? pendingOpening = null)
+            IReadOnlyList<ModelKey>? pickup, string? pendingOpening = null, IReadOnlyList<ModelKey>? selectedPickups = null)
         {
             var outputs = new List<Output>();
-            if (openingSource is not null)
+            if (selectedPickups is not null)
             {
-                if (groups is null) AddUnknownOutputs(outputs, openingCount, openingSource);
-                else outputs.AddRange(NeowOutputs(groups, openingCount, authority, openingSource));
+                int transformOffset = 0;
+                foreach (var relic in selectedPickups)
+                {
+                    int count = SearchOpeningTransformations.DrawCount(relic);
+                    if (count == 0) continue;
+                    bool niche = authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113 &&
+                        relic == BaseGameModelKeys.Relics.NewLeaf;
+                    // The unpinned companion consumes its real draws. Only the
+                    // selected Poultice's two outputs enter this aggregate.
+                    if (openingSource is not null && (!condition.AnyBonesCompanion || relic == BaseGameModelKeys.Relics.LeafyPoultice))
+                    {
+                        bool observe = condition.ResultRequirements.Count == 0 ||
+                            condition.ResultRequirements.Any(requirement => requirement.Sources.Contains(openingSource));
+                        var pools = observe ? SearchOpeningTransformations.CapturePools(relicPoolAuthority, relic) : null;
+                        if (pools is null) AddUnknownOutputs(outputs, count, openingSource);
+                        else
+                        {
+                            var rng = new Xoshiro256StarStar(profile.DeriveNamedStreamSeed(niche ? root :
+                                unchecked(root + (ulong)authority.PlayerSlotIndex), niche ? "niche" : "transformations"));
+                            if (!niche) rng.Advance(transformOffset);
+                            foreach (var pool in pools)
+                            {
+                                var card = pool[rng.NextInt(pool.Length)];
+                                outputs.Add(new(card.CardKey, card.Rarity == EffectCardRarity.Rare, openingSource));
+                            }
+                        }
+                    }
+                    if (!niche) transformOffset += count;
+                }
+                continuation = new(transformOffset, null, null);
+            }
+            else if (openingSource is not null)
+            {
+                AddUnknownOutputs(outputs, openingCount, openingSource);
             }
             outputs.AddRange(events);
 
@@ -116,7 +147,16 @@ internal static class TransformationAggregateValidator
             if (condition.UsesAncient)
             {
                 string source = condition.AncientSource == TransformationAncientSource.Astrolabe ? "A.ASTROLABE" : "A.PANDORAS_BOX";
-                ancient = AddAncientOutputs(outputs, profile, root, authority, relicPoolAuthority,
+                if (CustomWorldRules.ClearsDeck(request.CompiledSearch.Context.AppliedCustomRun) &&
+                    condition.AncientSource == TransformationAncientSource.Astrolabe)
+                {
+                    // Darv can still offer Astrolabe. Its search projection assumes
+                    // three removable character Basics at pickup, which the edited
+                    // starting deck cannot supply without later card acquisitions.
+                    AddUnknownOutputs(outputs, condition.AncientOpportunityCount, source);
+                    pendingOpening ??= "CustomRun.AstrolabeBasicTargetsUnobserved";
+                }
+                else ancient = AddAncientOutputs(outputs, profile, root, authority, relicPoolAuthority,
                     condition, continuation, source);
                 if (ancient.OutputCountUnknown) unboundedSource = source;
             }
@@ -131,11 +171,11 @@ internal static class TransformationAggregateValidator
         }
 
         if (opening is not { } selectedOpening)
-            return Witness(OpeningTransformationContinuation.Initial(authority.EffectAuthority), "events", null, null);
+            return Witness(new(0, null, null), "events", null);
 
         string? pendingOffer = null;
         if (authority.EffectAuthority is null)
-            return Witness(null, selectedOpening.Serialized, null, null, "TransformationAggregate.NeowAuthorityUnavailable");
+            return Witness(null, selectedOpening.Serialized, null, "TransformationAggregate.NeowAuthorityUnavailable");
         if (!authority.HasExactModernNeowIdentityInputs)
             pendingOffer = "TransformationAggregate.NeowAuthorityUnavailable";
         else
@@ -149,72 +189,66 @@ internal static class TransformationAggregateValidator
         // Under a direct pickup premise the transform count can contradict
         // the request even when the offer menu remains unknown.
         if (pendingOffer is not null && selectedOpening == BaseGameModelKeys.Relics.NeowsBones)
-            return Witness(null, selectedOpening.Serialized, null, null, pendingOffer);
-        var engine = new NeowEffectProjectionEngine(profile, "TransformationAggregate.Neow", root, authority,
-            request.CompiledSearch.RequiresComplexBonesDeckInteractionEvaluation)
-            { CaptureTransformationContinuation = condition.UsesAncient };
-        var projectionOfOpening = engine.Project(selectedOpening);
-
+            return Witness(null, selectedOpening.Serialized, null, pendingOffer);
         if (selectedOpening != BaseGameModelKeys.Relics.NeowsBones)
         {
-            bool boundContinuation = boundOpening == selectedOpening &&
-                (condition.UsesAncient || request.Evaluation.RequiresNormalCombatRewardDomain ||
-                 TransformationAggregateCondition.HasBoundDirectRelicContinuation(request.CompiledSearch.NormalizedQuery));
-            return Witness(projectionOfOpening.TransformationContinuation, selectedOpening.Serialized,
-                boundContinuation ? [selectedOpening] : null, projectionOfOpening.EffectGroups, pendingOffer);
+            bool committed = boundOpening == selectedOpening && (condition.UsesAncient ||
+                request.Evaluation.RequiresNormalCombatRewardDomain ||
+                TransformationAggregateCondition.HasBoundDirectRelicContinuation(request.CompiledSearch.NormalizedQuery));
+            return Witness(null, selectedOpening.Serialized, committed ? [selectedOpening] : null,
+                pendingOffer, [selectedOpening]);
         }
-
-        if (projectionOfOpening.BonesOutcome is not { } bones)
-            return Witness(null, selectedOpening.Serialized, null, null, "TransformationAggregate.BonesOutcomeUnknown");
-        if (condition.IsBones &&
-            (!bones.OfferedRelics.Contains(BaseGameModelKeys.Relics.LeafyPoultice) || !bones.OfferedRelics.Contains(condition.BonesCompanion)))
+        if (authority.EffectAuthority is not { HasExactBonesOffer: true, BonesEligibleRelics: { } eligible } ||
+            NeowEffectProjectionEngine.RollBonesOffer(eligible, new Xoshiro256StarStar(profile.DeriveNamedStreamSeed(
+                unchecked(root + (ulong)authority.PlayerSlotIndex), authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113
+                    ? "non_combat_generation" : "rewards")), authority.VersionResolution.SemanticProfileId) is not { } offered)
+            return Witness(null, selectedOpening.Serialized, null, "TransformationAggregate.BonesOutcomeUnknown");
+        if (condition.IsBones && (!offered.Contains(BaseGameModelKeys.Relics.LeafyPoultice) || !condition.AnyBonesCompanion && !offered.Contains(condition.BonesCompanion)) ||
+            request.Evaluation.RequiredBonesCombination.Any(key => !offered.Contains(key)))
             return SearchQueryEvaluation.NoMatch("TransformationAggregate.BonesPairNotOffered");
-        if (request.Evaluation.RequiredBonesCombination.Any(key => !bones.OfferedRelics.Contains(key)))
-            return SearchQueryEvaluation.NoMatch("TransformationAggregate.BonesPairNotOffered");
-        if (bones.OriginalRoutes.Count == 0)
-            return Witness(null, selectedOpening.Serialized, null, null, "TransformationAggregate.BonesOutcomeUnknown");
 
         var matched = new List<SearchMatchEvidence>();
         var unresolved = new List<SearchRouteRejection>();
         var demandedOrder = request.Evaluation.RequiredBonesAcquisitionOrder;
-        foreach (var route in bones.OriginalRoutes)
+        for (int i = 0; i < 2; i++)
         {
-            if (demandedOrder.Count > 0 && !demandedOrder.SequenceEqual(route.AcquisitionOrder)) continue;
-            if (condition.IsBones && condition.PickupOrder != TransformationPickupOrder.Any && route.AcquisitionOrder[0] !=
+            ModelKey[] order = [offered[i], offered[1 - i]];
+            if (demandedOrder.Count > 0 && !demandedOrder.SequenceEqual(order)) continue;
+            if (condition.IsBones && condition.PickupOrder != TransformationPickupOrder.Any && order[0] !=
                 (condition.LeafyFirst ? BaseGameModelKeys.Relics.LeafyPoultice : condition.BonesCompanion)) continue;
-            var scoped = condition.Opening == TransformationOpening.BonesLeafyOther
-                ? route.RelicScopedResults.Where(result => result.SourceRelicKey == BaseGameModelKeys.Relics.LeafyPoultice)
-                : route.RelicScopedResults;
-            var verdict = Witness(route.TransformationContinuation, route.RouteId, route.AcquisitionOrder,
-                scoped.SelectMany(result => result.EffectGroups));
+            string route = $"bones.order.{i}";
+            var verdict = Witness(null, route, order, selectedPickups: order.Where(relic =>
+                condition.IsBones || request.Evaluation.RequiredBonesCombination.Contains(relic) || demandedOrder.Contains(relic)).ToArray());
             if (verdict.Disposition == SearchDisposition.Match) matched.AddRange(verdict.Evidence);
             if (verdict.Disposition == SearchDisposition.Unknown)
-                unresolved.Add(new(route.RouteId, route.AcquisitionOrder, verdict.Disposition, verdict.FailureCode));
+                unresolved.Add(new(route, order, verdict.Disposition, verdict.FailureCode));
         }
         if (matched.Count > 0) return SearchQueryEvaluation.Match(matched) with { RouteRejections = unresolved };
         if (unresolved.Count > 0) return SearchQueryEvaluation.Unknown(unresolved[0].Reason) with { RouteRejections = unresolved };
-        if (projectionOfOpening.Precision == PredictionPrecision.Unknown)
-            return Witness(null, selectedOpening.Serialized, null, null, "TransformationAggregate.BonesOutcomeUnknown");
         return SearchQueryEvaluation.NoMatch("TransformationAggregate.AllRoutesRejected");
     }
 
     internal static IReadOnlyList<MorphicGroveCard?>? ProjectEvent(ulong root, EventResultConditionKind kind,
         MorphicGroveScenario scenario)
     {
-        switch (kind)
+        if (kind is EventResultConditionKind.TrialNondescriptInitialBasicsContains or EventResultConditionKind.MorphicGroveGroupInitialBasicsContains)
         {
-            case EventResultConditionKind.MorphicGroveGroupInitialBasicsContains:
-                return Beta111MorphicGroveProjector.Project(root, MorphicGroveCommitment.InitialBasics,
-                    scenario.Premises, scenario.Targets).Transforms.Select(transform => transform.RawReplacement).ToArray();
-            case EventResultConditionKind.AromaOfChaosInitialBasicTransform:
-            case EventResultConditionKind.WhisperingHollowInitialBasicTransform:
-                var source = kind == EventResultConditionKind.AromaOfChaosInitialBasicTransform
-                    ? SingleBasicTransformEvent.AromaOfChaos : SingleBasicTransformEvent.WhisperingHollow;
-                return [Beta111SingleBasicTransformProjector.Project(root, scenario.Authority.PlayerSlotIndex,
-                    source, scenario.Premises, scenario.Targets[0]).RawReplacement];
-            default:
-                return EventResultTransformSemantics.Project(root, EventResultTransformSemantics.ForAggregate(kind, scenario));
+            var first = scenario.Targets.FirstOrDefault(t => t.InstanceId == MorphicGroveCommitment.InitialBasics.FirstInstanceId);
+            var second = scenario.Targets.FirstOrDefault(t => t.InstanceId == MorphicGroveCommitment.InitialBasics.SecondInstanceId);
+            return Beta111EventTransformProjector.ProjectPair(root, scenario.Authority.PlayerSlotIndex,
+                EventResultTransformSemantics.Entry(kind),
+                scenario.Premises.VanillaLocalDependenciesBound ? first?.OrderedSourceCandidates : null,
+                scenario.Premises.VanillaLocalDependenciesBound ? second?.OrderedSourceCandidates : null);
         }
+        if (scenario.Targets.Count == 0) return [null];
+        if (kind is EventResultConditionKind.AromaOfChaosInitialBasicTransform or EventResultConditionKind.WhisperingHollowInitialBasicTransform)
+        {
+            var source = kind == EventResultConditionKind.AromaOfChaosInitialBasicTransform
+                ? SingleBasicTransformEvent.AromaOfChaos : SingleBasicTransformEvent.WhisperingHollow;
+            return [Beta111SingleBasicTransformProjector.Project(root, scenario.Authority.PlayerSlotIndex,
+                source, scenario.Premises, scenario.Targets[0]).RawReplacement];
+        }
+        return EventResultTransformSemantics.Project(root, EventResultTransformSemantics.ForAggregate(kind, scenario));
     }
 
     private static AncientProjectionStatus AddAncientOutputs(List<Output> outputs, IRuntimeProfile profile, ulong root,
@@ -230,7 +264,7 @@ internal static class TransformationAggregateValidator
             ? "TransformationAggregate.AncientStreamContinuationUnavailableForVersion" :
             continuation?.StreamOffset is null ? "TransformationAggregate.AncientStreamOffsetUnknown" : null;
         var projector = pending is null && relicPoolAuthority is not null
-            ? RelicPoolCaptures.GetValue(relicPoolAuthority, snapshot => new(TransformationRelicProjector.Capture(snapshot))).Projector
+            ? RelicPoolCaptures.GetValue(relicPoolAuthority, snapshot => new(TransformationRelicProjector.Capture(snapshot, assumeAuthoredBasics: true))).Projector
             : null;
         if (projector is null)
         {
@@ -246,20 +280,6 @@ internal static class TransformationAggregateValidator
     private static void AddUnknownOutputs(List<Output> outputs, int count, string source)
     {
         for (int i = 0; i < count; i++) outputs.Add(new(null, null, source));
-    }
-
-    private static IEnumerable<Output> NeowOutputs(IEnumerable<PredictedEffectGroup> groups, int expected,
-        RuntimeContextAuthoritySnapshot authority, string source)
-    {
-        var transforms = groups.SelectMany(group => group.OrderedItems).Where(item => item.Kind == PredictedEffectKind.TransformCard).ToArray();
-        if (transforms.Length > expected) throw new InvalidOperationException("TransformationAggregate.UnexpectedNeowOutputMultiplicity");
-        foreach (var item in transforms)
-        {
-            ModelKey? key = item.Precision == PredictionPrecision.Exact ? item.TargetKey : null;
-            var card = key is null ? null : authority.EffectAuthority?.TransformPool?.FirstOrDefault(value => value.CardKey == key);
-            yield return new(key, card is null ? null : card.Rarity == EffectCardRarity.Rare, source);
-        }
-        for (int i = transforms.Length; i < expected; i++) yield return new(null, null, source);
     }
 
     internal static SearchDisposition EvaluateOutputs(TransformationAggregateCondition condition, IReadOnlyList<Output> outputs) =>

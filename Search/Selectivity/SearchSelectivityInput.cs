@@ -62,18 +62,5 @@ internal sealed class SearchSelectivityInput
     public static implicit operator SearchSelectivityInput(CompiledSearch compiled) => From(compiled);
 
     private static CombatRewardRoutePolicyContract BuildRewardPolicy(CompiledSearch compiled) =>
-        compiled.ResolvedRouteSemantics.CombatReward.Kind switch
-        {
-            ResolvedCombatRewardRouteKind.NotApplicable => CombatRewardRoutePolicyContract.None,
-            ResolvedCombatRewardRouteKind.PinnedOpeningRoute => new CombatRewardRoutePolicyContract(
-                // Derived Probability/Presentation must observe the same product split as
-                // Production Search: C Fast is query-literal synthetic while Exact remains
-                // authoritative on the real pinned opening route.
-                CombatRewardFastRoutePolicy.UnpinnedAssumeUnperturbed,
-                CombatRewardExactRoutePolicy.PinnedRealRoute),
-            ResolvedCombatRewardRouteKind.NeutralNonPerturbingContinuation => new CombatRewardRoutePolicyContract(
-                CombatRewardFastRoutePolicy.UnpinnedAssumeUnperturbed,
-                CombatRewardExactRoutePolicy.UnpinnedVerifyNeutralRealRoute),
-            _ => CombatRewardRoutePolicyContract.None
-        };
+        Compilation.SearchPreparationCompiler.BuildCombatRewardRoutePolicy(compiled);
 }

@@ -30,6 +30,15 @@ internal sealed partial class AnalysisPage
         var section = WCard(_wbCenter, Text("predictor.unknown_series.title"));
         section.Name = "UnknownSequenceCard";
         section.AddChild(WNote(Text("predictor.unknown_series.premise")));
+        _juzuToggle = new CheckButton { Name = "UnknownJuzuToggle", SizeFlagsHorizontal = SizeFlags.ShrinkBegin };
+        section.AddChild(_juzuToggle);
+        SetJuzuControlState();
+        _juzuToggle.Toggled += enabled =>
+        {
+            if (_liveRunPremises is null) _offlineJuzuPreviewSeed = enabled ? LastFacts?.CanonicalSeed : null;
+            else _liveJuzuPreview = enabled == (_liveJuzu == JuzuStatus.Active) ? null : enabled;
+            RefreshUnknownRoomPreview();
+        };
         var legend = new HFlowContainer();
         legend.AddThemeConstantOverride("h_separation", 16);
         section.AddChild(legend);
@@ -110,7 +119,9 @@ internal sealed partial class AnalysisPage
         for (int index = 0; index < 3; index++)
         {
             int act = index + 1;
-            if (index <= _playedUnknownCounts.Length) priorDraws = _playedUnknownCounts.Take(index).Sum();
+            bool completed = _liveUnknownRooms is { } live && act < live.Act;
+            var visitedRooms = _liveUnknownRooms?.Visited.ElementAtOrDefault(index) ?? [];
+            if (act == _liveUnknownRooms?.Act) priorDraws = 0;
             var row = new HBoxContainer { Name = $"UnknownAct{act}" };
             row.AddThemeConstantOverride("separation", 6);
             rows.AddChild(row);
@@ -118,7 +129,13 @@ internal sealed partial class AnalysisPage
             title.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
             title.AutowrapMode = TextServer.AutowrapMode.Off;
             row.AddChild(title);
-            if (_unknownMaximums[index] is not { } maximum || maximum < 0)
+            if (completed && index >= _liveUnknownRooms!.Visited.Length)
+            {
+                row.AddChild(WNote(Text("predictor.unknown_series.missing_history")));
+                continue;
+            }
+            int maximum = _unknownMaximums[index] ?? -1;
+            if (maximum < 0 && !completed && visitedRooms.Length == 0)
             {
                 row.AddChild(WNote(Text(_unknownMaximums[index].HasValue ? "ui1.map.unavailable" : "predictor.unknown_series.loading")));
                 priorDraws = null;
@@ -126,35 +143,31 @@ internal sealed partial class AnalysisPage
             }
 
             var route = _overviewRoutes.GetValueOrDefault(act);
-            int autoCount = maximum;
-            if (route is not null)
-            {
-                var visited = route.Coordinates.ToHashSet();
-                autoCount = route.Map.Points.Count(p => p.Type == MapPointType.Unknown && visited.Contains(p.Position));
-            }
-            bool completed = index < _playedUnknownCounts.Length;
-            if (completed) autoCount = _playedUnknownCounts[index];
-            int count = completed ? autoCount : Math.Min(_unknownChosenCounts[index] ?? autoCount, maximum);
+            maximum = Math.Max(maximum, visitedRooms.Length);
+            int autoCount = route is null ? maximum : OrdinaryUnknownRoomPredictor.CountVisits(route);
+            autoCount = completed ? visitedRooms.Length : Math.Max(autoCount, visitedRooms.Length);
+            int count = completed ? autoCount : Math.Clamp(_unknownChosenCounts[index] ?? autoCount, visitedRooms.Length, maximum);
             var picker = new OptionButton { Name = $"UnknownCount{act}" };
             picker.AddThemeFontSizeOverride("font_size", 15);
             picker.AddItem(_uiText!.Format(completed ? "predictor.map.visits" :
                 route is null ? "predictor.unknown_series.maximum" : "predictor.unknown_series.route", autoCount));
-            for (int n = 0; n <= maximum; n++) picker.AddItem(_uiText.Format("predictor.unknown_series.count", n));
+            for (int n = visitedRooms.Length; n <= maximum; n++)
+                picker.AddItem(_uiText.Format("predictor.unknown_series.count", n), n + 1);
             picker.Disabled = completed;
-            picker.Select(!completed && _unknownChosenCounts[index].HasValue ? count + 1 : 0);
+            picker.Select(!completed && _unknownChosenCounts[index].HasValue ? picker.GetItemIndex(count + 1) : 0);
             picker.ItemSelected += item =>
             {
-                _unknownChosenCounts[act - 1] = item == 0 ? null : (int)item - 1;
+                _unknownChosenCounts[act - 1] = item == 0 ? null : picker.GetItemId((int)item) - 1;
                 RefreshUnknownSequenceRows();
             };
             row.AddChild(picker);
-            if (priorDraws is null)
+            if (priorDraws is null && !completed)
             {
                 row.AddChild(WNote(Text("predictor.unknown_series.missing_prior")));
                 continue;
             }
             var marks = _unknownShopMarks[index];
-            int offset = priorDraws.Value;
+            var cursor = UnknownCursor(act, priorDraws ?? 0);
             var buttons = new List<Button>();
             for (int ordinal = 1; ordinal <= count; ordinal++)
             {
@@ -168,7 +181,7 @@ internal sealed partial class AnalysisPage
                 button.CustomMinimumSize = new(60, 38);
                 var mark = new ColorRect
                 {
-                    Name = "ShopMark", Color = _palette.Confirmed, MouseFilter = Control.MouseFilterEnum.Ignore
+                    Name = "ShopMark", Color = _palette.Confirmed, Visible = false, MouseFilter = Control.MouseFilterEnum.Ignore
                 };
                 button.AddChild(mark);
                 mark.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.BottomWide);
@@ -178,6 +191,11 @@ internal sealed partial class AnalysisPage
                 mark.OffsetBottom = -2;
                 row.AddChild(button);
                 buttons.Add(button);
+                if (position <= visitedRooms.Length)
+                {
+                    ShowVisitedRoom(button, position, visitedRooms[position - 1]);
+                    continue;
+                }
                 button.Pressed += () =>
                 {
                     if (!marks.Add(position)) marks.Remove(position);
@@ -186,9 +204,9 @@ internal sealed partial class AnalysisPage
             }
             void ShowResults()
             {
-                // Act entry resets the odds, while every entered ordinary question
-                // consumes one draw even when shops are blocked.
-                var steps = OrdinaryUnknownRoomPredictor.Baseline(_unknownSequenceSeed, offset, count, marks).Steps;
+                if (count == visitedRooms.Length) return;
+                var steps = OrdinaryUnknownRoomPredictor.Preview(_unknownSequenceSeed, cursor, visitedRooms.Length,
+                    count - visitedRooms.Length, marks, PreviewJuzuRule).Steps;
                 foreach (var step in steps)
                 {
                     var button = buttons[step.Ordinal - 1];
@@ -203,7 +221,30 @@ internal sealed partial class AnalysisPage
                 }
             }
             ShowResults();
-            priorDraws += count;
+            priorDraws += count - visitedRooms.Length;
+            if (!completed && _unknownMaximums[index] is not >= 0)
+            {
+                row.AddChild(WNote(Text(_unknownMaximums[index].HasValue ? "ui1.map.unavailable" : "predictor.unknown_series.loading")));
+                priorDraws = null;
+            }
         }
+    }
+
+    private void ShowVisitedRoom(Button button, int ordinal, MegaCrit.Sts2.Core.Rooms.RoomType? observed)
+    {
+        string room = Text("predictor.unknown_series.unrecorded");
+        if (Enum.TryParse<UnknownRoomCategory>(observed?.ToString(), out var ordinary))
+        {
+            room = Text("ui1.map.room." + ordinary);
+            button.Icon = UnknownResultIcon(ordinary);
+        }
+        else if (observed.HasValue && Enum.TryParse<GamePointType>(observed.ToString(), out var point) && point != GamePointType.Unassigned)
+        {
+            room = Text("ui1.map.type." + point);
+            button.Icon = NativeMapRoomIcons.ResolveHistoryIcon(point, observed.Value);
+        }
+        button.Text = button.Icon is null ? $"{ordinal} {room}" : ordinal.ToString();
+        button.AccessibilityName = _uiText!.Format("predictor.unknown_series.visited", ordinal, room);
+        button.Disabled = true;
     }
 }

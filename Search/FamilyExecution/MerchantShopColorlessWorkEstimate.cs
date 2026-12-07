@@ -6,6 +6,52 @@ namespace RolltheSpire2.Search.FamilyExecution;
 
 internal static class MerchantShopColorlessWorkEstimate
 {
+    internal static FamilyPhysicalQuote? QuoteCpuPrepared(MerchantShopColorlessCpuPlan.PreparedWork work,
+        FamilyPhysicalQuoteRequest geometry, int workers, bool singlePlayer)
+    {
+        double ns = 40 + .85 * work.Calls + 4 * work.Observations + 1.5 * work.Probes;
+        string basis = FormattableString.Invariant(
+            $"S.PreparedCpuObservations.20261207.v1;Calls={work.Calls:G9};Observations={work.Observations:G9};Probes={work.Probes:G9};NoObservedSurvival") +
+            (work.FullUnorderedWork ? ";MultiRowUnorderedReachUpperBound" : ";PoolMultiplicityPrefixReach");
+        if (singlePlayer && work.FixedPositionsOnly && !geometry.CompactInput && work.Calls is >= 35 and <= 206 &&
+            FamilyPhysicalQuote.AdmittedRequest(geometry) && workers is >= 1 and <= 32)
+            return QuoteCpuDenseFixed(work, geometry, workers, ns, basis);
+        return FamilyCoarsePricing.Cpu(MerchantShopColorlessFamily.Id, "S.PreparedObservations", ns, workers, geometry,
+            basis + ";ExistingCpuCoefficients");
+    }
+
+    private static FamilyPhysicalQuote? QuoteCpuDenseFixed(MerchantShopColorlessCpuPlan.PreparedWork work,
+        FamilyPhysicalQuoteRequest geometry, int workers, double coarseSingleNs, string basis)
+    {
+        // Rounded complete CPU FilterAsync slopes from 65,536-root windows.
+        // Interpolate first/fifth absolute calls; the rare draw is three calls
+        // later. Extra observed slots/probes use the existing coarse work term.
+        double position = (work.Calls - 35) / (203 - 35);
+        double extra = 4 * Math.Max(0, work.Observations - 1) + 1.5 * Math.Max(0, work.Probes - 1);
+        double anchorSingleNs = 66 + (240 - 66) * position + extra;
+        double parallelNs = 7.5 + (20.5 - 7.5) * position;
+        double inputs = Math.Min(geometry.MeanInputPopulation, MerchantShopColorlessFamily.CpuWindowCapacity);
+        int partitions = Math.Min(workers, Math.Max(1, (int)(inputs / MerchantShopColorlessFamily.CpuMinimumPartitionInputs)));
+        double coarseRatio = FamilyCanonicalMeasuredCost.CpuWorkerRatio(MerchantShopColorlessFamily.Id, partitions, false).Ratio;
+        double fraction = partitions >= 16 ? 1 : 0;
+        if (partitions is > 1 and < 16)
+        {
+            double lastRatio = FamilyCanonicalMeasuredCost.CpuWorkerRatio(MerchantShopColorlessFamily.Id, 16, false).Ratio;
+            if (lastRatio < 1) fraction = Math.Clamp((1 - coarseRatio) / (1 - lastRatio), 0, 1);
+        }
+        double anchorRatio = 1 + (parallelNs / (anchorSingleNs - extra) - 1) * fraction;
+        // The measured window already includes CPU dispatch. Smaller windows
+        // blend with the earlier conservative quote, at their reachable workers.
+        double weight = inputs / MerchantShopColorlessFamily.CpuWindowCapacity;
+        double singleNs = (1 - weight) * coarseSingleNs + weight * anchorSingleNs;
+        double workerRatio = ((1 - weight) * coarseSingleNs * coarseRatio +
+            weight * anchorSingleNs * anchorRatio) / singleNs;
+        return FamilyCoarsePricing.Cpu(MerchantShopColorlessFamily.Id, "S.PreparedDenseFixed", singleNs, workers, geometry,
+            basis + FormattableString.Invariant($";DenseFixedCpu20261207;Calls35..203;P1=66..240;P16=7.5..20.5;ReferenceWindowWeight={weight:G9};EstimatedPartitions={partitions};") +
+            "FirstAndFifthShopWindow65536;ExtraObservationUsesCoarseCpuTerm;OrdinaryRareDrawPlus3",
+            measuredWorkerScale: (workerRatio, "WorkerScale=ShopDenseFixedP1P16Anchors;SameFamilyHistoricalInterpolation;Above16Capped"));
+    }
+
     internal static FamilyPhysicalQuote? Quote(MerchantShopColorlessPreparation request,
         MerchantShopColorlessCompactionDecision decision, FamilyExpectedFilteringCostProjection expected,
         FamilyPhysicalQuoteRequest geometry, bool cpu, int workers = 1, bool compiledMatcher = true)

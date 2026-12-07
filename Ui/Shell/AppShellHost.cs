@@ -8,10 +8,12 @@ using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Theme;
+using RolltheSpire2.Ui.Tooltips;
 
 namespace RolltheSpire2.Ui.Shell;
 
@@ -48,10 +50,10 @@ internal static class AppShellHost
         bool submenuOpen = mainMenu.SubmenuStack.SubmenusOpen;
         bool patchNotesOpen = mainMenu.PatchNotesScreen.IsOpen;
         var lobbyScreen = mainMenu.SubmenuStack.Peek();
-        if (lobbyScreen is not null && !LobbyUnlockReadout.IsCustomMultiplayerLobby(lobbyScreen)) lobbyScreen = null;
+        if (lobbyScreen is not null && !LobbyUnlockReadout.IsSearchLobbyScreen(lobbyScreen)) lobbyScreen = null;
         host.SetLauncherParent(lobbyScreen);
         bool mainMenuRootVisible = (!submenuOpen || lobbyScreen is not null) && !patchNotesOpen;
-        string reason = lobbyScreen is not null ? "custom-multiplayer-lobby" : submenuOpen
+        string reason = lobbyScreen is not null ? "search-lobby" : submenuOpen
             ? "submenu-open"
             : patchNotesOpen
                 ? "patch-notes-open"
@@ -119,7 +121,7 @@ internal sealed partial class AppShellHostRoot : Control
         // StackModified can be delivered after this process turn. Read the native
         // top before working instead of granting a slice from cached visibility.
         var currentSubmenu = _mainMenu.SubmenuStack.Peek();
-        if (currentSubmenu is not null && !LobbyUnlockReadout.IsCustomMultiplayerLobby(currentSubmenu)) return;
+        if (currentSubmenu is not null && !LobbyUnlockReadout.IsSearchLobbyScreen(currentSubmenu)) return;
         try
         {
             _menuPreparation ??= new(_snapshot, _menuWorkspace!);
@@ -136,7 +138,7 @@ internal sealed partial class AppShellHostRoot : Control
     private static void RecordPreparationFailure(Exception ex, string stage)
     {
         RolltheSpire2.Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(ex,
-            "MenuPreparationFailed", nameof(AppShellHostRoot), stage, "issues.prediction_failed");
+            "MenuPreparationFailed", nameof(AppShellHostRoot), stage, "shell.page_failed");
         RuntimeLog.WarnException($"menuPreparationFailed=true;stage={stage};freshEntryStillAvailable=true", ex);
     }
 
@@ -212,7 +214,7 @@ internal sealed partial class AppShellHostRoot : Control
             Position = new Vector2(28, 96),
             Size = new Vector2(56, 56),
             CustomMinimumSize = new Vector2(56, 56),
-            TooltipText = text.Get("shell.open"),
+            AccessibilityName = text.Get("shell.open"),
             MouseFilter = MouseFilterEnum.Stop,
             FocusMode = FocusModeEnum.None,
             ClipContents = false,
@@ -233,6 +235,13 @@ internal sealed partial class AppShellHostRoot : Control
         versionLabel.AddThemeConstantOverride("shadow_offset_y", 2);
         // Inherit launcher visibility when another main-menu surface opens.
         _launcher.AddChild(versionLabel);
+        var tooltip = new AnchoredTooltipHost(new RuntimeRelicTooltipResolver(), new RuntimePotionTooltipResolver(), new RuntimeCardTooltipResolver())
+        {
+            PreferVerticalPlacement = true
+        };
+        _launcher.AddChild(tooltip);
+        SearchTooltip.AttachScope(_launcher, tooltip, this);
+        SearchTooltip.Set(_launcher, _launcher.AccessibilityName);
         _launcher.Pressed += HandleLauncherPressed;
         _launcher.GuiInput += BeginLauncherGesture;
         AddChild(_launcher);
@@ -426,7 +435,7 @@ internal sealed partial class AppShellHostRoot : Control
         }
 
         NMainMenuSubmenuStack stack = _mainMenu.SubmenuStack;
-        if (stack.SubmenusOpen && !(stack.Peek() is { } lobby && LobbyUnlockReadout.IsCustomMultiplayerLobby(lobby)))
+        if (stack.SubmenusOpen && !(stack.Peek() is { } lobby && LobbyUnlockReadout.IsSearchLobbyScreen(lobby)))
         {
             AppShellHost.SyncMainMenuSurfaceVisibility(_mainMenu);
             return;
@@ -533,6 +542,12 @@ internal sealed partial class AppShellHostRoot : Control
             return;
         }
 
+        if (_entrySubmenu is not null && !LobbyUnlockReadout.IsSearchLobbyScreen(_entrySubmenu))
+        {
+            AppShellHost.SyncMainMenuSurfaceVisibility(_mainMenu);
+            return;
+        }
+        _topLevelSurface.BindSearchLobby(_entrySubmenu is null ? null : LobbyUnlockReadout.SearchEntryLobby(_entrySubmenu), _entrySubmenu);
         stack.Push(_topLevelSurface);
         RuntimeLog.Info("rt2TopLevelPush=true;source=main-menu-bone-dice;typedStack=true");
     }

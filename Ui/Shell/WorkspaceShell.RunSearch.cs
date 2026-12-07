@@ -2,6 +2,7 @@ using Godot;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Ui.Components;
+using RolltheSpire2.Ui.Persistence;
 
 namespace RolltheSpire2.Ui.Shell;
 
@@ -14,6 +15,9 @@ internal sealed partial class WorkspaceShell
     private IUiTextProvider? _runSearchText;
     private string? _runSearchLanguage;
     private long _runSearchRevision = -1;
+    private IReadOnlyList<PersistedSearchResult>? _runSearchResultSource;
+    private string[] _runSearchStatusKeys = [];
+    private bool _runSearchHasHistoricalTrialMatch;
 
     private void RefreshRunSearch()
     {
@@ -56,28 +60,50 @@ internal sealed partial class WorkspaceShell
             null or SearchRunState.Idle => "workflow.run_search.empty",
             _ => "integration.stopped"
         };
+        var rows = runtime.SessionResults;
+        long revision = store.ResultsRevision;
+        bool rowsChanged = revision != _runSearchRevision || !ReferenceEquals(rows, _runSearchResultSource);
+        if (rowsChanged)
+        {
+            var statusKeys = new string[rows.Count];
+            bool hasHistoricalTrialMatch = false;
+            for (int index = 0; index < rows.Count; index++)
+            {
+                var result = rows[index];
+                bool historical = store.IsHistoricalTrialMatch(result);
+                hasHistoricalTrialMatch |= historical;
+                statusKeys[index] = SearchResultValidationDisplay.StatusKey(result, historical);
+            }
+            _runSearchResultSource = rows;
+            _runSearchStatusKeys = statusKeys;
+            _runSearchHasHistoricalTrialMatch = hasHistoricalTrialMatch;
+            _runSearchRevision = revision;
+        }
+
         _runSearchStatus.Text = text.Get(state);
         if (progress is not null)
         {
-            _runSearchStatus.Text += $"   {text.Get("workflow.scanned")} {progress.ScannedCount:N0}   " +
-                text.Format("workflow.mixed_results_count", progress.MatchCount, progress.UnverifiedCandidateCount);
-            if (!string.IsNullOrEmpty(progress.FailureCode)) _runSearchStatus.Text += "\n" + progress.FailureCode;
+            _runSearchStatus.Text += $"   {text.Get("workflow.scanned")} {progress.ScannedCount:N0}";
+            if (runtime.Receiving || !_runSearchHasHistoricalTrialMatch)
+                _runSearchStatus.Text += "   " + text.Format("workflow.mixed_results_count", progress.MatchCount, progress.UnverifiedCandidateCount);
+            if (progress.State == SearchRunState.Faulted)
+                _runSearchStatus.Text += "\n" + text.Get(progress.FailureCode.StartsWith("SearchRecoveryCapacityReached:", StringComparison.Ordinal)
+                    ? "workflow.recovery_capacity" : "issues.search_failed");
         }
         _runSearchStop.Text = text.Get("integration.stop");
         _runSearchStop.Visible = runtime.Receiving;
         _runSearchStop.Disabled = progress?.CancellationRequested == true;
-        if (!languageChanged && _runSearchRevision == store.ResultsRevision) return;
-        _runSearchRevision = store.ResultsRevision;
+        if (!languageChanged && !rowsChanged) return;
         foreach (var child in _runSearchRows.GetChildren())
         {
             _runSearchRows.RemoveChild(child);
             child.QueueFree();
         }
-        foreach (var result in runtime.SessionResults)
+        for (int index = 0; index < rows.Count; index++)
         {
             var row = new HBoxContainer();
-            var seed = result.Seed;
-            var label = _palette.Label(seed + " · " + text.Get(SearchResultValidationDisplay.StatusKey(result)), 18);
+            var seed = rows[index].Seed;
+            var label = _palette.Label(seed + " · " + text.Get(_runSearchStatusKeys[index]), 18);
             label.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             row.AddChild(label);
             var copy = _palette.Button(text.Get("integration.copy"));

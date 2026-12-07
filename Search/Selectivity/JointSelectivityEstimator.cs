@@ -26,6 +26,16 @@ internal static class JointSelectivityEstimator
 
     private static JointSelectivityResult EstimateQueryUnchecked(SearchSelectivityInput plan)
     {
+        if (CustomRunPredicates.RequiresCustomFilters(plan.CompiledSearch.NormalizedQuery) ||
+            CustomWorldRules.MayOverrideUnknownRooms(plan.CompiledSearch.Context) &&
+            UnknownRoomPrefixRequirements.HasConditions(plan.CompiledSearch.NormalizedQuery))
+        {
+            if (SearchFeasibilityAnalyzer.Analyze(plan.CompiledSearch) is { IsImpossible: true } impossible)
+                return JointSelectivityResult.Exact(0, JointSelectivityCombinationMethod.ExactImpossible,
+                    "Probability.CustomRun.Impossible", impossible.Proof!.Diagnostic, "P=0");
+            return JointSelectivityResult.Unpriced("Probability.CustomRun", "Custom search probability has not been measured.",
+                "Exact evaluates the selected modifiers.", ["CustomRun"]);
+        }
         var executable = Compilation.SearchRuleRemainders.For(plan.CompiledSearch);
         if (executable.Causes.Length > 0 && plan.CompiledSearch.Status != QueryNormalizationStatus.Impossible)
         {

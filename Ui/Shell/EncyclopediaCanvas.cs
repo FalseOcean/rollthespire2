@@ -1,4 +1,5 @@
 using Godot;
+using RolltheSpire2.Ui.Tooltips;
 using System.Reflection;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
@@ -319,6 +320,7 @@ internal sealed partial class EncyclopediaCanvas : Control
         new ReflectionGameIconResolver("encyclopedia-entries");
     private IGameContentNameResolver _contentNames = RuntimeGameContentNameResolver.Create("zh");
     private readonly Control _main = new() { MouseFilter = MouseFilterEnum.Ignore };
+    private readonly AnchoredTooltipHost _tooltip;
     private readonly Control _rail = new() { MouseFilter = MouseFilterEnum.Ignore };
     private LineEdit? _search;
     private string _language = "zh";
@@ -334,6 +336,9 @@ internal sealed partial class EncyclopediaCanvas : Control
         Theme = MainPanelTheme.Create();
         AddChild(_rail);
         AddChild(_main);
+        _tooltip = new AnchoredTooltipHost(new RuntimeRelicTooltipResolver(), new RuntimePotionTooltipResolver(), new RuntimeCardTooltipResolver());
+        AddChild(_tooltip);
+        SearchTooltip.AttachScope(this, _tooltip);
         _rail.Position = new Vector2(0, 72);
         _rail.Size = new Vector2(268, 700);
         _main.Position = new Vector2(296, 72);
@@ -344,7 +349,11 @@ internal sealed partial class EncyclopediaCanvas : Control
     public void Refresh(string language, GameVersionDetection detection)
     {
         _detectedVersion = detection.NormalizedVersion;
-        _detectedEdition = detection.IsExact && Version.TryParse(_detectedVersion, out var version)
+        // A supported release can use an earlier edition's rules. Unmapped
+        // series still require the reader to choose an edition explicitly.
+        var rules = RuntimeProfileRegistry.Resolve(detection);
+        string editionVersion = rules.IsReleaseSupported ? rules.ReferenceVersion : _detectedVersion;
+        _detectedEdition = detection.IsExact && Version.TryParse(editionVersion, out var version)
             ? version switch
             {
                 { Major: 0, Minor: 111 } => Edition.Beta111,

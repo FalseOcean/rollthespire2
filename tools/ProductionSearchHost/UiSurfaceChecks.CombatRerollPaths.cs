@@ -15,6 +15,7 @@ using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Runs.History;
+using MegaCrit.Sts2.Core.Saves;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.PredictorRuntime;
@@ -52,6 +53,7 @@ internal static partial class UiSurfaceChecks
         {
             selecting = RunManager.Instance.RewardsSetSynchronizer.SelectLocalReward(reward);
             await Until(() => overlays.Peek() is NCardRewardSelectionScreen || selecting.IsCompleted, "combat reroll opens original target picker");
+            if (selecting.IsFaulted) throw new InvalidOperationException("Native combat reroll picker failed", selecting.Exception);
             check(!selecting.IsCompleted && overlays.Peek() is NCardRewardSelectionScreen, "combat target awaits real input");
             picker = (NCardRewardSelectionScreen)overlays.Peek()!; await Frames(30);
         }
@@ -69,6 +71,7 @@ internal static partial class UiSurfaceChecks
         }
         try
         {
+            SaveManager.Instance.MarkFtueAsComplete("power_card_ftue");
             check(player.Relics.OfType<Driftwood>().Any() && !player.Relics.OfType<WhiteStar>().Any() &&
                 !player.Relics.OfType<LastingCandy>().Any(), "combat reroll fixture adds only its absent White Star and Candy");
             player.AddRelicInternal(ModelDb.Relic<WhiteStar>().ToMutable(), silent: true);
@@ -144,7 +147,58 @@ internal static partial class UiSurfaceChecks
                             CombatRerollReference(boss, ids, ids[target], _ => "DRIFTWOOD", check), check);
                         var ambiguous = snapshot with { Scene = scene with { Rewards = scene.Rewards.Select(row => row.Id == ids[2] ? row with { RerollRecipe = row.RerollRecipe! with { CardPoolOverride = noPowers } } : row).ToImmutableArray() } };
                         var ambiguousPreview = SurfaceOperationPreview.BuildRewardAlternative(ambiguous, ids[target], "REROLL", null);
-                        check(ambiguousPreview.Faults.IsEmpty && RerollGroups(ambiguousPreview).Length == 1 && ambiguousPreview.Notices.Contains("RewardRerollCombatRecipes"), "same icon with different actual pool keeps a qualified direct result rather than ambiguous routes");
+                        var namedRoutes = RerollGroups(ambiguousPreview);
+                        check(ambiguousPreview.Faults.IsEmpty && ambiguousPreview.Notices.Contains("RewardRerollCombatRecipes") &&
+                            namedRoutes.Length > 1 && namedRoutes.Any(group => group.IconPaths.Any(path =>
+                                path.Segments[0].Any(icon => icon.Entry == "WHITE_STAR"))) &&
+                            namedRoutes.Skip(1).All(group => group.IconPaths.All(path =>
+                                path.Segments.Take(path.Segments.Length - 1).All(segment =>
+                                    segment.All(icon => icon.Entry != "DRIFTWOOD")))),
+                            "different recipes under one Driftwood icon exclude only ambiguous predecessors and retain named White Star routes");
+                        var foreignRewards = rows.Where(row => PredictorLiveRunCapture.Id(row) != ids[target]).Take(2).ToArray();
+                        var foreign = foreignRewards
+                            .Select(row => PredictorOperationCapture.Read<CardCreationOptions>(row, "<RerollOptions>k__BackingField")).ToArray();
+                        var originalOverrides = foreign.Select(options => options.RngOverride).ToArray();
+                        try
+                        {
+                            for (int i = 0; i < foreign.Length; i++)
+                                foreign[i].WithRngOverride(new MegaCrit.Sts2.Core.Random.Rng((ulong)(i + 1)));
+                            var independent = PredictorOperationCapture.Capture(run, runtime.Detection.NormalizedVersion, game);
+                            var firstOnly = PredictorOperation.Preview(independent, new RerollCardReward(ids[target]));
+                            check(firstOnly.Disposition == PredictorInputResult.Accepted &&
+                                SameCards(firstOnly.Rewards.Single(row => row.Id == ids[target]).Cards, RerollGroups(preview)[0].Cards),
+                                "two unrelated native overrides leave the player's direct reward observable");
+                            var sharedOverride = foreign[0].RngOverride!;
+                            var firstId = PredictorLiveRunCapture.Id(foreignRewards[0]);
+                            var secondId = PredictorLiveRunCapture.Id(foreignRewards[1]);
+                            var capturedRewards = ((PredictorOperationRewardsScene)independent.Scene).Rewards;
+                            check(capturedRewards.Single(row => row.Id == firstId).RerollRecipe!.RerollCursor!.SourceId !=
+                                capturedRewards.Single(row => row.Id == secondId).RerollRecipe!.RerollCursor!.SourceId,
+                                "separate override objects retain separate cursors");
+                            foreign[1].WithRngOverride(sharedOverride);
+                            var shared = PredictorOperationCapture.Capture(run, runtime.Detection.NormalizedVersion, game);
+                            var sharedScene = (PredictorOperationRewardsScene)shared.Scene;
+                            var source = sharedScene.Rewards.Single(row => row.Id == firstId).RerollRecipe!.RerollCursor!;
+                            check(sharedScene.Rewards.Single(row => row.Id == secondId).RerollRecipe!.RerollCursor == source,
+                                "two rewards referencing one native generator share its cursor");
+                            var replay = shared with { Scene = sharedScene with { EventRng = source.Initial,
+                                Rewards = sharedScene.Rewards.Select(row => row.RerollRecipe?.RerollCursor == source
+                                    ? row with { RerollRecipe = row.RerollRecipe with { UseEventRng = true, RerollCursor = null } }
+                                    : row).ToImmutableArray() } };
+                            ImmutableArray<PredictorInput> path = [new ExitCardSelection(), new EnterCardSelection(firstId),
+                                new RerollCardReward(firstId), new ExitCardSelection(), new EnterCardSelection(secondId), new RerollCardReward(secondId)];
+                            var custom = PredictorOperation.Preview(shared, path);
+                            var oneCursor = PredictorOperation.Preview(replay, path);
+                            check(custom.Disposition == PredictorInputResult.Accepted && oneCursor.Disposition == PredictorInputResult.Accepted &&
+                                foreignRewards.All(row => SameCards(custom.Rewards.Single(r => r.Id == PredictorLiveRunCapture.Id(row)).Cards,
+                                    oneCursor.Rewards.Single(r => r.Id == PredictorLiveRunCapture.Id(row)).Cards)) &&
+                                sharedOverride.ToSerializable().counter == source.Initial.Calls,
+                                "both consecutive rerolls match one advancing event cursor while leaving the native override untouched");
+                        }
+                        finally
+                        {
+                            for (int i = 0; i < foreign.Length; i++) set(foreign[i], "<RngOverride>k__BackingField", originalOverrides[i]);
+                        }
                         var fallbackRows = Enumerable.Range(0, 10).Select(index => before.Rewards.Single(row => row.Id == ids[target]) with {
                             Id = index == 0 ? ids[target] : snapshot.State.NextInstanceId + 100 + index, CardSelectionEntered = index == 0,
                             RerollRecipe = before.Rewards.Single(row => row.Id == ids[target]).RerollRecipe! with { NoUpgradeRoll = true } }).ToImmutableArray();

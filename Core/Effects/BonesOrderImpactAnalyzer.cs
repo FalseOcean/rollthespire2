@@ -33,7 +33,6 @@ public static class BonesOrderImpactAnalyzer
 
         IGrouping<string, BonesAcquisitionRouteResult>[] orderSets = originalRoutes
             .GroupBy(route => FormatAcquisitionOrder(route.AcquisitionOrder), StringComparer.Ordinal)
-            .OrderBy(group => FirstOrderIndex(originalRoutes, group.Key))
             .ToArray();
 
         if (orderSets.Length != 2)
@@ -65,14 +64,10 @@ public static class BonesOrderImpactAnalyzer
 
         BonesAcquisitionRouteResult[] left = orderSets[0].ToArray();
         BonesAcquisitionRouteResult[] right = orderSets[1].ToArray();
-        string leftSetFingerprint = BuildOrderOutcomeSetFingerprint(left);
-        string rightSetFingerprint = BuildOrderOutcomeSetFingerprint(right);
+        bool sameOutcomes = SetEquals(left, right, BuildOrderNormalizedOutcomeFingerprint);
         bool leftComparable = left.All(IsProductComparable);
         bool rightComparable = right.All(IsProductComparable);
-        IReadOnlyList<BonesOrderDifferenceCode> differences = CompareOrderSets(left, right);
-
-        if (leftComparable && rightComparable &&
-            string.Equals(leftSetFingerprint, rightSetFingerprint, StringComparison.Ordinal))
+        if (leftComparable && rightComparable && sameOutcomes)
         {
             var independent = new BonesOutcomeGroup(
                 "bones.outcome.0",
@@ -90,6 +85,7 @@ public static class BonesOrderImpactAnalyzer
                 OrderComparisonEvidence: Array.Empty<BonesOrderDifferenceCode>());
         }
 
+        var differences = CompareOrderSets(left, right, sameOutcomes);
         bool boundedForKnownDifference = left.All(HasBoundedProductUncertainty) &&
                                          right.All(HasBoundedProductUncertainty);
         BonesOrderDifferenceCode[] provenDifferences = boundedForKnownDifference
@@ -159,7 +155,8 @@ public static class BonesOrderImpactAnalyzer
     {
         ArgumentNullException.ThrowIfNull(left);
         ArgumentNullException.ThrowIfNull(right);
-        return CompareOrderSets(new[] { left }, new[] { right });
+        return CompareOrderSets([left], [right],
+            BuildOrderNormalizedOutcomeFingerprint(left) == BuildOrderNormalizedOutcomeFingerprint(right));
     }
 
     public static string BuildOrderNormalizedOutcomeFingerprint(BonesAcquisitionRouteResult route)
@@ -176,7 +173,7 @@ public static class BonesOrderImpactAnalyzer
                     route.RelevantContinuationFingerprint,
                     route.ProductRelevantProjectionPrecision.ToString(),
                     route.ProductRelevantProjectionStatus.ToString(),
-                    EffectiveRouteStatus(route).ToString(),
+                    route.EffectiveRouteStatus.ToString(),
                     route.SharedContinuation.FinalCurseKey?.Serialized ?? "curse:none",
                     route.SharedContinuation.FinalCursePrecision.ToString(),
                     AuthorityFingerprint(route),
@@ -189,42 +186,40 @@ public static class BonesOrderImpactAnalyzer
 
     private static IReadOnlyList<BonesOrderDifferenceCode> CompareOrderSets(
         IReadOnlyList<BonesAcquisitionRouteResult> left,
-        IReadOnlyList<BonesAcquisitionRouteResult> right)
+        IReadOnlyList<BonesAcquisitionRouteResult> right, bool sameOutcomes)
     {
         var differences = new List<BonesOrderDifferenceCode>();
-        if (!SetEquals(left.Select(ProductRelicFingerprint), right.Select(ProductRelicFingerprint)))
+        if (!SetEquals(left, right, ProductRelicFingerprint))
         {
             differences.Add(BonesOrderDifferenceCode.RelicScopedResultsDiffer);
         }
-        if (!SetEquals(left.Select(FinalCurseFingerprint), right.Select(FinalCurseFingerprint)))
+        if (!SetEquals(left, right, FinalCurseFingerprint))
         {
             differences.Add(BonesOrderDifferenceCode.FinalCurseDiffers);
             differences.Add(BonesOrderDifferenceCode.SharedContinuationDiffers);
         }
-        if (!SetEquals(left.Select(route => route.ProductRelevantObservableFingerprint),
-                right.Select(route => route.ProductRelevantObservableFingerprint)))
+        if (!SetEquals(left, right, route => route.ProductRelevantObservableFingerprint))
         {
             differences.Add(BonesOrderDifferenceCode.ObservableStateDiffers);
         }
-        if (!SetEquals(left.Select(RelevantContinuationFingerprint), right.Select(RelevantContinuationFingerprint)))
+        if (!SetEquals(left, right, RelevantContinuationFingerprint))
         {
             differences.Add(BonesOrderDifferenceCode.RelevantContinuationDiffers);
             differences.Add(BonesOrderDifferenceCode.SharedContinuationDiffers);
         }
-        if (!SetEquals(left.Select(ProductPrecisionFingerprint), right.Select(ProductPrecisionFingerprint)))
+        if (!SetEquals(left, right, ProductPrecisionFingerprint))
         {
             differences.Add(BonesOrderDifferenceCode.PrecisionDiffers);
         }
-        if (!SetEquals(left.Select(ProductWarningFingerprint), right.Select(ProductWarningFingerprint)))
+        if (!SetEquals(left, right, ProductWarningFingerprint))
         {
             differences.Add(BonesOrderDifferenceCode.WarningScopeDiffers);
         }
-        if (!SetEquals(left.Select(AuthorityFingerprint), right.Select(AuthorityFingerprint)))
+        if (!SetEquals(left, right, AuthorityFingerprint))
         {
             differences.Add(BonesOrderDifferenceCode.AuthorityOrCompletenessDiffers);
         }
-        if (!SetEquals(left.Select(BuildOrderNormalizedOutcomeFingerprint),
-                right.Select(BuildOrderNormalizedOutcomeFingerprint)))
+        if (!sameOutcomes)
         {
             differences.Add(BonesOrderDifferenceCode.RouteSetDiffers);
         }
@@ -254,16 +249,8 @@ public static class BonesOrderImpactAnalyzer
         return evidence.Distinct().ToArray();
     }
 
-    private static string BuildOrderOutcomeSetFingerprint(
-        IReadOnlyList<BonesAcquisitionRouteResult> routes) =>
-        FingerprintParts(
-            "bones-product-order-outcome-set-v1",
-            routes.Select(BuildOrderNormalizedOutcomeFingerprint)
-                .Distinct(StringComparer.Ordinal)
-                .OrderBy(value => value, StringComparer.Ordinal));
-
     private static bool IsProductComparable(BonesAcquisitionRouteResult route) =>
-        EffectiveRouteStatus(route) == RouteProjectionStatus.Exact &&
+        route.EffectiveRouteStatus == RouteProjectionStatus.Exact &&
         HasBoundedProductUncertainty(route);
 
     private static bool HasBoundedProductUncertainty(BonesAcquisitionRouteResult route)
@@ -289,7 +276,7 @@ public static class BonesOrderImpactAnalyzer
         IEnumerable<BonesOrderDifferenceCode> evidence)
     {
         BonesAcquisitionRouteResult[] routeArray = routes.ToArray();
-        if (routeArray.Any(route => EffectiveRouteStatus(route) == RouteProjectionStatus.NotEvaluatedByPolicy))
+        if (routeArray.Any(route => route.EffectiveRouteStatus == RouteProjectionStatus.NotEvaluatedByPolicy))
         {
             return OrderComparisonStatus.IndeterminateBecausePolicyDisabled;
         }
@@ -302,48 +289,20 @@ public static class BonesOrderImpactAnalyzer
         return OrderComparisonStatus.IndeterminateBecauseAuthorityMissing;
     }
 
-    private static RouteProjectionStatus EffectiveRouteStatus(BonesAcquisitionRouteResult route)
+    private static bool SetEquals(IReadOnlyList<BonesAcquisitionRouteResult> left,
+        IReadOnlyList<BonesAcquisitionRouteResult> right, Func<BonesAcquisitionRouteResult, string> select)
     {
-        if (route.RouteProjectionStatus != RouteProjectionStatus.Unknown)
+        // Most orders have one reachable route. Blank fields contribute no
+        // value to the comparison, including for partially known projections.
+        if (left.Count == 1 && right.Count == 1)
         {
-            return route.RouteProjectionStatus;
+            string a = select(left[0]);
+            string b = select(right[0]);
+            return a == b || string.IsNullOrWhiteSpace(a) && string.IsNullOrWhiteSpace(b);
         }
 
-        return route.ProductRelevantProjectionStatus switch
-        {
-            ProductRelevantProjectionStatus.NotEvaluatedByPolicy => RouteProjectionStatus.NotEvaluatedByPolicy,
-            ProductRelevantProjectionStatus.Unsupported => RouteProjectionStatus.Unsupported,
-            ProductRelevantProjectionStatus.Unknown => RouteProjectionStatus.Unknown,
-            ProductRelevantProjectionStatus.Evaluated
-                when route.ProductRelevantProjectionPrecision == PredictionPrecision.Exact &&
-                     route.SharedContinuation.FinalCursePrecision == PredictionPrecision.Exact =>
-                RouteProjectionStatus.Exact,
-            ProductRelevantProjectionStatus.Evaluated => RouteProjectionStatus.Partial,
-            _ => RouteProjectionStatus.Unknown
-        };
-    }
-
-    private static bool SetEquals(IEnumerable<string> left, IEnumerable<string> right)
-    {
-        string[] leftValues = left.Where(value => !string.IsNullOrWhiteSpace(value))
-            .Distinct(StringComparer.Ordinal).OrderBy(value => value, StringComparer.Ordinal).ToArray();
-        string[] rightValues = right.Where(value => !string.IsNullOrWhiteSpace(value))
-            .Distinct(StringComparer.Ordinal).OrderBy(value => value, StringComparer.Ordinal).ToArray();
-        return leftValues.SequenceEqual(rightValues, StringComparer.Ordinal);
-    }
-
-    private static int FirstOrderIndex(
-        IReadOnlyList<BonesAcquisitionRouteResult> routes,
-        string order)
-    {
-        for (int index = 0; index < routes.Count; index++)
-        {
-            if (string.Equals(FormatAcquisitionOrder(routes[index].AcquisitionOrder), order, StringComparison.Ordinal))
-            {
-                return index;
-            }
-        }
-        return int.MaxValue;
+        var values = left.Select(select).Where(value => !string.IsNullOrWhiteSpace(value)).ToHashSet(StringComparer.Ordinal);
+        return values.SetEquals(right.Select(select).Where(value => !string.IsNullOrWhiteSpace(value)));
     }
 
     private static string ProductRelicFingerprint(BonesAcquisitionRouteResult route) =>
@@ -370,7 +329,7 @@ public static class BonesOrderImpactAnalyzer
     private static string ProductPrecisionFingerprint(BonesAcquisitionRouteResult route) => string.Join(":",
         route.ProductRelevantProjectionPrecision,
         route.ProductRelevantProjectionStatus,
-        EffectiveRouteStatus(route),
+        route.EffectiveRouteStatus,
         route.SharedContinuation.FinalCursePrecision);
 
     private static string ProductWarningFingerprint(BonesAcquisitionRouteResult route) => string.Join(",",

@@ -17,7 +17,7 @@ internal static class CombatRewardWorkEstimate
         // Count + selection are at most two traversals. Sum the rarity pools as
         // a fallback envelope, without guessing rarity probabilities or early exits.
         // Generic's first draw is direct; the non-direct HotLoop scans all three.
-        double scansPerGroup = plan.UsesHotLoop ? 6 : 4;
+        double scansPerGroup = plan.UsesHotLoop ? 6 : plan.UsesGenericDirectCardPool ? 0 : 4;
         double scans = battles * groups * scansPerGroup * c.CombatRewardCardPool.TotalCount;
         // The Generic horizon anchors generated one ordinary 20/35/25 group.
         // Subtract that group's scans once. The .5 extra-group term below is
@@ -73,16 +73,17 @@ internal static class CombatRewardWorkEstimate
         ns += .0025 * (pools.ScanEntries - pools.AnchorScanEntries);
         // Reuse the existing per-entry work coefficient as a coarse shuffle
         // envelope, never a measurement of the new opening body.
-        double openingDraws = replay.ObservedOpening?.ShuffleDraws ?? 0;
-        ns += .0025 * w.Routes * openingDraws;
+        int openingDraws = replay.ConservativelyKeeps ? 0 : replay.ObservedOpening?.BagShuffleDrawBound ?? 0;
+        int validationEntries = replay.ConservativelyKeeps ? 0 : replay.ObservedOpening?.BagValidationEntries ?? 0;
+        ns += .0025 * w.Routes * (openingDraws + validationEntries);
         if (replay.UsesNeutralWitness) ns += .15 * CombatRewardNeutralWitness.MaximumIdentityDraws;
         return FamilyCoarsePricing.Gpu("C.CombatReward", (plan.UsesHotLoop ? "C.HotLoop" : "C.Generic") +
             (replay.UsesNeutralWitness ? CombatRewardNeutralWitness.Revision : ""),
             ns, CombatRewardGpuExecutor.Capacity, g,
             $"C.NeutralHorizonAndGenericStreamingAnchors;H={w.Horizon};Routes={w.Routes};" +
             $"Comparisons={w.Comparisons};Assignment={w.Assignment};ExtraGroups={w.ExtraGroups};Prefix={w.Prefix};" +
-            $"PoolScanEntries={pools.ScanEntries};AnchorPoolScanEntries={pools.AnchorScanEntries};PoolScanEnvelopeDelta;" +
-            (replay.UsesObservedOpening ? $"ObservedOpeningShuffleDraws={openingDraws};ObservedOpeningNotMeasured;" : "") +
+            $"PoolScanEntries={pools.ScanEntries};AnchorPoolScanEntries={pools.AnchorScanEntries};PoolScanEnvelopeDelta;DirectOrdinaryCardRanks={plan.UsesGenericDirectCardPool};" +
+            (replay.UsesObservedOpening ? $"ObservedOpeningShuffleDraws={openingDraws};BagShuffleDrawBound;BagValidationEntries={validationEntries};ObservedOpeningNotMeasured;" : "") +
             (replay.UsesNeutralWitness ? $"RealNeutralWitnessIdentityDrawEnvelope={CombatRewardNeutralWitness.MaximumIdentityDraws};OnFailureReachNotMeasured;NewBodyNotMeasured;" : "") +
             "NoTargetOrUnusedPoolKey;FullGenerationEnvelope;NoEarlyRejectDiscount", 120);
     }
@@ -104,14 +105,14 @@ internal static class CombatRewardWorkEstimate
         else ns = 60 + (w.Horizon > 3 ? 850 : 505) * w.Horizon * w.Routes * (1 + w.ExtraGroups) +
             8 * Math.Max(0, w.Comparisons - w.Horizon) + 8 * w.Assignment + 18 * w.Prefix;
         if (g.CompactInput) ns += 17; // Existing compact root-decoding envelope.
-        double openingDraws = replay.ObservedOpening?.ShuffleDraws ?? 0;
+        int openingDraws = replay.ConservativelyKeeps ? 0 : replay.ObservedOpening?.BagShuffleDrawBound ?? 0;
         ns += 8 * w.Routes * openingDraws;
         if (replay.UsesNeutralWitness) ns += 8 * CombatRewardNeutralWitness.MaximumIdentityDraws;
         return FamilyCoarsePricing.Cpu("C.CombatReward", (potionPrefix ? "C.PotionPrefix" : "C.FullReward") +
             (replay.UsesNeutralWitness ? CombatRewardNeutralWitness.Revision : ""),
             ns, workers, g, $"C.CpuHorizon505AndH4To6_850;PotionPrefix60_330_360;" +
             $"H={w.Horizon};Routes={w.Routes};Comparisons={w.Comparisons};Assignment={w.Assignment};" +
-            $"Prefix={w.Prefix};" + (replay.UsesObservedOpening ? $"ObservedOpeningShuffleDraws={openingDraws};ObservedOpeningNotMeasured;" : "") +
+            $"Prefix={w.Prefix};" + (replay.UsesObservedOpening ? $"ObservedOpeningShuffleDraws={openingDraws};BagShuffleDrawBound;ObservedOpeningNotMeasured;" : "") +
             (replay.UsesNeutralWitness ? $"RealNeutralWitnessIdentityDrawEnvelope={CombatRewardNeutralWitness.MaximumIdentityDraws};OnFailureReachNotMeasured;NewBodyNotMeasured;" : "") +
             "NoTargetOrPoolFingerprintKey;FullGenerationEnvelope", capacity);
     }

@@ -28,7 +28,7 @@ internal sealed partial class SearchWorkspace
     internal PreparedWorkbenchRead RefreshPreparedWorkbenchRead(PreparedWorkbenchRead? candidate)
     {
         long revision = Volatile.Read(ref _workbenchReadRevision);
-        string path = Path.Combine(_directory, "query_workbench.json");
+        string path = Path.Combine(_directory, WorkbenchFile(SearchEnvironment));
         var read = ReadWorkbenchBytes(path);
         if (candidate is not null && candidate.Revision == revision && read.Error is null &&
             string.Equals(Path.GetFullPath(path), Path.GetFullPath(candidate.Path),
@@ -42,10 +42,14 @@ internal sealed partial class SearchWorkspace
     internal void AdoptPreparedWorkbenchRead(PreparedWorkbenchRead prepared)
     {
         ArgumentNullException.ThrowIfNull(prepared);
-        string expected = Path.GetFullPath(Path.Combine(_directory, "query_workbench.json"));
+        string expected = Path.GetFullPath(Path.Combine(_directory, WorkbenchFile(SearchEnvironment)));
         if (!string.Equals(expected, Path.GetFullPath(prepared.Path),
             OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        {
+            // A player can change environment while the menu is preparing the other draft.
+            if (Path.GetDirectoryName(Path.GetFullPath(prepared.Path)) == Path.GetDirectoryName(expected)) return;
             throw new ArgumentException("PreparedWorkbenchDirectoryMismatch", nameof(prepared));
+        }
         if (prepared.Revision == Volatile.Read(ref _workbenchReadRevision)) _preparedWorkbenchRead = prepared;
     }
 
@@ -87,7 +91,7 @@ internal sealed partial class SearchWorkspace
             var draft = JsonSerializer.Deserialize<WorkbenchSearchDraft>(json, strict)
                 ?? throw new InvalidDataException("PersistenceDocumentNull");
             if (draft.Version is not (1 or 2 or 3 or 4)) throw new InvalidDataException("integration.load_version");
-            return new(path, bytes, draft, null, revision);
+            return new(path, bytes, draft.WithoutSessionConfiguration(), null, revision);
         }
         catch (Exception exception) { return new(path, bytes, null, exception, revision); }
     }

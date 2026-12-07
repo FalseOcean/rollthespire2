@@ -73,6 +73,14 @@ internal sealed partial class InRunMapNodePresenter
                 RolltheSpire2.Compatibility.RuntimeVersionCompatibility.Beta114Version));
         assumptions.AddRange(node.UnmodeledRelics.Select(relic =>
             _text.Format("predictor.map.unmodeled_relic", _names.Resolve(relic, GameContentKind.Relic))));
+        assumptions.AddRange(node.UnmodeledExternalSources.Select(source =>
+            _text.Format("predictor.map.unmodeled_external_effect", source.Category switch
+            {
+                "CARD" => _names.Resolve(source, GameContentKind.Card),
+                "CHARACTER" => _names.Resolve(source, GameContentKind.Character),
+                "ENCHANTMENT" => _names.Resolve(source, GameContentKind.Enchantment),
+                _ => source.Entry
+            })));
         if (assumptions.Count != 0) sections.Add(new(M("unmodeled_relics"), string.Join("\n", assumptions), [], []));
         if (node.DowsingPremise is { } quest)
             sections.Add(new(_names.Resolve(new("CARD", "DOWSING"), GameContentKind.Card),

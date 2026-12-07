@@ -1,4 +1,5 @@
 using RolltheSpire2.Ui.Shell;
+using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Tooltips;
 using Godot;
 using RolltheSpire2.Ui.Theme;
@@ -23,6 +24,7 @@ internal sealed partial class QueryWorkbenchFrame
             // same failure stamp and allow an old snapshot to overwrite new work.
             var query = _neowEditor.ExportQuery() with
             {
+                CustomRun = CurrentCustomRun, CustomOpeningCardGoals = ExportGoals(-1), CombatRelicRewards = _combatEditor.ExportRelicCondition(),
                 RelicSequenceConstraints = _relicEditor.BuildConditions(),
                 TreasureRelics = _relicEditor.BuildTreasureCondition(),
                 CombatCardRewards = _combatEditor.ExportCondition(),
@@ -56,7 +58,7 @@ internal sealed partial class QueryWorkbenchFrame
             string.Join(",", _editorParty?.Players.Select(player => player.EffectSnapshotFingerprint) ?? [])
         : $"solo:{_runtime.Profile.ProfileId}:{_runtime.Detection.NormalizedVersion}:{_soloCharacter}:{_soloAscension}";
 
-    private bool HasAuthoredConditions() => _neowEditor.HasConditions(_multiplayer) ||
+    private bool HasAuthoredConditions() => _openingGoals.Any(p => (p.Key >= 0) == _multiplayer && p.Value.Length > 0) || _neowEditor.HasConditions(_multiplayer) ||
         _combatEditor.HasConditions(_multiplayer) || _shopEditor.HasConditions(_multiplayer) ||
         _relicEditor.HasConditions(_multiplayer) || _ancientEditor.HasConditions(_multiplayer) ||
         _eventEditor.HasConditions(_multiplayer) || _actInformationEditor.HasConditions(_multiplayer) ||
@@ -123,6 +125,8 @@ internal sealed partial class QueryWorkbenchFrame
             _clearCategory.Visible = !_showResults;
             bool research = _selectedDomain == ResearchDomain;
             _clearCategory.Disabled = !CanChangeConditions || research && !HasResearchDraft ||
+                _selectedDomain == "combat" && ActiveCustomRun?.PausesCombatRewardFilters == true ||
+                _selectedDomain == "transform" && ActiveCustomRun?.ClearsStarterDeck == true ||
                 _selectedDomain == ResearchIdeasDomain && !HasFishingRodResearchDraft;
             _clearCategory.Text = _text.Get(research ? "query.dead_seed.clear" : "workflow.conditions.clear_category");
             SearchTooltip.Set(_clearCategory, research ? string.Empty : _text.Get(_multiplayer && _selectedDomain is "ancient" or "events" or "boss" or "map"
@@ -150,6 +154,9 @@ internal sealed partial class QueryWorkbenchFrame
             _ancientEditor.ClearConditions(_multiplayer), _eventEditor.ClearConditions(_multiplayer),
             _actInformationEditor.ClearConditions(_multiplayer)
         };
+        var cleared = _openingGoals.Where(p => (p.Key >= 0) == _multiplayer).ToArray();
+        foreach (var p in cleared) _openingGoals.Remove(p.Key);
+        restores.Add(() => { foreach (var p in cleared) _openingGoals[p.Key] = p.Value; });
         if (!_multiplayer) restores.Add(_transformationEditor.ClearConditions());
         if (!_multiplayer && ClearResearchIdeasCondition() is { } restoreIdeas) restores.Add(restoreIdeas);
         RefreshAfterConditionChange(() => { foreach (var restore in restores) restore(); });
@@ -168,11 +175,13 @@ internal sealed partial class QueryWorkbenchFrame
     internal void ClearCategoryConditions()
     {
         if (!CanChangeConditions) return;
-        var restoreTransformation = !_multiplayer && _selectedDomain is "neow" or "events" or "ancient"
+        bool customPage = _selectedDomain == "neow" && UsesCustomOpening;
+        var restoreTransformation = !_multiplayer && !customPage && _selectedDomain is ("neow" or "events" or "ancient")
             ? _transformationEditor.PreserveConditionsForUndo() : null;
         int slot = _multiplayer ? _seat : 0;
         Action? restoreCategory = _selectedDomain switch
         {
+            "neow" when customPage => ClearCustomOpeningPage(),
             "neow" => _neowEditor.ClearConditions(_multiplayer, slot),
             "combat" => _combatEditor.ClearConditions(_multiplayer, slot),
             "shop" => _shopEditor.ClearConditions(_multiplayer, slot),
@@ -194,6 +203,16 @@ internal sealed partial class QueryWorkbenchFrame
             restoreCategory = () => { restoreMap(); restorePrefix(); };
         }
         RefreshAfterConditionChange(restoreCategory);
+    }
+
+    private Action? ClearCustomOpeningPage()
+    {
+        int seat = GoalSeat;
+        var previous = Goals(seat);
+        var retained = previous.Where(g => !CustomRunPredicates.HasOpeningSource(ActiveCustomRun, g)).ToArray();
+        if (previous.Length == retained.Length) return null;
+        _openingGoals[seat] = retained;
+        return () => _openingGoals[seat] = previous;
     }
 
     private Action ClearResearchConditions()

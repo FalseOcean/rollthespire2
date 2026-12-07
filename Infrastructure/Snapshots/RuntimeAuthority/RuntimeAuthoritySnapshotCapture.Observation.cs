@@ -104,14 +104,23 @@ internal sealed class RuntimeAuthorityObservedInputs
     public RuntimeAuthoritySnapshot Derive()
     {
         if (_unavailable is not null)
-            return RuntimeAuthoritySnapshot.Unavailable(GameVersion, _unavailable) with { CapturedAtUtc = CapturedAtUtc };
+            return Bind(RuntimeAuthoritySnapshot.Unavailable(GameVersion, _unavailable) with { CapturedAtUtc = CapturedAtUtc });
         RuntimeSemanticFingerprintBundle fingerprint = RuntimeSemanticFingerprint.Build(
             RuntimeAuthorityFingerprintSchema.Current, _semantic, _authority);
         string[] issues = fingerprint.Complete ? _issues : _issues.Append(fingerprint.EvidenceCode).Distinct(StringComparer.Ordinal).ToArray();
-        return new RuntimeAuthoritySnapshot(GameVersion, RuntimeAuthorityFingerprintSchema.Current,
+        return Bind(new RuntimeAuthoritySnapshot(GameVersion, RuntimeAuthorityFingerprintSchema.Current,
             Array.AsReadOnly(_semantic), Array.AsReadOnly(_authority), Array.AsReadOnly(_current), fingerprint,
-            CapturedAtUtc, Array.AsReadOnly(issues));
+            CapturedAtUtc, Array.AsReadOnly(issues)));
     }
+
+    internal RuntimeAuthoritySnapshot Bind(RuntimeAuthoritySnapshot derived)
+    {
+        PredictionInputObservations.Environments.Add(derived, this);
+        return derived;
+    }
+
+    internal object FeedbackSource => new { GameVersion, CapturedAtUtc, SemanticUniverse = _semantic,
+        UnlockAuthority = _authority, CurrentUnlockState = _current, Issues = _issues, UnavailableReason = _unavailable };
 
     public bool SemanticEquals(RuntimeAuthorityObservedInputs? other) => other is not null &&
         GameVersion == other.GameVersion && _unavailable == other._unavailable &&

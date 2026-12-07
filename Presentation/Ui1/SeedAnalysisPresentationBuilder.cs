@@ -578,7 +578,7 @@ public static class SeedAnalysisPresentationBuilder
 
         NormalCombatRewardCardRewardResult[] cardRewards = item.CardRewards.Count > 0
             ? item.CardRewards.OrderBy(reward => reward.RewardOrdinal).ToArray()
-            : new[]
+            : !item.CardRewardsComplete ? [] : new[]
             {
                 new NormalCombatRewardCardRewardResult(
                     1,
@@ -671,6 +671,7 @@ public static class SeedAnalysisPresentationBuilder
             item.ConditionalAssumptions,
             item.EvidenceCode.ToString())
         {
+            CardRewardsComplete = item.CardRewardsComplete,
             CardRewards = cardRewardViewModels,
             GoldRewards = goldRewardViewModels,
             AppliedRewardImpactSources = item.AppliedRewardImpactSources,
@@ -829,33 +830,12 @@ public static class SeedAnalysisPresentationBuilder
             choice.ProductRelevantProjectionPrecision == PredictionPrecision.Exact;
         bool bonesRoutesProductBounded = choice.BonesOutcome is { } bones &&
             bones.OriginalRoutes.Count > 0 &&
-            bones.OriginalRoutes.All(route => EffectiveRouteStatus(route) is
+            bones.OriginalRoutes.All(route => route.EffectiveRouteStatus is
                 RouteProjectionStatus.Exact or RouteProjectionStatus.NotEvaluatedByPolicy);
 
         // A policy-disabled opposite order does not turn full/future semantics
         // from an otherwise Exact route into an ordinary product warning.
         return choiceProductExact || bonesRoutesProductBounded;
-    }
-
-    private static RouteProjectionStatus EffectiveRouteStatus(BonesAcquisitionRouteResult route)
-    {
-        if (route.RouteProjectionStatus != RouteProjectionStatus.Unknown)
-        {
-            return route.RouteProjectionStatus;
-        }
-
-        return route.ProductRelevantProjectionStatus switch
-        {
-            ProductRelevantProjectionStatus.NotEvaluatedByPolicy => RouteProjectionStatus.NotEvaluatedByPolicy,
-            ProductRelevantProjectionStatus.Unsupported => RouteProjectionStatus.Unsupported,
-            ProductRelevantProjectionStatus.Unknown => RouteProjectionStatus.Unknown,
-            ProductRelevantProjectionStatus.Evaluated
-                when route.ProductRelevantProjectionPrecision == PredictionPrecision.Exact &&
-                     route.SharedContinuation.FinalCursePrecision == PredictionPrecision.Exact =>
-                RouteProjectionStatus.Exact,
-            ProductRelevantProjectionStatus.Evaluated => RouteProjectionStatus.Partial,
-            _ => RouteProjectionStatus.Unknown
-        };
     }
 
     private static bool IsNeowScopedWarningHandledInOpeningOrChoice(

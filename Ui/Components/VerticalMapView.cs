@@ -84,14 +84,17 @@ internal sealed partial class VerticalMapView : Control
         var selectedEdges = _highlight.Zip(_highlight.Skip(1)).ToHashSet();
         Color accent = _committed ? new Color("187b62") : new Color("bd6515");
         var edges = new Node2D(); AddChild(edges);
+        void DrawEdge(MapPosition from, MapPosition to, bool active)
+        {
+            Vector2 a = At(from), b = At(to), d = (b - a).Normalized();
+            edges.AddChild(new Line2D { Points = [a + d * edgeInset, b - d * edgeInset], Width = active ? 3.5f : 1.25f,
+                DefaultColor = active ? accent : new Color("756b5c", selected.Count > 0 ? .35f : 1f), Antialiased = true });
+        }
         foreach (var p in _map.Points)
             foreach (var child in p.Children)
-            {
-                Vector2 a = At(p.Position), b = At(child), d = (b - a).Normalized();
-                bool active = selectedEdges.Contains((p.Position, child));
-                edges.AddChild(new Line2D { Points = new[] { a + d * edgeInset, b - d * edgeInset }, Width = active ? 3.5f : 1.25f,
-                    DefaultColor = active ? accent : new Color("756b5c", selected.Count > 0 ? .35f : 1f), Antialiased = true });
-            }
+                DrawEdge(p.Position, child, selectedEdges.Remove((p.Position, child)));
+        if (_showFlightJumps)
+            foreach (var (from, to) in selectedEdges) DrawEdge(from, to, true);
         var walked = _walked?.Walked ?? [];
         var walkedSet = walked.ToHashSet();
         foreach (var (from, to) in walked.Zip(walked.Skip(1)))

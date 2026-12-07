@@ -37,7 +37,7 @@ internal static class NcPhysicalExperiment
         else
         {
             var f=NcPrivateInvocation.Prepare(model,c,n,mode,
-                neowReplay!.FilterRemainders.Concat(combat.Body.Preparation.Remainders).ToArray());
+                neowReplay!.FilterRemainders.Concat(combat.Body.Preparation.QualifiedRemainders).ToArray());
             var condition=f.ConditionPerformance;
             var stage=new FamilyExecutionPlanStage(f,f.Coverage,false,1,null,null,null,condition,
                 GpuCostCalibration.ResolveReference(condition),null,null,null,null,0);

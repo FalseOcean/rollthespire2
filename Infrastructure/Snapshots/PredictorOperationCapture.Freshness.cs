@@ -106,12 +106,12 @@ internal static partial class PredictorOperationCapture
 
     // Reuses the captured catalog; scene/native observation does not rebuild it.
     internal static string ObservationStamp(RunState run, PredictorCatalog catalog, Node? root,
-        RngSemanticProfileId semanticProfile = RngSemanticProfileId.Modern110)
+        RngSemanticProfileId semanticProfile = RngSemanticProfileId.Modern110, long? shopEntryId = null)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
         var player = LocalContext.GetMe(run) ?? throw new InvalidOperationException("OperationLocalPlayerMissing");
         return OperationStamp(NativeStamp(run, player, root, semanticProfile == RngSemanticProfileId.Modern113),
-            CaptureScene(run, player, catalog, root, semanticProfile), ReadKaleidoscopeSources(run, player));
+            CaptureScene(run, player, catalog, root, semanticProfile, shopEntryId), ReadKaleidoscopeSources(run, player));
     }
 
     // A cheap observation check for the active Neow hover, not a replacement for

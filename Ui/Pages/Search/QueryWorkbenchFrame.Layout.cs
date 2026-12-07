@@ -37,7 +37,7 @@ internal sealed partial class QueryWorkbenchFrame
             // Restore context before drawing its mode, seat and character controls.
             try
             {
-                if (_persistence.LoadWorkbench() is { } saved)
+                if (!OrdinarySearchUnavailable && _persistence.LoadWorkbench() is { } saved)
                 {
                     RestoreDraft(PrepareSavedEditorParty(saved), render: false);
                     restoredDraft = true;
@@ -58,6 +58,8 @@ internal sealed partial class QueryWorkbenchFrame
         _removeFishingRodDraw.Clear();
         _seatButtons.Clear();
         _currentUnlockStatus = null;
+        _runConfigurationPanel = null;
+        _runModifierScroll = null;
         var names = RuntimeGameContentNameResolver.Create(language);
         const float presetWidth = (RailContentWidth - 8) / 2;
         var back = _p.CompactButton(_text.Get("preset.title"), AuthoringHeaderHeight); back.Name = "OpenPresets";
@@ -137,6 +139,8 @@ internal sealed partial class QueryWorkbenchFrame
 
         BuildConditionActions();
         BuildProductionDock();
+        RefreshRunConfiguration();
+        RefreshCustomConditionControls();
     }
 
     private void Domain(Control parent, string id, string title, float y)
@@ -280,6 +284,7 @@ internal sealed partial class QueryWorkbenchFrame
         _actInformationEditor.Visible = id is "boss" or "map" || editResearch && _researchPage != ResearchPage.Neow;
         _transformationEditor.Visible = id == "transform";
         if (_researchIdeasPanel is not null) _researchIdeasPanel.Visible = id == ResearchIdeasDomain;
+        RefreshCustomConditionControls();
     }
 
     private Label Text(string text, int fontSize, float x, float y, bool secondary = false, bool heading = false)

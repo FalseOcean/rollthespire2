@@ -15,7 +15,6 @@ using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Infrastructure.PredictionSessions;
 using RolltheSpire2.Presentation.Localization;
-using RolltheSpire2.Ui.Persistence;
 
 namespace RolltheSpire2.Ui.Shell;
 
@@ -51,7 +50,8 @@ internal sealed partial class InRunPredictionLauncher : Button
     }
     private Control? _debugInfo;
 
-    internal static void EnsureAttached(NTopBar topBar, IRunState run, ModRuntimeSnapshot runtime)
+    internal static void EnsureAttached(NTopBar topBar, IRunState run, ModRuntimeSnapshot runtime,
+        InRunLauncherPreferences preferences)
     {
         const string name = "RolltheSpire2_RunPrediction";
         var globalUi = topBar.GetParent() as NGlobalUi;
@@ -69,12 +69,10 @@ internal sealed partial class InRunPredictionLauncher : Button
         }
         if (parent.GetNodeOrNull<Node>(name) is not null) return;
         RuntimeSnapshotThreadGuard.BindCurrentThread();
-        var preferences = SearchWorkspace.Open(OS.GetUserDataDir()).Preferences;
         string language = preferences.LanguageOverride is "zh" or "en" ? preferences.LanguageOverride
             : TranslationServer.GetLocale().StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
-        bool enabled = preferences.ShowInRunPredictionEntry || preferences.PersistentSearch;
         var entry = new InRunPredictionLauncher { Name = name, Text = "", _run = run, _runtime = runtime,
-            _enabledByPreference = enabled, Visible = enabled,
+            _enabledByPreference = preferences.ShowPrediction, Visible = preferences.ShowPrediction,
             _debugInfo = globalUi?.DebugInfo,
             TooltipText = "",
             CustomMinimumSize = new Vector2(56, 56), Size = new Vector2(56, 56), FocusMode = FocusModeEnum.None };

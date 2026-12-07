@@ -375,7 +375,28 @@ internal sealed partial class PredictorRun
 
     private void OfferEventRewardPlans(IEnumerable<PredictorRewardPlan> plans, CancellationToken token)
     {
-        var generated = PredictorRewardGeneration.Generate(Context, Working, plans, cancellationToken: token);
+        var known = Context.Operation?.KnownResults;
+        var originals = known == null ? null : new List<PredictorReward>();
+        PredictorGeneratedRewards generated;
+        try
+        {
+            generated = PredictorRewardGeneration.Generate(Context, Working, plans, cancellationToken: token,
+                observeOriginal: originals == null ? null : originals.Add);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && originals is { Count: > 0 })
+        {
+            // Event offers have no combat-room replacements. A later population failure
+            // leaves the earlier card faces/items intact, but supplies no continuation state.
+            var groups = originals.Where(r => r.Kind == PredictorRewardKind.Card)
+                .Select((r, i) => new OperationOutcomeChoices(i, r.Cards, 1, 1, r.CanSkip, false)
+                    { Kind = _eventKey?.Entry == "TRIAL" ? (i + 1).ToString() : null }).ToImmutableArray();
+            var rows = originals.Where(r => r.Kind is PredictorRewardKind.Potion or PredictorRewardKind.Relic)
+                .Select(r => new OperationOutcome(r.Kind == PredictorRewardKind.Potion ?
+                    OperationOutcomeAction.GeneratePotion : OperationOutcomeAction.ObtainRelic, [r.Key], [], false))
+                .ToImmutableArray();
+            if (!groups.IsEmpty || !rows.IsEmpty) known!.Sections.Add(new(_eventKey!.Value, rows, groups));
+            throw;
+        }
         _eventRewardContinuation = true;
         var parentInputs = _inputs;
         Phase = PredictorPhase.Complete;

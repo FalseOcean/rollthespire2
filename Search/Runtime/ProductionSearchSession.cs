@@ -23,6 +23,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
     private readonly long _pendingPayloadLimitBytes;
     private Exception? _recoveryCapacityFailure;
     private readonly Action? _recoveryReceiptWaitStarted;
+    private const int ExactCheckpointInterval = 256;
     private const int TerminalHandoffCapacity = 1;
     private const int TerminalOutstandingLimit = TerminalHandoffCapacity + 1;
     private const int LiveBatchStateLimit = TerminalHandoffCapacity + 2;
@@ -317,7 +318,8 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         if (_executionContext.GpuOwnerThreadId != 0)
             await _executionContext.ExecuteGpuAsync(rd =>
             {
-                GpuRootStorageBudget.DrainRetiredWindowIfNeeded(rd, window);
+                GpuRootStorageBudget.DrainRetiredWindowIfNeeded(rd, window,
+                    GpuRootWindow.MinimumDenseStorageBytes(target.Stages[0].Family, window));
                 return true;
             }, CancellationToken.None).ConfigureAwait(false);
         try
@@ -393,7 +395,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
             var failure = Volatile.Read(ref _recoveryCapacityFailure)!;
             Volatile.Write(ref _failureCode, failure.Message);
             Volatile.Write(ref _state, (int)SearchRunState.Faulted);
-            LogFault(failure, "RecoveryCapacity");
+            LogFault(failure, "RecoveryCapacity", "workflow.recovery_capacity");
         }
         catch (OperationCanceledException) when (Volatile.Read(ref _targetReached) != 0)
         {
@@ -534,7 +536,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
                     if (chosen != window)
                     {
                         await RebindGpuOrderAsync(PlanForWindow(chosen), chosen).ConfigureAwait(false);
-                        RuntimeLog.TryBackgroundInfo($"adaptiveGpuWindow=true;state={_adaptiveWindow.State};selected={_adaptiveWindow.Selected};from={window};to={chosen};frontier={batchBase};remaining={remaining}");
+                        RuntimeLog.TryBackgroundInfo($"adaptiveGpuWindow=true;state={_adaptiveWindow.State};selected={_adaptiveWindow.Selected};from={window};to={chosen};frontier={batchBase};remaining={remaining};measuredWindow={_adaptiveWindow.LastMeasuredWindow};medianMsPer16M={_adaptiveWindow.LastMedian:F4};referenceMsPer16M={_adaptiveWindow.LastReference:F4}");
                         window = chosen;
                     }
                 }
@@ -767,6 +769,8 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         // tracks traversal, not a proof that every check succeeded; durable
         // continuation always includes the separate pending and delivery ledger.
         var completed = new bool[survivorCount];
+        int firstUnfinished = 0;
+        bool checkpointWithinBatch = survivorCount > ExactCheckpointInterval && !HasMapSearch;
         Interlocked.Add(ref _completionTrackingCount, survivorCount);
         ReadOnlyMemory<ulong> compactAbi1 = candidates.IsDense ? default : candidates.ExportAbi1();
         long exactWorkCompletedTimestamp = 0;
@@ -781,8 +785,15 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
                     ulong logicalOrdinal = candidates.IsDense
                         ? (ulong)survivorIndex
                         : compactAbi1.Span[survivorIndex];
-                    if (await EvaluateCandidateAsync(candidates.Batch, logicalOrdinal, token, cpuTail: cpuTail).ConfigureAwait(false))
-                        Volatile.Write(ref completed[survivorIndex], true);
+                    if (!await EvaluateCandidateAsync(candidates.Batch, logicalOrdinal, token, cpuTail: cpuTail).ConfigureAwait(false)) return;
+                    Volatile.Write(ref completed[survivorIndex], true);
+                    if (checkpointWithinBatch && (survivorIndex + 1) % ExactCheckpointInterval == 0)
+                    {
+                        // Exact workers finish out of order. Commit only the contiguous
+                        // accounted-for prefix; receipt and pending obligations stay in the ledger.
+                        lock (completed)
+                            SetSafeCursor(AdvanceCompletedPrefix(candidates, completed, ref firstUnfinished));
+                    }
                 }).ConfigureAwait(false);
             exactWorkCompletedTimestamp = Stopwatch.GetTimestamp();
         }
@@ -792,7 +803,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
                 exactWorkCompletedTimestamp = Stopwatch.GetTimestamp();
             Interlocked.Add(ref _exactWorkTicks, exactWorkCompletedTimestamp - exactStartTimestamp);
             long cursorCommitStartedTimestamp = Stopwatch.GetTimestamp();
-            SetSafeCursor(DeriveSafeNextOrdinal(candidates, completed));
+            SetSafeCursor(AdvanceCompletedPrefix(candidates, completed, ref firstUnfinished));
             Interlocked.Add(
                 ref _cursorCommitTicks,
                 Stopwatch.GetTimestamp() - cursorCommitStartedTimestamp);
@@ -929,6 +940,11 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
             throw new ArgumentException("Completion state must correspond one-to-one with terminal survivors.", nameof(completed));
 
         int survivorIndex = 0;
+        return AdvanceCompletedPrefix(candidates, completed, ref survivorIndex);
+    }
+
+    private static ulong AdvanceCompletedPrefix(FamilyCandidateSet candidates, bool[] completed, ref int survivorIndex)
+    {
         while (survivorIndex < completed.Length && Volatile.Read(ref completed[survivorIndex]))
             survivorIndex++;
         if (survivorIndex == completed.Length)

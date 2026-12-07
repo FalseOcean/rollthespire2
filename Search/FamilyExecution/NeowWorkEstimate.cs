@@ -8,6 +8,7 @@ namespace RolltheSpire2.Search.FamilyExecution;
 internal static class NeowWorkEstimate
 {
     internal const double DirectGpuDrawNanoseconds = .10;
+    internal const double DenseDirectDrawNanoseconds = .04;
     internal readonly record struct Work(double Draws, double PoolVisits, double Comparisons, int Routes);
 
     internal static Work Describe(NeowReplayPlan p)
@@ -82,7 +83,7 @@ internal static class NeowWorkEstimate
         {
             // With 10%, 30% and 50% acceptance the same dense terminal draw
             // measured .034–.040 ns/root across three single-dispatch sizes.
-            return FamilyCoarsePricing.Gpu(family.FamilyId, "N.DenseDirectFirstDraw", .04,
+            return FamilyCoarsePricing.Gpu(family.FamilyId, "N.DenseDirectFirstDraw", DenseDirectDrawNanoseconds,
                 NeowFamilyGpuExecutor.Capacity, g,
                 "N.DenseDirectFirstDraw.DispatchSlope.20261125;AcceptanceAnchors=0.1,0.3,0.5;InputAnchor=4194304..16777216;NoHostTransport",
                 setupMilliseconds: 2400, publicTransportClass: "LargeResidentAppend32");
@@ -96,7 +97,18 @@ internal static class NeowWorkEstimate
             BitOperations.PopCount(gpu.Meta[68] | gpu.Meta[69]) >= curses;
         string kind;
         double ns;
-        if (p.Bones && (g.CompactInput || !family.UsesDenseFirstDraw))
+        bool singleCheckpoint = !g.CompactInput && gpu.UsesSingleBonesCheckpoint;
+        double compactPoolReplay = 1.6 + .02 * Math.Max(0, bones - 1);
+        if (singleCheckpoint)
+        {
+            // The dense first draw feeds a compact identity pass. Use the full
+            // compact shuffle price as an upper estimate for tracking one slot.
+            kind = "SingleBonesCheckpoint";
+            ns = .04 + compactPoolReplay / curses;
+            if (!gpu.UseTerminalPair)
+                ns += 2d / (curses * bones) * compactPoolReplay; // recover the partner
+        }
+        else if (p.Bones && (g.CompactInput || !family.UsesDenseFirstDraw))
         {
             kind = pair ? "TrackedPair" : "BonesPoolReplay";
             ns = pair ? (g.CompactInput ? 1 : .14) + .003 * Math.Max(0, bones - 28)
@@ -111,7 +123,7 @@ internal static class NeowWorkEstimate
         if (!p.Bones && local)
         {
             int anchor = gpu.UsesLeafyPreGate ? 2 : gpu.DirectNestedMode switch {
-                3 or 40 => 0, 6 or 7 => 3, 21 or 31 => 4, 11 => 5, 22 => 6, 42 => 7,
+                3 or 40 or 50 => 0, 6 or 7 => 3, 21 or 31 => 4, 11 => 5, 22 => 6, 42 => 7,
                 10 => p.StructuredConditions.All(c => c.Kind == Beta110FastStructuredConditionKind.LostCofferPotion) ? 7 : 6,
                 _ => -1
             };
@@ -139,8 +151,23 @@ internal static class NeowWorkEstimate
         {
             double entry = curses > 0 ? 1d / curses : 1;
             if (pair && bones > 1) entry *= 2d / (bones * (bones - 1d));
-            double activeWarp = 1 - Math.Pow(1 - Math.Clamp(entry, 0, 1), 32);
-            ns += activeWarp * work.Routes * (.10 * work.Draws + .002 * work.PoolVisits + .015 * work.Comparisons);
+            else if (!gpu.IsMultiplayer && p.Bones && bones > 1)
+            {
+                // Both the ordinary replay and an early identity gate test the offer
+                // before computing either pickup's output. Price the reached lanes.
+                ulong required = p.BonesAll != 0 ? p.BonesAll : p.BonesAny;
+                if (BitOperations.IsPow2(required))
+                {
+                    int misses = p.Authority.BonesEligibleRelicIds.Count(id =>
+                        (Beta110FastRelicCatalog.Bit(id) & required) == 0);
+                    entry *= 1 - (double)misses * (misses - 1) / (bones * (bones - 1));
+                }
+            }
+            // The staged kernel compacts before local work. The fused kernel
+            // executes that body for every warp with at least one surviving lane.
+            bool compactedPickups = !g.CompactInput && gpu.UsesStagedDense;
+            double localReach = compactedPickups ? entry : 1 - Math.Pow(1 - Math.Clamp(entry, 0, 1), 32);
+            ns += localReach * work.Routes * (.10 * work.Draws + .002 * work.PoolVisits + .015 * work.Comparisons);
         }
         var options = family.WorkEstimateOptimizations(g.CompactInput);
         if (options.LeafyLocalPrefix) ns = Math.Max(.12, ns - .04); // amortized shared prefix hash; estimated operation saving
@@ -201,7 +228,7 @@ internal static class NeowWorkEstimate
 
     internal static FamilyPhysicalQuote? Cpu(NeowFamily family, Work work, FamilyPhysicalQuoteRequest g, int workers,
         NeowCpuPreGate? gate = null, bool fixedPair = false, bool directLocal = false, NeowCpuFourWayPreGate? fourWay = null,
-        int capacity = 65536)
+        int capacity = 65536, NeowCpuKaleidoscopeDrawGate? drawGate = null)
     {
         if (family.Coverage.Count != 1) return null;
         var p = family.Replay;
@@ -229,6 +256,16 @@ internal static class NeowWorkEstimate
             }
             ns = 33 + local + reach * identity;
         }
+        string gateEvidence = ";NoNewMeasurement";
+        if (drawGate is not null)
+        {
+            var front = drawGate.EstimateWork();
+            // Rounded P1 dense cost for the root, integer advances and interval
+            // checks. The expensive character-pool replay only follows passing groups.
+            ns = 15 + 1.5 * front.Draws + front.ReplayReach * ns;
+            kind += ".KaleidoscopeGroupDraws";
+            gateEvidence = FormattableString.Invariant($";GroupGateDraws={front.Draws:G9};ConditionalReplayReach={front.ReplayReach:G9};CostBasis=CpuGroupGateHistory40And49");
+        }
         if (!g.CompactInput && fourWay is { Enabled: true })
         {
             double reach = (double)BitOperations.PopCount(fourWay.AllowedIndexes) / fourWay.Bound;
@@ -238,6 +275,6 @@ internal static class NeowWorkEstimate
         if (g.CompactInput) ns += 17;
         return FamilyCoarsePricing.Cpu(family.FamilyId, "N." + kind, ns, workers, g,
             $"N.WorkEstimate.20261028.v1;CpuAnchors=33,42,210ns;Draws={work.Draws:R};PoolVisits={work.PoolVisits:R};Comparisons={work.Comparisons:R};Routes={work.Routes};" +
-            "OwnFirstGateReachOnly;UnknownLocalReachUsesFullWork;FourWay18nsEstimated;NoJointPrice;NoNewMeasurement", capacity);
+            "OwnFirstGateReachOnly;UnknownLocalReachUsesFullWork;FourWay18nsEstimated;NoJointPrice" + gateEvidence, capacity);
     }
 }

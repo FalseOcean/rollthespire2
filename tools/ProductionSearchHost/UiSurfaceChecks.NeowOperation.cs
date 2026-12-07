@@ -21,12 +21,14 @@ using MegaCrit.Sts2.Core.Nodes.Events;
 using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.HoverTips;
 using MegaCrit.Sts2.Core.Nodes.Rooms;
+using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.TestSupport;
 using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Bootstrap;
+using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Presentation.Localization;
@@ -40,6 +42,19 @@ internal static partial class UiSurfaceChecks
     private static bool NeowSkipGameStartup(NGame __instance) => !ReferenceEquals(__instance, _neowFixtureGame);
     private static bool NeowSkipStaticSceneStartup(Node __instance) => !_neowStaticSceneNodes.Contains(__instance);
     private static void NeowRecordCardSeen() => _neowSeenCalls++;
+
+    private static int _hoverCaptureFaultsRemaining;
+    private static int _hoverCaptureFaultAttempts;
+    private static void NeowHoverCaptureFault()
+    {
+        _hoverCaptureFaultAttempts++;
+        if (_hoverCaptureFaultsRemaining > 0)
+        {
+            _hoverCaptureFaultsRemaining--;
+            throw new InvalidOperationException("FixtureHoverMainThreadCaptureFailure");
+        }
+    }
+
 
     // Uses the existing PCK/ModelDb/MockSave UI host. The native button scenes,
     // focus/unfocus methods, capture, worker projection and renderer are real.
@@ -84,6 +99,7 @@ internal static partial class UiSurfaceChecks
         string oldUiLanguage = languagePreferences.Preferences.LanguageOverride;
         var fixture = new Harmony("rt2.neow.operation.ui.fixture");
         var product = new Harmony("rt2.neow.operation.ui.product");
+        var productEventObservation = new Harmony(product.Id + ".event");
         bool addedDebugAction = !InputMap.HasAction("debug_hide_event_ui");
         if (addedDebugAction) InputMap.AddAction("debug_hide_event_ui");
         var nodes = new List<Node>();
@@ -98,6 +114,12 @@ internal static partial class UiSurfaceChecks
             operationPreferences.SetOperationPredictionEnabled(true);
             TestMode.IsOn = true;
             typeof(NGame).GetProperty(nameof(NGame.Instance))!.SetValue(null, null);
+            var args = OS.GetCmdlineUserArgs();
+            string pack = Path.GetFullPath(args[Array.IndexOf(args, "--game-pck") + 1]);
+            var detected = GameVersionDetector.DetectFromCandidates([Path.Combine(Path.GetDirectoryName(pack)!, "release_info.json")]);
+            Check(detected.IsExact, "native operation check uses the release matching the provided game pack");
+            runtime = runtime with { Detection = detected, Profile = RuntimeProfileRegistry.Select(detected) };
+            bool modern = RuntimeProfileRegistry.Resolve(detected).SemanticProfileId == RngSemanticProfileId.Modern113;
             typeof(ModRuntime).GetProperty(nameof(ModRuntime.Snapshot))!.SetValue(null, runtime);
             var player = Player.CreateForNewRun<Ironclad>(UnlockState.all, 1);
             var run = RunState.CreateForTest([player], seed: "000000067C0S", ascensionLevel: 0);
@@ -238,9 +260,14 @@ internal static partial class UiSurfaceChecks
             layout.GetNode<Control>("%DialogueHitbox").Hide();
             layout.GetNode<Control>("%FakeNextButtonContainer").Hide();
             contentContainer.Size = new(contentContainer.Size.X, (float)Field(layout, "_originalContentContainerHeight")!);
-            PredictorOperationCapture.Install(product);
-            PredictorOperationEventCapture.Install(product);
-            NeowOperationPredictionPatch.Install(product);
+            if (!StartupPatchInstallation.Install(product, "OperationObservation", PredictorOperationCapture.Install))
+                throw new InvalidOperationException("FixturePatchGroupUnavailable:OperationObservation");
+            if (!StartupPatchInstallation.Install(product, "OperationShopRemoval", PredictorOperationCapture.InstallShopRemovalObserver))
+                throw new InvalidOperationException("FixturePatchGroupUnavailable:OperationShopRemoval");
+            if (!StartupPatchInstallation.Install(productEventObservation, "OperationEventObservation", PredictorOperationEventCapture.Install))
+                throw new InvalidOperationException("FixturePatchGroupUnavailable:OperationEventObservation");
+            if (!StartupPatchInstallation.Install(product, "NeowOperationUi", group => NeowOperationPredictionPatch.Install(group)))
+                throw new InvalidOperationException("FixturePatchGroupUnavailable:NeowOperationUi");
             foreach (string method in new[] { "OnFocus", "OnUnfocus", "OnRelease", "_ExitTree" })
             {
                 var patches = Harmony.GetPatchInfo(AccessTools.Method(typeof(NEventOptionButton), method));
@@ -290,6 +317,48 @@ internal static partial class UiSurfaceChecks
                 await SettleNativeLayout();
             }
             await SettleNativeLayout();
+            if (OS.GetCmdlineUserArgs().Contains("--operation-capture-fault"))
+            {
+                await ReplaceFirstOffer("ARCANE_SCROLL");
+                var owner = buttons[0];
+                var injection = new Harmony("rt2.neow.operation.ui.capturefault");
+                injection.Patch(AccessTools.Method(typeof(PredictorOperationCapture), "Capture",
+                    [typeof(RunState), typeof(string), typeof(Node), typeof(string).MakeByRefType(),
+                        typeof(PredictorOperationCapture.CaptureTiming), typeof(long?)]),
+                    prefix: new HarmonyMethod(typeof(UiSurfaceChecks), nameof(NeowHoverCaptureFault)));
+                try
+                {
+                    _hoverCaptureFaultAttempts = 0;
+                    _hoverCaptureFaultsRemaining = 1;
+                    void MoveTo(Vector2 point) => nativeViewport.PushInput(new InputEventMouseMotion
+                    { Position = point, GlobalPosition = point }, true);
+                    NeowOperationOverlay? ViewOfOwner() => hoverRoot
+                        .GetNodeOrNull<NeowOperationHoverController>(NeowOperationHoverController.NodeName)?
+                        .GetNodeOrNull<NeowOperationOverlay>("Rt2NeowOperationOverlay");
+                    MoveTo(owner.GetGlobalRect().GetCenter());
+                    for (int frame = 0; frame < 45; frame++) await Frames(1);
+                    var failed = ViewOfOwner();
+                    var fault = failed == null ? null : Field(failed, "_preview") as OperationPreview;
+                    File.WriteAllText(Path.Combine(output, "operation-main-thread-fault.json"), JsonSerializer.Serialize(new
+                    {
+                        attempts = _hoverCaptureFaultAttempts,
+                        visible = failed?.IsVisibleInTree() == true && failed.Modulate.A > 0,
+                        faults = fault?.Faults.Select(x => x.Exception.Message).ToArray()
+                    }));
+                    Check(failed is { Modulate.A: > 0 } && failed.IsVisibleInTree() &&
+                        fault?.Faults.Single().Exception.Message == "FixtureHoverMainThreadCaptureFailure" &&
+                        _hoverCaptureFaultAttempts == 1, "capture fault stays visible on the same owner without retrying repeatedly");
+                    MoveTo(new(4, nativeViewport.Size.Y - 4)); await Frames(3);
+                    MoveTo(owner.GetGlobalRect().GetCenter());
+                    await Until(() => ViewOfOwner() is { Modulate.A: > 0 } recovered &&
+                        Field(recovered, "_preview") is OperationPreview forecast && forecast.Faults.IsEmpty &&
+                        !forecast.Branches.IsEmpty, "leaving and re-entering the real hover recovers a normal forecast");
+                    Check(_hoverCaptureFaultAttempts == 2, "native rehover makes exactly one new capture");
+                    GD.Print("OPERATION_MAIN_THREAD_FAULT_PASS visible=true;bounded=true;nativeRehover=true");
+                }
+                finally { _hoverCaptureFaultsRemaining = 0; injection.UnpatchAll(injection.Id); }
+                return;
+            }
             if (OS.GetCmdlineUserArgs().Contains("--held-relic-hover-ui"))
             {
                 File.WriteAllText(receipt, "{\"passed\":false,\"state\":\"not-run\",\"reason\":\"held-relic-hover-ui\"}");
@@ -315,7 +384,8 @@ internal static partial class UiSurfaceChecks
             }
             if (OS.GetCmdlineUserArgs().Contains("--operation-surfaces-only"))
             {
-                if (!OS.GetCmdlineUserArgs().Contains("--operation-rf-coexistence"))
+                if (OperationSequenceCheck() == null && !OS.GetCmdlineUserArgs().Contains("--operation-rf-coexistence") &&
+                    !OS.GetCmdlineUserArgs().Contains("--transform-console-freshness"))
                 {
                     RunOperationFreshnessChecks(run, runtime.Detection.NormalizedVersion, game, output);
                     await ReplaceFirstOffer("PRECARIOUS_SHEARS");
@@ -337,6 +407,8 @@ internal static partial class UiSurfaceChecks
             NeowOperationHoverController Controller() => hoverRoot.GetNode<NeowOperationHoverController>(NeowOperationHoverController.NodeName);
             NeowOperationOverlay? View() => hoverRoot.GetNodeOrNull<NeowOperationHoverController>(NeowOperationHoverController.NodeName)
                 ?.GetNodeOrNull<NeowOperationOverlay>("Rt2NeowOperationOverlay");
+            // The prepared overlay is visible in the tree for layout while it is still transparent.
+            NeowOperationOverlay? PublishedView() => View() is { Modulate.A: > 0 } view && view.IsVisibleInTree() ? view : null;
             void Hover(NEventOptionButton button) => button.EmitSignal(Control.SignalName.MouseEntered);
             void Unhover(NEventOptionButton button) => button.EmitSignal(Control.SignalName.MouseExited);
             async Task MovePointer(Vector2 position, int frames = 3)
@@ -440,7 +512,11 @@ internal static partial class UiSurfaceChecks
                 layoutEvidence.Add(evidence);
                 GD.Print($"NEOW_NATURAL_LAYOUT case={caseIndex};viewport={viewportSize};language={language};fits={allContentFits};tailVisible={allTailsVisible};evidence={name}.json");
             }
-            var originalRewards = player.PlayerRng.Rewards.ToSerializable();
+            var bonesRng = modern ? PredictorOperationCapture.NonCombatGeneration(player) : player.PlayerRng.Rewards;
+            var originalBonesRng = bonesRng.ToSerializable();
+            // The 0.111 oracle has an instance Shuffle; it is absent in 0.114.
+            var legacyBonesShuffle = modern ? null : typeof(Rng).GetMethod("Shuffle")?.MakeGenericMethod(typeof(RelicModel))
+                ?? throw new MissingMethodException(typeof(Rng).FullName, "Shuffle");
             int complexCursorSteps = -1, sameCursorSteps = -1;
             int expectedFaces = 0, renderedFaces = 0, bonesTextCards = 0;
             int passiveCards = 0, summaryCardRows = 0, summaryCardGroups = 0, directFocusSwitches = 0, naturalFitSummaries = 0;
@@ -487,7 +563,7 @@ internal static partial class UiSurfaceChecks
                 // Case0 is the ordinary card-only control; case2 supplies an ordinary natural summary.
                 foreach (int caseIndex in layoutOnly ? new[] { 0, 2, 3, 4 } : Enumerable.Range(0, 12))
                 {
-                    player.PlayerRng.Rewards.LoadFromSerializable(originalRewards);
+                    bonesRng.LoadFromSerializable(originalBonesRng);
                     string replacement = caseIndex switch
                     {
                         11 => "ORRERY", 10 => "ALCHEMICAL_COFFER", 9 => "TOY_BOX", 8 => "SEA_GLASS", 7 => "ASTROLABE",
@@ -506,14 +582,16 @@ internal static partial class UiSurfaceChecks
                         string[] pair = caseIndex == 4 ? ["KALEIDOSCOPE", "LARGE_CAPSULE"] : ["SCROLL_BOXES", "WINGED_BOOTS"];
                         Check(pair.All(entry => eligible.Any(r => r.Id.Entry == entry)),
                             "actual native Bones pool contains both controlled fixture candidates");
-                        var cursor = new MegaCrit.Sts2.Core.Random.Rng(originalRewards);
+                        var cursor = new Rng(originalBonesRng);
                         int reached = -1;
                         for (int step = 0; step < 20000; step++)
                         {
-                            var test = new MegaCrit.Sts2.Core.Random.Rng(cursor.ToSerializable());
-                            var shuffled = eligible.ToList(); test.Shuffle(shuffled);
+                            var test = new Rng(cursor.ToSerializable());
+                            var shuffled = eligible.ToList();
+                            if (modern) MegaCrit.Sts2.Core.Extensions.ListExtensions.UnstableShuffle(shuffled, test);
+                            else legacyBonesShuffle!.Invoke(test, [shuffled]);
                             if (shuffled.Take(2).Select(r => r.Id.Entry).Order().SequenceEqual(pair.Order()))
-                            { reached = step; player.PlayerRng.Rewards.LoadFromSerializable(cursor.ToSerializable()); break; }
+                            { reached = step; bonesRng.LoadFromSerializable(cursor.ToSerializable()); break; }
                             cursor.NextInt();
                         }
                         Check(reached >= 0, "actual native Bones pool reaches controlled pair through a cloned-cursor search");
@@ -537,8 +615,8 @@ internal static partial class UiSurfaceChecks
                     int originalTipSeen = _neowSeenCalls;
                     nativeTooltipSeenCalls[key + (caseIndex == 4 ? "-different" : caseIndex == 3 ? "-same" : "") + "-" + viewportSize] = originalTipSeen - seenBeforeFocus;
                     Check(hoverRoot.GetChildren().OfType<NHoverTipSet>().Any(), key + " original native tooltip remains");
-                    await Until(() => View() is { Visible: true }, key + " focus publishes real renderer");
-                    var view = View()!;
+                    await Until(() => PublishedView() != null, key + " focus publishes real renderer");
+                    var view = PublishedView()!;
                     if (key == "ASTROLABE")
                     {
                         // Isolate detached card-node creation from enumeration;
@@ -565,6 +643,9 @@ internal static partial class UiSurfaceChecks
                         await LeavePointer();
                         continue;
                     }
+                    if (key == "SCROLL_BOXES")
+                        Check(rendered.Branches.Single().Sections.SelectMany(section => section.CardGroups).ToArray() is { Length: 2 } scrollGroups &&
+                            scrollGroups.All(group => group.Cards.Length == 3), "Scroll Boxes retains both three-card bundles");
                     if (key == "KALEIDOSCOPE") Check(rendered.Branches.Single().Sections.Sum(s => s.CardGroups.Length) == 2,
                         "Kaleidoscope retains both three-card groups");
                     if (key == "LEAD_PAPERWEIGHT") Check(rendered.Branches.Single().Sections.SelectMany(section => section.CardGroups)
@@ -592,8 +673,10 @@ internal static partial class UiSurfaceChecks
                                 (shared with { Id = 0 }) == (card with { Id = 0 }))) : row.Cards.Length;
                     int faceCount = suppressBranchCards ? 0 : rendered.Branches.Sum(b => b.Sections.Sum(s => s.CardGroups.Sum(g => g.Cards.Length) +
                         s.Rows.Sum(r => ArtworkCount(s, r))));
-                    Check(cards.Length == faceCount && cards.All(c => c.IsVisibleInTree()),
-                        key + " every projected artwork slot has one visible native NCard; no silent text fallback");
+                    Check(!view.HasPendingCardFaces && cards.Length == faceCount && cards.All(c => c.IsVisibleInTree()),
+                        key + $" every projected artwork slot has one visible native NCard; expected={faceCount}; " +
+                        $"actual={cards.Length}; visible={cards.Count(card => card.IsVisibleInTree())}; " +
+                        $"overlayAlpha={view.Modulate.A}; pendingCardFaces={view.HasPendingCardFaces}");
                     expectedFaces += faceCount; renderedFaces += cards.Length;
                     if (key == "NEOWS_BONES") bonesTextCards += rendered.Branches.Sum(b => b.Sections.Sum(s => s.Rows.Sum(r => r.Cards.Length)));
                     if (key is "SCROLL_BOXES" or "KALEIDOSCOPE") Check(cards.Any(c => c.Visible), key + " real native card faces rendered");
@@ -652,9 +735,22 @@ internal static partial class UiSurfaceChecks
                             summaryCardGroups++;
                         }
                     }
-                    Check(!summaryLines.Any(line => line.Contains("选一", StringComparison.Ordinal) || line.Contains("全部获得", StringComparison.Ordinal) ||
-                        line.Contains("滚轮", StringComparison.Ordinal) || line.Contains("悬停", StringComparison.Ordinal)),
-                        key + " summary contains outcomes without selection or browsing teaching");
+                    var uiText = JsonUiTextProvider.CreateUi13(language);
+                    string bundleChoice = uiText.Get("operation.chooseOneBundle");
+                    if (caseIndex == 3)
+                        Check(summaryLines.Count(line => line == bundleChoice) == 1,
+                            "Bones Scroll Boxes explains that the player takes exactly one whole bundle");
+                    if (caseIndex == 4)
+                    {
+                        string perRewardChoice = uiText.Get("operation.choosePerReward");
+                        Check(summaryLines.Count(line => line == perRewardChoice) == rendered.Branches.Length,
+                            "each Bones Kaleidoscope branch keeps its independent reward choices");
+                    }
+                    Check(!summaryLines.Any(line => (line.Contains("选一", StringComparison.Ordinal) && !(caseIndex == 3 && line == bundleChoice)) ||
+                        line.Contains("任选", StringComparison.Ordinal) || line.Contains("任意顺序", StringComparison.Ordinal) ||
+                        line.Contains("全部获得", StringComparison.Ordinal) || line.Contains("滚轮", StringComparison.Ordinal) ||
+                        line.Contains("悬停", StringComparison.Ordinal)),
+                        key + " summary neither offers a free choice of acquisition route nor teaches browsing");
                     await Frames(4);
                     void Geometry(string phase)
                     {
@@ -824,7 +920,7 @@ internal static partial class UiSurfaceChecks
                         Check(_neowSeenCalls == nativeSeenAfterMove && Signature() == before,
                             key + " passive art motion/wheel preserves native state and seen-card count");
                         await MovePointer(button.GetGlobalRect().GetCenter());
-                        await Until(() => View() is { Visible: true }, key + " native refocus repopulates actual preview");
+                        await Until(() => PublishedView() != null, key + " native refocus repopulates actual preview");
                     }
                     else Check(_neowSeenCalls == originalTipSeen && Signature() == before,
                         key + " text-only hover preserves native state and seen-card count");
@@ -838,7 +934,7 @@ internal static partial class UiSurfaceChecks
                     Controller()._Process(.05);
                     Check(ReferenceEquals(Field(Controller(), "_owner"), nextButton) && Field(Controller(), "_snapshot") != null,
                         key + " brief cross-option focus captures the next forecast without a dwell gate");
-                    await Until(() => View() is { Visible: true }, key + " direct focus switch publishes actual next option");
+                    await Until(() => PublishedView() != null, key + " direct focus switch publishes actual next option");
                     Check(((OperationPreview)Field(View()!, "_preview")!).Source.Entry == nextButton.Option.Relic!.Id.Entry,
                         key + " switched preview belongs to actual newly focused option");
                     Check(Signature() == before, key + " direct switch preserves native run and RNG");
@@ -848,7 +944,7 @@ internal static partial class UiSurfaceChecks
                         key + " native pointer departure clears both views without a grace interval");
                 }
             }
-            player.PlayerRng.Rewards.LoadFromSerializable(originalRewards);
+            bonesRng.LoadFromSerializable(originalBonesRng);
             if (layoutOnly)
             {
                 File.WriteAllText(receipt, JsonSerializer.Serialize(new { passed = true, checks, layoutOnly = true,
@@ -984,11 +1080,12 @@ internal static partial class UiSurfaceChecks
                     new(new Vector2(700, 300), failureView.CardsDesiredSize));
                 await Frames(4);
                 var combatHosts = Descendants(failureView).OfType<Control>().Where(node => node.Name.ToString().StartsWith("Rt2NeowCardStack_", StringComparison.Ordinal)).ToArray();
-                var combatLines = Descendants(failureView.GetNode<Control>("Rt2NeowSummary")).OfType<Label>().Select(label => label.Text).ToArray();
                 Check(combatHosts.Length == rewardGroups && combatHosts.All(host => host.GetMeta("rt2_stacked").AsBool() == (rewardGroups > 1)) &&
-                    combatLines.Count(line => System.Text.RegularExpressions.Regex.IsMatch(line, "^组[1-2]：")) == rewardGroups &&
-                    Descendants(failureView).OfType<NCard>().Count() == rewardGroups * 3,
-                    "post-combat multi-reward A3 keeps distinct stacks and one complete text row per reward; ordinary single reward stays flat");
+                    combatHosts.Zip(rewards).All(pair => Descendants(pair.First).OfType<NCard>()
+                        .Select(card => card.Model!.Id.Entry).SequenceEqual(pair.Second.Cards.Select(card => card.Key.Entry))),
+                    "post-combat faces preserve each reward's cards; multiple groups stack and one reward stays flat");
+                Check(failureView.GetNodeOrNull<Control>("Rt2NeowSummary") == null && failureView.SummaryDesiredSize == Vector2.Zero,
+                    "card-only post-combat previews reserve no duplicate summary");
                 await Screenshot($"operation-event-combat-{rewardGroups}-groups-projection-zh.png");
             }
             hoverRoot.RemoveChild(failureView); failureView.QueueFree();
@@ -1017,14 +1114,16 @@ internal static partial class UiSurfaceChecks
                 leafPreview.Branches.SelectMany(branch => branch.Sections).SelectMany(section => section.CardGroups).Single().Cards.Length > 0 &&
                 leafPreview.Branches.Single().PathsExamined > 1,
                 "New Leaf actual forecast enumerates all real native target paths into one D2 result group");
-            leafController._Process(0); leafController.SetProcess(true); await Frames(5);
-            Check(View() is { Visible: true } leafView && leafView.GetNodeOrNull<Control>("Rt2NeowSummary") == null &&
+            leafController._Process(0); leafController.SetProcess(true);
+            await Until(() => PublishedView() != null, "New Leaf publishes the completed native card stack");
+            var leafView = PublishedView()!;
+            Check(leafView.GetNodeOrNull<Control>("Rt2NeowSummary") == null &&
                 Descendants(leafView).OfType<NCard>().Any() &&
                 Descendants(leafView).OfType<Control>().Where(node => node.Name.ToString().StartsWith("Rt2NeowCardStack_", StringComparison.Ordinal))
                     .All(stack => stack.GetMeta("rt2_stacked").AsBool()),
                 "New Leaf completed actual worker displays a passive D2 stack without a text panel");
             var leafGroups = leafPreview.Branches.SelectMany(branch => branch.Sections).SelectMany(section => section.CardGroups).ToArray();
-            var leafStack = Descendants(View()!).OfType<Control>().Single(node => node.Name.ToString().StartsWith("Rt2NeowCardStack_", StringComparison.Ordinal));
+            var leafStack = Descendants(leafView).OfType<Control>().Single(node => node.Name.ToString().StartsWith("Rt2NeowCardStack_", StringComparison.Ordinal));
             var leafTiles = leafStack.GetChildren().OfType<Control>().Where(tile => tile.GetChildren().OfType<NCard>().Any()).ToArray();
             Check(leafGroups.Single().EarliestFirst && leafStack.GetMeta("rt2_earliest_first").AsBool() &&
                 leafTiles[0].ZIndex == leafTiles.Max(tile => tile.ZIndex) && Math.Abs(leafTiles[0].Modulate.R - 1) < .001f,
@@ -1058,7 +1157,7 @@ internal static partial class UiSurfaceChecks
                     !(bool)Field(featureController, "_captureQueued")!,
                     "late worker completion and new native hovers cannot restart a disabled feature");
                 featurePreferences.SetOperationPredictionEnabled(true);
-                await Until(() => View() is { Visible: true }, "re-enabled feature refreshes the currently focused native option");
+                await Until(() => PublishedView() != null, "re-enabled feature refreshes the currently focused native option");
                 Check(!ReferenceEquals(featureSnapshot, Field(featureController, "_snapshot")) &&
                     ((OperationPreview)Field(View()!, "_preview")!).Source.Entry == buttons[2].Option.Relic!.Id.Entry,
                     "re-enable captures the current option afresh instead of publishing the cancelled option");
@@ -1078,7 +1177,14 @@ internal static partial class UiSurfaceChecks
             Check(staleWork != null, "stale test starts actual detached work");
             player.Gold++;
             await Until(() => staleWork!.IsCompleted, "stale detached work finishes");
-            control._Process(0);
+            // Finish staged card preparation without a polling refresh or a replacement capture.
+            // A prematurely published stale preview must fail on the first frame it is visible.
+            for (int frame = 0; frame < 900 && !(bool)Field(control, "_captureQueued")!; frame++)
+            {
+                control._Process(0);
+                if (PublishedView() != null) break;
+                await Frames(1);
+            }
             Check(View() == null && (bool)Field(control, "_captureQueued")!, "changed native state cannot publish stale result");
             player.Gold--; Unhover(buttons[1]); await LeavePointer(); await Frames(15);
             Check(View() == null && Signature() == stable, "stale refresh cannot refill after leaving");
@@ -1110,7 +1216,7 @@ internal static partial class UiSurfaceChecks
             buttonHost.AddChild(clickButton); clickButton.EnableButton();
             await SettleNativeLayout();
             await MovePointer(clickButton.GetGlobalRect().GetCenter());
-            await Until(() => View() is { Visible: true }, "native release begins with visible actual prediction");
+            await Until(() => PublishedView() != null, "native release begins with visible actual prediction");
             var clickPosition = clickButton.GetGlobalRect().GetCenter();
             var clickStates = new List<object>();
             void RecordClickState(string stage)
@@ -1127,7 +1233,7 @@ internal static partial class UiSurfaceChecks
                     focused = valid ? Field(clickButton, "<IsFocused>k__BackingField") : null, pressed = valid ? Field(clickButton, "_isPressed") : null,
                     nativeRect = valid ? clickButton.GetGlobalRect().ToString() : null,
                     predictionOwner = Field(Controller(), "_owner") is Node owner ? owner.GetPath().ToString() : null,
-                    predictionVisible = View()?.IsVisibleInTree() ?? false,
+                    predictionVisible = PublishedView() != null,
                     predictionRegions = View()?.VisibleRegions.Select(rect => rect.ToString()).ToArray() ?? [] });
                 File.WriteAllText(Path.Combine(output, "neow-native-click-states.json"),
                     JsonSerializer.Serialize(clickStates, new JsonSerializerOptions { WriteIndented = true }));
@@ -1182,6 +1288,7 @@ internal static partial class UiSurfaceChecks
             _neowStaticSceneNodes.Clear();
             if (addedDebugAction) InputMap.EraseAction("debug_hide_event_ui");
             _neowFixtureGame = null;
+            productEventObservation.UnpatchAll(productEventObservation.Id);
             product.UnpatchAll(product.Id); fixture.UnpatchAll(fixture.Id);
             typeof(NGame).GetProperty(nameof(NGame.Instance))!.SetValue(null, oldGame);
             foreach (var node in nodes) if (GodotObject.IsInstanceValid(node)) node.Free();

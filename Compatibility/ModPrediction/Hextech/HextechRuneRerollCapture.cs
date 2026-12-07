@@ -162,16 +162,35 @@ internal static class HextechRuneRerollCapture
                     var nativeRarity = Enum.ToObject(Mod("HextechRarityTier"), nextRarity);
                     try
                     {
-                        AuditAvailability(assembly, builder, nativeRarity);
+                        var catalog = Mod("HextechCatalog");
                         // These audited pools exclude owned/forbidden identities,
                         // but deliberately retain current and seen identities:
                         // each detached step must apply its own changing context.
-                        var models = (List<RelicModel>)Invoke(builder, "BuildSelectableRunePool", player, nativeRarity, run, null)!;
+                        var (models, unverified) = ReadSelectableRunes(builder, catalog, nativeRarity, run, player);
                         object?[] args = [models, tags, endless, 0];
                         var tagWeights = (List<int>)Method(builder, "BuildRuneTagWeights", 4).Invoke(null, args)!;
                         var definitions = models.Select((model, i) => new HextechRuneRerollPoolCandidate(Option(model), tagWeights[i],
                             (bool)Invoke(builder, "IsRuneForCharacter", model, character)!)).ToImmutableArray();
-                        pools.Add(new(nextRarity, definitions));
+                        ImmutableArray<HextechRuneRerollOption> potential = [];
+                        if (unverified.Length > 0)
+                        {
+                            try { potential = UnverifiedCandidates(builder, catalog, run, player, unverified).Select(Option).ToImmutableArray(); }
+                            catch (Exception error)
+                            {
+                                // Older integrations can lack a static exclusion. Keep
+                                // the observed pool and conservatively retain these IDs.
+                                RolltheSpire2.Bootstrap.RuntimeLog.WarnException("operation=HextechUnverifiedRuneExclusions;rarity=" + nextRarity, error);
+                                potential = unverified.Select(type =>
+                                {
+                                    var id = ModelDb.GetId(type);
+                                    return new HextechRuneRerollOption(new(id.Category, id.Entry), nextRarity, false, false);
+                                }).ToImmutableArray();
+                            }
+                        }
+                        pools.Add(new(nextRarity, definitions)
+                        {
+                            Unverified = potential
+                        });
                         if (stageRarity is { } requiredStage && definitions.Any(c => c.Option.Guaranteed)) needed.Add(requiredStage);
                     }
                     catch (Exception error)
@@ -207,11 +226,37 @@ internal static class HextechRuneRerollCapture
         return snapshot with { Fingerprint = fingerprint };
     }
 
-    private static void AuditAvailability(Assembly assembly, Type builder, object rarity)
+    internal static (List<RelicModel> Eligible, Type[] Unverified) ReadSelectableRunes(Type builder, Type catalog,
+        object rarity, RunState run, Player player)
     {
-        Type Mod(string name) => assembly.GetType("HextechRunes." + name, true)!;
-        var types = ((IEnumerable)Invoke(Mod("HextechCatalog"), "GetConfigurablePlayerRuneTypesForRarity", rarity)!).Cast<Type>();
-        HextechRuneAvailabilityAudit.Validate(assembly, types);
+        var types = ((IEnumerable)Invoke(catalog, "GetConfigurablePlayerRuneTypesForRarity", rarity)!).Cast<Type>();
+        var (known, unverified) = HextechRuneAvailabilityAudit.Partition(catalog.Assembly, types);
+        var models = unverified.Length == 0
+            ? (List<RelicModel>)Invoke(builder, "BuildSelectableRunePool", player, rarity, run, null)!
+            : (List<RelicModel>)Invoke(builder, "FilterSelectableRunes", player, known, run, null)!;
+        return (models, unverified);
+    }
+
+    // These native filters only use the run configuration, act or registered identity.
+    // Keep unknown availability delegates away from the live player.
+    private static IEnumerable<RelicModel> UnverifiedCandidates(Type builder, Type catalog, RunState run, Player player, Type[] types)
+    {
+        var disabled = (IReadOnlySet<string>)Invoke(builder, "GetEffectiveDisabledPlayerRuneIds", run)!;
+        var owned = player.Relics.Where(relic => (bool)Invoke(catalog, "IsHextechRelic", relic)!)
+            .Select(relic => relic.CanonicalInstance?.Id ?? relic.Id).ToHashSet();
+        var excluded = ((IEnumerable<ModelId>)Invoke(catalog, "GetMutuallyExclusivePlayerRuneIds", owned)!).ToHashSet();
+        excluded.UnionWith(owned);
+        var compatibility = catalog.Assembly.GetType("HextechRunes.HextechRuntimeRuneCompatibility", true)!;
+        var runtime = compatibility.GetMethod("GetPlayerRunePoolRuntimeFilter", Members, null, Type.EmptyTypes, null)
+            ?.Invoke(null, null) as Func<Type, bool> ??
+            Method(compatibility, "IsPlayerRuneAvailableForCurrentRuntime", 1).CreateDelegate<Func<Type, bool>>();
+        foreach (var type in types)
+        {
+            var id = ModelDb.GetId(type);
+            if (!disabled.Contains(id.Entry) && !excluded.Contains(id) && runtime(type) &&
+                (bool)Invoke(catalog, "IsPlayerRuneAllowedInAct", type, run.CurrentActIndex)!)
+                yield return ModelDb.GetById<RelicModel>(id);
+        }
     }
 
     private static void ValidateCallback(Delegate callback, Type coordinator, bool enemy)

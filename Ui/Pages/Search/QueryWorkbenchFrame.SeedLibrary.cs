@@ -9,7 +9,7 @@ namespace RolltheSpire2.Ui.Pages.Search;
 internal sealed partial class QueryWorkbenchFrame
 {
     internal event Action<SearchResultAction>? FavoriteSeedRequested;
-    internal event Action<SearchResultAction>? OpenResultRequested;
+    internal event Action<SearchResultBrowse<SearchResultAction>>? OpenResultRequested;
     internal void ShowLibraryReceipt(string message) => ReceiptText(message);
 
     private Button FavoriteResultButton(SearchResultAction action)
@@ -21,7 +21,11 @@ internal sealed partial class QueryWorkbenchFrame
         button.Pressed += () =>
         {
             try { FavoriteSeedRequested?.Invoke(action); }
-            catch (Exception ex) { ReceiptText(ex.Message); }
+            catch (Exception ex)
+            {
+                _persistence.RecordPresentationFailure(ex, "FavoriteSeed", action.Result.Seed);
+                ReceiptText(_text.Get("issues.library_failed"));
+            }
         };
         return button;
     }

@@ -3,20 +3,25 @@ using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Tooltips;
 using Godot;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Search.Contracts;
 
 namespace RolltheSpire2.Ui.Pages.Search.Editors;
 
 internal sealed partial class NeowSearchEditor
 {
-    internal static string PartyUnsupportedText(ModelKey option, bool zh) => Core.Effects.PartyNeowAdmission.UnsupportedReason(option) switch
+    internal static string PartyUnsupportedText(ModelKey option, bool zh)
     {
-        "Party.N.DeferredToT" => zh ? "变牌结果归 T；本轮未接入多人变牌或其领取前提。" : "Transformation belongs to T; multiplayer transform results/premises are not supported yet.",
-        "Party.N.NestedTransactionAndBagPropagationUnclosed" => zh ? "内部遗物的完整领取效果与多人遗物池变化尚未闭合。" : "Nested pickup effects and multiplayer relic-bag changes are not fully modeled.",
-        "Party.N.MultiplayerOnlyCombinedPoolNotCaptured" => zh ? "尚未接入该选项的多人专属混合卡池。" : "This option's multiplayer-only combined card pool is not captured yet.",
-        "Party.N.ConcreteDeckChoiceOrLaterParticipantHooksUnclosed" => zh ? "缺少具体牌组选择，或尚未验证它对后续参与玩家的影响。" : "Concrete deck choices or effects on later participants are not modeled yet.",
-        _ => ""
-    };
+        string? key = Core.Effects.PartyNeowAdmission.UnsupportedReason(option) switch
+        {
+            "Party.N.DeferredToT" => "issues.party_neow_transform_unsupported",
+            "Party.N.NestedTransactionAndBagPropagationUnclosed" => "issues.party_neow_relic_effect_unconfirmed",
+            "Party.N.MultiplayerOnlyCombinedPoolNotCaptured" => "issues.party_neow_combined_pool_unconfirmed",
+            "Party.N.ConcreteDeckChoiceOrLaterParticipantHooksUnclosed" => "issues.party_neow_later_players_unconfirmed",
+            _ => null
+        };
+        return key is null ? "" : JsonUiTextProvider.CreateUi13(zh ? "zh" : "en").Get(key);
+    }
     private readonly Dictionary<int, HashSet<ModelKey>> _partyOffers = [];
     private readonly Dictionary<int, int> _partyModes = [];
     private readonly Dictionary<int, IReadOnlyList<Core.Effects.PartyNeowChoice>> _partyChoices = [];
@@ -74,9 +79,10 @@ internal sealed partial class NeowSearchEditor
             b.Pressed += () => { _partyModes[_activeSeat] = mode; OpeningChanged?.Invoke(); RenderPartyOffers(); };
             modes.AddChild(b);
         }
-        header.AddChild(_p.Label(_language == "zh" ? "参与玩家按 P1 → Pn 完整领取；其他玩家等待。" : "Participants complete pickups in slot order; others wait.", 16));
         if (PartyMode > 0)
         {
+            if (_runtime.Compatibility.UsesLegacyPartyPickupOrder)
+                header.AddChild(_p.Label(_language == "zh" ? "参与玩家按 P1 → Pn 完整领取；其他玩家等待。" : "Participants complete pickups in slot order; others wait.", 16));
             if (_source is { } selectedOption)
             foreach (var domain in Core.Effects.PartyNeowAdmission.ChoiceDomains(selectedOption))
             {

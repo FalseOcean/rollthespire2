@@ -2,9 +2,14 @@ using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
+using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.Saves.Validation;
+using MegaCrit.Sts2.Core.Timeline;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Compatibility;
+using RolltheSpire2.Core.Authority.Runtime;
 using RolltheSpire2.Infrastructure.ContentNames;
+using RolltheSpire2.Infrastructure.Snapshots.RuntimeAuthority;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Pages.SaveStatus;
 using RolltheSpire2.Ui.Shell;
@@ -108,6 +113,7 @@ internal static class SaveStatusVersionChecks
                     page.Free();
                 }
             }
+            checks += CheckSemanticContent(surface, baseline);
             checks += CheckLauncherInput(scene, baseline);
             checks += CheckLauncherToggle(scene, baseline);
         }
@@ -117,6 +123,123 @@ internal static class SaveStatusVersionChecks
         }
         Console.WriteLine($"SAVE_STATUS_VERSION_UI_PASS checks={checks}");
         return 0;
+    }
+
+    private static int CheckSemanticContent(Control surface, ModRuntimeSnapshot runtime)
+    {
+        const string cards = RuntimeAuthorityDomains.Cards, relics = RuntimeAuthorityDomains.Relics,
+            bosses = RuntimeAuthorityDomains.Bosses;
+        var nativeVersion = NativeGameFixture.GameVersionOr("0.111.0");
+        var vanilla = VerifiedVanillaBaselineRegistry.GetAll().Single(b => b.GameVersion == nativeVersion);
+        var observed = RuntimeAuthoritySnapshotCapture.Capture(nativeVersion);
+        var original = RuntimeAuthorityEnvironment.Current;
+        var page = new SaveStatusPage(runtime);
+        surface.AddChild(page);
+        int checks = 0;
+        void Require(bool ok, string message)
+        {
+            if (!ok) throw new InvalidOperationException("SaveStatusSemanticContent: " + message);
+            checks++;
+        }
+        RuntimeAuthoritySnapshot WithDomains(IReadOnlyList<RuntimeSemanticDomainSnapshot> domains,
+            IReadOnlyList<RuntimeUnlockAuthorityDomainSnapshot> unlocks) => observed with
+        {
+            SemanticUniverse = domains, UnlockAuthority = unlocks,
+            Fingerprint = RuntimeSemanticFingerprint.Build(observed.FingerprintSchemaVersion, domains, unlocks)
+        };
+        RuntimeAuthorityInterpretation Verify(RuntimeAuthoritySnapshot snapshot, SemanticEnvironmentStatus status,
+            string[] differences)
+        {
+            var actual = RuntimeAuthorityEnvironment.PublishVerifiedObservation(runtime, snapshot).Interpretation;
+            Require(actual.EnvironmentStatus == status, $"{snapshot.GameVersion}/{status} got {actual.EnvironmentStatus} ({actual.EnvironmentReason})");
+            Require(actual.DomainComparisons.Where(d => d.Status == RuntimeAuthorityDomainComparisonStatus.Mismatch)
+                .Select(d => d.Domain).SequenceEqual(differences), "only the expected content categories differ");
+            return actual;
+        }
+        try
+        {
+            Require(observed.Fingerprint.Complete && observed.Fingerprint.OverallSemanticHash == vanilla.OverallSemanticHash,
+                "unmodified native catalog and unlock authority reproduce the strict vanilla receipt");
+            Verify(observed, SemanticEnvironmentStatus.VerifiedVanillaMatch, []);
+
+            var save = SaveManager.Instance;
+            var originalProgress = save.Progress;
+            var revealed = originalProgress.ToSerializable();
+            revealed.Epochs = EpochModel.AllEpochIds.Select(id => new SerializableEpoch(id, EpochState.Revealed)).ToList();
+            var validation = new DeserializationContext();
+            try
+            {
+                save.Progress = ProgressState.FromSerializable(revealed, validation);
+                var progressed = RuntimeAuthoritySnapshotCapture.Capture(nativeVersion);
+                Require(!validation.HasFatal && progressed.CurrentUnlockState.Any(domain =>
+                    domain.StateComplete && domain.Count > observed.FindCurrentUnlockDomain(domain.Domain)?.Count),
+                    "advancing real native profile progress changes the observed unlock state");
+                Require(progressed.Fingerprint.OverallSemanticHash == observed.Fingerprint.OverallSemanticHash,
+                    "native progress does not change the catalog or the runtime unlock universe");
+                Verify(progressed, SemanticEnvironmentStatus.VerifiedVanillaMatch, []);
+            }
+            finally { save.Progress = originalProgress; }
+
+            var extendedUnlocks = observed.UnlockAuthority.Select(domain => domain.Domain == cards
+                ? domain with { UnlockUniverse = [.. domain.UnlockUniverse, "CARD:SEMANTIC_STATUS_UNLOCK_FIXTURE"] } : domain).ToArray();
+            var unlockChange = WithDomains(observed.SemanticUniverse, extendedUnlocks);
+            Require(unlockChange.Fingerprint.Complete &&
+                unlockChange.Fingerprint.OverallSemanticHash != observed.Fingerprint.OverallSemanticHash,
+                "unlock-only change still changes the strict overall fingerprint");
+            var fullUnlocks = vanilla.VanillaUnlockUniverse.Select(d => new RuntimeCurrentUnlockDomainSnapshot(d.Key, d.Value, true, "")).ToArray();
+            Require(Verify(unlockChange with { CurrentUnlockState = fullUnlocks, CaptureIssues = ["metadata fixture"] },
+                SemanticEnvironmentStatus.VerifiedVanillaMatch, []).VanillaUnlockStatus == VanillaUnlockOverallStatus.Full,
+                "current vanilla unlock progress remains independent of modded unlock authority and diagnostics");
+            var missingUnlock = WithDomains(observed.SemanticUniverse, []);
+            Require(!missingUnlock.Fingerprint.Complete && missingUnlock.Fingerprint.HasCompleteContent(),
+                "unavailable unlock authority still leaves all game content readable");
+            Verify(missingUnlock, SemanticEnvironmentStatus.VerifiedVanillaMatch, []);
+
+            const string newerVersion = "0.114.9";
+            Verify(observed with { GameVersion = newerVersion }, SemanticEnvironmentStatus.KnownBaselineMatchButGameVersionUnverified, []);
+            var missingBoss = observed.SemanticUniverse.Where(d => d.Domain != bosses).ToArray();
+            var incomplete = WithDomains(missingBoss, observed.UnlockAuthority);
+            Verify(incomplete, SemanticEnvironmentStatus.Unverified, []);
+            Verify(incomplete with { GameVersion = newerVersion }, SemanticEnvironmentStatus.Unverified, []);
+
+            var changed = WithDomains(missingBoss.Select(d => d.Domain is cards or relics ? d with
+            {
+                Items = [.. d.Items, new RuntimeSemanticItem(d.Domain == cards ? "CARD:SEMANTIC_STATUS_FIXTURE" : "RELIC:SEMANTIC_STATUS_FIXTURE", [])]
+            } : d).ToArray(), observed.UnlockAuthority);
+            Verify(changed with { GameVersion = newerVersion }, SemanticEnvironmentStatus.SemanticMismatch, [cards, relics]);
+            Verify(changed, SemanticEnvironmentStatus.SemanticMismatch, [cards, relics]);
+            foreach (string language in new[] { "en", "zh" })
+            {
+                var text = JsonUiTextProvider.Create(language);
+                page.ApplyLocalization(text, RuntimeGameContentNameResolver.Create(language));
+                var summary = (Label)AccessTools.Field(typeof(SaveStatusPage), "_semanticMessage").GetValue(page)!;
+                var rows = (VBoxContainer)AccessTools.Field(typeof(SaveStatusPage), "_semanticRows").GetValue(page)!;
+                string expected = language == "en" ? $"⚠ Content in Cards, Relics differs from verified vanilla {nativeVersion}."
+                    : $"⚠ 卡牌、遗物与已验证的 {nativeVersion} 原版不同。";
+                Require(summary.Text == expected, $"visible {language} summary lists the two affected categories");
+                Require(rows.GetChildCount() == 7 && rows.GetChild<HBoxContainer>(6).GetChild<Label>(1).Text ==
+                    text.Get(Ui1TextKey.SaveStatusDomainUnavailable), $"visible {language} rows distinguish the unavailable Boss domain");
+            }
+
+            var older = VerifiedVanillaBaselineRegistry.GetAll().First(b => b.DomainHashes[relics] != vanilla.DomainHashes[relics]);
+            var mixed = new Dictionary<string, string>(vanilla.DomainHashes) { [relics] = older.DomainHashes[relics] };
+            var crossVersionMix = RuntimeAuthorityInterpreter.InterpretVanillaContent(newerVersion, observed.FingerprintSchemaVersion, mixed);
+            Require(crossVersionMix.Status == SemanticEnvironmentStatus.SemanticMismatch && crossVersionMix.Domains.Count == 0,
+                "a mixed catalog rules out all known combinations without assigning a spurious domain mismatch");
+            string alternativeVersion = vanilla.GameVersion == "0.114.0" ? "0.113.1" : "0.114.0";
+            Verify(observed with { GameVersion = alternativeVersion }, SemanticEnvironmentStatus.SemanticMismatch,
+                RuntimeAuthorityInterpreter.CompareContentDomains(vanilla.DomainHashes,
+                    VerifiedVanillaBaselineRegistry.GetAll().Single(b => b.GameVersion == alternativeVersion).DomainHashes)
+                    .Where(d => d.Status == RuntimeAuthorityDomainComparisonStatus.Mismatch).Select(d => d.Domain).ToArray());
+        }
+        finally
+        {
+            page.Free();
+            AccessTools.Field(typeof(RuntimeAuthorityEnvironment), "_current").SetValue(null, original);
+            AccessTools.Field(typeof(RuntimeAuthorityEnvironment), "_interpretationKey").SetValue(null, string.Empty);
+        }
+        Console.WriteLine($"SAVE_STATUS_SEMANTIC_CONTENT_PASS version={nativeVersion};checks={checks}");
+        return checks;
     }
 
     private static int _openCalls;

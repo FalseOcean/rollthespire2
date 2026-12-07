@@ -416,7 +416,7 @@ internal static partial class UiSurfaceChecks
         Action<bool, string> check)
     {
         // An isolated projection fixture, not a natural seed: legal fixed
-        // Ironclad candidate subsets make Lens/Wing's zero/one Niche draw
+        // Ironclad candidate subsets make Lens/Wing's zero/one charm draw
         // distinction explicit without a seed search or native-run mutation.
         var eventScene = (PredictorOperationEventScene)original.Scene;
         var nativeRows = eventScene.RewardScene!.Rewards.Where(row => row.Kind == PredictorRewardKind.Card).ToArray();
@@ -450,12 +450,13 @@ internal static partial class UiSurfaceChecks
             return preview.Branches.SelectMany(branch => branch.Sections).SelectMany(section => section.CardGroups).ToImmutableArray();
         }
         bool observed = false;
+        var charmStream = PredictorCardRewardRelicHooks.WingCharmStream(controlled.Context);
         for (int offset = 0; offset < 12 && !observed; offset++)
         {
-            var niche = controlled.State.Streams.Single(stream => stream.Stream == PredictorStream.Niche).Restore();
-            for (int skip = 0; skip < offset; skip++) niche.NextFloat();
+            var cursor = controlled.State.Streams.Single(stream => stream.Stream == charmStream).Restore();
+            for (int skip = 0; skip < offset; skip++) cursor.NextFloat();
             var sample = controlled with { State = controlled.State with { Streams = controlled.State.Streams.Select(stream =>
-                stream.Stream == PredictorStream.Niche ? PredictorStreamState.Capture(PredictorStream.Niche, niche) : stream).ToImmutableArray() } };
+                stream.Stream == charmStream ? PredictorStreamState.Capture(charmStream, cursor) : stream).ToImmutableArray() } };
             PredictorOperationResult After(int previous) => PredictorOperation.Preview(sample,
                 [new ExitCardSelection(), new EnterCardSelection(rows[previous].Id), new RerollCardReward(rows[previous].Id),
                     new ExitCardSelection(), new EnterCardSelection(rows[2].Id), new RerollCardReward(rows[2].Id)]);
@@ -464,24 +465,39 @@ internal static partial class UiSurfaceChecks
                 "controlled philosopher prefixes are accepted by the existing numerical runtime");
             var a = afterCommon.Rewards.Single(row => row.Id == rows[2].Id).Cards;
             var b = afterUncommon.Rewards.Single(row => row.Id == rows[2].Id).Cards;
-            check(BaseCards(a) == BaseCards(b) && afterUncommon.State.Streams.Single(stream => stream.Stream == PredictorStream.Niche).Calls ==
-                afterCommon.State.Streams.Single(stream => stream.Stream == PredictorStream.Niche).Calls + 1,
-                "Lens before Wing leaves common prefix at zero Niche draws and nonblock uncommon prefix at one, preserving target identity and upgrades");
-            if (!a.Where((card, slot) => card.Enchantment != b[slot].Enchantment).Any()) continue;
+            check(afterUncommon.State.Streams.Single(stream => stream.Stream == charmStream).Calls ==
+                afterCommon.State.Streams.Single(stream => stream.Stream == charmStream).Calls + 1,
+                "Lens before Wing leaves the common prefix at zero extra charm draws and the nonblock uncommon prefix at one");
+            bool sameBase = BaseCards(a) == BaseCards(b);
+            if (sameBase && !a.Where((card, slot) => card.Enchantment != b[slot].Enchantment).Any()) continue;
             observed = true;
             var groups = Project(sample, rows[2].Id);
-            var second = groups.Single(group => group.Label == "RewardRerollStep:2").Cards;
-            check(BaseCards(second) == BaseCards(a), "ambiguous enchantment projection preserves every target identity and upgrade");
-            for (int slot = 0; slot < second.Length; slot++)
+            if (sameBase)
             {
-                bool differs = a[slot].Enchantment != b[slot].Enchantment || a[slot].EnchantmentAmount != b[slot].EnchantmentAmount;
-                check(differs ? second[slot].Enchantment == null && second[slot].EnchantmentAmount == 0 :
-                    second[slot].Enchantment == a[slot].Enchantment && second[slot].EnchantmentAmount == a[slot].EnchantmentAmount,
-                    "only actual same-ordinal enchantment disagreement is omitted");
+                var second = groups.Single(group => group.Label == "RewardRerollStep:2").Cards;
+                check(BaseCards(second) == BaseCards(a), "ambiguous enchantment projection preserves every target identity and upgrade");
+                for (int slot = 0; slot < second.Length; slot++)
+                {
+                    bool differs = a[slot].Enchantment != b[slot].Enchantment || a[slot].EnchantmentAmount != b[slot].EnchantmentAmount;
+                    check(differs ? second[slot].Enchantment == null && second[slot].EnchantmentAmount == 0 :
+                        second[slot].Enchantment == a[slot].Enchantment && second[slot].EnchantmentAmount == a[slot].EnchantmentAmount,
+                        "only actual same-ordinal enchantment disagreement is omitted");
+                }
             }
+            else check(charmStream == PredictorStream.Rewards &&
+                groups.Single(group => group.Label == "RewardRerollAfter:1").Cards.SequenceEqual(a) &&
+                groups.Single(group => group.Label == "RewardRerollAfter:2").Cards.SequenceEqual(b),
+                "a shared Rewards cursor can change target identities and each concrete predecessor names its exact result");
             var first = PredictorOperation.Preview(sample, new RerollCardReward(rows[2].Id)).Rewards.Single(row => row.Id == rows[2].Id).Cards;
             check(groups[0].Cards.SequenceEqual(first), "first philosopher ordinal retains its complete original numerical cards");
             var commonScene = (PredictorOperationEventScene)sample.Scene;
+            var oneMissing = sample with { Scene = commonScene with { RewardScene = commonScene.RewardScene! with
+                { Rewards = rows.SetItem(1, rows[1] with { RerollRecipe = null }) } } };
+            var partial = SurfaceOperationPreview.BuildRewardAlternative(oneMissing, rows[2].Id, "REROLL", null);
+            var named = partial.Branches.SelectMany(branch => branch.Sections).SelectMany(section => section.CardGroups)
+                .Single(group => group.SequenceOrdinal == 2);
+            check(!partial.Faults.IsEmpty && named.Label == "RewardRerollAfter:1" && named.Cards.SequenceEqual(a),
+                "a missing uncommon recipe retains the complete second-position result qualified by the common prefix");
             var commonSnapshot = sample with { Scene = commonScene with { RewardScene = commonScene.RewardScene! with
             {
                 SelectedRewardId = rows[0].Id,
@@ -491,7 +507,7 @@ internal static partial class UiSurfaceChecks
                 card.Enchantment?.Entry == "NIMBLE" && card.EnchantmentAmount == 2)),
                 "holding Lens and Wing preserves certain Nimble on all three common ordinals");
         }
-        check(observed, "bounded twelve-position Niche fixture demonstrates an actual same-ordinal enchantment disagreement");
+        check(observed, "bounded charm-stream fixture demonstrates an actual same-position path disagreement");
         check(PredictorOperationCapture.SceneFingerprint(original.Scene) == originalScene && original.State.Streams.SequenceEqual(originalStreams),
             "controlled enchantment projection leaves original native snapshot and streams untouched");
     }

@@ -93,6 +93,11 @@ internal static partial class UiSurfaceChecks
         check(MenuSameValues(synchronousContext, workerContext.Snapshot), "context sliced worker derivation preserves full snapshot values");
         using (var fresh = NewContext())
             check(contextInputs.SemanticEquals(fresh.CompleteOnMainThread()), "context candidate matches fresh native comparer matrix and all other observations");
+        ModelKey[] orderedRelics = [new("RELIC", "BURNING_BLOOD"), new("RELIC", "JUZU_BRACELET")];
+        var startingPair = contextInputs.Effect with { StartingRelics = orderedRelics };
+        check(!ReflectionNeowEffectSnapshotAdapter.EffectInputsEqual(startingPair, startingPair with { StartingRelics = [orderedRelics[1], orderedRelics[0]] }) &&
+            !ReflectionNeowEffectSnapshotAdapter.EffectInputsEqual(startingPair, startingPair with { StartingRelics = [orderedRelics[0]] }),
+            "different starting relic order or membership invalidates the prepared context");
         check(before == MenuNativeSignature(), "observation and worker derivation preserve native models, account progress and any existing RunState/RNG");
 
         // Worker access is rejected by the real thread guard, not a fake adapter.

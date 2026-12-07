@@ -41,11 +41,47 @@ internal static class SurfaceOperationForecast
         var worker = new Worker(snapshot);
         return worker.Finish(worker.BuildRest(snapshot,action,token,demand)) with {Activity=OperationForecastActivity.RestAction,RestAction=action};
     }
+    internal static OperationForecast BuildPassiveDig(ModelKey relic, Exception? obtainIssue = null)
+    {
+        var source = new ModelKey("RELIC", "SHOVEL");
+        var result = RelicIdentity(source, relic);
+        return new(source, [], [], false, [new([], [result], [], 1, obtainIssue == null) { Faulted = obtainIssue != null }], [])
+        { Activity = OperationForecastActivity.RestAction, RestAction = PredictorRestAction.Dig,
+            Faults = obtainIssue == null ? [] : [new("DigObtainCapture", [new SelectRestAction(PredictorRestAction.Dig)], obtainIssue)] };
+    }
+
+    private static OperationOutcomeSource RelicIdentity(ModelKey source, ModelKey relic,
+        OperationOutcomeCategory? category = null, string? featureId = null) =>
+        new(source, [new(OperationOutcomeAction.ObtainRelic, [relic], [], false)], [])
+        { Category = category, FeatureId = featureId };
+
     internal static OperationForecast BuildRewardAlternative(PredictorOperationSnapshot snapshot,long rewardId,
         string optionId,long? wingId,CancellationToken token=default,OperationSurfaceForecastScope? demand=null)
     {
         var worker = new Worker(snapshot);
-        return worker.Finish(worker.BuildRewardAlternative(snapshot,rewardId,optionId,wingId,token,demand)) with {Activity=optionId=="REROLL"?OperationForecastActivity.Reroll:OperationForecastActivity.Sacrifice};
+        demand ??= OperationSurfaceForecastScope.All;
+        var wing = optionId == "SACRIFICE" && wingId.HasValue
+            ? snapshot.State.Relics.FirstOrDefault(r => r.Id == wingId && !r.Melted && r.Key.Entry == "PAELS_WING") : null;
+        OperationForecast preview;
+        try { preview = worker.BuildRewardAlternative(snapshot,rewardId,optionId,wingId,token,demand); }
+        catch (Exception ex) when (wing != null && ex is not OperationCanceledException)
+        {
+            preview = OperationKnownResults.Failure(wing.Key, [new SacrificeCardReward(rewardId, wing.Id)], ex, "RewardSacrifice");
+            preview = preview with { Branches = preview.Branches.Select(branch => branch with
+            {
+                Sections = branch.Sections.Where(section => section.Source == wing.Key
+                    ? demand.IncludeRewardAlternative || demand.IncludeRewardSequence : demand.IncludeOriginEffect)
+                    .Select(section => section.Source == wing.Key ? section with
+                    {
+                        Category = OperationOutcomeCategory.RewardSacrifice,
+                        FeatureId = demand.IncludeRewardSequence ? "extra:sacrifice-sequence" : "reward:sacrifice"
+                    } : section).ToImmutableArray()
+            }).ToImmutableArray() };
+        }
+        if (wing != null && demand.IncludeSacrificeProgress)
+            preview = preview with { Notices = preview.Notices.Add("RewardSacrificeProgress:" + wing.RewardsSacrificed % 2) };
+        return worker.Finish(preview) with { OptionKey = optionId,
+            Activity = optionId == "REROLL" ? OperationForecastActivity.Reroll : OperationForecastActivity.Sacrifice };
     }
 
     private sealed class Worker(PredictorOperationSnapshot captured)
@@ -72,9 +108,19 @@ internal static class SurfaceOperationForecast
             bool wantsRestock = scene.IsMerchantRoom &&
                 (demand.IncludeBasicRestock || demand.IncludeRestockWhetstone && entry.Kind == PredictorShopEntryKind.Relic) &&
                 (source == Courier || snapshot.State.Relics.Any(r => !r.Melted && r.Key == Courier));
+            bool drink = entry.Kind == PredictorShopEntryKind.Potion && demand.IncludeOriginEffect &&
+                PotionOperationForecast.SupportsShopUse(source);
+            if (drink) return ShopPotion(snapshot, scene, entry, source, wantsRestock, token, demand);
             if (!projectOrigin && !wantsRestock) return Empty(source);
             ImmutableArray<PredictorInput> inputs = [new BuyShopEntry(entryId, scene.Revision)];
-            var result = execution.Evaluate(inputs, token);
+            PredictorOperationResult result;
+            try { result = execution.Evaluate(inputs, token); }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                var partial = OperationKnownResults.Failure(projectOrigin ? source : Courier, inputs, error, "ShopPurchase");
+                return partial with { PurchasedEntryKind = entry.Kind, Branches = partial.Branches.Select(branch => branch with
+                { Sections = branch.Sections.Where(section => section.Source == Courier ? wantsRestock : projectOrigin).ToImmutableArray() }).ToImmutableArray() };
+            }
             if (result.Disposition != PredictorInputResult.Accepted)
             {
                 // An invalid purchase is not necessarily missing input. Use the
@@ -85,24 +131,23 @@ internal static class SurfaceOperationForecast
             }
 
             bool courier = wantsRestock && result.State.Relics.Any(r => !r.Melted && r.Key == Courier);
-            PredictorSelection? deckChoice = null;
-            if (courier && entry.Kind == PredictorShopEntryKind.Relic && IsShopDeckChoice(source.Entry) &&
-                result.Waiting.Phase == PredictorPhase.ObtainDeckCards)
-            {
-                // The choice does not alter the restock streams or bag. Settle
-                // one legal path for the replacement and price. A Whetstone
-                // restock below needs separate evidence for its future deck.
-                deckChoice = result.Waiting.Selection;
-                var representative = deckChoice.CandidateCardIds.Take(deckChoice.MinimumCardCount).ToImmutableArray();
-                result = execution.Evaluate(inputs.Add(new ChooseObtainDeckCards(representative)), token);
-                if (result.Disposition != PredictorInputResult.Accepted)
-                    throw new InvalidOperationException("CourierDeckChoiceContinuation:" + source.Entry + ":" + result.Disposition);
-            }
             var preview = projectOrigin
                 ? RelicOperationForecast.Build(snapshot, inputs, source, token, demand.IncludeObtainContinuation) : Empty(source);
             // Preserve the purchased offer's kind separately from child relic facts.
             preview = preview with { PurchasedEntryKind = entry.Kind };
             if (!courier) return preview;
+            if (entry.Kind == PredictorShopEntryKind.Relic && IsShopDeckChoice(source.Entry) &&
+                result.Waiting.Phase == PredictorPhase.ObtainDeckCards)
+            {
+                try
+                {
+                    var replacement = PredictorRun.PreviewRelicRefill(snapshot, scene, result, entryId);
+                    return AppendShopRestock(snapshot, inputs, preview, result, entryId, token,
+                        deckChoice: result.Waiting.Selection, demand: demand, observedOffer: replacement);
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                { return KeepInterruptedRestock(preview, error, inputs, "CourierDeckChoiceRestock", demand); }
+            }
             if (source.Entry is "ORRERY" or "CAULDRON" && result.Waiting.Phase == PredictorPhase.Rewards)
             {
                 // Ordinary taking/skipping leaves the replacement unchanged.
@@ -125,7 +170,7 @@ internal static class SurfaceOperationForecast
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    return preview with { Faults = preview.Faults.Add(new("CourierPurchaseRestock:" + source.Entry, continuation, ex)) };
+                    return KeepInterruptedRestock(preview, ex, continuation, "CourierPurchaseRestock:" + source.Entry, demand, label);
                 }
             }
             // A relic transaction owns post-obtain restock. A paused child still
@@ -133,26 +178,55 @@ internal static class SurfaceOperationForecast
             if (result.Waiting.Phase != PredictorPhase.Shop)
                 return preview with { PendingReasons = preview.PendingReasons.Add(
                     "CourierRestockAwaitingPlayerChoice:" + result.Waiting.Phase) };
-            return AppendShopRestock(snapshot, inputs, preview, result, entryId, token, deckChoice: deckChoice, demand: demand);
+            return AppendShopRestock(snapshot, inputs, preview, result, entryId, token, demand: demand);
+        }
+
+        private OperationForecast ShopPotion(PredictorOperationSnapshot snapshot, PredictorOperationShopScene scene,
+            PredictorShopEntry entry, ModelKey source, bool wantsRestock, CancellationToken token, OperationSurfaceForecastScope demand)
+        {
+            var offer = execution.Evaluate([], token).ShopOffers.Single(item => item.EntryId == entry.Id);
+            var preview = Empty(source) with { PurchasedEntryKind = entry.Kind };
+            if (!offer.Selectable) return preview with
+                { Notices = offer.Stocked && !offer.Affordable ? ["Purchase:InsufficientGold"] : [] };
+            if (PredictorSettlementEffects.Has(snapshot.State, "SOZU"))
+                return preview with { Notices = ["PotionAcquisitionBlocked"] };
+            if (snapshot.State.PotionSlots.Length == 0)
+                return preview with { Notices = ["Purchase:TooFull"] };
+            try { preview = PotionOperationForecast.ShopUse(snapshot, source, token) with { PurchasedEntryKind = entry.Kind }; }
+            catch (Exception error) when (error is not OperationCanceledException)
+            { preview = preview with { Faults = [new("ShopPotionUse", [], error)] }; }
+
+            // A full belt can still establish the drink after discarding one bottle.
+            // Restock belongs to a successful purchase from the current inventory.
+            if (!wantsRestock || snapshot.State.PotionSlots.All(slot => slot != null)) return preview;
+            ImmutableArray<PredictorInput> inputs = [new BuyShopEntry(entry.Id, scene.Revision)];
+            try
+            {
+                var bought = execution.Evaluate(inputs, token);
+                if (bought.Disposition == PredictorInputResult.Accepted)
+                    return AppendShopRestock(snapshot, inputs, preview, bought, entry.Id, token, demand: demand);
+                return preview with { Notices = preview.Notices.Add("Purchase:" + bought.Disposition) };
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            { return KeepInterruptedRestock(preview, error, inputs, "CourierPotionRestock", demand); }
         }
 
         private OperationForecast AppendShopRestock(PredictorOperationSnapshot snapshot, ImmutableArray<PredictorInput> inputs,
             OperationForecast preview, PredictorOperationResult result, long entryId,
             CancellationToken token, string? label = null, string? whetstoneKind = null, PredictorSelection? deckChoice = null,
-            bool showPrice = true, OperationSurfaceForecastScope? demand = null, bool isConditional = false)
+            bool showPrice = true, OperationSurfaceForecastScope? demand = null, bool isConditional = false,
+            PredictorShopOffer? observedOffer = null)
         {
             demand ??= OperationSurfaceForecastScope.All;
             if (!demand.AnyRestock) return preview;
-            var replacement = result.ShopOffers.SingleOrDefault(o => o.EntryId == entryId);
+            var replacement = observedOffer ?? result.ShopOffers.SingleOrDefault(o => o.EntryId == entryId);
             if (replacement is not { Stocked: true, Key: not null })
                 throw new InvalidOperationException("CourierRestockOfferMissing");
             // Even when RF owns a simple replacement, its identity must be settled
             // once to discover a Whetstone supplement. Conditional replacements
             // also retain the offer as the context for their explicit premise.
             bool whetstone = demand.IncludeRestockWhetstone && replacement.Key == Whetstone;
-            bool conditional = isConditional && demand.IncludeConditionalRestock;
-            bool basic = !isConditional && demand.IncludeBasicRestock;
-            if (!basic && !conditional && !whetstone) return preview;
+            if (RestockFeature(whetstone, isConditional, demand) is not { } feature) return preview;
             var row = replacement.Card is { } card
                 ? new OperationOutcome(OperationOutcomeAction.Restock, [], [card], false)
                 : new OperationOutcome(OperationOutcomeAction.Restock, [replacement.Key.Value], [], false);
@@ -160,8 +234,7 @@ internal static class SurfaceOperationForecast
             var section = new OperationOutcomeSource(Courier, [row], [])
             {
                 Kind = label, Category = OperationOutcomeCategory.ShopRestock,
-                FeatureId = conditional ? "extra:conditional-restock" : whetstone && !basic
-                    ? "extra:restock-whetstone" : "shop:restock"
+                FeatureId = feature
             };
             bool hasOriginEffect = !preview.ContainedRelics.IsEmpty || !preview.CurseCandidates.IsEmpty ||
                 preview.Notices.Any(value => value.StartsWith("RewardSacrificeProgress:", StringComparison.Ordinal)) ||
@@ -173,6 +246,7 @@ internal static class SurfaceOperationForecast
             try
             {
                 var outcomes = new List<ImmutableArray<PredictorCard>>();
+                bool incomplete = false;
                 if (deckChoice != null)
                 {
                     // Modern Whetstone sorts equal card names by enchantment.
@@ -180,26 +254,34 @@ internal static class SurfaceOperationForecast
                     // when every singleton appeared to give the same cards.
                     bool pickOne = deckChoice.MinimumCardCount == 1 && deckChoice.MaximumCardCount == 1;
                     var choices = pickOne
-                        ? deckChoice.CandidateCardIds.Select(id => ImmutableArray.Create(id)).ToArray()
+                        ? deckChoice.CandidateCardIds.Select(id => ImmutableArray.Create(id))
                         : RelicOperationForecast.Combinations(deckChoice.CandidateCardIds,
-                            deckChoice.MinimumCardCount, deckChoice.MaximumCardCount).ToArray();
-                    if (!pickOne && choices.Length > RelicOperationForecast.MaximumEvaluations)
-                        return Append(preview, new(Whetstone, [], [])
-                        {
-                            Category = OperationOutcomeCategory.ShopRestock, FeatureId = "extra:restock-whetstone",
-                            EmptyReason = "WhetstoneEnchantChoicesPending"
-                        });
+                            deckChoice.MinimumCardCount, deckChoice.MaximumCardCount);
+                    int examined = 0;
                     foreach (var ids in choices)
                     {
+                        if (!pickOne && examined++ >= RelicOperationForecast.MaximumEvaluations)
+                        {
+                            incomplete = true;
+                            break;
+                        }
                         effectInputs = inputs.Add(new ChooseObtainDeckCards(ids));
-                        var settled = execution.Evaluate(effectInputs, token);
-                        if (settled.Disposition != PredictorInputResult.Accepted || settled.Waiting.Phase != PredictorPhase.Shop)
-                            throw new InvalidOperationException("CourierWhetstoneContinuation:" + purchaseSource.Entry + ":" + settled.Disposition);
-                        outcomes.Add(WhetstoneTargets(snapshot, settled, token));
+                        try
+                        {
+                            var settled = execution.Evaluate(effectInputs, token);
+                            if (settled.Disposition != PredictorInputResult.Accepted || settled.Waiting.Phase != PredictorPhase.Shop)
+                                throw new InvalidOperationException("CourierWhetstoneContinuation:" + purchaseSource.Entry + ":" + settled.Disposition);
+                            outcomes.Add(WhetstoneTargets(snapshot, settled, token));
+                        }
+                        catch (Exception error) when (error is not OperationCanceledException)
+                        {
+                            incomplete = true;
+                            preview = preview with { Faults = preview.Faults.Add(new("CourierWhetstoneChoice", effectInputs, error)) };
+                        }
                     }
                 }
                 else outcomes.Add(WhetstoneTargets(snapshot, result, token));
-                bool possible = outcomes.Skip(1).Any(cards => !cards.SequenceEqual(outcomes[0]));
+                bool possible = incomplete || outcomes.Skip(1).Any(cards => !cards.SequenceEqual(outcomes[0]));
                 if (possible) whetstoneKind = purchaseSource.Entry == "DOLLYS_MIRROR"
                     ? "WhetstoneAfterMirrorChoice" : "WhetstoneAfterEnchantChoice";
                 var targets = outcomes.SelectMany(cards => cards).Distinct().ToImmutableArray();
@@ -208,7 +290,7 @@ internal static class SurfaceOperationForecast
                 {
                     Kind = whetstoneKind, Category = OperationOutcomeCategory.ShopRestock,
                     FeatureId = "extra:restock-whetstone",
-                    EmptyReason = targets.IsEmpty ? "WhetstoneNoUpgradeTargets" :
+                    EmptyReason = incomplete ? "WhetstoneEnchantChoicesPending" : targets.IsEmpty ? "WhetstoneNoUpgradeTargets" :
                         outcomes.Any(cards => cards.IsEmpty) ? "WhetstonePossibleNoUpgradeTargets" : null
                 };
                 return Append(preview, effect);
@@ -217,6 +299,31 @@ internal static class SurfaceOperationForecast
             {
                 return preview with { Faults = preview.Faults.Add(new("CourierWhetstoneEffect", effectInputs, ex)) };
             }
+        }
+
+        private static string? RestockFeature(bool whetstone, bool conditional, OperationSurfaceForecastScope demand)
+        {
+            if (conditional && demand.IncludeConditionalRestock) return "extra:conditional-restock";
+            if (!conditional && demand.IncludeBasicRestock) return "shop:restock";
+            return whetstone && demand.IncludeRestockWhetstone ? "extra:restock-whetstone" : null;
+        }
+
+        private OperationForecast KeepInterruptedRestock(OperationForecast preview, Exception error,
+            ImmutableArray<PredictorInput> inputs, string stage, OperationSurfaceForecastScope demand,
+            string? label = null, bool conditional = false)
+        {
+            if (error is OperationForecastInterrupted interrupted)
+                foreach (var section in interrupted.Sections.Where(section => section.Category == OperationOutcomeCategory.ShopRestock))
+                {
+                    bool whetstone = section.Rows.Any(row => row.Models.Contains(Whetstone));
+                    if (RestockFeature(whetstone, conditional, demand) is not { } feature) continue;
+                    if (preview.Branches.All(branch => branch.Sections.IsEmpty) && preview.ContainedRelics.IsEmpty &&
+                        preview.CurseCandidates.IsEmpty && preview.Notices.IsEmpty) preview = preview with { Source = Courier };
+                    preview = Append(preview, section with { Kind = label, FeatureId = feature, Rows = conditional
+                        ? section.Rows.Select(row => row with { Price = null }).ToImmutableArray() : section.Rows });
+                }
+            return preview with { Faults = preview.Faults.Add(new(stage, inputs, error)), Branches = preview.Branches
+                .Select(branch => branch with { FullyEnumerated = false, Faulted = true }).ToImmutableArray() };
         }
 
         private ImmutableArray<PredictorCard> WhetstoneTargets(PredictorOperationSnapshot original,
@@ -252,7 +359,10 @@ internal static class SurfaceOperationForecast
             if (!demand.IncludeOriginEffect && (action != PredictorRestAction.Dig || !demand.IncludeCardTransforms))
                 return Empty(source);
             ImmutableArray<PredictorInput> inputs = [new SelectRestAction(action)];
-            var result = execution.Evaluate(inputs, token);
+            PredictorOperationResult result;
+            try { result = execution.Evaluate(inputs, token); }
+            catch (Exception error) when (error is not OperationCanceledException)
+            { return OperationKnownResults.Failure(source, inputs, error, "RestAction"); }
             if (result.Disposition != PredictorInputResult.Accepted)
                 return Empty(source) with { Notices = ["RestAction:" + result.Disposition] };
             if (action == PredictorRestAction.Dig)
@@ -296,9 +406,7 @@ internal static class SurfaceOperationForecast
                 !demand.IncludeRewardAlternative && !demand.IncludeRewardSequence && !demand.IncludeOriginEffect &&
                 !demand.IncludeCardTransforms && !linkedRestock)
             {
-                var progressWing = snapshot.State.Relics.Single(r => r.Id == wingId && !r.Melted && r.Key.Entry == "PAELS_WING");
-                return Empty(progressWing.Key) with
-                { OptionKey = optionId, Notices = ["RewardSacrificeProgress:" + progressWing.RewardsSacrificed % 2] };
+                return Empty(snapshot.State.Relics.Single(r => r.Id == wingId && !r.Melted && r.Key.Entry == "PAELS_WING").Key);
             }
             var before = execution.Evaluate(ImmutableArray<PredictorInput>.Empty, token);
             var current = before.Rewards.SingleOrDefault(r => r.Id == rewardId)
@@ -348,9 +456,6 @@ internal static class SurfaceOperationForecast
                     CombatEvaluations = sacrificePreview.CombatEvaluations.AddRange(sequence.CombatEvaluations)
                 };
             }
-            if (demand.IncludeSacrificeProgress)
-                sacrificePreview = sacrificePreview with
-                { Notices = sacrificePreview.Notices.Add("RewardSacrificeProgress:" + wing.RewardsSacrificed % 2) };
             return WithOrreryFinalActionRestock(snapshot, inputs[0], sacrifice, sacrificePreview, token, demand);
         }
 
@@ -367,6 +472,8 @@ internal static class SurfaceOperationForecast
 
             bool reroll = action is RerollCardReward;
             string label = reroll ? "OrreryFinalRerollRestock" : "OrreryFinalSacrificeRestock";
+            if (result.State.Relics.Any(relic => !relic.Melted && relic.Key.Entry == (reroll ? "PAELS_WING" : "DRIFTWOOD")))
+                label += reroll ? "NoSacrifice" : "NoReroll";
             // Ordinary taking/skipping is equivalent for restock. Vanilla Wing's
             // Common/Uncommon/Rare pickups complete automatically (including random
             // upgrades), so only the remaining Orrery rewards need finishing.
@@ -389,8 +496,6 @@ internal static class SurfaceOperationForecast
                 var replacement = settled.ShopOffers.SingleOrDefault(offer => offer.EntryId == purchase.EntryId);
                 if (replacement is not { Stocked: true, Kind: PredictorShopEntryKind.Relic, Key: { } key })
                     throw new InvalidOperationException("CourierOrreryRestockOfferMissing");
-                if (result.State.Relics.Any(relic => !relic.Melted && relic.Key.Entry == (reroll ? "PAELS_WING" : "DRIFTWOOD")))
-                    label += reroll ? "NoSacrifice" : "NoReroll";
                 return AppendShopRestock(snapshot, inputs, preview, settled, purchase.EntryId, token, label,
                     "WhetstoneAfterSkippingCardRewards", showPrice: false, demand: demand, isConditional: true);
             }
@@ -398,7 +503,7 @@ internal static class SurfaceOperationForecast
             {
                 // A continuation failure must not erase the independently known
                 // action results. Existing display/diagnostics retain its cause.
-                return preview with { Faults = preview.Faults.Add(new(label, inputs, ex)) };
+                return KeepInterruptedRestock(preview, ex, inputs, label, demand, label, conditional: true);
             }
         }
 
@@ -410,13 +515,15 @@ internal static class SurfaceOperationForecast
             // remain the obtain projection's responsibility and keep their source.
             var generated = result.State.Relics.FirstOrDefault(r => !snapshot.State.Relics.Any(old => old.Id == r.Id));
             if (generated == null) return Empty(source);
-            var child = WantsRelicProjection(generated.Key, demand)
-                ? RelicOperationForecast.Build(snapshot, inputs, generated.Key, token, demand.IncludeObtainContinuation) : Empty(source);
+            var child = Empty(source);
+            if (WantsRelicProjection(generated.Key, demand))
+            {
+                try { child = RelicOperationForecast.Build(snapshot, inputs, generated.Key, token, demand.IncludeObtainContinuation); }
+                catch (Exception error) when (error is not OperationCanceledException)
+                { child = OperationKnownResults.Failure(generated.Key, inputs, error, "GeneratedRelicObtain"); }
+            }
             if (!includeIdentity) return child with { Source = source };
-            var first = new OperationOutcomeSource(source,
-                [new(OperationOutcomeAction.ObtainRelic, [generated.Key], [], false)], [])
-            { Category = category, FeatureId = featureId };
-            return Prepend(child with { Source = source }, first);
+            return Prepend(child with { Source = source }, RelicIdentity(source, generated.Key, category, featureId));
         }
 
         private bool WantsRelicProjection(ModelKey source, OperationSurfaceForecastScope demand) =>

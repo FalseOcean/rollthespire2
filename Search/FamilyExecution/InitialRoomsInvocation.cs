@@ -120,8 +120,8 @@ internal static class InitialRoomsInvocation
                 (compact ? ".CompactAbi1" : ".Dense") + GpuRngRotation.Revision, "InitialRooms.Local", 1, "LocalWorkOnly", true) :
                 CpuFilterExecution.Describe(owner.FamilyId, revision + ".Cpu", workers, 65536, true, false, compact),
             Cost = new() { Quote = (_, geometry, passed) => InitialRoomsWorkEstimate.Local(owner.FamilyId, plan, geometry, gpu, workers) },
-            CreateExecution = gpu ? (self, services) => new GpuFilterExecution<InitialRoomsGpuExecutor>(self,
-                device => new(device, plan), (resource, input, token) =>
+            CreateExecution = gpu ? (self, services) => new GpuFilterExecution<PublicOrdinalGpuExecutor>(self,
+                plan.CreateGpu, (resource, input, token) =>
                 {
                     var output = resource.Execute(input, token, out var metrics);
                     return new(output, metrics.CanonicalMs, metrics.DispatchSyncMs, metrics.ReadbackMs, metrics.ReadbackBytes);

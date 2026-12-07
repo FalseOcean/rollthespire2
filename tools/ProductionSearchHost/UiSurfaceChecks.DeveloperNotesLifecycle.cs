@@ -68,13 +68,25 @@ internal static partial class UiSurfaceChecks
             Field<Button>(page, "_acknowledge").EmitSignal(Button.SignalName.Pressed);
             Check(acknowledged == 1, "complete chapter retains explicit acknowledgement action");
 
+            Field<Dictionary<string, Button>>(page, "_chapterButtons")[DeveloperNotesChapterIds.Archive].EmitSignal(Button.SignalName.Pressed);
+            await Ready(page);
+            Check(page.SelectedChapterId == DeveloperNotesChapterIds.Archive && !((Control)acknowledgement).Visible,
+                "the archive opens from the chapter rail without asking for acknowledgement");
             var scroll = Field<ScrollContainer>(page, "_articleScroll");
+            surface.Scale = new Vector2(0.75f, 0.75f);
+            var archiveHeading = renderer.Sections.First(section => section.Title.Contains("1.4.2", StringComparison.Ordinal));
+            Field<List<Button>>(page, "_sectionButtons").Single(button => button.Text == archiveHeading.Title)
+                .EmitSignal(Button.SignalName.Pressed);
+            await Frame();
+            float offset = (scroll.GetGlobalTransform().AffineInverse() * archiveHeading.Anchor.GlobalPosition).Y;
+            Check(Math.Abs(offset - 12) <= 2, "a version link brings its own heading to the top at non-unit scale");
+            surface.Scale = Vector2.One;
             scroll.ScrollVertical = 180;
             await Frame();
             int saved = scroll.ScrollVertical;
             Check(saved > 0, "real article provides a deep reading position");
             page.OpenChapter(DeveloperNotesChapterIds.Positioning);
-            page.OpenChapter(DeveloperNotesChapterIds.Release);
+            page.OpenChapter(DeveloperNotesChapterIds.Archive);
             Check(!page.IsPresentationReady && !page.IsUsefulContentReady,
                 "new revision cannot reuse the earlier article draw or top as a deep target receipt");
             page.Hide();
@@ -83,7 +95,7 @@ internal static partial class UiSurfaceChecks
             Check(Field<int>(page, "_nextBlock") == suspendedBlock && !page.IsPresentationReady,
                 "hiding retains the unfinished revision without advancing it");
             page.Show(); await Ready(page);
-            Check(page.SelectedChapterId == DeveloperNotesChapterIds.Release && scroll.ScrollVertical == saved,
+            Check(page.SelectedChapterId == DeveloperNotesChapterIds.Archive && scroll.ScrollVertical == saved,
                 "rapid chapter changes restore the requested chapter's own reading position");
             int retained = Field<DeveloperNotesArticleRenderer>(page, "_renderer").GetChildCount();
             page.Hide(); await Frame(); page.Show(); await Frame();

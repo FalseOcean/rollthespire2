@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using RolltheSpire2.Core.Authority.Runtime;
 using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Semantics;
 
 namespace RolltheSpire2.Search.Compilation;
@@ -13,10 +14,31 @@ namespace RolltheSpire2.Search.Compilation;
 // execution SnapshotFingerprint remains the identity of each actual attempt.
 internal static class SearchContinuationIdentity
 {
-    private static readonly ConditionalWeakTable<SearchModel, Lazy<string>> ModelIdentities = new();
+    private const string CombatPoolRevision = ":CombatRewardOrderedPools.v1";
+    private const string AncientPoolRevision = ":AncientOptionCompleteSharedPool.v1";
+    private const string CapsuleOpeningRevision = ":ModernCapsuleOpening.v1:";
 
-    private static Lazy<string> IdentityFor(SearchModel model) => ModelIdentities.GetValue(model, static source =>
-        new(() => For(source.CompiledSearch, source.CombatRewardRoutePolicy)));
+    // The identities that could have been saved before each correction. A
+    // history can only come from one of these successive versions.
+    private enum ScanRules { Released, TrialCase, CombatPools, AncientPool, CapsuleOpening }
+    private static readonly ScanRules[] PreviousRules = [ScanRules.AncientPool, ScanRules.CombatPools, ScanRules.TrialCase, ScanRules.Released];
+    private sealed record ScanIdentity(string Original, bool RevisesCombatPools, bool RevisesAncientPool, string CapsuleOpening)
+    {
+        internal bool HasScanRevision => RevisesCombatPools || RevisesAncientPool || CapsuleOpening.Length != 0;
+    }
+
+    private static readonly ConditionalWeakTable<SearchModel, Lazy<ScanIdentity>> ModelIdentities = new();
+    private static readonly ConditionalWeakTable<SearchModel, string> PreTrialIdentities = new();
+
+    private static Lazy<ScanIdentity> IdentityFor(SearchModel model) => ModelIdentities.GetValue(model, static source =>
+        new(() => new(For(source.CompiledSearch, source.CombatRewardRoutePolicy), RevisesCombatPools(source),
+            AncientOptionFamilyPlan.CouldPreviouslyRejectIncompleteAncientSet(source), CapsuleContinuationRevision.For(source))));
+
+    private static bool RevisesCombatPools(SearchModel model) => model.CompiledSearch.Context.Party is { } party
+        ? model.CompiledSearch.PlayerSearches.Take(party.Players.Count).Where(child => child.NormalizedQuery.HasCombatRewardConstraints &&
+            CombatRewardReplay.HasIncompletePoolCapture(child.Context.Authority.EffectAuthority))
+            .Any(child => CombatRewardReplay.CouldPreviouslyFilterWithIncompletePools(SearchPreparationCompiler.ForPlayer(model, child)))
+        : CombatRewardReplay.CouldPreviouslyFilterWithIncompletePools(model);
 
     // The captured authority is immutable. Build the model identity alongside
     // allocation, then use the same validated value (or failure) in recovery.
@@ -31,31 +53,63 @@ internal static class SearchContinuationIdentity
         });
     }
 
-    internal static string For(PreparedSearch plan)
+    internal static string For(PreparedSearch plan) => For(plan, IdentityFor(plan.Model).Value, ScanRules.CapsuleOpening);
+
+    private static string For(PreparedSearch plan, ScanIdentity identity, ScanRules rules)
     {
-        string model = IdentityFor(plan.Model).Value;
-        // Preserve legacy full-search identities; an opt-in lossy frontier must
-        // never be resumed as an exhaustively checked full-search frontier.
+        string model = identity.Original;
+        if (rules == ScanRules.Released && plan.Model.CompiledSearch.NormalizedQuery.TransformationAggregate?.NeedsTrialCaseRevision == true)
+            model = PreTrialIdentities.GetValue(plan.Model, static source =>
+                For(source.CompiledSearch, source.CombatRewardRoutePolicy, includeTrialRevision: false));
+        if (rules >= ScanRules.CombatPools && identity.RevisesCombatPools)
+            model += CombatPoolRevision;
+        if (rules >= ScanRules.AncientPool && identity.RevisesAncientPool)
+            model += AncientPoolRevision;
+        if (rules >= ScanRules.CapsuleOpening && identity.CapsuleOpening.Length != 0)
+            model += CapsuleOpeningRevision + identity.CapsuleOpening;
+        // Preserve full-search identities and keep lossy frontiers in their own scope.
         return plan.MapLossy.Enabled ? model + ":MapLossy:" + plan.MapLossy.Identity : model;
     }
+
+    internal static bool UsesPreviousScanRules(SearchContinuationSnapshot continuation, PreparedSearch plan)
+    {
+        var identity = IdentityFor(plan.Model).Value;
+        if (!identity.HasScanRevision) return false;
+        string fingerprint = continuation.ContinuationFingerprint;
+        // The workspace already matched the archived draft and captured
+        // environment. A legacy interval can be replayed without its ledger.
+        if (fingerprint.Length == 0)
+            return MatchesMapScope(continuation.MapSearch, plan.MapLossy);
+
+        return fingerprint != For(plan, identity, ScanRules.CapsuleOpening) &&
+            PreviousRules.Any(rules => fingerprint == For(plan, identity, rules));
+    }
+
+    internal static bool MatchesMapScope(MapSearchProvenance? scan, MapLossyOptions requested) =>
+        (scan?.RequestedOptions ?? MapLossyOptions.Default).Identity == requested.Identity &&
+        (scan is not { Applied: true } || scan.Strategy == MapLossyOptions.CurrentStrategy);
 
     internal static string For(CompiledSearch compiled) =>
         For(compiled, SearchPreparationCompiler.BuildCombatRewardRoutePolicy(compiled));
 
-    internal static string For(CompiledSearch compiled, CombatRewardRoutePolicyContract policy)
+    internal static string For(CompiledSearch compiled, CombatRewardRoutePolicyContract policy) =>
+        For(compiled, policy, includeTrialRevision: true);
+
+    private static string For(CompiledSearch compiled, CombatRewardRoutePolicyContract policy, bool includeTrialRevision)
     {
         var context = compiled.Context;
+        bool customRun = compiled.NormalizedQuery.CustomRun != null;
         var payload = new JsonObject
         {
-            ["Query"] = QueryPayload(compiled.NormalizedQuery),
+            ["Query"] = QueryPayload(compiled.NormalizedQuery, includeTrialRevision),
             [nameof(context.ProfileId)] = JsonSerializer.SerializeToNode(context.ProfileId),
             [nameof(context.CharacterKey)] = JsonSerializer.SerializeToNode(context.CharacterKey),
             [nameof(context.Ascension)] = context.Ascension,
-            ["Authority"] = RuntimePredictionInputIdentity.AuthorityPayload(context.Authority),
+            ["Authority"] = RuntimePredictionInputIdentity.AuthorityPayload(context.Authority, customRun),
             [nameof(context.EvaluationAssumptions)] = JsonSerializer.SerializeToNode(context.EvaluationAssumptions),
             ["Party"] = context.Party is { } party ? new JsonObject
             {
-                ["Players"] = new JsonArray(party.Players.Select(RuntimePredictionInputIdentity.AuthorityPayload).ToArray()),
+                ["Players"] = new JsonArray(party.Players.Select(p => RuntimePredictionInputIdentity.AuthorityPayload(p, customRun)).ToArray()),
                 [nameof(party.UnlockProvenance)] = JsonSerializer.SerializeToNode(party.UnlockProvenance),
                 [nameof(party.UnlockSources)] = JsonSerializer.SerializeToNode(party.UnlockSources),
                 ["World"] = RuntimePredictionInputIdentity.AuthorityPayload(
@@ -74,7 +128,7 @@ internal static class SearchContinuationIdentity
             ? identity + TreasureRelicSearchCondition.ClaimSequenceRevision : identity;
     }
 
-    private static JsonNode? QueryPayload(SearchQuery query)
+    private static JsonNode? QueryPayload(SearchQuery query, bool includeTrialRevision)
     {
         var node = JsonSerializer.SerializeToNode(query)!;
         // This field was added after v1 resume identities shipped. Its absent
@@ -95,6 +149,10 @@ internal static class SearchContinuationIdentity
             // saved request under its declared roll count. Rescan those windows.
             if (aggregate.UsesAncient)
                 transform["AncientRollPremiseRevision"] = TransformationAggregateCondition.AncientRollPremiseRevision;
+            if (aggregate.UsesAuthoredPickupRolls(query.OpeningRoute is not null))
+                transform["AuthoredPickupRollRevision"] = TransformationAggregateCondition.AuthoredPickupRollRevision;
+            if (includeTrialRevision && aggregate.NeedsTrialCaseRevision)
+                transform["IndependentTrialCaseRevision"] = TransformationAggregateCondition.IndependentTrialCaseRevision;
             if (!aggregate.UsesExtendedRequirements)
             {
                 // Preserve the v1 identity of aggregate searches saved before source scopes.
@@ -109,7 +167,7 @@ internal static class SearchContinuationIdentity
                     RuntimePredictionInputIdentity.AuthorityPayload(eventScenario.Authority);
         }
         for (int i = 0; i < query.Players.Count; i++)
-            node["Players"]![i]!["Conditions"] = QueryPayload(query.Players[i].Conditions);
+            node["Players"]![i]!["Conditions"] = QueryPayload(query.Players[i].Conditions, includeTrialRevision);
         return node;
     }
 
@@ -139,11 +197,20 @@ internal static class SearchContinuationIdentity
     internal static bool Matches(SearchContinuationSnapshot continuation, PreparedSearch plan,
         string fingerprint) => continuation.ContinuationFingerprint.Length > 0
             ? continuation.ContinuationFingerprint == fingerprint
-            : continuation.SemanticFingerprint == plan.Model.CompiledSearch.SemanticFingerprint &&
-                continuation.SnapshotFingerprint == plan.SnapshotFingerprint;
+            : !IdentityFor(plan.Model).Value.HasScanRevision && LegacyMatches(continuation, plan);
+
+    private static bool LegacyMatches(SearchContinuationSnapshot continuation, PreparedSearch plan) =>
+        continuation.SemanticFingerprint == plan.Model.CompiledSearch.SemanticFingerprint &&
+        continuation.SnapshotFingerprint == plan.SnapshotFingerprint;
 
     internal static bool SameSource(SearchContinuationSnapshot first, SearchContinuationSnapshot second) =>
         first.ContinuationFingerprint.Length > 0 && second.ContinuationFingerprint.Length > 0
             ? first.ContinuationFingerprint == second.ContinuationFingerprint
-            : first.SemanticFingerprint == second.SemanticFingerprint && first.SnapshotFingerprint == second.SnapshotFingerprint;
+            : !HasScanRevision(first.ContinuationFingerprint) && !HasScanRevision(second.ContinuationFingerprint) &&
+                first.SemanticFingerprint == second.SemanticFingerprint && first.SnapshotFingerprint == second.SnapshotFingerprint;
+
+    private static bool HasScanRevision(string fingerprint) =>
+        fingerprint.Contains(CombatPoolRevision, StringComparison.Ordinal) ||
+        fingerprint.Contains(AncientPoolRevision, StringComparison.Ordinal) ||
+        fingerprint.Contains(CapsuleOpeningRevision, StringComparison.Ordinal);
 }

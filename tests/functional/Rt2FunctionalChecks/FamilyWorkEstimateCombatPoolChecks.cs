@@ -1,4 +1,7 @@
+using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.World.Snapshots;
+using RolltheSpire2.Tests.FastSearch;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Search.Compilation;
@@ -94,6 +97,42 @@ internal static class FamilyWorkEstimateCombatPoolChecks
                 CharacterRewardPool = [.. tinyCards, extra], SnapshotFingerprint = effects.SnapshotFingerprint + ":C-tiny-expanded" }) };
             Check(Quote(wheelQuery, tinyExpanded).Quote.NanosecondsPerInput > tinyExtra.Quote.NanosecondsPerInput,
                 "small read pools retain size response without a clamp");
+
+            var world = context.Authority.WorldAuthority!;
+            // This fixture has no run-count snapshot. Leave first-run-sensitive
+            // Candy out of the synthetic buckets so C can actually open them.
+            var generation = world.Beta109Generation!;
+            Beta109RelicBucketSnapshot WithoutCandy(Beta109RelicBucketSnapshot bucket)
+            {
+                var entries = bucket.OrderedEntries.Where(entry =>
+                    entry.RelicKey != new ModelKey("RELIC", "LASTING_CANDY")).ToArray();
+                return bucket with { OrderedEntries = entries, OrderedRelics = entries.Select(entry => entry.RelicKey).ToArray() };
+            }
+            var modernAuthority = Beta110FastSearchFixtureAuthority.CreateBeta111(
+                context.CharacterKey, context.Ascension, 0, 1, "0.114.0")
+                .WithEffectAuthority(effects).WithWorldAuthority(world with {
+                    Beta109Generation = generation with { RngSemantics = RngSemanticProfileId.Modern113,
+                        PlayerRelicBuckets = generation.PlayerRelicBuckets.Select(WithoutCandy).ToArray(),
+                        SharedRelicBuckets = generation.SharedRelicBuckets.Select(WithoutCandy).ToArray() } });
+            var modern = context with { Authority = modernAuthority,
+                Detection = new("0.114.0", "0.114.0", "beta", "CombatPoolWork", true, "") };
+            var capsule = Quote(tinyQuery, modern);
+            var largeCapsule = Quote(tinyQuery with { OpeningRoute = new(BaseGameModelKeys.Relics.LargeCapsule) }, modern);
+            var smallBag = capsule.Family.Replay.ObservedOpening!;
+            var largeBag = largeCapsule.Family.Replay.ObservedOpening!;
+            var gpu = capsule.Family.GpuPlan!;
+            Check(smallBag.UsesLazyCapsuleBag && gpu.UsesGenericDirectCardPool &&
+                smallBag.BagValidationEntries > 0 && largeBag.BagValidationEntries == smallBag.BagValidationEntries,
+                $"both Capsule shaders validate each raw ordinary relic identity: {smallBag.Issue};direct={gpu.UsesGenericDirectCardPool}");
+            Check(smallBag.BagShuffleDrawBound < largeBag.BagShuffleDrawBound &&
+                largeCapsule.Quote.NanosecondsPerInput > capsule.Quote.NanosecondsPerInput,
+                "one Capsule draw can visit one lane and two draws can visit two distinct lanes");
+            var directWork = CombatRewardWorkEstimate.DescribePoolWork(capsule.Family.Replay, gpu);
+            var scanWork = CombatRewardWorkEstimate.DescribePoolWork(capsule.Family.Replay,
+                gpu with { UsesGenericDirectCardPool = false });
+            Check(directWork.ScanEntries == 0 && scanWork.ScanEntries > 0 &&
+                directWork.AnchorScanEntries == scanWork.AnchorScanEntries,
+                "direct Generic ranks retain the historical anchor and skip ordinary card pool scans");
 
             var direct = Quote(query, context);
             var directExpanded = Quote(query, expanded);

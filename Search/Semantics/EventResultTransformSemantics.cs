@@ -76,10 +76,21 @@ internal static class EventResultTransformSemantics
 
     internal static IReadOnlyList<MorphicGroveCard>? Project(ulong root, EventResultSearchCondition c)
     {
-        if (ClosedPool(c) is not { } pool) return null;
+        if (ClosedPool(c) is not { } pool)
+        {
+            var authority = c.MorphicGroveScenario?.Authority;
+            return authority is not null && Compatibility.RuntimeProfilePolicies.SupportsEventResultModel(authority.ProfileId) &&
+                authority.PlayerSlotIndex >= 0 && authority.PlayerSlotIndex < authority.PlayersCount &&
+                RejectsTrialCase(root, c.Kind, authority.PlayerSlotIndex) ? [] : null;
+        }
         return Beta111EventTransformProjector.Project(root,
             c.MorphicGroveScenario!.Authority.PlayerSlotIndex, Entry(c.Kind), pool);
     }
+
+    // Accept selects the case before it reads either replacement pool.
+    internal static bool RejectsTrialCase(ulong root, EventResultConditionKind kind, int playerSlot) =>
+        kind == EventResultConditionKind.TrialNondescriptInitialBasicsContains &&
+        Beta111TrialTinkerProjector.TrialCase(root, playerSlot) != (int)TrialCaseTarget.Nondescript;
     internal static MorphicGrovePredicateResult Evaluate(ulong root, EventResultSearchCondition c)
     {
         var outputs = Project(root, c);

@@ -66,14 +66,13 @@ internal sealed class ScopedTransformationCountPlan
         string? openingSource = sources.FirstOrDefault(source => source.StartsWith("N.", StringComparison.Ordinal));
         var effects = authority.EffectAuthority;
         bool countAncient = condition.UsesAncient && requirement.Sources.Contains("A." + condition.RequiredAncientKey.Entry) && condition.AncientOpportunityCount != 0;
-        var ancient = countAncient ? TransformationRelicProjector.Capture(effects) : null;
+        var ancient = countAncient ? TransformationRelicProjector.Capture(effects, assumeAuthoredBasics: true) : null;
         if (countAncient && ancient is null) return null;
         var plan = new ScopedTransformationCountPlan(model, requirement, opening, openingSource, ancient);
         if (countAncient || openingSource is not null && requirement.Sources.Contains(openingSource))
         {
             var personal = new DrawStream(Beta111Profile.Instance.DeriveNamedStreamSeed(0UL, "transformations"), []);
-            if (opening.HasValue && (effects is null ||
-                effects.CapturedProfileId != authority.ProfileId || !plan.AddOpening(personal, effects))) return null;
+            if (opening.HasValue && !plan.AddOpening(personal, effects)) return null;
             // The query specifies three draws for Astrolabe and the authored
             // quantity for Pandora. Astrolabe upgrades after choosing each identity.
             if (ancient is not null && !plan.AddBlock(personal, ancient.OrderedCandidates.ToArray(),
@@ -89,11 +88,23 @@ internal sealed class ScopedTransformationCountPlan
         return plan;
     }
 
-    private bool AddOpening(DrawStream stream, NeowEffectAuthoritySnapshot effects)
+    private int _openingDraws;
+    private ModelKey[][] _openingPools = [];
+
+    private bool AddOpening(DrawStream stream, NeowEffectAuthoritySnapshot? effects)
     {
-        var pools = ScopedTransformationPools.Opening(_model, _opening, effects);
-        if (pools is null) return false;
         bool contributes = _openingSource is not null && _requirement.Sources.Contains(_openingSource);
+        if (!contributes)
+        {
+            int prefix = ScopedTransformationPools.OpeningDrawCount(_model, _opening);
+            _openingDraws = prefix;
+            if (prefix > 0) stream.Blocks.Add(new([0u], prefix, false));
+            return true;
+        }
+        if (effects?.CapturedProfileId != _model.Authority.ProfileId ||
+            ScopedTransformationPools.Opening(_model, _opening, effects) is not { } pools) return false;
+        _openingPools = pools;
+        _openingDraws = pools.Length;
         if (RequiresRareRemainder && contributes)
             _openingRarity = effects.TransformPool?.GroupBy(card => card.CardKey)
                 .ToDictionary(g => g.Key, g => (bool?)(g.First().Rarity == EffectCardRarity.Rare));
@@ -170,23 +181,14 @@ internal sealed class ScopedTransformationCountPlan
             }
             return !RequiresRareRemainder || rare == true;
         }
-        int offset = 0;
-        if ((_ancient is not null || _openingSource is not null && _requirement.Sources.Contains(_openingSource)) &&
-            (_opening == BaseGameModelKeys.Relics.NewLeaf || _opening == BaseGameModelKeys.Relics.LeafyPoultice))
+        var rng = new Beta110FastRng(unchecked(root + Beta111Profile.Instance.DeriveNamedStreamSeed(0, "transformations")));
+        foreach (var pool in _openingPools)
         {
-            var engine = new NeowEffectProjectionEngine(Beta111Profile.Instance, "ScopedTransformCount", root, _model.Authority)
-                { CaptureTransformationContinuation = true };
-            var opening = engine.Project(_opening.Value);
-            offset = opening.TransformationContinuation?.StreamOffset ??
-                throw new InvalidOperationException("ScopedTransformCount.OpeningCursorUnknown");
-            if (_openingSource is not null && _requirement.Sources.Contains(_openingSource))
-                foreach (var item in opening.EffectGroups.SelectMany(group => group.OrderedItems))
-                    if (item.Kind == PredictedEffectKind.TransformCard &&
-                        !Observe(item.TargetKey, item.TargetKey is { } key ? _openingRarity?.GetValueOrDefault(key) : null))
-                        return false;
+            var key = pool[rng.NextInt(pool.Length)];
+            if (!Observe(key, _openingRarity?.GetValueOrDefault(key))) return false;
         }
         if (_ancient is not null)
-            foreach (var card in _ancient.Project(Beta111Profile.Instance, root, 0, RngSemanticProfileId.Modern113, offset,
+            foreach (var card in _ancient.Project(Beta111Profile.Instance, root, 0, RngSemanticProfileId.Modern113, _openingDraws,
                 condition.AncientOpportunityCount, condition.AncientSource == TransformationAncientSource.Astrolabe))
                 if (!Observe(card.CardKey, card.Rarity == EffectCardRarity.Rare)) return false;
         if (_trialGateOnly && Beta111TrialTinkerProjector.TrialCase(root, 0) != (int)TrialCaseTarget.Nondescript) return false;
@@ -300,6 +302,44 @@ internal sealed class ScopedTransformationCountPlan
             (!LimitTargetCopies || forcedHits <= minimum)) return null;
         return new(Math.Clamp(accepted, 0, 1), draws, streams);
     }
+
+    internal readonly record struct DrawInterval(ulong Offset, int Draws, int Required, ulong Lower, ulong Upper)
+    {
+        internal bool Matches(ulong root)
+        {
+            var rng = new Beta110FastRng(unchecked(root + Offset));
+            int needed = Required;
+            for (int remaining = Draws; remaining >= needed; remaining--)
+            {
+                ulong unit = rng.NextUnit53();
+                if (unit >= Lower && unit < Upper && --needed == 0) return true;
+            }
+            return false;
+        }
+    }
+
+    internal DrawInterval? CompileDrawInterval()
+    {
+        // A single constant pool and a minimum copy count can be decided by
+        // observing whether each draw falls within one contiguous rank interval.
+        // Retain replay for prefixes, multiple pools or rarity restrictions.
+        int required = _requirement.TargetMultiset.Count;
+        if (RequiresRareRemainder ||
+            _streams is not [{ PrefixRange: 0, Blocks: [var block] } stream] ||
+            !block.Contributes || required < 1 || required > block.Count ||
+            !NeowStaticDrawGateCompiler.TryCompileRanks(block.Slots.Length,
+                i => block.Slots[i] == TargetSlot, 1, out var gate, binary64: true) ||
+            gate!.Intervals is not [var interval])
+            return null;
+
+        return new(stream.SeedOffset, block.Count, required, interval.LowerInclusive, interval.UpperExclusive);
+    }
+
+    internal uint[]? PackGpuIntervalMetadata() =>
+        CompileDrawInterval() is { } i
+            ? [(uint)i.Required, (uint)i.Draws, (uint)i.Offset, (uint)(i.Offset >> 32),
+                (uint)i.Lower, (uint)(i.Lower >> 32), (uint)i.Upper, (uint)(i.Upper >> 32)]
+            : null;
 
     internal uint[][] PackGpu()
     {

@@ -7,6 +7,7 @@ using RolltheSpire2.Compatibility.ModPrediction;
 using RolltheSpire2.Infrastructure.Diagnostics;
 using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Icons;
+using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Bootstrap;
 
@@ -21,24 +22,27 @@ internal static class MainMenuPatchInstaller
 
     public static void Install(Harmony harmony, Func<Type, string, Type[], MethodInfo?>? mapTargetResolver = null)
     {
-        InstallFeature(harmony, "CrystalSphereClickObservation", () =>
-            RolltheSpire2.Infrastructure.Snapshots.CrystalSphereLiveCapture.Install(harmony));
-        InstallFeature(harmony, "CrystalSphereMaskAppearance", () => CrystalSphereMaskAppearance.Install(harmony));
-        InstallFeature(harmony, "InRunMapPrediction", () => InRunMapPredictionPatch.Install(harmony, mapTargetResolver));
-        InstallFeature(harmony, "InRunConsolePresence", () => InRunConsolePresencePatch.Install(harmony));
-        InstallFeature(harmony, "NativeCardPortraits", () => NativeCardPortraits.Install(harmony));
-        InstallFeature(harmony, "RunTopBar", () => harmony.Patch(
-            RequiredMethod(typeof(MegaCrit.Sts2.Core.Nodes.CommonUi.NTopBar), "Initialize", [typeof(MegaCrit.Sts2.Core.Runs.IRunState)]),
-            postfix: new HarmonyMethod(RequiredMethod(typeof(MainMenuPatchInstaller), nameof(RunTopBarPostfix)))));
-        InstallFeature(harmony, "FeedbackPlayRewardObservation", () => FeedbackPlayObservation.InstallRewardObserver(harmony));
-        InstallFeature(harmony, "FeedbackPlayAncientObservation", () => FeedbackPlayObservation.InstallAncientObserver(harmony));
-        InstallFeature(harmony, "MainMenu", () => InstallMenu(harmony));
+        Install("CrystalSphereClickObservation", RolltheSpire2.Infrastructure.Snapshots.CrystalSphereLiveCapture.Install);
+        Install("CrystalSphereMaskAppearance", CrystalSphereMaskAppearance.Install);
+        Install("InRunMapPrediction", group => InRunMapPredictionPatch.Install(group, mapTargetResolver));
+        Install("InRunConsolePresence", InRunConsolePresencePatch.Install);
+        Install("SearchFrameRateLimit", SearchFrameRateLimit.Install);
+        Install("NativeCardPortraits", NativeCardPortraits.Install);
+        Install("RunTopBar", group => group.Patch(
+            StartupPatchInstallation.RequiredMethod(typeof(MegaCrit.Sts2.Core.Nodes.CommonUi.NTopBar), "Initialize", [typeof(MegaCrit.Sts2.Core.Runs.IRunState)]),
+            postfix: new HarmonyMethod(StartupPatchInstallation.RequiredMethod(typeof(MainMenuPatchInstaller), nameof(RunTopBarPostfix)))));
+        Install("FeedbackPlayRewardObservation", FeedbackPlayObservation.InstallRewardObserver);
+        Install("FeedbackPlayAncientObservation", FeedbackPlayObservation.InstallAncientObserver);
+        Install("MainMenu", InstallMenu);
+
+        void Install(string feature, Action<StartupPatchInstallation> install) =>
+            StartupPatchInstallation.Install(harmony, feature, install);
     }
 
-    private static void InstallMenu(Harmony harmony)
+    private static void InstallMenu(StartupPatchInstallation group)
     {
-        MethodInfo readyPostfix = RequiredMethod(typeof(MainMenuPatchInstaller), nameof(Postfix));
-        MethodInfo submenuPostfix = RequiredMethod(typeof(MainMenuPatchInstaller), nameof(SubmenuStackChangedPostfix));
+        MethodInfo readyPostfix = StartupPatchInstallation.RequiredMethod(typeof(MainMenuPatchInstaller), nameof(Postfix));
+        MethodInfo submenuPostfix = StartupPatchInstallation.RequiredMethod(typeof(MainMenuPatchInstaller), nameof(SubmenuStackChangedPostfix));
 
         foreach (string typeName in MainMenuTypeNames)
         {
@@ -56,63 +60,16 @@ internal static class MainMenuPatchInstaller
 
             // Visibility synchronization is part of the menu launcher, so resolve
             // it before installing either consumer hook.
-            MethodInfo submenuChanged = RequiredMethod(type, "OnSubmenuStackChanged", Type.EmptyTypes);
-            harmony.Patch(ready, postfix: new HarmonyMethod(readyPostfix));
+            MethodInfo submenuChanged = StartupPatchInstallation.RequiredMethod(type, "OnSubmenuStackChanged", Type.EmptyTypes);
+            group.Patch(ready, postfix: new HarmonyMethod(readyPostfix));
             RuntimeLog.Info($"minimalUiPatchTarget={type.FullName}._Ready");
 
-            harmony.Patch(submenuChanged, postfix: new HarmonyMethod(submenuPostfix));
+            group.Patch(submenuChanged, postfix: new HarmonyMethod(submenuPostfix));
             RuntimeLog.Info($"mainMenuVisibilityPatchTarget={type.FullName}.OnSubmenuStackChanged");
             return;
         }
 
         throw new MissingMethodException($"No supported main-menu _Ready() target was found: {string.Join(",", MainMenuTypeNames)}.");
-    }
-
-    internal static MethodInfo RequiredMethod(Type type, string name, Type[]? parameters = null) =>
-        AccessTools.Method(type, name, parameters) ?? throw new MissingMethodException(type.FullName,
-            parameters is null ? name : $"{name}({string.Join(",", parameters.Select(t => t.FullName))})");
-
-    // These startup groups install only prefixes/postfixes. Roll back newly added
-    // callbacks, retaining every callback already installed by this owner.
-    internal static bool InstallFeature(Harmony harmony, string feature, Action install)
-    {
-        var before = OwnedCallbacks(harmony.Id);
-        try
-        {
-            install();
-            string targets = RuntimeLog.SafeJson(OwnedCallbacks(harmony.Id).Except(before)
-                .Select(patch => $"{patch.Target.DeclaringType?.FullName}.{patch.Target} <- {patch.Callback.DeclaringType?.FullName}.{patch.Callback}"));
-            RuntimeLog.Info($"startupPatchInstalled=true;feature={feature};owner={harmony.Id};targetsJson={targets}");
-            return true;
-        }
-        catch (Exception error)
-        {
-            RuntimeLog.Fault($"startupFault=true;phase=PatchInstallation;feature={feature};owner={harmony.Id}", error);
-            bool rollbackComplete = true;
-            foreach (var (target, callback) in OwnedCallbacks(harmony.Id).Except(before))
-            {
-                try { harmony.Unpatch(target, callback); }
-                catch (Exception cleanupError)
-                {
-                    rollbackComplete = false;
-                    RuntimeLog.Fault($"startupPatchRollbackFailed=true;feature={feature};owner={harmony.Id};target={target};callback={callback}", cleanupError);
-                }
-            }
-            RuntimeLog.Info($"startupPatchUnavailable=true;feature={feature};owner={harmony.Id};rollbackComplete={rollbackComplete.ToString().ToLowerInvariant()}");
-            return false;
-        }
-    }
-
-    private static HashSet<(MethodBase Target, MethodInfo Callback)> OwnedCallbacks(string owner)
-    {
-        var callbacks = new HashSet<(MethodBase, MethodInfo)>();
-        foreach (MethodBase target in Harmony.GetAllPatchedMethods())
-        {
-            if (Harmony.GetPatchInfo(target) is not { } patches) continue;
-            foreach (var patch in patches.Prefixes.Concat(patches.Postfixes))
-                if (patch.owner == owner) callbacks.Add((target, patch.PatchMethod));
-        }
-        return callbacks;
     }
 
     private static void Postfix(object __instance)
@@ -159,9 +116,12 @@ internal static class MainMenuPatchInstaller
             ModOperationSurfaceObservers.Attach(__instance.GetTree(), ModRuntime.Snapshot.Detection.NormalizedVersion);
         }
         catch (Exception ex) { RuntimeLog.Fault("operationUiFailed=true;stage=mod-surface-attach", ex); }
-        try { InRunPredictionLauncher.EnsureAttached(__instance, runState, ModRuntime.Snapshot); }
+        var preferences = InRunLauncherPreferences.Defaults;
+        try { preferences = SearchWorkspace.ReadInRunLauncherPreferences(OS.GetUserDataDir()); }
+        catch (Exception ex) { RuntimeLog.WarnException("inRunLauncherPreferencesUnavailable=true", ex); }
+        try { InRunPredictionLauncher.EnsureAttached(__instance, runState, ModRuntime.Snapshot, preferences); }
         catch (Exception ex) { RuntimeLog.WarnException("runPredictionLauncherAttachFailed=true", ex); }
-        try { RolltheSpire2.Ui.InRunConsole.InRunConsoleLauncher.EnsureAttached(__instance, runState, ModRuntime.Snapshot); }
+        try { RolltheSpire2.Ui.InRunConsole.InRunConsoleLauncher.EnsureAttached(__instance, runState, ModRuntime.Snapshot, preferences); }
         catch (Exception ex) { RuntimeLog.WarnException("inRunConsoleAttachFailed=true", ex); }
         try { FeedbackPlayObservation.Bind(__instance, runState); }
         catch (Exception ex) { RuntimeLog.WarnException("feedbackPlayObservationAttachFailed=true", ex); }

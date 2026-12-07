@@ -26,6 +26,8 @@ internal sealed partial class QueryWorkbenchFrame
 
     private void BuildSearchSidebar()
     {
+        bool settingsWereOpen = _sidebarSettingsEntry is { } previous && GodotObject.IsInstanceValid(previous) &&
+            previous.ButtonPressed && !_persistence.Runtime.Receiving;
         var sidebar = new VBoxContainer { Name = "SearchInformationRail", Position = new(RightRailLeft + ColumnInset, 0),
             Size = new(RightRailWidth - ColumnInset * 2, CanvasHeight) };
         sidebar.AddThemeConstantOverride("separation", 14);
@@ -43,6 +45,13 @@ internal sealed partial class QueryWorkbenchFrame
         settingsEntry.Name = "OpenSearchSettings";
         settingsEntry.ToggleMode = true;
         sidebar.AddChild(settingsEntry);
+        if (OrdinarySearchUnavailable)
+        {
+            var unavailable = _p.Label(_text.Get("query.environment.ordinary_data_unavailable"), 15, true);
+            unavailable.Name = "OrdinarySearchUnavailable";
+            unavailable.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            sidebar.AddChild(unavailable);
+        }
         var settingsScroll = new ScrollContainer { Name = "SearchOptionsScroll", Visible = false, FollowFocus = true,
             HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         sidebar.AddChild(settingsScroll);
@@ -59,6 +68,7 @@ internal sealed partial class QueryWorkbenchFrame
         var showSettings = BuildRunSettings(settings);
         _start = _p.Button(_text.Get("query.action.start"), primary: true); _start.CustomMinimumSize = new(0, 46);
         _start.Name = "StartSearch";
+        _start.Disabled = OrdinarySearchUnavailable;
         // The main action uses a blue surface; gold remains authored-condition ink.
         _start.AddThemeStyleboxOverride("normal", _p.Box(_p.SelectedSurface, _p.Line, 1));
         _start.Pressed += () => { if (_persistence.Runtime.Receiving) _persistence.Runtime.Cancel(); else StartSearch(); }; sidebar.AddChild(_start);
@@ -95,6 +105,7 @@ internal sealed partial class QueryWorkbenchFrame
             if (open) { showSettings(); FitSettings(); }
         };
         _sidebarSettingsEntry = settingsEntry;
+        if (settingsWereOpen) settingsEntry.ButtonPressed = true;
         var content = new VBoxContainer { Name = "SearchEstimateContent", SizeFlagsHorizontal = SizeFlags.ExpandFill };
         content.AddThemeConstantOverride("separation", 16); scroll.AddChild(content); _estimateContent = content;
         content.AddChild(new RolltheSpire2.Ui.Components.GpuInitializationPanel(_language, () => HasActiveSearch, compact: true));
@@ -121,7 +132,7 @@ internal sealed partial class QueryWorkbenchFrame
             value.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             value.VerticalAlignment = VerticalAlignment.Center;
             value.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            value.MouseFilter = MouseFilterEnum.Pass; row.AddChild(value); _expectationValues[i] = value;
+            row.AddChild(value); _expectationValues[i] = value;
         }
         values.AddChild(secondaryValues);
         _expectationNote = _p.Label("", 14, true); _expectationNote.AutowrapMode = TextServer.AutowrapMode.WordSmart;
@@ -141,7 +152,7 @@ internal sealed partial class QueryWorkbenchFrame
         { time = null; rate = null; }
         string[] values = [probability is null ? (_language == "zh" ? "未知" : "Unknown") : Rarity(probability), Rate(rate), Duration(time)];
         for (int i = 0; i < values.Length; i++)
-            if (_expectationValues[i] is { } label) { label.Text = values[i]; SearchTooltip.Set(label, values[i]); }
+            if (_expectationValues[i] is { } label) label.Text = values[i];
         if (_expectationNote is not null)
         { _expectationNote.Text = _expectationContext; _expectationNote.Visible = _expectationContext.Length > 0; }
     }

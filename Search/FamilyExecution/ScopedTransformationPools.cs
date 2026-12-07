@@ -18,7 +18,7 @@ internal static partial class ScopedTransformationPools
         condition is { UsesExtendedRequirements: true, IsBones: false } && SupportsPersonalStream(model, condition);
 
     internal static bool SupportsBonesDistribution(SearchModel model, TransformationAggregateCondition condition) =>
-        condition.IsBones && SupportsPersonalStream(model, condition);
+        condition.IsBones && !condition.AnyBonesCompanion && SupportsPersonalStream(model, condition);
 
     private static bool SupportsPersonalStream(SearchModel model, TransformationAggregateCondition condition) =>
         model.Authority.PlayersCount == 1 && model.Authority.PlayerSlotIndex == 0 &&
@@ -26,34 +26,22 @@ internal static partial class ScopedTransformationPools
         model.Authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113 &&
         condition.AncientOpportunityCount is >= 0 and <= TransformationRelicProjector.ProjectionDrawBudget;
 
-    internal static bool StartsAncientAtInitialCursor(SearchModel model, ModelKey? opening)
+    internal static int OpeningDrawCount(SearchModel model, ModelKey? opening)
     {
-        if (!opening.HasValue) return true;
-        if (opening == BaseGameModelKeys.Relics.LargeCapsule)
-        {
-            // The forced pair adds materials. Nested Whetstone and War Paint
-            // upgrade via non_combat_generation, leaving transformations at zero.
-            return OpeningTransformationContinuation.HasNativeCapsuleCursor(model.Authority);
-        }
-        // A pickup may consume Rewards or NonCombatGeneration and still leave
-        // the personal Transformations cursor untouched. The source count and
-        // pool for the later Ancient are bound separately.
-        return Beta110FastRelicCatalog.TryGetId(opening.Value, out byte id) &&
-            NeowBonesOrderReuse.PreservesTransformationStream(id);
+        if (opening is null) return 0;
+        if (opening != BaseGameModelKeys.Relics.NeowsBones)
+            return SearchOpeningTransformations.DrawCount(opening.Value);
+        IEnumerable<ModelKey> selected = model.Evaluation.TransformationAggregate is { IsBones: true } pair
+            ? [BaseGameModelKeys.Relics.LeafyPoultice, pair.BonesCompanion]
+            : model.Evaluation.RequiredBonesCombination.Concat(model.Evaluation.RequiredBonesAcquisitionOrder).Distinct();
+        return selected.Sum(SearchOpeningTransformations.DrawCount);
     }
 
     internal static ModelKey[][]? Opening(SearchModel model, ModelKey? opening, NeowEffectAuthoritySnapshot effects)
     {
-        if (StartsAncientAtInitialCursor(model, opening)) return [];
-        if (opening != BaseGameModelKeys.Relics.NewLeaf && opening != BaseGameModelKeys.Relics.LeafyPoultice) return null;
-        var catalog = Beta110FastEffectCatalogCompiler.Compile(effects, []);
-        ushort[][] pools;
-        if (opening == BaseGameModelKeys.Relics.NewLeaf && catalog.NewLeafTransformAuthorityExact)
-            pools = [catalog.NewLeafTransformPool];
-        else if (opening == BaseGameModelKeys.Relics.LeafyPoultice && catalog.LeafyTransformAuthorityExact)
-            pools = [catalog.LeafyStrikeTransformPool, catalog.LeafyDefendTransformPool];
-        else return null;
-        return pools.Select(pool => pool.Select(id => catalog.DenseKeys[id]).ToArray()).ToArray();
+        if (OpeningDrawCount(model, opening) == 0) return [];
+        return opening.HasValue && opening != BaseGameModelKeys.Relics.NeowsBones ? SearchOpeningTransformations.CapturePools(effects, opening.Value)?
+            .Select(pool => pool.Select(card => card.CardKey).ToArray()).ToArray() : null;
     }
 
     internal static IReadOnlyList<MorphicGroveCard>[]? Event(EventResultConditionKind kind, MorphicGroveScenario scenario)
@@ -62,20 +50,20 @@ internal static partial class ScopedTransformationPools
         bool grove = kind == EventResultConditionKind.MorphicGroveGroupInitialBasicsContains;
         if (!scenario.Premises.VanillaLocalDependenciesBound || scenario.Premises.EntryFloor < 0 ||
             string.IsNullOrWhiteSpace(scenario.Premises.EventOccurrenceBasis)) return null;
-        if ((trial || kind == EventResultConditionKind.SymbioteInitialBasicTransform) &&
+        if (kind == EventResultConditionKind.SymbioteInitialBasicTransform &&
             EventResultTransformSemantics.ClosedPool(EventResultTransformSemantics.ForAggregate(kind, scenario)) is null)
             return null;
         int draws = EventResultTransformSemantics.DrawCount(kind);
-        if (scenario.Targets.Count < draws || grove && scenario.Targets.Count != draws) return null;
+        if (scenario.Targets.Count < draws || (grove || trial) && scenario.Targets.Count != draws) return null;
         var pools = new IReadOnlyList<MorphicGroveCard>[draws];
         var basics = MorphicGroveCommitment.InitialBasics;
         for (int i = 0; i < draws; i++)
         {
-            // Group resolves each committed instance by ID. Single-target events take the
-            // first captured target; Trial's closed contract requires identical ordered pools.
+            // Both two-draw sources resolve each named target separately.
             string id = i == 0 ? basics.FirstInstanceId : basics.SecondInstanceId;
-            var target = grove ? scenario.Targets.FirstOrDefault(t => t.InstanceId == id) : scenario.Targets[0];
-            if (target is not { Original.CanTransform: true, Original.CardType: not "Quest", OrderedSourceCandidates.Count: > 0 })
+            var target = grove || trial ? scenario.Targets.FirstOrDefault(t => t.InstanceId == id) : scenario.Targets[0];
+            if (target?.OrderedSourceCandidates is not { Count: > 0 } ||
+                !trial && target.Original is not { CanTransform: true, CardType: not "Quest" })
                 return null;
             pools[i] = target.OrderedSourceCandidates;
         }

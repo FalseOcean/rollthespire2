@@ -1,6 +1,7 @@
 using Godot;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Theme;
 
 namespace RolltheSpire2.Ui.Components;
@@ -17,7 +18,8 @@ internal sealed partial class MapWorkspace : PanelContainer
     private Control? _opener;
     public int SelectedAct { get; private set; }
     private readonly Button[] _actButtons = new Button[3];
-    private bool _hasMap;
+    private readonly Label _routeHint;
+    private readonly Label _routeState;
     public event Action? Closed;
     public event Action<int>? ActRequested;
 
@@ -60,15 +62,17 @@ internal sealed partial class MapWorkspace : PanelContainer
         _status = MainPanelTheme.Label(string.Empty, Ui1TextRole.Muted, true);
         information.AddChild(_seed);
         information.AddChild(_status);
-        BuildUnknownControls(information);
-        BuildRouteControls(information);
+        var witnessInfo = new VBoxContainer();
+        witnessInfo.AddThemeConstantOverride("separation", 12);
+        _routeHint = MainPanelTheme.Label(string.Empty, Ui1TextRole.Muted, true);
+        _routeState = MainPanelTheme.Label(string.Empty, Ui1TextRole.Meta, true);
+        witnessInfo.AddChild(_routeHint); witnessInfo.AddChild(_routeState);
+        information.AddChild(witnessInfo);
         var informationScroll = new ScrollContainer { Name = "MapInformationScroll", SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsStretchRatio = 2, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         informationScroll.AddChild(information);
         panes.AddChild(informationScroll);
-        _map = new VerticalMapView { Name = "MapView" };
-        _map.StrokeFinished += PreviewStroke;
-        _map.StrokeStarted += () => { _suppressUnknownOverlay = true; RefreshUnknownRooms(); };
+        _map = new VerticalMapView { Name = "MapView", ReadOnly = true };
         var mapRegion = new Control { Name = "MapRegion", SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsStretchRatio = 3 };
         var mapSurface = new PanelContainer { Name = "MapSurface" };
         mapSurface.AddThemeStyleboxOverride("panel", new StyleBoxFlat { BgColor = VerticalMapView.PaperColor,
@@ -84,25 +88,13 @@ internal sealed partial class MapWorkspace : PanelContainer
         };
     }
 
-    public void Open(int act, string seed, IUiTextProvider text, Control opener)
-        => OpenCore(act, seed, text, opener, null);
-
     internal void OpenResultWitness(int act, string seed, IUiTextProvider text, Control opener,
-        RolltheSpire2.Ui.Persistence.PersistedMapRouteWitness witness)
-        => OpenCore(act, seed, text, opener, witness);
-
-    private void OpenCore(int act, string seed, IUiTextProvider text, Control opener,
-        RolltheSpire2.Ui.Persistence.PersistedMapRouteWitness? witness)
+        IReadOnlyList<(PersistedMapRouteWitness? Witness, string Issue)> witnesses)
     {
-        ClearResultWitness();
-        if (_routeSeed != seed) ResetRouteContext();
-        _witnessMapMode = witness is not null;
-        _map.ReadOnly = _witnessMapMode;
-        if (witness is not null) { _pendingWitness = witness; _pendingWitnessSeed = seed; }
-        _routeSeed = seed;
-        SelectedAct = act; _opener = opener; _hasMap = false;
-        _map.Clear();
-        ClearRouteView();
+        _witnessSource = (seed, witnesses);
+        SelectedAct = act;
+        _opener = opener;
+        ClearMap();
         _seed.Text = seed;
         ApplyLocalization(text);
         _status.Text = text.Get("ui1.map.loading");
@@ -114,32 +106,37 @@ internal sealed partial class MapWorkspace : PanelContainer
     public void ApplyLocalization(IUiTextProvider text)
     {
         _text = text;
-        _title.Text = text.Get(_witnessMapMode ? "ui1.map.witness.title" : "ui1.map.open");
+        _title.Text = text.Get("ui1.map.witness.title");
         _back.Text = text.Get("ui1.map.back");
         for (int index = 0; index < _actButtons.Length; index++)
             _actButtons[index].Text = text.Get(index switch { 1 => Ui1TextKey.AnalysisSectionAct2, 2 => Ui1TextKey.AnalysisSectionAct3, _ => Ui1TextKey.AnalysisSectionAct1 });
         RefreshTabs();
         _map.ApplyLocalization(text);
-        if (_hasMap) _status.Text = text.Get(_witnessMapMode ? "ui1.map.witness.scope" : "ui1.map.scope");
-        RefreshRouteControls();
-        RefreshUnknownRooms();
+        if (_routeMap is not null) _status.Text = text.Get("ui1.map.witness.scope");
+        _routeHint.Text = text.Get("ui1.map.witness.hint");
+        RefreshWitnessStatus();
     }
 
-    public void SetStatus(string status) { _hasMap = false; _status.Text = status; _map.Clear(); ClearRouteView(); }
-    public void ShowMap(MapPrediction map, Texture2D?[] bosses, Texture2D? ancient)
+    public void SetStatus(string status)
+    {
+        _status.Text = status;
+        ClearMap();
+    }
+
+    internal void ShowMap(MapPrediction map)
     {
         if (_text is null || !Visible || map.ActIndex + 1 != SelectedAct) return;
-        _map.Bind(map, bosses, ancient, _text);
-        _hasMap = true;
-        BindRoutes(map);
-        _status.Text = _text.Get(_witnessMapMode ? "ui1.map.witness.scope" : "ui1.map.scope");
+        _routeMap = map;
+        _map.Bind(map, [], null, _text);
+        ApplyResultWitness();
+        _status.Text = _text.Get("ui1.map.witness.scope");
     }
 
     public void Close()
     {
         if (!Visible) return;
-        ClearResultWitness();
-        Visible = false; _hasMap = false; _map.Clear(); ClearRouteView();
+        _witnessSource = null;
+        Visible = false; ClearMap();
         Closed?.Invoke();
         if (IsInstanceValid(_opener) && _opener!.IsInsideTree() && _opener.IsVisibleInTree()) _opener.GrabFocus();
         _opener = null;
@@ -147,7 +144,7 @@ internal sealed partial class MapWorkspace : PanelContainer
 
     public override void _Input(InputEvent @event)
     {
-        if (Visible && !_map.IsDrawing && @event is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape })
+        if (Visible && @event is InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape })
         {
             Close();
             GetViewport().SetInputAsHandled();
@@ -158,7 +155,6 @@ internal sealed partial class MapWorkspace : PanelContainer
     {
         if (!Visible || act < 1 || act > 3) return;
         if (SelectedAct == act) { RefreshTabs(); return; }
-        ClearResultWitness();
         SelectedAct = act;
         SetStatus(_text?.Get("ui1.map.loading") ?? string.Empty);
         RefreshTabs();

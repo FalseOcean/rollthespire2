@@ -41,6 +41,16 @@ internal static class ShopOrderedChecks
         foreach (var row in rows)
             if (row.Outcome != ShopOrderedSemanticsOutcome.Pass)
                 throw new InvalidOperationException(row.CaseId + ": " + row.FailureReason);
+        var x = Key("RELIC", "X");
+        var y = Key("RELIC", "Y");
+        var ordered = CombatRewardSequenceOrderMode.Ordered;
+        var unordered = CombatRewardSequenceOrderMode.Unordered;
+        bool? Prefix(CombatRewardSequenceOrderMode mode, bool complete, params ModelKey?[] slots) =>
+            ShopSequenceSemantics.MatchPrefix([x], 3, mode, slots, complete);
+        if (Prefix(ordered, true, x, null, null) != true || Prefix(unordered, true, null, x, null) != true ||
+            Prefix(ordered, false, y, null, null) != false || Prefix(unordered, true, x, x, null) != false ||
+            Prefix(unordered, false, x, x, null) is not null || Prefix(ordered, false, null, y, null) is not null)
+            throw new InvalidOperationException("Shop-exclusive prefix, wildcard and multiplicity");
         CheckPresentationAttribution();
         Console.WriteLine($"ShopOrdered cases={rows.Length};relic+colorless+probability=PASS");
         return 0;

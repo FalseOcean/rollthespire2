@@ -110,6 +110,26 @@ public sealed record BonesAcquisitionRouteResult(
     EvidenceCode RouteEvidenceCode = default,
     OpeningRewardContinuation? OpeningRewardContinuation = null)
 {
+    // Older route records carry the product and curse precisions but no explicit route status.
+    internal RouteProjectionStatus EffectiveRouteStatus => RouteProjectionStatus != RouteProjectionStatus.Unknown
+        ? RouteProjectionStatus
+        : ClassifyProjection(ProductRelevantProjectionStatus, ProductRelevantProjectionPrecision, SharedContinuation.FinalCursePrecision);
+
+    internal static RouteProjectionStatus ClassifyProjection(
+        ProductRelevantProjectionStatus productStatus,
+        PredictionPrecision productPrecision,
+        PredictionPrecision finalCursePrecision) => productStatus switch
+    {
+        ProductRelevantProjectionStatus.NotEvaluatedByPolicy => RouteProjectionStatus.NotEvaluatedByPolicy,
+        ProductRelevantProjectionStatus.Unsupported => RouteProjectionStatus.Unsupported,
+        ProductRelevantProjectionStatus.Unknown => RouteProjectionStatus.Unknown,
+        ProductRelevantProjectionStatus.Evaluated
+            when productPrecision == PredictionPrecision.Exact &&
+                 finalCursePrecision == PredictionPrecision.Exact => RouteProjectionStatus.Exact,
+        ProductRelevantProjectionStatus.Evaluated => RouteProjectionStatus.Partial,
+        _ => RouteProjectionStatus.Unknown
+    };
+
     internal OpeningTransformationContinuation? TransformationContinuation { get; init; }
 }
 

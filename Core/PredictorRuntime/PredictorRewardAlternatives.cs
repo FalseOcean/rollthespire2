@@ -1,5 +1,6 @@
 ﻿using System.Collections.Immutable;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Rng;
 
 namespace RolltheSpire2.Core.PredictorRuntime;
 
@@ -10,6 +11,7 @@ internal sealed record PredictorCardRewardAlternative(long RewardId, long RelicI
 internal sealed partial class PredictorRun
 {
     private ImmutableArray<long> _sacrificePendingRewards = [];
+    private Dictionary<long, Xoshiro256StarStar>? _rerollCursors;
     private long? _sacrificePendingRewardId => _sacrificePendingRewards.IsEmpty ? null : _sacrificePendingRewards[^1];
 
     internal ImmutableArray<PredictorCardRewardAlternative> CardRewardAlternatives =>
@@ -47,7 +49,7 @@ internal sealed partial class PredictorRun
         token.ThrowIfCancellationRequested();
         var state = Working;
         var generated = PredictorRewardGeneration.GenerateCards(Context, ref state, recipe, reward.RerollIsCardReward, out var nicheScope,
-            recipe.UseEventRng ? _eventRng ?? throw new InvalidOperationException("PredictorEventRewardRngMissing") : null);
+            RewardRerollCursor(recipe));
         var cards = ImmutableArray.CreateBuilder<PredictorCard>();
         foreach (var card in generated)
         {
@@ -63,6 +65,21 @@ internal sealed partial class PredictorRun
         Accept(new("RerollCardReward", input.RewardId,
             reward.Cards.Select(c => c.Id).ToImmutableArray(), null, null));
         return PredictorInputResult.Accepted;
+    }
+
+    private Xoshiro256StarStar? RewardRerollCursor(PredictorRewardPlan recipe)
+    {
+        if (recipe.UseEventRng) return _eventRng ?? throw new InvalidOperationException("PredictorEventRewardRngMissing");
+        if (recipe.RerollCursor is not { } source) return null;
+        if (source.SharedStream is { } shared && Working.Streams.FirstOrDefault(s => s.Stream == shared) is { } state)
+            return state.Restore();
+        _rerollCursors ??= [];
+        if (!_rerollCursors.TryGetValue(source.SourceId, out var rng))
+        {
+            var value = source.Initial;
+            _rerollCursors[source.SourceId] = rng = Xoshiro256StarStar.FromState(value.S0, value.S1, value.S2, value.S3, value.Calls);
+        }
+        return rng;
     }
 
     internal PredictorInputResult SubmitSacrificeCardReward(SacrificeCardReward input,
@@ -83,6 +100,7 @@ internal sealed partial class PredictorRun
         if (count % 2 == 0)
         {
             pulled = PredictorRewardGeneration.PullRelic(Context, ref state);
+            Context.Operation?.KnownResults?.RecordModel(wing.Key, OperationOutcomeAction.ObtainRelic, pulled.Value);
             PredictorSettlementEffects.RequireImplementedRelic(pulled.Value, context: Context);
         }
         state = state with { Relics = state.Relics.SetItem(wingIndex,

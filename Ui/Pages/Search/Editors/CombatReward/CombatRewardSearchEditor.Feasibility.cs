@@ -28,7 +28,7 @@ internal sealed partial class CombatRewardSearchEditor
             // The N editor can be awaiting its captured pool during restoration.
             // Missing authority leaves C editable and does not imply impossibility.
         }
-        _draft.CardSupportKnown = known;
+        _draft.CardSupportKnown = known && PlayConfig()?.Modifiers.Length is not > 0;
         _draft.Wheel = wheel;
         _draft.Candy = candy;
         _draft.SupportContext = $"{_draft.Context}/{ascension}/{known}/{wheel}/{candy}/{_catalog?.CardSupportProofAvailable}";
@@ -37,6 +37,7 @@ internal sealed partial class CombatRewardSearchEditor
     internal IReadOnlyList<ModelKey> ResidualCandidates(int index)
     {
         if (index < 0 || index >= _draft.BattleRange || _catalog is null) return [];
+        if (_extraCards.Length > 0) return _catalog.CardCandidates.Concat(_extraCards).Distinct().ToArray();
         // A best-effort Mod model can inform the player, but cannot prove that a
         // candidate is impossible. Do not interpret unknown probability as zero.
         if (!_draft.CardSupportKnown || !_catalog.CardSupportProofAvailable) return _catalog.CardCandidates;
@@ -74,8 +75,7 @@ internal sealed partial class CombatRewardSearchEditor
         {
             if (_catalog is null) return string.Empty;
             if (!_draft.CardSupportKnown)
-                return _english ? "Feasibility is unverified for this opening. All captured candidates remain available."
-                    : "当前开局的卡牌可行性尚未验证，保留全部已捕获候选。";
+                return _text.Get("issues.opening_card_availability_unconfirmed");
             if (HasImpossibleCardSelection)
                 return _catalog.CardSupportProofAvailable
                     ? (_english ? "Card targets conflict at this ascension/opening. Targets are kept; adjust targets or combat range."

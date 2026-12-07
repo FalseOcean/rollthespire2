@@ -19,6 +19,7 @@ using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Saves.Runs;
 using MegaCrit.Sts2.Core.Unlocks;
+using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.PredictorRuntime;
@@ -986,7 +987,8 @@ internal static class PredictorLiveCaptureChecks
         var harmony = new Harmony("rt2.predictor.live.capture.entry.fixture");
         try
         {
-            PredictorLiveRunCapture.InstallNodeEntryObserver(harmony);
+            Check(StartupPatchInstallation.Install(harmony, "NodeEntry", group => PredictorLiveRunCapture.InstallNodeEntryObserver(group)),
+                "installed NodeEntry group");
             var original = AccessTools.Method(typeof(RunManager), nameof(RunManager.EnterMapCoord));
             var patches = Harmony.GetPatchInfo(original);
             Check(patches != null && patches.Prefixes.Any(p => p.owner == harmony.Id) &&

@@ -28,13 +28,25 @@ internal static class FeedbackBundleChecks
         byte[] workload = Encoding.UTF8.GetBytes("productionSearchWorkload=true;sessionId=original;workloadJson={\"Options\":{\"StartSeed\":\"AAA\"}}\n");
         live.Write(workload); live.Flush();
         string native = Path.Combine(godot, "godot.log"); File.WriteAllText(native, "current godot");
+        var inputs = new FeedbackInputFile(root, "search");
+        const string numericKey = "CARD:76561191234567890";
+        byte[] Payload(string id) => JsonSerializer.SerializeToUtf8Bytes(new { CorrelationId = id,
+            Status = "observed", CardKey = numericKey, Seed = 76561191234567890UL });
+        inputs.Record("first", () => Payload("first"));
+        var clicked = inputs.ForExport("first");
+        Check(clicked.Read().CorrelationId == "first", "request-time encoding committed");
+        var reopened = new FeedbackInputFile(root, "search").ForExport("first");
+        inputs.Record("second", () => Payload("second"));
+        Check(inputs.ForExport("second").Read().CorrelationId == "second" && reopened.Read() == clicked.Read(),
+            "click pins a restored observation across atomic replacement");
         var request = new FeedbackBundleRequest(Path.Combine(root, "out"), rt2, current.Replace('\\', '/'), native.Replace('\\', '/'),
             JsonSerializer.Serialize(new { Path = home + "\\test", Build = "test" }), "{\"CurrentSeed\":\"BBB\"}",
             new Dictionary<string, string> { [home] = "<USER_HOME>" }, [])
         {
             SearchEvidenceJson = """{"Session":"original","Candidates":["AAA","CCC"]}""",
             AnalysisEvidenceJson = """{"Seed":"AAA","PredictedOrder":["A","B"]}""",
-            PlayEvidenceJson = JsonSerializer.Serialize(new { Seed = "AAA", ActualOrder = new[] {"B", "A"}, Path = home })
+            PlayEvidenceJson = JsonSerializer.Serialize(new { Seed = "AAA", ActualOrder = new[] {"B", "A"}, Path = home }),
+            PredictionInputs = [clicked, new FeedbackInputFile(root, "analysis").ForExport(null)]
         };
         FeedbackBundleResult result = FeedbackBundle.Export(request);
         Check(result.Logs == 10 && result.Warnings == 0 && result.Bytes > 0, "5+5 complete logs including active writer");
@@ -53,6 +65,14 @@ internal static class FeedbackBundleChecks
             Check(Text("searches/rt2_6-provenance.txt").Contains("sessionId=original"), "search session provenance retained");
             using var manifest = JsonDocument.Parse(Text("manifest.json"));
             var evidence = manifest.RootElement.GetProperty("Evidence");
+            using var input = JsonDocument.Parse(Text("prediction-inputs/search.json"));
+            Check(input.RootElement.GetProperty("CorrelationId").GetString() == "first" &&
+                input.RootElement.GetProperty("CardKey").GetString() == numericKey &&
+                input.RootElement.GetProperty("Seed").GetUInt64() == 76561191234567890UL,
+                "model IDs and numeric RNG inputs round trip even when their digits resemble an account ID");
+            Check(manifest.RootElement.GetProperty("PredictionInputs").GetProperty("prediction-inputs/analysis.json")
+                .GetProperty("Status").GetString() == "not-observed" && archive.GetEntry("prediction-inputs/analysis.json") is null,
+                "absence of any prediction is explicit");
             Check(evidence.EnumerateObject().Count() == 3 && evidence.EnumerateObject().All(entry =>
                 entry.Value.GetString() == "included" && archive.GetEntry(entry.Name) is not null), "receipt identifies all three evidence sources");
             Check(Text("search-evidence.json") == request.SearchEvidenceJson && Text("analysis-evidence.json") == request.AnalysisEvidenceJson,
@@ -122,6 +142,16 @@ internal static class FeedbackBundleChecks
         Check(partyIssue.Body.Contains("Multiplayer / A7 / P1: CHARACTER:IRONCLAD, P2: CHARACTER:SILENT"), "party slots retained");
         Check(FeedbackIssueTemplate.PrefillUrl(new("Report", new string('长', 5000))) is null, "long report uses explicit clipboard path");
         Check(missing.EnglishIssue.Body.Contains("Unavailable") && missing.EnglishIssue.Body.Contains("0 complete RT2 logs"), "missing evidence remains explicit");
+        File.WriteAllText(Path.Combine(root, "feedback-inputs", "analysis.json"), "broken");
+        var damaged = FeedbackBundle.Export(request with { PredictionInputs = [clicked, new FeedbackInputFile(root, "analysis").ForExport("wanted")] });
+        using (var zip = ZipFile.OpenRead(damaged.Path))
+        using (var manifest = JsonDocument.Parse(zip.GetEntry("manifest.json")!.Open()))
+        {
+            var receipt = manifest.RootElement.GetProperty("PredictionInputs").GetProperty("prediction-inputs/analysis.json");
+            Check(receipt.GetProperty("Status").GetString() == "capture-failed" && receipt.GetProperty("Reason").GetString()!.Length > 0 &&
+                zip.GetEntry("prediction-inputs/search.json") is not null && zip.GetEntry("play-evidence.json") is not null,
+                "an unreadable observation leaves independent feedback available");
+        }
         CheckIssueLedger(Check);
         Console.WriteLine($"FEEDBACK_EXPORT_PASS checks={checks};evidence={root}");
         return 0;

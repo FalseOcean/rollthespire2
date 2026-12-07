@@ -86,17 +86,16 @@ internal static partial class PredictorLiveRunCapture
     private static readonly System.Reflection.PropertyInfo NativeState =
         AccessTools.Property(typeof(RunManager), "State") ?? throw new MissingMemberException(typeof(RunManager).FullName, "State");
 
-    internal static void InstallNodeEntryObserver(Harmony harmony, System.Reflection.MethodInfo? target = null)
+    internal static void InstallNodeEntryObserver(StartupPatchInstallation group, System.Reflection.MethodInfo? target = null)
     {
-        harmony.Patch(target ?? AccessTools.Method(typeof(RunManager), nameof(RunManager.EnterMapCoord), [typeof(MapCoord)])
-            ?? throw new MissingMethodException(typeof(RunManager).FullName, "EnterMapCoord(MapCoord)"),
+        group.Patch(target ?? StartupPatchInstallation.RequiredMethod(typeof(RunManager), nameof(RunManager.EnterMapCoord), [typeof(MapCoord)]),
             prefix: new HarmonyMethod(typeof(PredictorLiveRunCapture), nameof(BeforeNativeNodeEntry)),
             postfix: new HarmonyMethod(typeof(PredictorLiveRunCapture), nameof(AfterNativeNodeEntry)));
-        harmony.Patch(AccessTools.Method(typeof(RestSiteSynchronizer), nameof(RestSiteSynchronizer.ChooseLocalOption)),
+        group.Patch(StartupPatchInstallation.RequiredMethod(typeof(RestSiteSynchronizer), nameof(RestSiteSynchronizer.ChooseLocalOption)),
             postfix: new HarmonyMethod(typeof(PredictorLiveRunCapture), nameof(ObserveRestChoice)));
-        harmony.Patch(AccessTools.Method(typeof(NTreasureRoom), "OpenChest"),
+        group.Patch(StartupPatchInstallation.RequiredMethod(typeof(NTreasureRoom), "OpenChest"),
             postfix: new HarmonyMethod(typeof(PredictorLiveRunCapture), nameof(ObserveOpenedChest)));
-        harmony.Patch(AccessTools.Method(typeof(RelicCmd), nameof(RelicCmd.Obtain), [typeof(RelicModel), typeof(Player), typeof(int)]),
+        group.Patch(StartupPatchInstallation.RequiredMethod(typeof(RelicCmd), nameof(RelicCmd.Obtain), [typeof(RelicModel), typeof(Player), typeof(int)]),
             postfix: new HarmonyMethod(typeof(PredictorLiveRunCapture), nameof(ObserveChestObtain)));
     }
 
@@ -167,6 +166,9 @@ internal static partial class PredictorLiveRunCapture
         NodeEntries.Add(run, new(snapshot, target, run.VisitedMapCoords.ToImmutableArray()));
         return snapshot;
     }
+
+    // Explicit console changes cannot be replayed from a previous room-entry capture.
+    internal static void InvalidateCurrentNodeEntry(RunState run) => NodeEntries.Remove(run);
 
     internal static PredictorLiveRunSnapshot? CurrentNodeEntry(RunState run, string version) =>
         CurrentNodeEntry(run, version, RoomProgress(run));

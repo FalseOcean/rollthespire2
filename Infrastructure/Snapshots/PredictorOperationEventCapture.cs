@@ -3,7 +3,6 @@ using System.Collections.Immutable;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Godot;
-using HarmonyLib;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.CardSelection;
@@ -49,17 +48,17 @@ internal static class PredictorOperationEventCapture
     private static readonly ConditionalWeakTable<RewardsSet, BattlewornDummy> DummyVictoryRewards = new();
     private const string DummyVictoryDescription = "BATTLEWORN_DUMMY.pages.VICTORY.description";
 
-    internal static void Install(Harmony harmony)
+    internal static void Install(StartupPatchInstallation group)
     {
-        harmony.Patch(AccessTools.Method(typeof(EventOption), nameof(EventOption.Chosen)),
+        group.Patch(StartupPatchInstallation.RequiredMethod(typeof(EventOption), nameof(EventOption.Chosen)),
             prefix: new(typeof(PredictorOperationEventCapture), nameof(BeforeEventOption)),
             postfix: new(typeof(PredictorOperationEventCapture), nameof(AfterEventOption)),
             finalizer: new(typeof(PredictorOperationEventCapture), nameof(FinalizeEventOption)));
-        harmony.Patch(AccessTools.Method(typeof(RelicCmd), nameof(RelicCmd.Obtain), [typeof(RelicModel), typeof(Player), typeof(int)]),
+        group.Patch(StartupPatchInstallation.RequiredMethod(typeof(RelicCmd), nameof(RelicCmd.Obtain), [typeof(RelicModel), typeof(Player), typeof(int)]),
             prefix: new(typeof(PredictorOperationEventCapture), nameof(BeforeEventObtain)),
             postfix: new(typeof(PredictorOperationEventCapture), nameof(AfterEventObtain)),
             finalizer: new(typeof(PredictorOperationEventCapture), nameof(FinalizeEventObtain)));
-        harmony.Patch(AccessTools.Method(typeof(BattlewornDummy), nameof(BattlewornDummy.Resume)),
+        group.Patch(StartupPatchInstallation.RequiredMethod(typeof(BattlewornDummy), nameof(BattlewornDummy.Resume)),
             prefix: new(typeof(PredictorOperationEventCapture), nameof(BeforeDummyResume)),
             finalizer: new(typeof(PredictorOperationEventCapture), nameof(FinalizeDummyResume)));
     }
@@ -89,7 +88,7 @@ internal static class PredictorOperationEventCapture
         {
             RuntimeSnapshotThreadGuard.RequireMainThread();
             var ev = Captured<EventModel>(Callback(__instance)?.Target);
-            if (ev == null || !Supported.Contains(ev.Id.Entry) ||
+            if (ev == null || !EventOperationForecast.SupportsInteractiveSource(ev.Id.Entry) ||
                 ReadNullable(ev, "_currentOptions") is not IReadOnlyList<EventOption> options || !options.Contains(__instance)) return;
             CurrentTransaction.Value = new(ev, __instance);
         }
@@ -124,30 +123,24 @@ internal static class PredictorOperationEventCapture
         return __exception;
     }
 
-    internal static bool Supports(EventModel ev) => Supported.Contains(ev.Id.Entry);
+    internal static bool Supports(EventModel ev) => EventOperationForecast.SupportsInteractiveSource(ev.Id.Entry);
 
     internal sealed record FuturePotionHoverOffer(long Identity, PredictorEventOption Option, EffectCardRarity Rarity);
     internal sealed record ConveyorHoverStage(string Dish, string Last, int Grabs);
     internal sealed record EventHoverPage(long Choice, string? Branch, ConveyorHoverStage? Conveyor,
         ImmutableArray<FuturePotionHoverOffer> Offers);
 
-    internal static bool IsRandomTransformEvent(string entry) => entry is
-        "AROMA_OF_CHAOS" or "MORPHIC_GROVE" or "SYMBIOTE" or "WHISPERING_HOLLOW" or "ENDLESS_CONVEYOR" or "TRIAL";
-
     internal static EventHoverPage? ReadHoverOptions(EventModel ev, IReadOnlyList<EventOption> options, bool selectingCards)
     {
         if (!selectingCards)
         {
-            if (ev.Id.Entry != "THE_FUTURE_OF_POTIONS" || options.Count == 0 || options.Any(option => option.WasChosen || option.IsProceed)) return null;
-            return new(0, null, null, options.Select(option =>
-            {
-                var potion = Captured<PotionModel>(Callback(option)?.Target)
-                    ?? throw new InvalidOperationException("OperationFuturePotionChoiceMissing");
-                return new FuturePotionHoverOffer(Id(option), Option(ev, option), FutureRarity(potion));
-            }).ToImmutableArray());
+            if (ev.Id.Entry != "THE_FUTURE_OF_POTIONS" || options.Any(option => option.WasChosen)) return null;
+            var offers = options.Where(option => !option.IsProceed).Select(option => FutureOffer(ev, option))
+                .OfType<FuturePotionHoverOffer>().DistinctBy(offer => offer.Option.PotionId).ToImmutableArray();
+            return offers.IsEmpty ? null : new(0, null, null, offers);
         }
 
-        if (!IsRandomTransformEvent(ev.Id.Entry)) return null;
+        if (!TransformSelectionForecast.HasRandomEventTransform(ev.Id.Entry)) return null;
         var chosen = options.Where(option => option.WasChosen && Read<bool>(option, "<DisableOnChosen>k__BackingField")).ToArray();
         if (chosen.Length != 1) return null;
         var branch = Option(ev, chosen[0]).Key;
@@ -158,23 +151,11 @@ internal static class PredictorOperationEventCapture
         return new(Id(chosen[0]), branch, conveyor, []);
     }
 
-    private static readonly ImmutableHashSet<string> Supported = new[]
-    {
-        "BRAIN_LEECH", "COLORFUL_PHILOSOPHERS", "INFESTED_AUTOMATON", "ROOM_FULL_OF_CHEESE",
-        "THE_FUTURE_OF_POTIONS", "TINKER_TIME", "DOLL_ROOM", "LUMINOUS_CHOIR", "POTION_COURIER",
-        "RANWID_THE_ELDER", "ROUND_TEA_PARTY", "THE_LEGENDS_WERE_TRUE", "THIS_OR_THAT", "TRASH_HEAP",
-        "UNREST_SITE", "WAR_HISTORIAN_REPY", "WELLSPRING", "DOORS_OF_LIGHT_AND_DARK", "REFLECTIONS",
-        "TABLET_OF_TRUTH", "SLIPPERY_BRIDGE", "AROMA_OF_CHAOS", "MORPHIC_GROVE", "SYMBIOTE",
-        "WHISPERING_HOLLOW", "ENDLESS_CONVEYOR", "TRIAL", "WELCOME_TO_WONGOS", "DENSE_VEGETATION",
-        "BATTLEWORN_DUMMY", "PUNCH_OFF", "RELIC_TRADER", "HUNGRY_FOR_MUSHROOMS", "THE_LANTERN_KEY",
-        "MUSEUM_OF_TORTURE", "WATERFALL_OF_OBVIOUS_SECRETS", "WUPPY_IN_TROUBLE", "THERMAE_NONUPEIPE"
-    }.ToImmutableHashSet(StringComparer.Ordinal);
-
     internal static PredictorOperationScene Capture(RunState run, EventModel ev, PredictorCatalog catalog, Node? root = null)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
         var owner = ev.Owner ?? throw new InvalidOperationException("OperationEventOwnerMissing");
-        if (!Supported.Contains(ev.Id.Entry)) throw new NotSupportedException("OperationEventSourcePending:" + ev.Id);
+        if (!EventOperationForecast.SupportsInteractiveSource(ev.Id.Entry)) throw new NotSupportedException("OperationEventSourcePending:" + ev.Id);
         // Read the backing list: CurrentOptions would allocate on an uninitialized model.
         var nativeOptions = (ReadNullable(ev, "_currentOptions") as IReadOnlyList<EventOption>)
             ?? throw new InvalidOperationException("OperationEventOptionsMissing:" + ev.Id);
@@ -282,11 +263,11 @@ internal static class PredictorOperationEventCapture
                     scene = scene with { TinkerType = Enum.Parse<EffectCardType>(Read<CardType>(ev, "_chosenCardType").ToString()) };
                 break;
             case "THE_FUTURE_OF_POTIONS":
-                var types = ReadNullable(ev, "_cardTypes") as IDictionary
-                    ?? throw new InvalidOperationException("OperationFuturePotionMappingMissing");
-                scene = scene with { FuturePotionTypes = types.Keys.Cast<object>().ToImmutableDictionary(
-                    potion => Id((PotionModel)potion), potion => Enum.Parse<EffectCardType>(types[potion]!.ToString()!)),
-                    FuturePotionRarities = types.Keys.Cast<PotionModel>().ToImmutableDictionary(Id, FutureRarity) };
+                var offers = nativeOptions.Select(option => FutureOffer(ev, option)).OfType<FuturePotionHoverOffer>()
+                    .DistinctBy(offer => offer.Option.PotionId).ToArray();
+                scene = scene with { FuturePotionTypes = offers.ToImmutableDictionary(
+                    offer => offer.Option.PotionId!.Value, offer => offer.Option.CardType!.Value),
+                    FuturePotionRarities = offers.ToImmutableDictionary(offer => offer.Option.PotionId!.Value, offer => offer.Rarity) };
                 break;
             case "RANWID_THE_ELDER":
                 scene = scene with { RanwidPotion = nativeOptions.Select(o => Captured<PotionModel>(Callback(o)?.Target)).FirstOrDefault(p => p != null) is { } p ? Id(p) : null,
@@ -383,12 +364,20 @@ internal static class PredictorOperationEventCapture
         return marker.Ordinal;
     }
 
-    private static EffectCardRarity FutureRarity(PotionModel potion) => potion.Rarity.ToString() switch
+    private static FuturePotionHoverOffer? FutureOffer(EventModel ev, EventOption option)
     {
-        "Rare" or "Event" => EffectCardRarity.Rare, "Uncommon" => EffectCardRarity.Uncommon,
-        "Common" or "Token" => EffectCardRarity.Common,
-        _ => throw new InvalidOperationException("OperationFuturePotionRarityInvalid:" + potion.Id)
-    };
+        if (Captured<PotionModel>(Callback(option)?.Target) is not { } potion ||
+            ReadNullable(ev, "_cardTypes") is not IDictionary types ||
+            !Enum.TryParse<EffectCardType>(types[potion]?.ToString(), out var cardType)) return null;
+        EffectCardRarity? rarity = potion.Rarity.ToString() switch
+        {
+            "Rare" or "Event" => EffectCardRarity.Rare, "Uncommon" => EffectCardRarity.Uncommon,
+            "Common" or "Token" => EffectCardRarity.Common, _ => null
+        };
+        long id = Id(potion);
+        return rarity.HasValue ? new(Id(option), new("POTION:" + id, !option.IsLocked, PotionId: id,
+            CardType: cardType), rarity.Value) : null;
+    }
 
     // Only compiler-generated closure fields are inspected; never invoke a callback.
     private static T? Captured<T>(object? owner, int depth = 0) where T : class
@@ -447,11 +436,7 @@ internal static class PredictorOperationEventCapture
             return new("DOLL_" + doll.Id.Entry, !option.IsLocked, OfferedRelic: Key(doll));
         if (ev.Id.Entry == "THE_FUTURE_OF_POTIONS")
         {
-            var potion = Captured<PotionModel>(Callback(option)?.Target)
-                ?? throw new InvalidOperationException("OperationFuturePotionChoiceMissing");
-            var types = (IDictionary)Read<object>(ev, "_cardTypes");
-            return new("POTION:" + Id(potion), !option.IsLocked, PotionId: Id(potion),
-                CardType: Enum.Parse<EffectCardType>(types[potion]!.ToString()!));
+            return FutureOffer(ev, option)?.Option ?? new("UNRESOLVED:" + Id(option), false);
         }
         if (ev.Id.Entry == "ENDLESS_CONVEYOR" && key is not ("LEAVE" or "OBSERVE_CHEF" or "LOCKED")) key = "GRAB_" + key;
         if ((ev.Id.Entry, key) == ("MUSEUM_OF_TORTURE", "TAKE"))

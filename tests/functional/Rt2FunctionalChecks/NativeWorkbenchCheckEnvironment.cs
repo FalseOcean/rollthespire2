@@ -14,6 +14,14 @@ namespace RolltheSpire2.Tests.FastSearch;
 
 internal static class NativeWorkbenchCheckEnvironment
 {
+    internal static ModRuntimeSnapshot InitializeFromGamePack(string purpose, string fallbackVersion)
+    {
+        var pck = Environment.GetEnvironmentVariable("RT2_NATIVE_GAME_PCK");
+        string? info = string.IsNullOrEmpty(pck) ? null : Path.Combine(Path.GetDirectoryName(pck)!, "release_info.json");
+        return Initialize(purpose, info != null && File.Exists(info)
+            ? GameVersionDetector.DetectFromCandidates([info]).NormalizedVersion : fallbackVersion);
+    }
+
     internal static ModRuntimeSnapshot Initialize(string purpose, string gameVersion = "0.111.0")
     {
         if (Environment.GetEnvironmentVariable("RT2_AUTHORED_GODOT_RUNNER") != "1")

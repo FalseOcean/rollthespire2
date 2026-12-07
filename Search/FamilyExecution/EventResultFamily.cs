@@ -44,12 +44,16 @@ internal static partial class EventResultFamily
         if (!plan.GpuSupported) { result = new(plan, cpu); return true; }
         bool finalHeader = plan.NumericalVariant == GpuNumericalVariant.NativeFloat64;
         string ruleRevision = plan.Authority.UsesChildShuffle ? ".Modern113" : "";
+        if (plan.HasLocalOpportunities) ruleRevision += ".EventLocalRewards.v1";
+        ruleRevision += ".OrdinalPrefix.v1";
+        if (plan.UsesTransformIntervals) ruleRevision += ".TransformIntervals.v1";
         var body = new FilterBodyDescription(preparation, "E.EventResult.Gpu.Whitelist" + ruleRevision, model.ProfileId) {
             UsesGpu = true, InputIdentity = identity, PlayersCount = model.Authority.PlayersCount,
             CpuWorkers = preferences.WorkerCount, WindowCapacity = plan.Capacity,
             NumericRequirements = plan.GpuNumericRequirements,
             FirstDraw = finalHeader ? FamilyAuxiliaryEvidence.Read<FamilyFirstDraw?>(Id, "FirstDraw",
                 () => EventResultGpuPacking.CompileFirstDraw(plan), null, identity) : null,
+            SmallTailCpuMatcher = cpu.SmallTailCpuMatcher,
             CpuAlternatives = compiled is null ? [ordinary] : [cpu, ordinary],
             PerformanceProjection = compact => new(Id,
                 $"E.EventResult.Gpu.Whitelist.{(compact ? "CompactAbi1" : "Dense")}.CanonicalAbi1Ready.20260919.v1" +
@@ -61,15 +65,16 @@ internal static partial class EventResultFamily
             Cost = new() {
                 MinimumComparableInput = compactInput => plan.Capacity,
                 PartyChild = new(Math.Max(1, plan.Conditions.Sum(c => c.Kind is EventResultConditionKind.MorphicGroveGroupInitialBasicsContains ? 5 : c.Kind > EventResultConditionKind.MorphicGroveGroupInitialBasicsContains ? 3 : 1)),
-                    !plan.Authority.UsesChildShuffle && plan.NumericalVariant != GpuNumericalVariant.IntegerRne,
+                    !plan.HasLocalOpportunities && !plan.Authority.UsesChildShuffle && plan.NumericalVariant != GpuNumericalVariant.IntegerRne,
                     plan.NumericalVariant == GpuNumericalVariant.IntegerRne ? ".IntegerRne.20261025.v1" : ""),
-                CanonicalScope = authority.PlayersCount == 1 && !plan.Authority.UsesChildShuffle,
+                CanonicalScope = authority.PlayersCount == 1 && !plan.HasLocalOpportunities && !plan.Authority.UsesChildShuffle,
                 CanonicalWorkShape = _ => FamilyCanonicalCostShape.DescribeEvent(plan),
                 PrivateOutputRevision = finalHeader ? EventResultFamilyGpuExecutor.FinalPrivateHeaderRevision : "",
                 PrivateOutputPathSuffix = finalHeader ? ".PrivateFinalHeaderReadback" : "",
                 Quote = (selected, geometry, _) => {
                     var quote = FamilyCanonicalMeasuredCost.TryDenseQuote(selected, geometry) ??
-                        (plan.Authority.UsesChildShuffle ? null : EventResultPhysicalPricing.Quote(plan, geometry)) ?? EventResultWorkEstimate.Gpu(plan, geometry);
+                        (plan.Authority.UsesChildShuffle || plan.HasLocalOpportunities || plan.UsesTransformIntervals &&
+                            plan.NumericalVariant == GpuNumericalVariant.NativeFloat64 ? null : EventResultPhysicalPricing.Quote(plan, geometry)) ?? EventResultWorkEstimate.Gpu(plan, geometry);
                     if (plan.UsesPreparedGroups && quote is not null)
                         quote = quote with { Evidence = quote.Evidence + ";RequestGroupsRetainedNumericalReference;NoNewGroupBodyMeasurement" };
                     return FamilyGpuReadback.Reference(selected, geometry.PrivateOutput && finalHeader && quote is not null

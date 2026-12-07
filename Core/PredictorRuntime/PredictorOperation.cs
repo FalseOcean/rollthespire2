@@ -7,7 +7,7 @@ internal static class PredictorOperation
     // Every query starts from detached current facts. Explicit further inputs
     // answer child choices; no route default or automatic card pick participates.
     internal static PredictorOperationResult Preview(PredictorOperationSnapshot snapshot,
-        ImmutableArray<PredictorInput> inputs, CancellationToken token = default)
+        ImmutableArray<PredictorInput> inputs, CancellationToken token = default, bool keepKnown = false)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         if (string.IsNullOrWhiteSpace(snapshot.Fingerprint) || snapshot.Context.Operation == null ||
@@ -15,14 +15,23 @@ internal static class PredictorOperation
             snapshot.CurrentHp < 0 || snapshot.MaximumHp < 1 || snapshot.CurrentHp > snapshot.MaximumHp)
             throw new ArgumentException("PredictorOperationSnapshotInvalid");
         token.ThrowIfCancellationRequested();
-        var run = new PredictorRun(snapshot.Context, snapshot.State);
+        var known = keepKnown ? new OperationKnownResults() : null;
+        var context = known == null ? snapshot.Context : snapshot.Context with
+            { Operation = snapshot.Context.Operation with { KnownResults = known } };
+        var run = new PredictorRun(context, snapshot.State);
         snapshot.Scene.Restore(run);
         run.StartOperationHealth(snapshot.CurrentHp, snapshot.MaximumHp);
         var disposition = PredictorInputResult.Accepted;
         foreach (var input in inputs)
         {
             token.ThrowIfCancellationRequested();
-            disposition = run.SubmitOperation(input, token);
+            known?.Sections.Clear();
+            known?.CompletedObtains.Clear();
+            known?.Transformations.Clear();
+            try { disposition = run.SubmitOperation(input, token); }
+            catch (Exception error) when (known != null && error is not OperationCanceledException &&
+                (known.Sections.Count != 0 || known.Transformations.Count != 0 || known.CompletedObtains.Count != 0))
+            { throw known.Interrupt(error); }
             if (disposition != PredictorInputResult.Accepted) break;
         }
         token.ThrowIfCancellationRequested();
@@ -53,6 +62,8 @@ internal sealed partial class PredictorRun
         if (Context.Operation == null) return;
         var changed = Working.Deck.Where(id => Working.Card(id).UpgradeLevel != before.Card(id).UpgradeLevel).ToArray();
         if (changed.Length == 0) return;
+        Context.Operation.KnownResults?.Sections.Add(new(source,
+            [new(OperationOutcomeAction.UpgradeCard, [], changed.Select(Working.Card).ToImmutableArray(), false)], []));
         _operationRandomUpgrades = _operationRandomUpgrades.Add(new(sourceId, source,
             changed.Select(before.Card).ToImmutableArray(), changed.Select(Working.Card).ToImmutableArray()));
     }

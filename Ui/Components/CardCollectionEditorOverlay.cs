@@ -6,6 +6,7 @@ using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Infrastructure.Diagnostics;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Presentation.ContentNames;
+using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Theme;
 
@@ -226,8 +227,8 @@ internal sealed partial class CardCollectionEditorOverlay : Control
         }
         catch (Exception exception) { issues++; RecordIssue(exception, "Catalog", ""); }
         _sortedCatalog = _catalog.Values.Where(IsCandidate).OrderBy(c => c.Name, StringComparer.CurrentCulture).ThenBy(c => c.Key.Serialized, StringComparer.Ordinal).ToArray();
-        _catalogIssue.Text = _zh ? $"卡牌目录有 {issues} 项读取问题；已选身份保留，部分元数据可能缺失。"
-            : $"Card catalog has {issues} read issue(s); selected identities are retained. Some metadata may be unavailable.";
+        _catalogIssue.Text = JsonUiTextProvider.CreateUi13(_zh ? "zh" : "en")
+            .Format("issues.card_catalog_partial", issues);
         _catalogIssue.Visible = issues > 0;
         // Views survive close/open, but cached presentation belongs to this language/catalog.
         foreach (var view in _availableViews.Concat(_selectedViews)) view.Key = null;

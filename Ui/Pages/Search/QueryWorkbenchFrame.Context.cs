@@ -22,7 +22,9 @@ internal sealed partial class QueryWorkbenchFrame
             bool multi = i == 1;
             var mode = ContextButton(_text.Get(multi ? "query.context.multiplayer" : "query.context.singleplayer"), ColumnInset + i * SelectorColumnStride, ContextTop, SelectorWidth);
             mode.Name = "SearchMode" + i;
-            SearchTooltip.Set(mode, _text.Get(multi ? "query.context.multiplayer_hint" : "query.context.singleplayer_hint"));
+            string hint = !multi ? "query.context.singleplayer_hint" : _runtime.Compatibility.UsesLegacyPartyPickupOrder
+                ? "query.context.multiplayer_hint_legacy" : "query.context.multiplayer_hint";
+            SearchTooltip.Set(mode, _text.Get(hint));
             mode.AddThemeFontSizeOverride("font_size", 16);
             ApplyContextTab(mode, _multiplayer == multi);
             FitContextButton(mode, SelectorWidth, ContextControlHeight);
@@ -30,7 +32,8 @@ internal sealed partial class QueryWorkbenchFrame
         }
         if (_multiplayer)
         {
-            var count = ContextOptions(ColumnInset, ContextTop + 42, SelectorWidth, horizontalPadding: 5);
+            float partyTop = ContextTop + (ShowsLobbyControl ? 82 : 40);
+            var count = ContextOptions(ColumnInset, partyTop, RailContentWidth, horizontalPadding: 5);
             count.Name = "PartyPlayerCount";
             count.AddThemeFontSizeOverride("font_size", 15);
             for (int n = 2; n <= MaximumPreviewPlayers; n++)
@@ -40,29 +43,17 @@ internal sealed partial class QueryWorkbenchFrame
             {
                 int next = count.GetItemId((int)index);
                 if (next == _playerCount) return;
-                UseManualPartyUnlocks();
+                MarkSearchContextManual();
                 ResizeParty(next);
                 Refresh(_language, _text);
                 GetNode<OptionButton>("PartyPlayerCount").GrabFocus();
-            };
-            var read = ContextButton(_text.Get("query.context.read_lobby"), ColumnInset + SelectorColumnStride,
-                ContextTop + 42, SelectorWidth);
-            read.Name = "PartyReadLobby";
-            read.AddThemeFontSizeOverride("font_size", 16);
-            FitContextButton(read, SelectorWidth, ContextControlHeight, horizontalPadding: 3);
-            read.Pressed += () =>
-            {
-                string receipt = ReadLobbyUnlocks();
-                Refresh(_language, _text);
-                ReceiptText(receipt);
-                GetNode<Button>("PartyReadLobby").GrabFocus();
             };
             const float seatGap = 4;
             float seatWidth = (RailContentWidth - seatGap * (_playerCount - 1)) / _playerCount;
             for (int i = 0; i < _playerCount; i++)
             {
                 int seat = i;
-                var tab = ContextButton($"P{i + 1}", ColumnInset + i * (seatWidth + seatGap), ContextTop + 82, seatWidth);
+                var tab = ContextButton($"P{i + 1}", ColumnInset + i * (seatWidth + seatGap), partyTop + 40, seatWidth);
                 tab.Name = "SearchPlayer" + i;
                 tab.TooltipText = "";
                 tab.Icon = _characterIcons.Resolve(_seatCharacters[i]).Texture;
@@ -74,6 +65,40 @@ internal sealed partial class QueryWorkbenchFrame
                 FitContextButton(tab, seatWidth, 28, horizontalPadding: 3);
                 _seatButtons[i] = tab;
                 tab.Pressed += () => { _seat = seat; Refresh(_language, _text); };
+            }
+        }
+        _runConfigurationStatus = Text("", 13, ColumnInset + SelectorColumnStride, 4, true);
+        _runConfigurationStatus.Name = "SearchRunConfigurationStatus";
+        _runConfigurationStatus.Size = new(SelectorWidth, 22);
+        _runConfigurationStatus.HorizontalAlignment = HorizontalAlignment.Right;
+        _ordinaryReadLobbyButton = null;
+        if (ShowsLobbyControl)
+        {
+            var configuration = ContextButton(_text.Get(CompatibleSearch ? "query.context.read_configure_custom" : "query.context.read_lobby"),
+                ColumnInset, ContextTop + 42, RailContentWidth);
+            configuration.AddThemeFontSizeOverride("font_size", 13);
+            FitContextButton(configuration, RailContentWidth, ContextControlHeight, horizontalPadding: 3);
+            if (CompatibleSearch)
+            {
+                configuration.Name = "SearchRunConfigurationEntry";
+                configuration.Pressed += () =>
+                {
+                    if (_persistence.Runtime.Receiving) return;
+                    if (_multiplayer)
+                    {
+                        _showRunConfiguration = true;
+                        ReadSearchLobbyAgain();
+                    }
+                    else _showRunConfiguration = !_showRunConfiguration;
+                    RefreshRunConfiguration();
+                };
+            }
+            else
+            {
+                configuration.Name = "OrdinaryReadSearchLobby";
+                _ordinaryReadLobbyButton = configuration;
+                configuration.Disabled = !SearchLobbyAvailable();
+                configuration.Pressed += ReadSearchLobbyAgain;
             }
         }
         float characterTop = CharacterTop;
@@ -102,13 +127,16 @@ internal sealed partial class QueryWorkbenchFrame
         ascension.ItemSelected += index =>
         {
             int value = ascension.GetItemId((int)index);
+            if (value == (_multiplayer ? _partyAscension : _soloAscension)) return;
+            MarkSearchContextManual();
+            RefreshRunConfiguration();
             if (_multiplayer) _partyAscension = value;
             else _soloAscension = value;
             RefreshEditorContexts();
         };
-        if (_multiplayer || _useFullUnlocks)
+        if (ShowsUnlockStatus)
         {
-            _currentUnlockStatus = Text(_multiplayer ? SeatCaption(_seat) : _text.Get("query.context.assumed_full"), 14, ColumnInset, characterTop + 80, true);
+            _currentUnlockStatus = Text(CurrentUnlockCaption(), 14, ColumnInset, characterTop + 80, true);
             _currentUnlockStatus.Name = "SearchCurrentUnlockStatus";
             _currentUnlockStatus.Size = new(RailContentWidth, 24);
             _currentUnlockStatus.ClipText = true;
@@ -130,55 +158,8 @@ internal sealed partial class QueryWorkbenchFrame
         _ => "query.context.lobby_progress"
     });
 
-    private string ReadLobbyUnlocks()
-    {
-        try
-        {
-            var lobby = IsInsideTree() ? LobbyUnlockReadout.Find(GetTree().Root) : null;
-            if (lobby is null)
-            {
-                UseManualPartyUnlocks();
-                return _text.Get("query.context.lobby_not_found");
-            }
-            var players = lobby.Players.OrderBy(p => p.slotId).ToArray();
-            if (players.Length is < 2 or > MaximumPreviewPlayers ||
-                players.Where((p, i) => p.slotId != i).Any())
-            {
-                UseManualPartyUnlocks();
-                return _text.Get("query.context.lobby_slots_unavailable");
-            }
-            var characters = players.Select(p => new ModelKey(BaseGameModelKeys.Categories.Character, p.character.Id.Entry)).ToArray();
-            if (characters.Any(character => !_characters.Contains(character)))
-            {
-                UseManualPartyUnlocks();
-                return _text.Get("query.context.lobby_character_unavailable");
-            }
-            var progress = players.Select(p => _useFullUnlocks ? ManualSeatUnlocks(p.slotId, true) : ReadSeatUnlocks(p.unlockState)).ToArray();
-            int ascension = lobby.Ascension;
-            string roster = LobbyUnlockReadout.Roster(lobby);
-            for (int slot = 0; slot < players.Length; slot++)
-            {
-                _seatCharacters[slot] = characters[slot];
-                (_lobbyUnlocks[slot], _partyUnlockSources[slot]) = progress[slot];
-            }
-            _readLobby = _useFullUnlocks ? null : lobby;
-            _readRoster = roster;
-            ResizeParty(players.Length);
-            _partyAscension = ascension;
-            if (_useFullUnlocks) return _text.Get("query.context.assumed_full");
-            var assumed = players.Where(p => _partyUnlockSources[p.slotId] == "AssumedFullyUnlocked")
-                .Select(p => $"P{p.slotId + 1}").ToArray();
-            return assumed.Length == 0 ? _text.Format("query.context.lobby_read_success", players.Length)
-                : _text.Format("query.context.lobby_partial", string.Join(", ", assumed));
-        }
-        catch (Exception ex)
-        {
-            Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(ex,
-                "PartyLobbyReadFailed", nameof(QueryWorkbenchFrame), "LobbyRead", "issues.capture_failed");
-            UseManualPartyUnlocks();
-            return _text.Get("query.context.lobby_read_failed");
-        }
-    }
+    private string CurrentUnlockCaption() => _multiplayer ? SeatCaption(_seat) :
+        _text.Get(_soloLobbyUnlocks is not null ? "query.context.lobby_progress" : "query.context.assumed_full");
 
     private void UpdateSeatReadLabels()
     {
@@ -189,7 +170,7 @@ internal sealed partial class QueryWorkbenchFrame
                 button.Icon = _characterIcons.Resolve(_seatCharacters[seat]).Texture;
             }
         if (_currentUnlockStatus is not null && GodotObject.IsInstanceValid(_currentUnlockStatus))
-            _currentUnlockStatus.Text = _multiplayer ? SeatCaption(_seat) : _text.Get("query.context.assumed_full");
+            _currentUnlockStatus.Text = CurrentUnlockCaption();
     }
 
     private Button ContextButton(string title, float x, float y, float width)

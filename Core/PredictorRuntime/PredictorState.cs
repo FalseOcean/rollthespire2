@@ -38,6 +38,9 @@ internal sealed record PredictorContext(
 
     // Captured character pool followed by shared unlocked pool, in source order.
     // Empty while this dependency has not yet been initialized, never "all unlocked".
+    [JsonIgnore]
+    internal int SearchPlayerCount { get; init; }
+    internal int PlayerCount => Math.Max(SearchPlayerCount, Crystal?.PlayerCount ?? Operation?.PlayerCount ?? 1);
     public ImmutableArray<PredictorPotionOption> PotionPool { get; init; } = [];
     public PredictorCatalog? Catalog { get; init; }
     public ImmutableArray<ModelKey> OpeningEligibleRelics { get; init; } = [];
@@ -50,6 +53,7 @@ internal sealed record PredictorContext(
     public PredictorLiveContext? Live { get; init; }
     // A single drawing calculation owns this set. Exact runs and live state never receive it.
     internal HashSet<ModelKey>? DrawingUnmodeledRelics { get; init; }
+    internal ImmutableArray<ModelKey> DrawingUnmodeledExternalSources { get; init; } = [];
     internal bool HasRunModifier(string entry) => Modifiers.Any(m => m.Key.Entry == entry);
 }
 
@@ -314,7 +318,7 @@ internal static class PredictorSeedState
         "DEADLY_EVENTS" or "DRAFT" or "FLIGHT" or "HOARDER" or "INSANITY" or "MIDAS" or
         "MURDEROUS" or "NIGHT_TERRORS" or "SEALED_DECK" or "SPECIALIZED" or "TERMINAL" or "VINTAGE";
 
-    private static string Name(PredictorStream stream) => stream switch
+    internal static string Name(PredictorStream stream) => stream switch
     {
         PredictorStream.UpFront => "up_front", PredictorStream.Rewards => "rewards",
         PredictorStream.Transformations => "transformations", PredictorStream.Shops => "shops",

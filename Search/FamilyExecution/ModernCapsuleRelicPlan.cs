@@ -55,6 +55,18 @@ internal sealed partial class ModernCapsuleRelicPlan
         _lastBucket = lanes.Max(lane => lane.Bucket);
     }
 
+    internal FamilyPhysicalQuote? QuoteCpu(int workers, FamilyPhysicalQuoteRequest geometry)
+    {
+        double draws = _lanes.Sum(lane => (double)Math.Max(0, lane.Entries.Length - 1));
+        // The CPU caches full shuffled lane heads across pickup orders. The
+        // upper work envelope charges each possible lane once, plus the menu
+        // and (when needed) the actual Bones offer.
+        double ns = 210 + (_route.Bones ? 3d * _route.Authority.BonesEligibleRelicIds.Length : 0) +
+            .93 * draws + 12 * _maximumDraws * (_route.Bones && _route.First == NoSource ? 2 : 1);
+        return FamilyCoarsePricing.Cpu(RelicFamily.Id, "R.ModernCapsuleHeads", ns, workers, geometry,
+            FormattableString.Invariant($"CpuReplayAndRShuffleAnchors;FullLaneShuffleUpperBound={draws};MaximumRouteDraws={_maximumDraws};CachedLaneHeadsAcrossOrders"));
+    }
+
     internal bool HasUnresolvedPickup => _unresolvedRoutes || _maximumDraws > 1 && _uncertainObtains.Length != 0;
 
     internal static ModernCapsuleRelicPlan? TryCompile(SearchModel request, NeowReplayPlan route)
@@ -128,11 +140,13 @@ internal sealed partial class ModernCapsuleRelicPlan
                 if (id == ineligible) continue;
                 if (!snapshots.TryGetValue(keys[id], out var snapshot) ||
                     snapshot.Rarity != (EffectRelicRarity)(kind - 1) ||
-                    !string.Equals(snapshot.SourceAssembly, "sts2", StringComparison.OrdinalIgnoreCase) ||
-                    !string.IsNullOrWhiteSpace(snapshot.SourceModId)) return null;
+                    StandardOpeningRelicEligibility.AllowsCapsuleDrop(snapshot, authority) != true) return null;
                 int advance = NeowCapsuleNonCombatContinuation.NativeAdvance(snapshot);
-                if (advance < 0) uncertain.Add(id);
-                else if (advance > 0) nonCombat.Add(id);
+                if (advance > 0) nonCombat.Add(id);
+                bool modeledUpgrade = snapshot.NestedClassificationExact && advance > 0 &&
+                    (snapshot.RelicKey == BaseGameModelKeys.OrdinaryRelics.Whetstone && snapshot.NestedEffectKind == NestedRelicEffectKind.Whetstone ||
+                     snapshot.RelicKey == BaseGameModelKeys.OrdinaryRelics.WarPaint && snapshot.NestedEffectKind == NestedRelicEffectKind.WarPaint);
+                if (!modeledUpgrade && !NeowCapsuleNonCombatContinuation.HasAuditedNeutralObtain(snapshot)) uncertain.Add(id);
             }
             lanes[kind - 1] = new(bucket, entries, entries.Count(id => id != ineligible));
         }
@@ -179,7 +193,8 @@ internal sealed partial class ModernCapsuleRelicPlan
         var personal = shared.Concat(effects.CharacterRelicPoolSource!)
             .Where(relic => relic.Rarity is EffectRelicRarity.Common or EffectRelicRarity.Uncommon or
                 EffectRelicRarity.Rare or EffectRelicRarity.Shop)
-            .DistinctBy(relic => relic.RelicKey, ModelKeyComparer.Instance);
+            .ToArray();
+        if (personal.DistinctBy(relic => relic.RelicKey, ModelKeyComparer.Instance).Count() != personal.Length) return false;
         return MatchesBuckets(shared, 0) && MatchesBuckets(personal, 1);
 
         bool MatchesBuckets(IEnumerable<NeowEffectRelicSnapshot> source, byte scope)

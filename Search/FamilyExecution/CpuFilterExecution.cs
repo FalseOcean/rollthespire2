@@ -46,7 +46,8 @@ internal sealed class CpuFilterExecution : IFilterExecution
         int workers, int capacity, bool numericalRoots, bool packedRoots, bool compact, NeowCpuFourWayPreGate? gate = null) =>
         new(id, revision + ".RootMode" + (numericalRoots ? packedRoots ? 3 : 2 : 0) + ".P" +
             (numericalRoots || workers > 1 ? workers : 0) + ".B" + capacity +
-            (compact ? ".CompactAbi1" : ".Dense") + ".CanonicalAbi1Ready" + (gate is null ? "" : NeowCpuFourWayPreGate.Revision),
+            (compact ? ".CompactAbi1" : numericalRoots ? ".Dense.PrefixHash.v1" : ".Dense") +
+            ".CanonicalAbi1Ready" + (gate is null ? "" : NeowCpuFourWayPreGate.Revision),
             "Cpu.NeutralCondition.20260905.v1", 1, "Neutral_NoAcceptedWithinPathCurve;device=CPU", false);
     public ValueTask<FamilyCandidateSet> FilterAsync(FilterRuntimeServices services, FamilyCandidateSet input, CancellationToken token) =>
         new(Execute(input, token, services));
@@ -161,14 +162,12 @@ internal sealed class CpuFilterExecution : IFilterExecution
                 int end = firstIndex + (int)((long)(part + 1) * length / count);
                 var output = new List<ulong>(Math.Min(end - first, 256));
                 ReadOnlySpan<ulong> ordinals = input.IsDense ? default : input.ExportAbi1().Span;
-                // Only an explicitly bound owner uses packed scalar roots. Keep
-                // the existing byte/profile loop below unchanged for all others.
-                if (_rootMode == 3)
+                bool denseRoots = _rootMode != 0 && input.IsDense;
+                if (denseRoots || _rootMode == 3)
                 {
-                    bool packedCarry = input.IsDense;
-                    CpuPackedSeed12 seed = packedCarry ? CpuPackedSeed12.FromOrdinal(input.Batch.GlobalCandidate((ulong)first)) : default;
+                    var dense = denseRoots ? new CpuDenseSeedRoots(input.Batch.GlobalCandidate((ulong)first)) : default;
                     int i = first;
-                    if (packedCarry && _fourWayPreGate is { } preGate)
+                    if (denseRoots && _fourWayPreGate is { } preGate)
                     {
                         Span<ulong> roots = stackalloc ulong[4];
                         long vectorInputs = 0, rejected = 0;
@@ -177,9 +176,8 @@ internal sealed class CpuFilterExecution : IFilterExecution
                             token.ThrowIfCancellationRequested();
                             for (int lane = 0; lane < 4; lane++)
                             {
-                                roots[lane] = seed.Hash();
-                                if (i + lane + 1 < end && !seed.Advance())
-                                    throw new InvalidOperationException("CpuDensePartitionCarryOverflow");
+                                roots[lane] = dense.Hash();
+                                if (i + lane + 1 < end) dense.Advance();
                             }
                             int passMask = preGate.PassMask(roots[0], roots[1], roots[2], roots[3]);
                             vectorInputs += 4;
@@ -205,10 +203,8 @@ internal sealed class CpuFilterExecution : IFilterExecution
                         token.ThrowIfCancellationRequested();
                         ulong ordinal = input.IsDense ? (ulong)i : ordinals[i];
                         ulong global = input.Batch.GlobalCandidate(ordinal);
-                        if (!packedCarry) seed = CpuPackedSeed12.FromOrdinal(global);
-                        ulong root = seed.Hash();
-                        if (packedCarry && i + 1 < end && !seed.Advance())
-                            throw new InvalidOperationException("CpuDensePartitionCarryOverflow");
+                        ulong root = denseRoots ? dense.Hash() : CpuPackedSeed12.FromOrdinal(global).Hash();
+                        if (denseRoots && i + 1 < end) dense.Advance();
                         bool passed;
                         try { passed = matches(root); }
                         catch (Exception error) when (error is not OutOfMemoryException &&
@@ -220,8 +216,6 @@ internal sealed class CpuFilterExecution : IFilterExecution
                     return;
                 }
                 Span<byte> bytes = stackalloc byte[Beta110SeedCodec.SeedLength];
-                bool carry = _rootMode == 2 && input.IsDense;
-                if (carry) Beta110SeedCodec.WriteOrdinal(input.Batch.GlobalCandidate((ulong)first), bytes);
                 for (int i = first; i < end; i++)
                 {
                     token.ThrowIfCancellationRequested();
@@ -231,10 +225,8 @@ internal sealed class CpuFilterExecution : IFilterExecution
                     if (_rootMode == 0) root = _profile.ComputeRootSeed(VisibleSeedCandidateCodec.FormatOrdinal(_profile, global));
                     else
                     {
-                        if (!carry) Beta110SeedCodec.WriteOrdinal(global, bytes);
+                        Beta110SeedCodec.WriteOrdinal(global, bytes);
                         root = XxHash64.Hash(bytes, 0);
-                        if (carry && i + 1 < end && !Beta110SeedCodec.Advance(bytes, 1))
-                            throw new InvalidOperationException("CpuDensePartitionCarryOverflow");
                     }
                     bool passed;
                     try { passed = matches(root); }

@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Ui.Tooltips;
+using RolltheSpire2.Presentation.ContentNames;
 
 namespace RolltheSpire2.Infrastructure.ContentNames;
 
@@ -22,10 +23,8 @@ internal sealed class RuntimePotionTooltipResolver : IPotionTooltipResolver
         @"\[(?:/?)[a-z][^\]]*\]",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private readonly Type? _modelIdType;
+    private readonly RuntimeContentModels? _models;
     private readonly Type? _potionModelType;
-    private readonly ConstructorInfo? _modelIdConstructor;
-    private readonly MethodInfo? _getPotionById;
     private readonly PropertyInfo? _hoverTipProperty;
     private readonly PropertyInfo? _hoverTipsProperty;
 
@@ -33,45 +32,8 @@ internal sealed class RuntimePotionTooltipResolver : IPotionTooltipResolver
     {
         try
         {
-            Assembly? gameAssembly = AppDomain.CurrentDomain.GetAssemblies()
-                .FirstOrDefault(assembly => string.Equals(
-                    assembly.GetName().Name,
-                    "sts2",
-                    StringComparison.OrdinalIgnoreCase));
-            Type? modelDbType = gameAssembly?.GetType(
-                "MegaCrit.Sts2.Core.Models.ModelDb",
-                throwOnError: false,
-                ignoreCase: false);
-            _modelIdType = gameAssembly?.GetType(
-                "MegaCrit.Sts2.Core.Models.ModelId",
-                throwOnError: false,
-                ignoreCase: false);
-            _potionModelType = gameAssembly?.GetType(
-                "MegaCrit.Sts2.Core.Models.PotionModel",
-                throwOnError: false,
-                ignoreCase: false);
-            _modelIdConstructor = _modelIdType?.GetConstructor(new[] { typeof(string), typeof(string) });
-
-            MethodInfo? genericGetById = modelDbType?
-                .GetMethods(BindingFlags.Public | BindingFlags.Static)
-                .Where(method =>
-                {
-                    if (!string.Equals(method.Name, "GetByIdOrNull", StringComparison.Ordinal) ||
-                        !method.IsGenericMethodDefinition)
-                    {
-                        return false;
-                    }
-
-                    ParameterInfo[] parameters = method.GetParameters();
-                    return parameters.Length == 1 && parameters[0].ParameterType == _modelIdType;
-                })
-                .OrderBy(method => method.MetadataToken)
-                .FirstOrDefault();
-            if (genericGetById is not null && _potionModelType is not null)
-            {
-                _getPotionById = genericGetById.MakeGenericMethod(_potionModelType);
-            }
-
+            _models = RuntimeContentModels.FindLoaded();
+            _potionModelType = _models?.ModelType(GameContentKind.Potion);
             _hoverTipProperty = _potionModelType?.GetProperty(
                 "HoverTip",
                 BindingFlags.Public | BindingFlags.Instance);
@@ -97,10 +59,8 @@ internal sealed class RuntimePotionTooltipResolver : IPotionTooltipResolver
             return Missing(potionKey, title, "RuntimePotionTooltipInvalidModelKey");
         }
 
-        if (_modelIdType is null ||
-            _potionModelType is null ||
-            _modelIdConstructor is null ||
-            _getPotionById is null ||
+        if (_potionModelType is null ||
+            _models?.CanLookUp(GameContentKind.Potion) != true ||
             (_hoverTipProperty is null && _hoverTipsProperty is null))
         {
             return Missing(potionKey, title, "RuntimePotionTooltipAbiUnavailable");
@@ -108,8 +68,7 @@ internal sealed class RuntimePotionTooltipResolver : IPotionTooltipResolver
 
         try
         {
-            object modelId = _modelIdConstructor.Invoke(new object[] { potionKey.Category, potionKey.Entry });
-            object? potion = _getPotionById.Invoke(null, new[] { modelId });
+            object? potion = _models.GetById(potionKey, GameContentKind.Potion);
             if (potion is null || !_potionModelType.IsInstanceOfType(potion))
             {
                 return Missing(potionKey, title, "RuntimePotionTooltipModelNotFound");

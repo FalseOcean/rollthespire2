@@ -28,64 +28,114 @@ internal sealed partial class ScopedTransformationGeneralPlan
     private readonly string? _openingSource;
     private readonly string _ancientSource;
     private readonly ModelKey? _opening;
-    private bool _projectOpening;
+    private readonly ulong _openingStream;
+    private ModelKey[][] _openingPools = [];
+    private int _openingDraws;
     private Dictionary<ModelKey, bool?>? _openingRarity;
     private TransformationRelicProjector? _ancient;
 
-    private ScopedTransformationGeneralPlan(SearchModel model, TransformationAggregateCondition condition)
+    internal string? PartialCoverage { get; private set; }
+
+    private ScopedTransformationGeneralPlan(SearchModel model, TransformationAggregateCondition condition,
+        TransformationResultRequirement[] requirements)
     {
         _model = model;
-        _condition = condition;
-        _requirements = condition.ResultRequirements.Count == 0 ?
-            [new(condition.SourceCounts().Keys.ToArray(), condition.Predicate, condition.MinimumRareCount, condition.TargetMultiset)] :
-            condition.ResultRequirements.ToArray();
+        _requirements = requirements;
+        _condition = condition with { ResultRequirements = requirements };
         _observed = _requirements.SelectMany(r => r.Sources).ToHashSet(StringComparer.Ordinal);
         _openingSource = _observed.FirstOrDefault(s => s.StartsWith("N.", StringComparison.Ordinal));
         _ancientSource = "A." + condition.RequiredAncientKey.Entry;
         _opening = condition.UsesNeow ? condition.RequiredOpeningKey : model.Evaluation.NeowRoute?.RouteRelicKey;
+        bool legacyLeaf = model.Authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern110 &&
+            _opening == BaseGameModelKeys.Relics.NewLeaf;
+        _openingStream = Beta111Profile.Instance.DeriveNamedStreamSeed(0, legacyLeaf ? "niche" : "transformations");
     }
 
-    internal static ScopedTransformationGeneralPlan? TryCreate(SearchModel model, out string reason)
+    internal static ScopedTransformationGeneralPlan? TryCreate(SearchModel model, out string reason,
+        bool allowPartial = false)
     {
-        if (model.Evaluation.TransformationAggregate is not { UsesExtendedRequirements: true } condition)
+        if (model.Evaluation.TransformationAggregate is not { } condition)
         { reason = "T.NoScopedRequirement"; return null; }
         if (model.Authority.PlayersCount != 1 || model.Authority.PlayerSlotIndex != 0 ||
             model.Authority.ProfileId != RuntimeProfileId.Beta111 ||
-            model.Authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113)
+            model.Authority.VersionResolution.SemanticProfileId is not (RngSemanticProfileId.Modern110 or RngSemanticProfileId.Modern113))
         { reason = "T.PersonalStreamProfileUnsupported"; return null; }
-        var plan = new ScopedTransformationGeneralPlan(model, condition);
-        reason = plan.Capture() ?? plan.CompileCounters() ?? "";
-        return reason.Length == 0 ? plan : null;
+        TransformationResultRequirement[] rows = condition.ResultRequirements.Count == 0 ?
+            [new(condition.SourceCounts().Keys.ToArray(), condition.Predicate, condition.MinimumRareCount, condition.TargetMultiset)] :
+            condition.ResultRequirements.ToArray();
+
+        ScopedTransformationGeneralPlan? Bind(TransformationResultRequirement[] requirements, out string failure)
+        {
+            var plan = new ScopedTransformationGeneralPlan(model, condition, requirements);
+            failure = plan.Capture() ?? plan.CompileCounters() ?? "";
+            return failure.Length == 0 ? plan : null;
+        }
+
+        var complete = Bind(rows, out reason);
+        if (complete is not null)
+        {
+            if (!condition.UsesExtendedRequirements && condition.UsesNeow)
+            {
+                if (!allowPartial) { reason = "T.OpeningOfferOwnedByExact"; return null; }
+                complete.PartialCoverage = "AllCardRowsChecked;OpeningOffer=ProductionExact";
+            }
+            return complete;
+        }
+        if (!allowPartial) return null;
+        // Rows are conjoined. An independently known row or the required Trial
+        // case can reject a seed even while Exact must resolve the rest.
+        var known = rows.Length > 1 ? rows.Where(row => Bind([row], out _) is not null).ToArray() : [];
+        if (known.Length == 0 && !condition.TrialNondescript) return null;
+        var partial = Bind(known, out _);
+        if (partial is not null)
+            partial.PartialCoverage = $"CheckedRows={known.Length}/{rows.Length};TrialCase={condition.TrialNondescript};DeferredReason={reason}";
+        return partial;
     }
 
     private string? Capture()
     {
         bool observeAncient = _observed.Contains(_ancientSource) && _condition.AncientOpportunityCount > 0;
+        // The historical Ancient cursor and compound Bones pickup require their
+        // own continuation. A direct pickup and E have independently known streams.
+        if ((observeAncient || _openingSource is not null && _opening == BaseGameModelKeys.Relics.NeowsBones) &&
+            _model.Authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113)
+            return "T.PersonalStreamProfileUnsupported";
         var effects = _model.Authority.EffectAuthority;
         if (_openingSource is not null || observeAncient)
         {
-            var personal = new Stream(Beta111Profile.Instance.DeriveNamedStreamSeed(0, "transformations"), 0, 0, []);
-            if (_opening == BaseGameModelKeys.Relics.NeowsBones)
-                return "T.BonesPersonalStreamRequiresPickupWitness";
-            if (!ScopedTransformationPools.StartsAncientAtInitialCursor(_model, _opening))
+            var personal = new Stream(_openingStream, 0, 0, []);
+            _openingDraws = ScopedTransformationPools.OpeningDrawCount(_model, _opening);
+            if (_openingSource is not null)
             {
                 if (effects is null || effects.CapturedProfileId != _model.Authority.ProfileId)
-                    return "T.OpeningTransformAuthorityMissing";
-                if (ScopedTransformationPools.Opening(_model, _opening, effects) is not { } pools)
-                    return "T.OpeningTransformCursorOrPoolUnknown";
-                _projectOpening = true;
-                if (_openingSource is not null)
-                    _openingRarity = effects.TransformPool?.GroupBy(card => card.CardKey)
-                        .ToDictionary(group => group.Key, group => (bool?)(group.First().Rarity == EffectCardRarity.Rare));
-                foreach (var pool in pools)
+                    return "T.OpeningTransformPoolUnknown";
+                if (_opening == BaseGameModelKeys.Relics.NeowsBones)
+                {
+                    if (_model.Evaluation.TransformationAggregate is { UsesExtendedRequirements: false } &&
+                        (!_model.Authority.HasExactModernNeowIdentityInputs || !effects.HasExactBonesOffer ||
+                         effects.BonesEligibleRelics is not { Count: >= 2 }))
+                        return "T.BonesOfferAuthorityUnknown";
+                    var pickups = ScopedTransformationPools.Bones(_model, _condition);
+                    if (pickups is null) return "T.OpeningTransformPoolUnknown";
+                    if (pickups.Value.Second is not null) return "T.BonesDistinctPickupOrdersRequireJointReplay";
+                    _openingPools = pickups.Value.First;
+                }
+                else if (ScopedTransformationPools.Opening(_model, _opening, effects) is { } openingPools)
+                    _openingPools = openingPools;
+                else return "T.OpeningTransformPoolUnknown";
+                _openingRarity = effects.TransformPool?.GroupBy(card => card.CardKey)
+                    .ToDictionary(group => group.Key, group => (bool?)(group.First().Rarity == EffectCardRarity.Rare));
+                foreach (var pool in _openingPools)
                     personal.Blocks.Add(new(_openingSource,
                         pool.Select(key => new Card(key, _openingRarity?.GetValueOrDefault(key))).ToArray(), 1));
             }
+            else if (_openingDraws > 0)
+                personal.Blocks.Add(new(null, [new(default, null)], _openingDraws));
             if (observeAncient)
             {
                 if (_condition.AncientOpportunityCount > TransformationRelicProjector.ProjectionDrawBudget)
                     return "T.AncientDrawBudgetExceeded";
-                _ancient = TransformationRelicProjector.Capture(effects);
+                _ancient = TransformationRelicProjector.Capture(effects, assumeAuthoredBasics: true);
                 if (_ancient is null) return "T.AncientOrderedCardPoolUnknown";
                 personal.Blocks.Add(new(_ancientSource, _ancient.OrderedCandidates.ToArray()
                     .Select(card => new Card(card.CardKey, card.Rarity == EffectCardRarity.Rare)).ToArray(),
@@ -123,23 +173,17 @@ internal sealed partial class ScopedTransformationGeneralPlan
     {
         if (_condition.TrialNondescript &&
             Beta111TrialTinkerProjector.TrialCase(root, 0) != (int)TrialCaseTarget.Nondescript) return false;
+        if (_requirements.Length == 0) return true; // The independent Trial case was the only GPU predicate.
         var outputs = new List<TransformationAggregateValidator.Output>();
-        int offset = 0;
-        if (_projectOpening)
+        var rng = new Beta110FastRng(unchecked(root + _openingStream));
+        foreach (var pool in _openingPools)
         {
-            var engine = new NeowEffectProjectionEngine(Beta111Profile.Instance, "ScopedTransformJoint", root, _model.Authority)
-                { CaptureTransformationContinuation = true };
-            var projection = engine.Project(_opening!.Value);
-            offset = projection.TransformationContinuation?.StreamOffset ??
-                throw new InvalidOperationException("ScopedTransformJoint.OpeningCursorUnknown");
-            if (_openingSource is not null)
-                foreach (var item in projection.EffectGroups.SelectMany(g => g.OrderedItems))
-                    if (item.Kind == PredictedEffectKind.TransformCard && item.TargetKey is { } key)
-                        outputs.Add(new(key, _openingRarity?.GetValueOrDefault(key), _openingSource));
+            var key = pool[rng.NextInt(pool.Length)];
+            outputs.Add(new(key, _openingRarity?.GetValueOrDefault(key), _openingSource!));
         }
         if (_ancient is not null)
             foreach (var card in _ancient.Project(Beta111Profile.Instance, root, 0, RngSemanticProfileId.Modern113,
-                offset, _condition.AncientOpportunityCount, _condition.AncientSource == TransformationAncientSource.Astrolabe))
+                _openingDraws, _condition.AncientOpportunityCount, _condition.AncientSource == TransformationAncientSource.Astrolabe))
                 outputs.Add(new(card.CardKey, card.Rarity == EffectCardRarity.Rare, _ancientSource));
         foreach (var kind in _events)
         {

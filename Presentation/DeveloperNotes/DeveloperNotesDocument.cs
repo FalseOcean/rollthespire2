@@ -3,6 +3,7 @@ namespace RolltheSpire2.Presentation.DeveloperNotes;
 public static class DeveloperNotesChapterIds
 {
     public const string Release = "release";
+    public const string Archive = "archive";
     public const string Next = "next";
     public const string Positioning = "positioning";
     public const string Devlog = "devlog";
@@ -11,6 +12,7 @@ public static class DeveloperNotesChapterIds
     public static IReadOnlyList<string> All { get; } = new[]
     {
         Release,
+        Archive,
         Next,
         Positioning,
         Devlog,

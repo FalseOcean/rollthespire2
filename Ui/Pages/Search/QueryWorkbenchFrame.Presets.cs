@@ -53,17 +53,27 @@ internal sealed partial class QueryWorkbenchFrame
     internal void RefreshPresetEnvironment(SearchPresetDefinition preset)
     {
         if (HasActiveSearch) throw new InvalidOperationException("Stop the current search first.");
-        _persistence.EnsureEnvironment(SearchEnvironmentSignatureBuilder.Capture(_runtime));
-        if (_persistence.CurrentEnvironmentFingerprint.Length == 0)
+        _persistence.EnsureEnvironment(SearchEnvironmentSignatureBuilder.Capture(_runtime, _persistence.SearchEnvironment));
+        if (!SearchEnvironmentIdentity.IsComparable(_persistence.Environment) &&
+            !RecordDisplayEnvironment.HasAllDomains(_persistence.Environment))
             throw new InvalidOperationException(_language == "zh" ? "当前无法读取运行环境，原预设已保留。" : "The current environment could not be read. The original preset is preserved.");
-        _persistence.Presets.UpdateUserEnvironment(preset.Id, _persistence.CurrentEnvironmentFingerprint);
+        _persistence.Presets.UpdateUserEnvironment(preset.Id, _persistence.Environment);
         PresetsChanged?.Invoke();
     }
-    internal void LoadQueryHistory(QueryHistoryEntry record, string title) => ApplyPreset(record.AsPreset(title));
+    internal void LoadQueryHistory(QueryHistoryEntry record, string title)
+    {
+        if (HasActiveSearch) throw new InvalidOperationException("Stop the current search before applying a preset.");
+        // This command reopens the recorded search, including its choice of rules.
+        // Historical builds authored searches against the installed game and profile.
+        var original = record.Draft.Environment ?? SeedSearchEnvironment.Compatible;
+        if (original != _persistence.SearchEnvironment) _persistence.SetSearchEnvironment(original);
+        ApplyPreset(record.AsPreset(title));
+    }
 
     internal void SetSearchMode(bool multiplayer, bool render = true)
     {
         if (_persistence.Runtime.Receiving) return;
+        MarkSearchContextManual();
         if (multiplayer && (!_partyConfigured || (!_multiplayer && _useFullUnlocks))) UseManualPartyUnlocks();
         _multiplayer = multiplayer;
         _seat = Math.Min(_seat, multiplayer ? _playerCount - 1 : 0);
@@ -174,8 +184,6 @@ internal sealed partial class QueryWorkbenchFrame
                 _ => catalog.SaveUserPreset(title, description, icons, _presetCapture!)
             };
             _persistence.PruneAndFlushQueryHistory();
-            if (_presetIntent == SearchPresetSaveIntentKind.CreateCurrentQuery && _persistence.CurrentEnvironmentFingerprint.Length > 0)
-                catalog.UpdateUserEnvironment(saved.Id, _persistence.CurrentEnvironmentFingerprint);
             _presetSave.CloseCommitted(); FinishPresetModal(); PresetsChanged?.Invoke();
             ReceiptText((_language == "zh" ? "已保存预设：" : "Saved preset: ") + saved.Title);
         }
@@ -211,22 +219,26 @@ internal sealed partial class QueryWorkbenchFrame
         _receiptRemaining = 5;
     }
 
-    private string PresetIssue(Exception ex) => (_language == "zh"
-        ? "原预设已保留。请检查所需模组与角色是否已加载；不会自动替换角色或删除条件。\n"
-        : "The original preset is preserved. Check that its required mods and characters are loaded. Characters and conditions are not replaced automatically.\n") + Explain(ex);
+    private string PresetIssue(Exception ex) => _text.Get("issues.preset_use_failed") + "\n" + Explain(ex, "Preset");
 
     internal SearchPresetCapture CapturePreset(WorkbenchSearchDraft? authored = null)
     {
         if (_loadFailed) throw new InvalidOperationException("integration.load_shape");
-        var draft = (authored ?? CaptureDraft()).WithoutCapturedAuthority();
+        var draft = (authored ?? CaptureDraft().ForNewSearch()).WithoutCapturedAuthority();
         var time = DateTimeOffset.UtcNow;
         var probability = SearchPresetProbabilitySnapshot.Unavailable(time);
+        SearchPresetContentMarker? marker = null;
         var provenance = SearchPresetProvenance.Unknown(_runtime.Detection.NormalizedVersion, time);
         try
         {
             var environment = RuntimeAuthorityEnvironment.Current;
-            var authority = environment.Authority;
-            var interpretation = environment.Interpretation;
+            var ordinary = SeedSearchEnvironmentInputs.Ordinary(draft.Environment, _runtime);
+            var authority = ordinary?.RuntimeAuthority ?? environment.Authority;
+            var interpretation = ordinary is null ? environment.Interpretation : RuntimeAuthorityInterpreter.Interpret(authority);
+            var content = new SearchEnvironmentSignature { GameVersionIdentity = authority.GameVersion };
+            SearchEnvironmentSignatureBuilder.RecordSemanticContent(content, authority);
+            if (content.SemanticDomains.Count > 0 || content.SemanticOverallHash.Length > 0)
+                marker = SearchPresetContentMarker.From(content);
             // The environment's unlock coverage describes the local profile,
             // not a whole party. Per-seat unlock snapshots remain in the draft.
             string unlock = draft.UseFullUnlocks ? SearchPresetUnlockKinds.Full : draft.Players.Count > 0 ? SearchPresetUnlockKinds.Unknown : interpretation.VanillaUnlockStatus switch
@@ -274,29 +286,63 @@ internal sealed partial class QueryWorkbenchFrame
             RuntimeLog.Info("workbenchPresetProbabilityUnavailable=" + ex.Message);
         }
         return new(draft.Character, draft.Ascension, draft.ToPresetIntent(), RolltheSpire2.Ui.Workspace.SearchQueryProjection.CountConditions(draft.Query),
-            probability, provenance, time);
+            probability, provenance, time) { MarkedEnvironment = marker };
     }
 
     private WorkbenchSearchDraft ResolvePresetDraft(SearchPresetDefinition preset)
     {
-        var resolution = SearchPresetCompatibilityResolver.ResolveWorkbench(preset,
-            RuntimeAuthorityEnvironment.Current.Authority, RuntimeEncounterCatalogCapture.Capture());
+        var (content, encounters) = SeedSearchEnvironmentInputs.Catalogs(_persistence.SearchEnvironment, _runtime);
+        var resolution = SearchPresetCompatibilityResolver.ResolveWorkbench(preset, content, encounters);
         var draft = resolution.CanLoad ? resolution.Draft! : throw new InvalidOperationException(
-            _text.Get("ui1.preset.intent_unresolved") + "\n" + resolution.Issue + "\n" +
+            "ui1.preset.intent_unresolved\n" + resolution.Issue + "\n" +
             string.Join("\n", resolution.Unresolved.Select(r => $"{r.Path}: {r.StableIdentity}")));
-        return BindPresetEnvironment(draft);
+        return BindPresetEnvironment(NormalizeEditableAncientPremises(draft));
     }
 
-    private WorkbenchSearchDraft BindPresetEnvironment(WorkbenchSearchDraft draft)
+    // The former editable Pandora assumption is now derived from the starting deck.
+    // Keep the archived preset and every stored execution request as authored.
+    private static WorkbenchSearchDraft NormalizeEditableAncientPremises(WorkbenchSearchDraft draft)
     {
+        return draft with
+        {
+            AncientPremises = draft.AncientPremises with { DarvAllowPandorasBoxRelicSet = true },
+            Query = draft.Query with
+            {
+                Players = draft.Query.Players.Select(player => player with
+                {
+                    AncientPremises = player.AncientPremises with { DarvAllowPandorasBoxRelicSet = true }
+                }).ToArray()
+            }
+        };
+    }
+
+    private WorkbenchSearchDraft BindPresetEnvironment(WorkbenchSearchDraft draft, SeedSearchEnvironment? targetEnvironment = null)
+    {
+        var selected = targetEnvironment ?? _persistence.SearchEnvironment;
+        draft = draft with { Environment = selected, UseFullUnlocks = draft.UseFullUnlocks &&
+            (draft.Environment != SeedSearchEnvironment.Ordinary || selected == SeedSearchEnvironment.Ordinary) };
+        if (SeedSearchEnvironmentInputs.Ordinary(selected, _runtime) is { } data)
+        {
+            if (draft.Query.CustomRun is { ChangesRules: true })
+                throw new InvalidOperationException("query.environment.requires_compatible");
+            return (draft with { UseFullUnlocks = true, SoloLobbyUnlocks = null })
+                .BindPresetIntent(_runtime, slot => (data.FullUnlocks(), "AssumedFullyUnlocked")) with
+                { Query = draft.Query with { CustomRun = null } };
+        }
         if (draft.UseFullUnlocks)
             return draft.BindPresetIntent(_runtime, slot => ManualSeatUnlocks(slot, true));
+        if (draft.Players.Count == 0 && SearchLobbyAvailable() && _entryLobby is { } solo && LobbyUnlockReadout.IsSingleplayer(solo))
+        {
+            if (solo.Players.Count == 1 && solo.Players[0] is { slotId: 0 } local &&
+                local.id == solo.NetService.NetId &&
+                local.unlockState is { UnlockedEpochs: not null, EncountersSeen: not null } unlocks)
+                return draft.BindPresetIntent(_runtime, slot => ManualSeatUnlocks(slot)) with
+                    { SoloLobbyUnlocks = LobbyUnlockReadout.Copy(unlocks) };
+        }
         var lobby = IsInsideTree() ? LobbyUnlockReadout.Find(GetTree().Root) : null;
-        var players = lobby?.Players.OrderBy(p => p.slotId).ToArray();
-        bool matches = players is not null && players.Length == draft.Players.Count &&
-            !players.Where((p, slot) => p.slotId != slot).Any();
-        return draft.BindPresetIntent(_runtime, slot => matches
-            ? ReadSeatUnlocks(players![slot].unlockState) : ManualSeatUnlocks(slot));
+        var players = lobby is null ? null : LobbyUnlockReadout.ReadSearchPartyPlayers(lobby, MaximumPreviewPlayers);
+        return draft.BindPresetIntent(_runtime, slot => players?.Length == draft.Players.Count
+            ? ReadSeatUnlocks(players[slot].unlockState) : ManualSeatUnlocks(slot));
     }
 
     internal void ApplyPreset(SearchPresetDefinition preset, bool render = true) => RestorePreset(preset, render);
@@ -304,7 +350,6 @@ internal sealed partial class QueryWorkbenchFrame
     private WorkbenchSearchDraft RestorePreset(SearchPresetDefinition preset, bool render)
     {
         if (_persistence.Runtime.Receiving) throw new InvalidOperationException("Stop the current search before applying a preset.");
-        if (_loadFailed) throw new InvalidOperationException("integration.load_shape");
         using var observation = _editorInputs.Observe(_runtime);
         var draft = ResolvePresetDraft(preset);
         var expected = _editorInputs.Compile(draft, _runtime);
@@ -318,12 +363,19 @@ internal sealed partial class QueryWorkbenchFrame
             VerifyPresetRestore(draft, expected);
             rebuilt = true;
         }
-        _persistence.SaveWorkbench(draft); _lastSaved = JsonSerializer.Serialize(draft);
+        if (_loadFailed)
+        {
+            _persistence.RecoverWorkbench(draft);
+            _loadFailed = false;
+            _restoreFailure = _lastIssue = "";
+            _persistence.ResolvePresentationFailure("WorkbenchRestore");
+        }
+        else _persistence.SaveWorkbench(draft);
+        _lastSaved = JsonSerializer.Serialize(draft);
         RestoreDraft(draft, render: false);
         if (draft.Players.Any(p => p.UnlockSource == "CapturedLobbySlot"))
         {
             _readLobby = LobbyUnlockReadout.Find(GetTree().Root);
-            _readRoster = _readLobby is null ? "" : LobbyUnlockReadout.Roster(_readLobby);
         }
         _showResults = false; _analysisKey = "";
         if (render) Refresh(_language, _text);

@@ -31,6 +31,7 @@ internal sealed partial class SeedLibraryCanvas
         if (_retired) return;
         refreshList |= _refreshPending || _buildingList;
         _presentation?.Dispose();
+        _historyRowUpdates.Clear();
         _presentationVersion++;
         if (HasPresentationFailure) HideReceipt();
         HasPresentationFailure = false;
@@ -74,8 +75,7 @@ internal sealed partial class SeedLibraryCanvas
             HasPresentationFailure = true;
             RuntimeIssueLedger.Current.Record(ex, "SeedLibraryPresentationFailed", nameof(SeedLibraryCanvas),
                 "Present:" + _section, "issues.library_failed", correlationId: _presentationVersion.ToString());
-            ShowIssue(T("资料库显示未完成；原始内容已保留。请重新打开此页后重试。",
-                "The library view could not finish. Original content is preserved; reopen this page to retry.") + "\n" + ex.Message);
+            ShowIssue(IssueText("issues.library_failed") + "\n" + IssueText("issues.library_failed.detail"), ex.ToString());
             // A failed view is terminal and exposes its real error; it must not
             // leave Shell's navigation waiting forever behind a loading layer.
             _entries.Show(); _detailHeader.Show(); _detailScroll.Show();
@@ -86,6 +86,7 @@ internal sealed partial class SeedLibraryCanvas
     private IEnumerable<bool> Present(bool refreshList)
     {
         _refreshPending = false;
+        if (HasCurrentView) UpdateCheckStatus();
         _buildingList = refreshList;
         if (refreshList)
         {
@@ -110,12 +111,32 @@ internal sealed partial class SeedLibraryCanvas
                 yield return true;
             }
         _detailFooter.Hide();
+        if (_section == LibrarySection.History && _historyStore is not null)
+        {
+            if (refreshList)
+            {
+                _historyRevision = _historyStore.ResultsRevision;
+                foreach (bool step in CollectHistories()) yield return step;
+            }
+            _detailHeader.Show(); _detailScroll.Show();
+            var conditions = RenderQueryHistory(out bool showOriginal);
+            yield return true;
+            if (conditions is not null)
+                foreach (bool step in AddConditions(conditions)) yield return step;
+            if (_selectedHistory.Length > 0)
+                foreach (bool step in RenderHistoryResults(_visibleQueries.FirstOrDefault(q => q.Id == _selectedHistory), showOriginal))
+                    yield return step;
+            if (refreshList)
+                foreach (bool step in PresentHistoryList()) yield return step;
+            _buildingList = false;
+            UpdateSelectedRow();
+            yield break;
+        }
         if (refreshList)
         {
             if (_historyStore is not null) _historyRevision = _historyStore.ResultsRevision;
             IEnumerable<bool> rows = _section switch
             {
-                LibrarySection.History when _historyStore is not null => PresentHistoryList(),
                 LibrarySection.Presets when _historyStore is not null => PresentPresetList(),
                 LibrarySection.CardCollections => PresentCardCollectionList(),
                 _ => PresentBookmarkList()
@@ -125,18 +146,7 @@ internal sealed partial class SeedLibraryCanvas
         _buildingList = false;
         UpdateSelectedRow();
         _detailHeader.Show(); _detailScroll.Show();
-        if (_section == LibrarySection.History && _historyStore is not null)
-        {
-            var conditions = RenderQueryHistory();
-            yield return true;
-            if (conditions is not null)
-                foreach (bool step in AddConditions(conditions)) yield return step;
-            else if (_historyResults && (_visibleQueries.Any(q => q.Id == _selectedHistory) ||
-                _visibleLegacyQueries.Any(p => p.Id == _selectedHistory)))
-                foreach (bool step in RenderHistoryResults(_visibleQueries.FirstOrDefault(q => q.Id == _selectedHistory)))
-                    yield return step;
-        }
-        else if (_section == LibrarySection.Presets && _historyStore is not null)
+        if (_section == LibrarySection.Presets && _historyStore is not null)
         {
             var conditions = RenderPresets();
             yield return true;
@@ -152,37 +162,36 @@ internal sealed partial class SeedLibraryCanvas
 
     private IEnumerable<bool> PresentBookmarkList()
     {
-        var entries = new List<SeedLibraryEntry>();
+        bool current = HasCurrentView;
+        var entries = new List<(SeedLibraryEntry Entry, FavoriteGroup Group)>();
         foreach (var entry in _store.GetAll())
         {
+            if (!FavoriteInRange(entry)) continue;
+            var group = current ? CurrentFavoriteGroup(entry) :
+                entry.Source == SeedLibrarySource.User ? FavoriteGroup.Manual : FavoriteGroup.Developer;
             if (Matches(entry.TitleFor(_language) + " " + entry.Seed + " " + entry.NoteFor(_language) + " " +
                 (entry.DeveloperDetails?.Instructions.Resolve(_language) ?? "") + " " +
-                (entry.Context is null ? "" : FormatContext(entry.Context)))) entries.Add(entry);
+                (entry.Context is null ? "" : FormatContext(entry.Context)))) entries.Add((entry, group));
             yield return false;
         }
-        _visibleBookmarks = entries;
-        if (!entries.Any(e => e.Id == _selectedSeed))
-            _selectedSeed = entries.FirstOrDefault(e => e.Source == SeedLibrarySource.User)?.Id ?? entries.FirstOrDefault()?.Id ?? "";
+        _visibleBookmarks = entries.OrderBy(item => item.Group).Select(item => item.Entry).ToList();
+        if (!_visibleBookmarks.Any(e => e.Id == _selectedSeed))
+            _selectedSeed = _visibleBookmarks.FirstOrDefault(entry => entry.Source == SeedLibrarySource.User)?.Id ?? "";
         if (_store.LoadIssues.Count > 0)
         {
-            _entries.AddChild(Text(T("部分资料库文件无法读取，原文件已保留。请使用兼容版本后重试。",
-                "Some library files could not be read. The originals are preserved; retry with a compatible version."), 17, true));
+            _entries.AddChild(Text(IssueText("issues.library_load_failed"), 17, true));
             yield return true;
         }
-        foreach (var source in new[] { SeedLibrarySource.User, SeedLibrarySource.Developer })
+        foreach (var group in entries.GroupBy(item => item.Group).OrderBy(g => g.Key))
         {
-            bool heading = false;
-            foreach (var entry in entries)
+            _entries.AddChild(Text(!current && group.Key == FavoriteGroup.Manual ? T("我的收藏", "My favorites") : GroupTitle(group.Key), 16, true));
+            yield return true;
+            foreach (var (entry, _) in group)
             {
-                if (entry.Source != source) continue;
-                if (!heading)
-                {
-                    _entries.AddChild(Text(source == SeedLibrarySource.User ? T("我的收藏", "My favorites") : T("开发者推荐", "Developer picks"), 16, true));
-                    heading = true;
-                    yield return true;
-                }
-                AddListItem(entry.Id, entry.TitleFor(_language), (entry.TitleFor(_language) != entry.Seed ? entry.Seed + " · " : "") +
-                    (entry.Context is { } c ? FormatContext(c) : T("上下文不可用", "Context unavailable")), _selectedSeed == entry.Id,
+                string title = entry.TitleFor(_language);
+                string version = FavoriteVersion(entry);
+                string subtitle = title == entry.Seed ? version : entry.Seed + " · " + version;
+                AddListItem(entry.Id, title, subtitle, _selectedSeed == entry.Id,
                     () => { _selectedSeed = entry.Id; SelectDetail(); }, entry.DeveloperDetails?.Icons);
                 yield return true;
             }
@@ -226,48 +235,54 @@ internal sealed partial class SeedLibraryCanvas
             }
         }
         if (_historyStore.Presets.LoadIssues.Count > 0)
-            ShowIssue(T("部分预设无法读取，原文件已保留。", "Some presets could not be read; original files are preserved."));
+            ShowIssue(IssueText("issues.preset_load_failed"), string.Join("\n", _historyStore.Presets.LoadIssues));
     }
 
-    private IEnumerable<bool> PresentHistoryList()
+    private IEnumerable<bool> CollectHistories()
     {
-        if (_historyStore!.QueryHistoryIssue.Length > 0)
-            ShowIssue(T("部分历史无法读取，原文件已保留。", "Some history could not be read; original files are preserved."));
-        IEnumerable<QueryHistoryEntry> records = _sourceHistoryId.Length > 0
-            ? _historyStore.Workspace.QueryHistory.Where(q => q.Id == _sourceHistoryId).ToArray()
-            : _queryFilter is null ? _historyStore.RecentQueries : _historyStore.QueriesForPreset(_queryFilter);
+        var store = _historyStore!;
+        var records = HistoriesInScope().Where(q => (q.RunCount > 0 || q.Results.Count > 0) && HistoryInRange(q))
+            .OrderByDescending(q => q.LastUsedAtUtc).ToArray();
         var queries = new List<QueryHistoryEntry>();
         foreach (var query in records)
         {
             if (string.IsNullOrWhiteSpace(_filter.Text) || Matches(QueryTitle(query) + " " + QueryContext(query) + " " +
-                string.Join(" ", _historyStore.PresetsForQuery(query.QueryKey).Select(p => p.SearchText)))) queries.Add(query);
+                string.Join(" ", store.PresetsForQuery(query.QueryKey).Select(p => p.SearchText))) ||
+                query.Results.Any(r => Matches(r.Seed))) queries.Add(query);
             yield return false;
         }
         var legacy = new List<SearchPresetDefinition>();
         if (_queryFilter is null && _sourceHistoryId.Length == 0)
-            foreach (var preset in _historyStore.Presets.GetAll())
+            foreach (var preset in store.Presets.GetAll())
             {
-                if (preset.Source == SearchPresetSource.Temporary && Matches(PresetContext(preset))) legacy.Add(preset);
+                if (preset.Source == SearchPresetSource.Temporary &&
+                    store.InDisplayRange(DisplayRange, null, preset.Provenance.GameVersion) &&
+                    (string.IsNullOrWhiteSpace(_filter.Text) || Matches(LegacyTitle(preset) + " " + PresetContext(preset)))) legacy.Add(preset);
                 yield return false;
             }
         _visibleQueries = queries.ToArray(); _visibleLegacyQueries = legacy.ToArray();
         if (!queries.Any(q => q.Id == _selectedHistory) && !legacy.Any(p => p.Id == _selectedHistory))
-            _selectedHistory = queries.FirstOrDefault()?.Id ?? legacy.FirstOrDefault()?.Id ?? "";
-        foreach (var query in queries)
+            SelectHistory(queries.FirstOrDefault()?.Id ?? legacy.FirstOrDefault()?.Id ?? "");
+    }
+
+    private IEnumerable<bool> PresentHistoryList()
+    {
+        foreach (var query in _visibleQueries)
         {
-            AddListItem(query.Id, QueryTitle(query), QueryContext(query) + T($" · {query.Results.Count} 个结果", $" · {query.Results.Count} results"), _selectedHistory == query.Id,
-                () => { _selectedHistory = query.Id; SelectDetail(); });
+            AddListItem(query.Id, QueryTitle(query), QueryContext(query) +
+                T($" · {query.Results.Count} 个结果", $" · {query.Results.Count} results"), _selectedHistory == query.Id,
+                () => { SelectHistory(query.Id); SelectDetail(); });
             yield return true;
         }
-        if (legacy.Count > 0)
+        if (_visibleLegacyQueries.Length > 0)
         {
             _entries.AddChild(Text(T("旧版记录", "Legacy records"), 16, true));
             yield return true;
-            foreach (var preset in legacy)
+            foreach (var preset in _visibleLegacyQueries)
             {
-                AddListItem(preset.Id, preset.CreatedAtUtc.ToLocalTime().ToString("MM-dd HH:mm") + " · " + _names.Resolve(preset.CharacterKey, GameContentKind.Character),
-                    T("仅保存了条件", "Conditions only"), _selectedHistory == preset.Id,
-                    () => { _selectedHistory = preset.Id; SelectDetail(); });
+                AddListItem(preset.Id, LegacyTitle(preset),
+                    SavedVersion(preset.Provenance.GameVersion) + " · " + _names.Resolve(preset.CharacterKey, GameContentKind.Character), _selectedHistory == preset.Id,
+                    () => { SelectHistory(preset.Id); SelectDetail(); });
                 yield return true;
             }
         }
@@ -288,7 +303,8 @@ internal sealed partial class SeedLibraryCanvas
     public override void _ExitTree()
     {
         _retired = true;
-        _recheckCancel.Cancel(); _recheckCancel.Dispose(); RecheckHistory = null;
+        _historyRowUpdates.Clear();
+        _checkCancel.Cancel(); _checkCancel.Dispose(); CheckSavedSeeds = null;
         _presentation?.Dispose(); _presentation = null;
         _idleActions.Clear(); _listButtons.Clear(); _activeListButton = null;
         _visibleBookmarks = []; _visiblePresets = []; _visibleQueries = []; _visibleLegacyQueries = [];
@@ -302,8 +318,8 @@ internal sealed partial class SeedLibraryCanvas
         _collectionEditor = null;
         CardCollectionReturnRequested = null;
         _note = null; _confirmation = null;
-        OpenRequested = null; ModalChanged = null; ReceiptShown = null;
+        OpenRequested = null; OpenRecheckedFavoriteRequested = null; ModalChanged = null; ReceiptShown = null;
         PresetUseRequested = null; PresetHistoryRequested = null; PresetEditRequested = null; PresetEnvironmentRequested = null;
-        QueryLoadRequested = null; ResultOpenRequested = null;
+        QueryLoadRequested = null; HistoryResultsOpenRequested = null;
     }
 }

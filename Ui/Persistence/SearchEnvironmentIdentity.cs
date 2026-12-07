@@ -65,58 +65,37 @@ internal static class SearchEnvironmentIdentity
         return new(SearchEnvironmentComparisonStatus.Changed, reasons);
     }
 
-    internal static string PresetMarkerNoticeKey(SearchPresetDefinition preset, SearchEnvironmentSignature? current)
+    internal static string PresetMarkerNoticeKey(SearchPresetDefinition preset, SearchEnvironmentSignature? current,
+        out SearchEnvironmentSignature? marked)
     {
+        marked = preset.MarkedEnvironment?.ToSignature();
         if (preset.Source != SearchPresetSource.User) return "";
-        if (!IsComparable(current)) return "ui1.library.environment.current_unavailable";
-        if (string.IsNullOrWhiteSpace(preset.EnvironmentFingerprint)) return "ui1.library.environment.preset_marker_missing";
-        return preset.EnvironmentFingerprint == current!.Fingerprint
-            ? "ui1.library.environment.preset_marker_same" : "ui1.library.environment.preset_marker_different";
+        if (current is null) return "ui1.library.environment.current_unavailable";
+        if (marked is null && string.IsNullOrWhiteSpace(preset.EnvironmentFingerprint) &&
+            preset.Provenance is { FingerprintSchemaVersion: > 0, SemanticFingerprint.Length: > 0 } source)
+        {
+            // An opaque refreshed marker has no capture-time connection to the original query.
+            // Only an unmarked legacy preset can use its original provenance as the comparison point.
+            var baseline = VerifiedVanillaBaselineRegistry.GetAll().FirstOrDefault(b => b.GameVersion == source.GameVersion &&
+                b.FingerprintSchemaVersion == source.FingerprintSchemaVersion &&
+                string.Equals(b.OverallSemanticHash, source.SemanticFingerprint, StringComparison.OrdinalIgnoreCase));
+            marked = new() { GameVersionIdentity = source.GameVersion, SemanticSchemaVersion = source.FingerprintSchemaVersion,
+                SemanticOverallHash = source.SemanticFingerprint,
+                SemanticDomains = baseline is null ? new() : new(baseline.DomainHashes) };
+        }
+        if (RecordDisplayEnvironment.ChangedDomains(marked, current).Count > 0)
+            return "ui1.library.environment.preset_marker_different";
+        if (RecordDisplayEnvironment.HaveSameDomains(marked, current) ||
+            marked is { SemanticSchemaVersion: > 0, SemanticOverallHash.Length: > 0 } &&
+            marked.SemanticSchemaVersion == current.SemanticSchemaVersion &&
+            string.Equals(marked.SemanticOverallHash, current.SemanticOverallHash, StringComparison.OrdinalIgnoreCase) ||
+            IsComparable(current) && current.Fingerprint == preset.EnvironmentFingerprint)
+            return "ui1.library.environment.preset_marker_same";
+        if (!IsComparable(current) && current.SemanticDomains is not { Count: > 0 } && string.IsNullOrEmpty(current.SemanticOverallHash))
+            return "ui1.library.environment.current_unavailable";
+        return "ui1.library.environment.preset_marker_missing";
     }
 
-    internal static string Describe(SearchEnvironmentComparison comparison, bool english)
-    {
-        if (comparison.Status == SearchEnvironmentComparisonStatus.Same) return "";
-        if (comparison.Status == SearchEnvironmentComparisonStatus.Unknown)
-        {
-            var text = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13(english ? "en" : "zh");
-            return comparison.Reasons.Contains("CurrentEnvironmentUnavailable")
-                ? text.Get("ui1.library.environment.current_unavailable") +
-                    (comparison.CurrentCaptureIssue.Length > 0 ? " " + comparison.CurrentCaptureIssue : "")
-                : text.Get("ui1.library.environment.history_unavailable");
-        }
-        string Reason(string reason) => (reason, english) switch {
-            ("GameVersionChanged", false) => "游戏版本",
-            ("CharacterCatalogChanged", false) => "角色内容或顺序",
-            ("CardCatalogChanged", false) => "卡牌属性、卡池或顺序",
-            ("RelicCatalogChanged", false) => "遗物属性、池或顺序",
-            ("PotionCatalogChanged", false) => "药水属性、池或顺序",
-            ("WorldCatalogChanged", false) => "世界内容、属性或顺序",
-            ("UnlockStateChanged", false) => "解锁状态",
-            (RngRulesChanged, false) => "随机规则（旧结果仅保留作历史记录）",
-            ("TreasureClaimRuleChanged", false) => "宝箱领取规则（旧结果仅保留作历史记录）",
-            ("GameVersionChanged", true) => "game version",
-            ("CharacterCatalogChanged", true) => "character content or order",
-            ("CardCatalogChanged", true) => "card properties, pools or order",
-            ("RelicCatalogChanged", true) => "relic properties, pools or order",
-            ("PotionCatalogChanged", true) => "potion properties, pools or order",
-            ("WorldCatalogChanged", true) => "world content, properties or order",
-            ("UnlockStateChanged", true) => "unlock state",
-            (RngRulesChanged, true) => "RNG rules (old results are retained as history)",
-            ("TreasureClaimRuleChanged", true) => "treasure claim rules (old results are retained as history)",
-            _ => english ? "game content" : "游戏内容"
-        };
-        string reasons = string.Join(english ? ", " : "、", comparison.Reasons
-            .Where(r => r is not ("EnvironmentComponentsUnavailable" or "CurrentEnvironmentUnavailable" or "HistoricalEnvironmentUnavailable")).Select(Reason));
-        string unknown = comparison.Reasons.Contains("EnvironmentComponentsUnavailable")
-            ? english ? " Other environment components cannot be compared." : "其他环境分量无法判定。" : "";
-        if (comparison.Reasons.Contains("CurrentEnvironmentUnavailable"))
-            unknown += " " + RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13(english ? "en" : "zh")
-                .Get("ui1.library.environment.current_unavailable") +
-                (comparison.CurrentCaptureIssue.Length > 0 ? " " + comparison.CurrentCaptureIssue : "");
-        return (english ? "This record differs from the current game environment: " + reasons + ". "
-            : "此记录与当前游戏环境不同：" + reasons + "。") + unknown;
-    }
 }
 
 internal static partial class SearchEnvironmentSignatureBuilder
@@ -200,7 +179,7 @@ internal static partial class SearchEnvironmentSignatureBuilder
         string fingerprint = !complete ? "" : rngRuleIdentity.Length == 0
             ? IdentityHash(new { IdentityVersion = SearchEnvironmentIdentity.CurrentVersion, gameVersion, catalog, unlock })
             : IdentityHash(new { IdentityVersion = SearchEnvironmentIdentity.CurrentVersion, gameVersion, catalog, unlock, rngRuleIdentity });
-        return new SearchEnvironmentSignature {
+        var signature = new SearchEnvironmentSignature {
             GameVersionIdentity = gameVersion, RngRuleIdentity = rngRuleIdentity,
             CharacterCatalogFingerprint = characters, CardCatalogFingerprint = cards,
             RelicCatalogFingerprint = relics, PotionCatalogFingerprint = potions, WorldCatalogFingerprint = worldCatalog,
@@ -210,6 +189,28 @@ internal static partial class SearchEnvironmentSignatureBuilder
             CaptureIssue = complete ? "" : !decksComplete ? "CharacterStartingDecksIncomplete" :
                 semantic.Complete ? "CapturedEnvironmentInputsIncomplete" : semantic.EvidenceCode
         };
+        RecordSemanticContent(signature, runtime);
+        return signature;
+    }
+
+    internal static void RecordSemanticContent(SearchEnvironmentSignature signature, RuntimeAuthoritySnapshot runtime)
+    {
+        var version = GameVersionIdentity.From(signature.GameVersionIdentity);
+        if (!version.IsExact || version != GameVersionIdentity.From(runtime.GameVersion)) return;
+        var semantic = runtime.Fingerprint;
+        signature.SemanticSchemaVersion = semantic.SchemaVersion;
+        signature.SemanticOverallHash = semantic.OverallSemanticHash;
+        signature.SemanticDomains = RuntimeAuthorityDomains.Schema1SemanticDomains
+            .Where(domain => !string.IsNullOrWhiteSpace(semantic.GetDomainHash(domain)))
+            .ToDictionary(domain => domain, semantic.GetDomainHash, StringComparer.Ordinal);
+        var comparison = RuntimeAuthorityInterpreter.InterpretVanillaContent(version.ExactVersion,
+            semantic.SchemaVersion, signature.SemanticDomains);
+        signature.VanillaData = comparison.SameGameVersionBaselineKnown ? comparison.Status switch
+        {
+            SemanticEnvironmentStatus.VerifiedVanillaMatch => true,
+            SemanticEnvironmentStatus.SemanticMismatch => false,
+            _ => null
+        } : null;
     }
 
     private static string IdentityHash(object value) => Convert.ToHexString(SHA256.HashData(

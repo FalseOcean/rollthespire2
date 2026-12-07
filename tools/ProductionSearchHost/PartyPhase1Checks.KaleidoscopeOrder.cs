@@ -74,7 +74,7 @@ internal static partial class PartyPhase1Checks
                     // Execute the DLL's actual pool shuffle, transform and CardFactory calls on a detached run.
                     var player = players[slot];
                     var relics = ((IEnumerable<RelicModel>)valid.Invoke(null, [player])!).ToList();
-                    player.PlayerRng.Rewards.Shuffle(relics);
+                    MegaCrit.Sts2.Core.Extensions.ListExtensions.UnstableShuffle(relics, player.PlayerRng.Rewards);
                     void Transform() => CardFactory.CreateRandomCardForTransform(player.Deck.Cards.First(c => c.Id.Entry == "STRIKE_DEFECT"), false, run.Rng.Niche);
                     if (firstLeaf[slot]) Transform();
                     var actual = new List<string>();

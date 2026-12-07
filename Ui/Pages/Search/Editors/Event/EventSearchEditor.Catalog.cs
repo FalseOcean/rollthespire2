@@ -17,7 +17,7 @@ internal sealed partial class EventSearchEditor
 {
     private void CaptureResultPools(ModelKey character, int ascension, int players, int seat,
         Core.Authority.RuntimeContextAuthoritySnapshot? partyAuthority = null,
-        MegaCrit.Sts2.Core.Unlocks.UnlockState? unlocks = null)
+        MegaCrit.Sts2.Core.Unlocks.UnlockState? unlocks = null, OrdinarySearchData? ordinary = null)
     {
         var single = new Lazy<IReadOnlyList<ModelKey>>(() => Candidates(1));
         var pair = new Lazy<IReadOnlyList<ModelKey>>(() => Candidates(2));
@@ -51,7 +51,8 @@ internal sealed partial class EventSearchEditor
             try
             {
                 if (players > 1 && unlocks is null) return [];
-                var targets = Beta111MorphicGroveAuthorityCapture.CaptureAuthoredTargets(_runtime.Profile.ProfileId, character, players, count, unlocks);
+                var targets = ordinary?.InitialBasicTargets(character, players, count, false) ??
+                    Beta111MorphicGroveAuthorityCapture.CaptureAuthoredTargets(_runtime.Profile.ProfileId, character, players, count, unlocks);
                 return targets[0].OrderedSourceCandidates!.Select(c => c.CardKey).Distinct().ToArray();
             }
             catch (Exception exception)

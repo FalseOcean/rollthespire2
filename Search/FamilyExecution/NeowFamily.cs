@@ -184,6 +184,8 @@ internal sealed partial class NeowFamily
         if (!_gpuPlan.IsMultiplayer) revision += ".PackedPublicOrdinals.20260930.v1";
         if (_gpuPlan.PartyDirectDraw is not null && _composite is null && _transformations is null)
             revision += NeowPartyDirectDraw.Revision;
+        if (!compactAbi1Input && _gpuPlan.UsesSingleBonesCheckpoint)
+            revision += NeowFamilyGpuPlan.SingleBonesCheckpointRevision;
         if (!_gpuPlan.IsMultiplayer && _gpuPlan.Meta[67] != 0)
             revision += ".TrackedPairTailReject.20261114.v1";
         if (!_gpuPlan.IsMultiplayer && (_gpuPlan.Meta[82] & 9u) != 0)
@@ -224,7 +226,8 @@ internal sealed partial class NeowFamily
                 quote = _transformations is null ? NeowPhysicalPricing.Quote(this, request) :
                     NeowTransformationPricing.Joint(_transformations, request);
             else if (_gpuPlan is null)
-                quote = NeowWorkEstimate.Cpu(this, _workEstimate, request, 1, capacity: CpuFilterExecution.Capacity);
+                quote = NeowWorkEstimate.Cpu(this, _workEstimate, request, 1, directLocal: _cpuLocalPlan?.DrawGate is not null,
+                    capacity: CpuFilterExecution.Capacity, drawGate: _cpuLocalPlan?.DrawGate);
             else
             {
                 bool changedPairBody = !request.CompactInput && (_gpuPlan.UseTerminalPair || _gpuPlan.UsePairMask);
@@ -258,6 +261,7 @@ internal sealed partial class NeowFamily
         Func<ulong, bool> cpuMatcher = optimizedCpu is null ? _cpuMatcher : NeowCapsuleRarityGate.Refine(_plan, optimizedCpu);
         var body = new FilterBodyDescription(prepared,ResolveConditionPerformance(false).PhysicalImplementationRevision,_profile.ProfileId)
         {
+            SmallTailCpuMatcher = _composite is null && _transformations is null ? cpuMatcher : null,
             InputIdentity = _inputIdentity, UsesGpu = _gpuPlan is not null,
             PlayersCount = _plan.Authority.PlayersCount, CpuWorkers = _gpuPlan is null ? 1 : preferences.WorkerCount,
             WindowCapacity = _gpuPlan is null ? CpuFilterExecution.Capacity : NeowFamilyGpuExecutor.Capacity,
@@ -288,6 +292,8 @@ internal sealed partial class NeowFamily
             BindPrivateShared = _gpuPlan is not null && !UsesCompatibilityGpu && _composite is null && _transformations is null
                 ? SharedPrivateFactory(_gpuPlan,_gpuOptimizations,_sparseRefinement is not null) : null,
             SupportsStandaloneLargeWindow = _gpuPlan is not null,
+            DenseGpuCheckpointBytesAtBaseWindow = _gpuPlan is { UsesSingleBonesCheckpoint: true } singleBones
+                ? NeowFamilyGpuExecutor.SingleBonesCheckpointBytesAtBaseWindow(singleBones) : 0,
             LargeWindowRole = _gpuPlan is null ? GpuLargeWindowRole.None :
                 !UsesCompatibilityGpu && _composite is null && _transformations is null ? GpuLargeWindowRole.Dense | GpuLargeWindowRole.Compact : GpuLargeWindowRole.Dense,
             UsesSmallPrivateOutput = UsesSmallPrivateOutput,

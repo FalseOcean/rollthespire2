@@ -89,6 +89,21 @@ public static partial class FamilyExecutionCoordinator
             selected = shared.Plan;
             sharedPrefix = shared.Pair;
         }
+        bool useQuotedEntry = false;
+        if (denseEntry is null && gpuAvailable && allowFloat64Units && NeowEventFirstDrawGate.AutoPriceEnabled &&
+            request.RunOptions.ManualFamilyOrder is not { Count: > 0 } &&
+            FamilyAuxiliaryEvidence.Read<(FamilyExecutionPlan Plan, NeowEventFirstDrawGate.OrderedFusion? Entry)?>(
+                nameof(FamilyExecutionCoordinator), "SharedFirstDrawAlternatives",
+                () => PriceSharedFirstDrawEntries(request, selected, sharedPrefix, prefixTransportEnabled),
+                null, request.SnapshotFingerprint) is { } priced)
+        {
+            selected = priced.Plan;
+            if (priced.Entry is not null)
+            {
+                sharedPrefix = priced.Entry;
+                useQuotedEntry = true;
+            }
+        }
         var order = selected.OrderedFamilies;
         int privatePrefixCount = order.TakeWhile(AutomaticPrivateSerialInvocation.CanBindWholeFamily).Count();
         bool completePrivateOrder = privatePrefixCount == order.Count;
@@ -100,7 +115,7 @@ public static partial class FamilyExecutionCoordinator
             var invocation = AutomaticPrivateSerialInvocation.Prepare(model, preferences, order.Take(privatePrefixCount).ToArray(),
                 enableSmallCandidateExact: !request.RunOptions.SkipExactValidation,
                 estimationStages: selected.Stages.Take(privatePrefixCount).ToArray(),
-                preparedSharedRoot: sharedPrefix,
+                preparedSharedRoot: sharedPrefix, useQuotedEntry: useQuotedEntry,
                 followingCoverage: order.Skip(privatePrefixCount).SelectMany(family => family.Coverage).ToArray());
             var wrapped = FamilyPlanner.InOrder([invocation]);
             selected = selected with

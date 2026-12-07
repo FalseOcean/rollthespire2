@@ -41,15 +41,7 @@ internal sealed partial class PredictorRun
                 int beforeGold = Working.GoldBudget;
                 Working = Working with { GoldBudget = Math.Max(0, beforeGold - cost) };
                 Accept(new("EventGoldSpent", 0, [], beforeGold, Working.GoldBudget));
-                var generated = PredictorRewardGeneration.Generate(Context, Working,
-                    [new(PredictorRewardKind.Potion), new(PredictorRewardKind.Potion)], cancellationToken: token);
-                _eventRewardContinuation = true;
-                var priorInputs = _inputs;
-                Phase = PredictorPhase.Complete;
-                PrepareRewardNode(Working.Position, generated.Rewards.Select(r => r with { Origin = PredictorRewardOrigin.Event }).ToImmutableArray(), generated.State, token);
-                _inputs = priorInputs;
-                EventOptions = [];
-                GenerationStages = generated.Stages;
+                OfferEventRewardPlans([new(PredictorRewardKind.Potion), new(PredictorRewardKind.Potion)], token);
                 return PredictorInputResult.Accepted;
             case ("WHISPERING_HOLLOW", "HUG"):
                 BeginEventCardSelection(PredictorCardChanges.TransformCandidates(Context, Working), 1, token);
@@ -125,16 +117,7 @@ internal sealed partial class PredictorRun
                 return PredictorInputResult.Accepted;
             case ("TRIAL", "NONDESCRIPT_GUILTY"):
                 AddTrialCurse(FixedEventCardProduct(choice.OptionKey).Entry);
-                var trialRewards = PredictorRewardGeneration.Generate(Context, Working,
-                    [new(PredictorRewardKind.Card, NoUpgradeRoll: true), new(PredictorRewardKind.Card, NoUpgradeRoll: true)],
-                    cancellationToken: token);
-                _eventRewardContinuation = true;
-                var trialInputs = _inputs;
-                Phase = PredictorPhase.Complete;
-                PrepareRewardNode(Working.Position, trialRewards.Rewards.Select(r => r with { Origin = PredictorRewardOrigin.Event }).ToImmutableArray(), trialRewards.State, token);
-                _inputs = trialInputs;
-                EventOptions = [];
-                GenerationStages = trialRewards.Stages;
+                OfferEventRewardPlans([new(PredictorRewardKind.Card, NoUpgradeRoll: true), new(PredictorRewardKind.Card, NoUpgradeRoll: true)], token);
                 return PredictorInputResult.Accepted;
             case ("COLORFUL_PHILOSOPHERS", _):
                 var characterPools = Context.Catalog!.CharacterPools;
@@ -143,19 +126,10 @@ internal sealed partial class PredictorRun
                     : Context.Operation == null
                         ? characterPools.Single(p => p.Character.Entry == choice.OptionKey)
                         : throw new InvalidOperationException("OperationColorfulPoolMissing:" + choice.OptionKey);
-                var colorful = PredictorRewardGeneration.Generate(Context, Working,
-                    new[] { EffectCardRarity.Common, EffectCardRarity.Uncommon, EffectCardRarity.Rare }
+                OfferEventRewardPlans(new[] { EffectCardRarity.Common, EffectCardRarity.Uncommon, EffectCardRarity.Rare }
                         .Select(r => new PredictorRewardPlan(PredictorRewardKind.Card, CardCount: 3,
                             Odds: PredictorCardOdds.Uniform, Rarity: r,
-                            CardPoolOverride: chosenPool.Cards, NoCardPoolModifications: true, NoRarityModification: true)),
-                    cancellationToken: token);
-                _eventRewardContinuation = true;
-                var colorfulInputs = _inputs;
-                Phase = PredictorPhase.Complete;
-                PrepareRewardNode(Working.Position, colorful.Rewards.Select(r => r with { Origin = PredictorRewardOrigin.Event }).ToImmutableArray(), colorful.State, token);
-                _inputs = colorfulInputs;
-                EventOptions = [];
-                GenerationStages = colorful.Stages;
+                            CardPoolOverride: chosenPool.Cards, NoCardPoolModifications: true, NoRarityModification: true)), token);
                 return PredictorInputResult.Accepted;
             case ("TINKER_TIME", "ATTACK"):
             case ("TINKER_TIME", "SKILL"):

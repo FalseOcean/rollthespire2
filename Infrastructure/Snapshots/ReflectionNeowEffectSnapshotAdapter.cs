@@ -11,7 +11,6 @@ using RolltheSpire2.Core.Effects.Coverage;
 using RolltheSpire2.Core.Effects;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
-using RolltheSpire2.Core.Rng;
 
 namespace RolltheSpire2.Infrastructure.Snapshots;
 
@@ -319,7 +318,13 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             IsMultiplayerOnly: IsMultiplayerOnly(model),
             RarityCode: ReadEnumName(model, "Rarity"),
             IsAllowedInShops: isAllowedInShops ?? false,
-            ShopEligibilityExact: isAllowedInShops.HasValue);
+            ShopEligibilityExact: isAllowedInShops.HasValue)
+        {
+            UsesDefaultDropEligibility = model.GetType().Assembly == typeof(MegaCrit.Sts2.Core.Models.RelicModel).Assembly ? null :
+                model.GetType().GetMethod("IsAllowedInternal", BindingFlags.NonPublic | BindingFlags.Instance,
+                    [typeof(MegaCrit.Sts2.Core.Runs.IRunState)])?.DeclaringType == typeof(MegaCrit.Sts2.Core.Models.RelicModel),
+            ModStackable = model.GetType().Assembly == typeof(MegaCrit.Sts2.Core.Models.RelicModel).Assembly ? null : TryReadBool(model, "IsStackable")
+        };
     }
 
     private static PoolCapture FilterForPlayers(PoolCapture capture, int playersCount)
@@ -379,77 +384,10 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             return null;
         }
 
-        // UpFront initialization creates the shared grab bag first, then the player bag,
-        // using the same stream. Even though Capsule reads the player bag, every shared-bag
-        // shuffle must be consumed first or the player-bag order is wrong.
-        ulong root = profile.ComputeRootSeed(canonicalSeed);
-        var rng = new Xoshiro256StarStar(profile.DeriveNamedStreamSeed(root, "up_front"));
-        if (!ConsumeRelicBagShuffle(shared.Relics, rng, semanticProfile, filterPlayerGrabBagRarities: false))
-        {
-            exact = false;
-        }
-
-        var seen = new HashSet<ModelKey>();
-        var playerRelics = new List<NeowEffectRelicSnapshot>();
-        foreach (NeowEffectRelicSnapshot relic in shared.Relics.Concat(character.Relics))
-        {
-            if (relic.Rarity is not (EffectRelicRarity.Common or EffectRelicRarity.Uncommon or EffectRelicRarity.Rare or EffectRelicRarity.Shop))
-            {
-                continue;
-            }
-            if (seen.Add(relic.RelicKey))
-            {
-                playerRelics.Add(relic);
-            }
-        }
-
-        nestedHooksExact = playerRelics.All(relic => relic.NestedClassificationExact);
-        var output = new List<NeowEffectRelicSnapshot>();
-        foreach (IGrouping<string, NeowEffectRelicSnapshot> bucket in GroupRelicsInSourceRarityOrder(playerRelics))
-        {
-            List<NeowEffectRelicSnapshot> shuffled = bucket.ToList();
-            rng.UnstableShuffle(shuffled, semanticProfile);
-            foreach (NeowEffectRelicSnapshot relic in shuffled)
-            {
-                output.Add(relic with { BagOrder = output.Count });
-            }
-        }
-        return output;
-    }
-
-    private static bool ConsumeRelicBagShuffle(
-        IReadOnlyList<NeowEffectRelicSnapshot> relics,
-        Xoshiro256StarStar rng,
-        RngSemanticProfileId semanticProfile,
-        bool filterPlayerGrabBagRarities)
-    {
-        bool exact = true;
-        IEnumerable<NeowEffectRelicSnapshot> source = filterPlayerGrabBagRarities
-            ? relics.Where(relic => relic.Rarity is EffectRelicRarity.Common or EffectRelicRarity.Uncommon or EffectRelicRarity.Rare or EffectRelicRarity.Shop)
-            : relics;
-
-        foreach (IGrouping<string, NeowEffectRelicSnapshot> bucket in GroupRelicsInSourceRarityOrder(source))
-        {
-            if (string.IsNullOrWhiteSpace(bucket.Key))
-            {
-                exact = false;
-            }
-            List<NeowEffectRelicSnapshot> shuffled = bucket.ToList();
-            rng.UnstableShuffle(shuffled, semanticProfile);
-        }
-        return exact;
-    }
-
-    private static IEnumerable<IGrouping<string, NeowEffectRelicSnapshot>> GroupRelicsInSourceRarityOrder(
-        IEnumerable<NeowEffectRelicSnapshot> relics)
-    {
-        // Enumerable.GroupBy preserves first-key occurrence order and item source order,
-        // matching RelicGrabBag.Populate's dictionary + rarityOrder construction.
-        return relics.GroupBy(
-            relic => string.IsNullOrWhiteSpace(relic.RarityCode)
-                ? relic.Rarity.ToString()
-                : relic.RarityCode,
-            StringComparer.Ordinal);
+        var bag = NeowRewardGenerator.BuildOrderedRelicBag(profile, profile.ComputeRootSeed(canonicalSeed),
+            shared.Relics, character.Relics, semanticProfile);
+        nestedHooksExact = bag.All(relic => relic.NestedClassificationExact);
+        return bag;
     }
 
     private static bool? CaptureAllCharacterCardPoolsUnlocked(
@@ -485,23 +423,15 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         return unlockedPools.Length == allCharacters.Length;
     }
 
-    private static bool ModelDbContainsAll(
-        Assembly assembly,
-        string propertyName,
-        IEnumerable<ModelKey> requiredKeys)
+    private static HashSet<ModelKey>? ReadRegisteredModelKeys(Assembly assembly, string propertyName)
     {
         Type? modelDb = FindType(assembly, "MegaCrit.Sts2.Core.Models.ModelDb", "ModelDb");
         object? value = modelDb?.GetProperty(propertyName, PublicStatic)?.GetValue(null);
-        if (value is null) return false;
-        var present = Enumerate(value)
+        if (value is null) return null;
+        return Enumerate(value)
             .Select(model => TryModelKey(model, out ModelKey key) ? key : default)
             .Where(key => key.IsValid)
             .ToHashSet(ModelKeyComparer.Instance);
-        ModelKey[] required = requiredKeys
-            .Where(key => key.IsValid)
-            .Distinct(ModelKeyComparer.Instance)
-            .ToArray();
-        return required.Length > 0 && required.All(present.Contains);
     }
 
     private static bool IsAuditedBaseGameCardSnapshot(NeowEffectCardSnapshot card) =>
@@ -906,7 +836,9 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         $"{card.PoolOrder}:{card.CardKey.Serialized}:{card.Rarity}:{card.CardType}:{card.IsBasic}:{card.IsStrike}:{card.IsDefend}:{card.CanUpgrade}:{card.CanRemove}:{card.UpgradeLevel}:{card.MaxUpgradeLevel}:{card.PoolId}:{card.CanBeGeneratedByModifiers?.ToString() ?? "unknown"}:{card.IsMultiplayerOnly}:{card.CanBeGeneratedInCombat?.ToString() ?? "unknown"}:{card.IsUnlockedInCapturedPool}:{card.IsDiscovered?.ToString() ?? "unknown"}:{card.EligibleForPostCombatRewardByPoolMembership}:{card.EligibilityAuthority}:{card.CatalogProfileId}:{card.BehaviorMetadataExact}";
 
     private static string RelicDescriptor(NeowEffectRelicSnapshot relic) =>
-        $"{relic.BagOrder}:{relic.RelicKey.Serialized}:{relic.Rarity}:{relic.RarityCode}:{relic.NestedEffectKind}:{relic.NestedClassificationExact}:{relic.SourceAssembly}:{relic.SourceModId}:{relic.IsMultiplayerOnly}:{relic.IsAllowedInShops}:{relic.ShopEligibilityExact}";
+        $"{relic.BagOrder}:{relic.RelicKey.Serialized}:{relic.Rarity}:{relic.RarityCode}:{relic.NestedEffectKind}:{relic.NestedClassificationExact}:{relic.SourceAssembly}:{relic.SourceModId}:{relic.IsMultiplayerOnly}:{relic.IsAllowedInShops}:{relic.ShopEligibilityExact}" +
+        (relic.UsesDefaultDropEligibility is bool inherited ? $":DefaultDrop={inherited}" : "") +
+        (relic.ModStackable is bool stackable ? $":Stackable={stackable}" : "");
 
     private static string PotionDescriptor(NeowEffectPotionSnapshot potion) =>
         $"{potion.PoolOrder}:{potion.PotionKey.Serialized}:{potion.Rarity}:{potion.AllowedOutOfCombat}:{potion.IsMultiplayerOnly}";

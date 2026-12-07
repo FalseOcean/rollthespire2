@@ -50,18 +50,18 @@ internal static class CompatibilityReferenceChecks
     private static void CheckModernPatchPrediction(Action<bool, string> check)
     {
         const string seed = "000000000001"; // Native 0.113.0 opening includes Phial Holster.
-        var source = ProductionSearchReplay.Read<ProductionSearchReplayContext>(
-            "tools/ProductionSearchHost/Corpus/v1/context.json").Context;
-        var captured = source.Authority;
+        if (!OrdinarySearchData.TryGet("0.113.0", out var ordinary))
+            throw new InvalidOperationException("Missing ordinary search data for the reference game version");
+        var captured = ordinary.Solo(BaseGameModelKeys.Characters.Ironclad, 10);
         // Hold the item pools fixed so the combined Neow and reward report exercises both evidence sources.
         var world = captured.WorldAuthority!;
-        world = world with { Beta109Generation = world.Beta109Generation! with { RngSemantics = RngSemanticProfileId.Modern113 } };
         SearchContext Context(string version)
         {
             var authority = Beta110FastSearchFixtureAuthority.CreateBeta111(captured.Character.CharacterKey, 10, 0, 1, version)
                 .WithEffectAuthority(captured.EffectAuthority).WithWorldAuthority(world);
             var detection = new GameVersionDetection(version, version, "beta", "CompatibilityReference", true, "");
-            return source with { Authority = authority, Detection = detection };
+            return new SearchContext(RuntimeProfileId.Beta111, captured.Character.CharacterKey, 10, authority, detection,
+                SearchEvaluationAssumptions.BroadDefault);
         }
         SeedPredictionFacts Observe(string version)
         {

@@ -4,8 +4,11 @@ using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Events;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Presentation.ContentNames;
+using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Presentation.Ui1;
 using RolltheSpire2.Ui.Icons;
 
 namespace RolltheSpire2.Ui.Pages.Analysis;
@@ -14,6 +17,49 @@ internal sealed partial class AnalysisPage
 {
     private UnlockState? _eventTransformUnlocks;
     private readonly Dictionary<string, IReadOnlyList<MorphicGroveCard>?> _eventTransformResults = [];
+
+    private void ShowEventTooltip(Control tile, EventPoolSequenceEntryViewModel entry)
+    {
+        var key = entry.EventDisplay.ModelKey;
+        string title = entry.EventDisplay.DisplayName;
+        string results = ConditionalEventResultTooltipText(key);
+        if (string.IsNullOrWhiteSpace(results)) results = EventPoolResultTooltipText(key);
+        if (!string.IsNullOrWhiteSpace(results))
+        {
+            _tooltipHost.ShowStructuredText(tile, title, Text(Ui1TextKey.SearchEventResultTitle), results);
+            return;
+        }
+        var occurrence = EventEligibilityPresentation.Describe(_uiText!, _viewModel!.ProfileId,
+            LastRequest!.Authority.VersionResolution.SemanticProfileId, key, _viewModel.PlayersCount);
+        if (occurrence is { HasAdditionalCondition: true })
+            _tooltipHost.ShowStructuredText(tile, title, Text(Ui1TextKey.SearchEventTooltipConditionsTitle), occurrence.Text);
+        else
+            _tooltipHost.ShowText(tile, title);
+    }
+
+    private string EventPoolResultTooltipText(ModelKey eventKey)
+    {
+        if (eventKey.Entry is not (Beta111EventResultCatalog.TrashHeapEventEntry or Beta111EventResultCatalog.FakeMerchantEventEntry or
+            Beta111EventResultCatalog.ColorfulPhilosophersEventEntry) || BuildEventResultProjection() is not { } results)
+            return string.Empty;
+
+        if (eventKey.Entry == Beta111EventResultCatalog.TrashHeapEventEntry)
+        {
+            var lines = new List<string>();
+            if (results.TrashGrabPrecision == PredictionPrecision.Exact)
+                lines.Add(_uiText!.Format("predictor.event.tooltip.grab", RName(results.TrashHeapGrabCard)));
+            if (results.TrashDivePrecision == PredictionPrecision.Exact)
+                lines.Add(_uiText!.Format("predictor.event.tooltip.dive", RName(results.TrashHeapDiveRelic)));
+            return string.Join("\n", lines);
+        }
+        if (eventKey.Entry == Beta111EventResultCatalog.FakeMerchantEventEntry &&
+            results.FakeMerchantPrecision == PredictionPrecision.Exact && results.FakeMerchantInventory.Count > 0)
+            return _uiText!.Format("predictor.event.tooltip.inventory", string.Join(" · ", results.FakeMerchantInventory.Select(RName)));
+        if (eventKey.Entry == Beta111EventResultCatalog.ColorfulPhilosophersEventEntry &&
+            results.ColorfulPrecision == PredictionPrecision.Exact && results.ColorfulOfferedColors.Count > 0)
+            return _uiText!.Format("predictor.event.tooltip.colors", string.Join(" / ", results.ColorfulOfferedColors.Select(RName)));
+        return string.Empty;
+    }
 
     private string ConditionalEventResultTooltipText(ModelKey eventKey)
     {

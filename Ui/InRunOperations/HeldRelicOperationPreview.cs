@@ -9,7 +9,12 @@ internal static class HeldRelicOperationPreview
     internal static OperationPreview Build(ModelKey source, HeldRelicOperationObservation observation)
     {
         var result = HeldRelicOperationForecast.Calculate(observation);
-        if (result.Cards.IsEmpty && !result.NoUpgradeTarget) return new(source, [], [], false, [], []);
+        return Build(source, result);
+    }
+
+    internal static OperationPreview Build(ModelKey source, HeldRelicOperationResult result)
+    {
+        if (result.Cards.IsEmpty && !result.NoUpgradeTarget && result.TargetIssue == null) return new(source, [], [], false, [], []);
 
         bool returnCard = source.Entry == "PAELS_TOOTH";
         string label = returnCard ? "HeldRelicNextReturn" : result.ThisBattle ? "HeldRelicThisVictory" :
@@ -23,8 +28,11 @@ internal static class HeldRelicOperationPreview
         var section = new OperationPreviewSection(source, rows.ToImmutable(), []);
         if (result.NoUpgradeTarget)
             section = section with { Label = label, EmptyReason = "HeldRelicNoUpgradeTarget" };
-        return new(source, [], [], false, [new([], [section], [], 1, true)], [])
+        if (result.TargetIssue != null && rows.Count == 0)
+            section = section with { Label = label, EmptyReason = "UiText:operation.heldRelic.targetUnavailable" };
+        return new(source, [], [], false, [new([], [section], [], 1, result.TargetIssue == null)], [])
         {
+            Faults = result.TargetIssue is { } error ? [new("HeldRelicTarget", [], error)] : [],
             Style = new(OperationTextMode.CardRows, OperationCardLayout.Parallel)
         };
     }

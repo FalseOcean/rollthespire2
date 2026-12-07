@@ -214,6 +214,11 @@ public static class RelicSequencePredictor
             rng.UnstableShuffle(bucket.Entries, semantics);
         }
 
+        // Native modifier removals operate on populated deques and preserve every prior shuffle.
+        if (world.Beta109Generation?.RemovedOpeningBagRelics is { Count: > 0 } removed)
+            foreach (var bucket in sharedBuckets.Concat(playerBuckets))
+                bucket.Entries.RemoveAll(entry => removed.Contains(entry.RelicKey));
+
         PredictionPrecision precision = productionValidated
             ? PredictionPrecision.Exact
             : PredictionPrecision.Partial;
@@ -237,9 +242,11 @@ public static class RelicSequencePredictor
                 shopStockCount = (
                     physical.Count(entry => entry.ShopEligibilityExact && entry.IsAllowedInShops && !entry.UnmodeledRunEligibility),
                     physical.Count(entry => !entry.ShopEligibilityExact || entry.IsAllowedInShops));
-            bool incomplete = isShop && physical.Any(entry => !entry.ShopEligibilityExact);
+            static bool ShopEligibilityKnown(RelicCatalogEntry entry) =>
+                entry.ShopEligibilityExact && (!entry.IsAllowedInShops || !entry.UnmodeledRunEligibility);
+            bool incomplete = isShop && physical.Any(entry => !ShopEligibilityKnown(entry));
             RelicCatalogEntry[] effectiveEntries = isShop
-                ? physical.AsEnumerable().Reverse().TakeWhile(entry => entry.ShopEligibilityExact)
+                ? physical.AsEnumerable().Reverse().TakeWhile(ShopEligibilityKnown)
                     .Where(entry => entry.IsAllowedInShops).ToArray()
                 : physical.ToArray();
             var primaryPullOrder = effectiveEntries;

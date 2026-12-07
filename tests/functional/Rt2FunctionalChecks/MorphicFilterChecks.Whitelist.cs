@@ -1,7 +1,6 @@
 using System.Text.Json;
 using Godot;
 using Environment = System.Environment;
-using MegaCrit.Sts2.Core.Extensions;
 using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Random;
 using RolltheSpire2.Compatibility;
@@ -72,6 +71,14 @@ internal static partial class MorphicFilterChecks
                 var query=SearchQuery.Empty with {EventResultConditions=cases[ci]};
                 var request=Request(query); var plan=new EventResultFamilyPlan(request.Model);
                 check(plan.GpuSupported,"Whitelist GPU closure");
+                bool singleUnprefixedTransform = cases[ci] is [var transform] && transform.Kind is
+                    EventResultConditionKind.SymbioteInitialBasicTransform or EventResultConditionKind.AromaOfChaosInitialBasicTransform;
+                check(plan.UsesTransformIntervals == singleUnprefixedTransform, "Exact rank intervals respect event entry draws");
+                var price = EventResultWorkEstimate.Gpu(plan, new(false, false, 65536))!;
+                check(price.Shape.EndsWith("E.TransformIntervals", StringComparison.Ordinal) == singleUnprefixedTransform,
+                    "only the compiled interval shader uses the standalone transform price");
+                if (singleUnprefixedTransform)
+                    check(plan.TransformIntervalSecondDrawReach == 0, "one-draw event has no second interval work");
                 var firstDraw = EventResultGpuPacking.CompileFirstDraw(plan);
                 string? expectedGroup = plan.Conditions is [var only] ? only.Kind switch {
                     EventResultConditionKind.TrashHeapGrabCard or EventResultConditionKind.TrashHeapDiveRelic => "TrashHeap",
@@ -206,9 +213,9 @@ internal static partial class MorphicFilterChecks
         if(c.Kind==EventResultConditionKind.TrialCase) return new Rng(unchecked(root+StringHelper.GetDeterministicHashCode("TRIAL"))).NextInt(3)==(int)c.TrialCase!;
         if(c.Kind==EventResultConditionKind.TinkerTimeTypeAndRider) {
             var rng=new Rng(unchecked(root+StringHelper.GetDeterministicHashCode("TINKER_TIME")));
-            if(!new[]{0,1,2}.TakeRandom(2,rng).Contains((int)c.TinkerCardType!)) return false;
             int type=(int)c.TinkerCardType!;
-            return c.TinkerRider is null || new[]{type*3,type*3+1,type*3+2}.TakeRandom(2,rng).Contains((int)c.TinkerRider);
+            if(!TinkerSourceOfferContains(rng, plan.Authority.RngSemantics, 0, type)) return false;
+            return c.TinkerRider is not { } rider || TinkerSourceOfferContains(rng, plan.Authority.RngSemantics, type*3, (int)rider);
         }
         var p=Beta111EventResultProjector.Project(root,0,plan.Authority);
         return c.Kind switch {
@@ -216,5 +223,18 @@ internal static partial class MorphicFilterChecks
             EventResultConditionKind.TrashHeapDiveRelic=>p.TrashHeapDiveRelic==c.TargetKey,
             EventResultConditionKind.FakeMerchantOfferedFakeRelic=>p.FakeMerchantInventory.Contains(c.TargetKey),
             EventResultConditionKind.ColorfulPhilosophersOfferedColor=>p.ColorfulOfferedColors.Contains(c.TargetKey), _=>throw new Exception("Unexpected fixture") };
+    }
+
+    // TakeRandom(2) fully shuffles three entries. The fixture may predate the installed game's child-stream shuffle.
+    private static bool TinkerSourceOfferContains(Rng parent, RngSemanticProfileId semantics, int firstId, int wanted)
+    {
+        var shuffle = semantics == RngSemanticProfileId.Modern113 ? new Rng(parent.NextUnsignedLong()) : parent;
+        Span<int> order = stackalloc int[] { firstId, firstId + 1, firstId + 2 };
+        for (int last = order.Length - 1; last > 0; last--)
+        {
+            int selected = shuffle.NextInt(last + 1);
+            (order[last], order[selected]) = (order[selected], order[last]);
+        }
+        return wanted == order[0] || wanted == order[1];
     }
 }

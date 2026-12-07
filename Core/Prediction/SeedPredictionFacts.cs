@@ -3,6 +3,7 @@ using RolltheSpire2.Core.Neow;
 using RolltheSpire2.Core.Relics;
 using RolltheSpire2.Core.Rewards;
 using RolltheSpire2.Core.World;
+using RolltheSpire2.Core.World.Snapshots;
 
 namespace RolltheSpire2.Core.Prediction;
 
@@ -12,6 +13,9 @@ public enum SeedPredictionInputStatus { Ready, InvalidRequest, Unsupported, Unkn
 public sealed record NeowSeedObservation(
     IReadOnlyList<NeowChoiceResult> Choices, PredictionPrecision IdentityPrecision,
     SeedDomainEvaluationStatus Status, string IssueCode = "", bool HasIdentityAuthorityWarning = false);
+
+internal sealed record AncientMenuSources(
+    WorldAuthoritySnapshot ModeledWorld, IReadOnlyList<AncientPredictionResult> Observed, IReadOnlyList<AncientPredictionResult> Modeled);
 
 /// <summary>
 /// Bounded facts computed from one seed and explicit captured authority. A null
@@ -30,6 +34,8 @@ public sealed record SeedPredictionFacts
     public string InputIssue { get; init; } = "";
     public NeowSeedObservation? Neow { get; init; }
     public WorldPredictionResult? World { get; init; }
+    // Conditional menu edits need the two original identity observations, including an absent strict identity.
+    internal AncientMenuSources? AncientMenuSources { get; init; }
     public string WorldAuthorityFingerprint { get; init; } = "";
     public RelicSequencePredictionResult? Relics { get; init; }
     public NormalCombatRewardSequencePredictionResult? CombatRewards { get; init; }

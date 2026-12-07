@@ -212,7 +212,6 @@ internal sealed record WorkspacePalette(string Canvas, string Surface, string Ho
         button.AddThemeFontSizeOverride("font_size", fontSize);
         button.ClipText = true;
         button.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-        button.TooltipText = text;
         foreach (string state in new[] { "normal", "hover", "pressed", "hover_pressed", "disabled" })
         {
             var style = (StyleBox)button.GetThemeStylebox(state).Duplicate();

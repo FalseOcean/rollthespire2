@@ -5,6 +5,7 @@ using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Pages.Search;
 using RolltheSpire2.Ui.Settings;
 using RolltheSpire2.Ui.Workspace;
@@ -13,6 +14,11 @@ namespace RolltheSpire2.Ui.Persistence;
 
 internal sealed class UserPreferencesDocument
 {
+    public string? SeedSearchEnvironment { get; set; }
+    public RecordDisplayRange SearchResultsRange { get; set; } = RecordDisplayRange.SameRules;
+    public RecordDisplayRange FavoriteSeedsRange { get; set; } = RecordDisplayRange.SameRules;
+    public RecordDisplayRange SearchHistoryRange { get; set; } = RecordDisplayRange.SameRules;
+    public bool RecordRangesUseRuleDefault { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UiColorPreferences? Appearance { get; set; }
     public string FontChoice { get; set; } = "game-serif";
@@ -33,6 +39,7 @@ internal sealed class UserPreferencesDocument
     public string SearchMode { get; set; } = "Auto";
     public int? SearchWorkerBudget { get; set; }
     public int GpuRootBatchSize { get; set; }
+    public bool LowerSearchFrameRate { get; set; }
     public int QueryHistoryLimit { get; set; } = 30;
     public bool ShowOfficialPresets { get; set; } = true;
     public bool ShowDeadSeedResearch { get; set; }
@@ -50,6 +57,7 @@ internal sealed class UserPreferencesDocument
     public bool ShowInRunConsole { get; set; }
     public double InRunConsoleVerticalPercent { get; set; } = 50;
     public double InRunConsoleScalePercent { get; set; } = 100;
+    public bool AllowAnyCombatRewardOpening { get; set; }
     public bool SkipExactValidation { get; set; }
     public bool EnableGpuPowerDiagnostics { get; set; }
     public bool MapLossyEnabled { get; set; }
@@ -135,6 +143,7 @@ internal sealed class SearchWorkspaceDocument
 }
 
 internal sealed record PersistedTreasureSource(string RelicKey, int TargetSlot, int? EncounterOrdinal, bool ObtainedAtOpening);
+internal sealed record CustomOpeningAward(int Seat, string Source, string[] Taken, string[]? Offered);
 
 internal sealed class PersistedSearchResult
 {
@@ -163,6 +172,15 @@ internal sealed class PersistedSearchResult
     public int Ascension { get; set; }
     public string QueryFingerprint { get; set; } = string.Empty;
     public string WitnessOpeningRouteId { get; set; } = string.Empty;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CustomOpeningAward[]? CustomOpening { get; set; }
+    // Only the affected profile's aggregate could have skipped the Trial case.
+    // Unrecognized or missing fingerprints do not prove which check ran.
+    internal static bool? HasUnrevisedTrialAggregate(string? fingerprint) =>
+        fingerprint?.StartsWith("profile=Beta111|", StringComparison.Ordinal) == true
+            ? fingerprint.Contains("|transformationAggregate=", StringComparison.Ordinal) &&
+                !fingerprint.EndsWith("|" + TransformationAggregateCondition.IndependentTrialCaseRevision, StringComparison.Ordinal)
+            : null;
     public IReadOnlyList<PersistedMapRouteWitness> MapRouteWitnesses { get; set; } = [];
     private IReadOnlyList<PersistedTreasureSource> _treasureSources = [];
     public IReadOnlyList<PersistedTreasureSource> TreasureSources
@@ -203,6 +221,11 @@ internal sealed class SearchEnvironmentSignature
     public string UnlockFingerprint { get; set; } = string.Empty;
     public string CatalogFingerprint { get; set; } = string.Empty;
     public string RuntimeContentFingerprint { get; set; } = string.Empty;
+    // Null on older records and on game versions without a comparable vanilla capture.
+    public bool? VanillaData { get; set; }
+    public int SemanticSchemaVersion { get; set; }
+    public Dictionary<string, string> SemanticDomains { get; set; } = new(StringComparer.Ordinal);
+    public string SemanticOverallHash { get; set; } = string.Empty;
     public string RuntimeModuleDiagnostics { get; set; } = string.Empty;
     public string Fingerprint { get; set; } = string.Empty;
     public int CharacterCount { get; set; }
@@ -226,6 +249,11 @@ internal sealed class SearchEnvironmentSignature
         UnlockFingerprint == other.UnlockFingerprint &&
         CatalogFingerprint == other.CatalogFingerprint &&
         RuntimeContentFingerprint == other.RuntimeContentFingerprint &&
+        VanillaData == other.VanillaData &&
+        SemanticSchemaVersion == other.SemanticSchemaVersion && SemanticOverallHash == other.SemanticOverallHash &&
+        (SemanticDomains?.Count ?? 0) == (other.SemanticDomains?.Count ?? 0) &&
+        (SemanticDomains is null || SemanticDomains.All(pair =>
+            other.SemanticDomains?.TryGetValue(pair.Key, out var hash) == true && pair.Value == hash)) &&
         RuntimeModuleDiagnostics == other.RuntimeModuleDiagnostics &&
         Fingerprint == other.Fingerprint &&
         CharacterCount == other.CharacterCount &&
@@ -236,5 +264,10 @@ internal sealed class SearchEnvironmentSignature
         CaptureComplete == other.CaptureComplete &&
         CaptureIssue == other.CaptureIssue;
 
-    internal SearchEnvironmentSignature Snapshot() => (SearchEnvironmentSignature)MemberwiseClone();
+    internal SearchEnvironmentSignature Snapshot()
+    {
+        var copy = (SearchEnvironmentSignature)MemberwiseClone();
+        copy.SemanticDomains = SemanticDomains is null ? new(StringComparer.Ordinal) : new(SemanticDomains, StringComparer.Ordinal);
+        return copy;
+    }
 }

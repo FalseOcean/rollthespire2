@@ -1,4 +1,5 @@
 using Godot;
+using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Ui.Theme;
@@ -47,6 +48,8 @@ internal sealed partial class Rt2TopLevelSubmenu : NSubmenu
 
         _backPointer = _shell.CloseButton;
     }
+
+    internal void BindSearchLobby(StartRunLobby? lobby, Node? source) => _shell?.BindSearchLobby(lobby, source);
 
     internal void ApplyPreparedEntry(MenuWorkspaceEntryInputs? prepared) => _shell?.ApplyPreparedEntry(prepared);
 

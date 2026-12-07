@@ -189,6 +189,10 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
     {
         ClearRows(_semanticRows);
         _semanticSummary.Text = uiText.Get(Ui1TextKey.SaveStatusSemanticTitle);
+        string differentDomains = string.Join(uiText.LanguageCode == "zh" ? "、" : ", ",
+            interpretation.DomainComparisons
+                .Where(domain => domain.Status == RuntimeAuthorityDomainComparisonStatus.Mismatch)
+                .Select(domain => LocalizeDomain(uiText, domain.Domain)));
         (_semanticMessage.Text, Color color) = interpretation.EnvironmentStatus switch
         {
             SemanticEnvironmentStatus.VerifiedVanillaMatch =>
@@ -196,10 +200,13 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
             SemanticEnvironmentStatus.KnownBaselineMatchButGameVersionUnverified =>
                 (uiText.Format(Ui1TextKey.SaveStatusSemanticCrossVersionMatch, interpretation.MatchedBaselineGameVersion), MainPanelTheme.Palette.Partial),
             SemanticEnvironmentStatus.SemanticMismatch when interpretation.SameGameVersionBaselineKnown =>
-                (uiText.Format(Ui1TextKey.SaveStatusSemanticMismatchSameVersion, interpretation.ComparisonBaselineGameVersion), MainPanelTheme.Palette.Warning),
+                (uiText.Format(Ui1TextKey.SaveStatusSemanticMismatchSameVersion, interpretation.ComparisonBaselineGameVersion,
+                    differentDomains), MainPanelTheme.Palette.Warning),
+            SemanticEnvironmentStatus.SemanticMismatch when differentDomains.Length > 0 =>
+                (uiText.Format(Ui1TextKey.SaveStatusSemanticMismatchAllBaselines, differentDomains), MainPanelTheme.Palette.Warning),
             SemanticEnvironmentStatus.SemanticMismatch =>
                 (uiText.Get(Ui1TextKey.SaveStatusSemanticMismatchUnknownVersion), MainPanelTheme.Palette.Warning),
-            _ when !authority.Fingerprint.Complete =>
+            _ when !authority.Fingerprint.HasCompleteContent() =>
                 (uiText.Get(Ui1TextKey.SaveStatusSemanticFingerprintIncomplete), MainPanelTheme.Palette.Unknown),
             _ =>
                 (uiText.Get(Ui1TextKey.SaveStatusSemanticAwaitingBaseline), MainPanelTheme.Palette.Unknown)
@@ -207,29 +214,25 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
         _semanticSummary.AddThemeColorOverride("font_color", color);
         _semanticMessage.AddThemeColorOverride("font_color", color);
 
-        var comparisons = interpretation.DomainComparisons.ToDictionary(item => item.Domain, StringComparer.Ordinal);
-        foreach (RuntimeSemanticDomainSnapshot domain in authority.SemanticUniverse)
+        foreach (string domain in RuntimeAuthorityDomains.Schema1SemanticDomains)
         {
-            string hash = authority.Fingerprint.GetDomainHash(domain.Domain);
-            string state = !domain.AuthorityComplete || string.IsNullOrWhiteSpace(hash)
-                ? uiText.Get(Ui1TextKey.SaveStatusDomainUnavailable)
-                : comparisons.TryGetValue(domain.Domain, out RuntimeAuthorityDomainComparison? comparison)
-                    ? comparison.Status switch
-                    {
-                        RuntimeAuthorityDomainComparisonStatus.Match => uiText.Get(Ui1TextKey.SaveStatusDomainMatch),
-                        RuntimeAuthorityDomainComparisonStatus.Mismatch => uiText.Get(Ui1TextKey.SaveStatusDomainMismatch),
-                        _ => uiText.Get(Ui1TextKey.SaveStatusDomainCaptured)
-                    }
-                    : uiText.Get(Ui1TextKey.SaveStatusDomainCaptured);
-            string value = uiText.Format(
-                Ui1TextKey.SaveStatusDomainValue,
-                state,
-                domain.Count,
-                ShortHash(hash));
-            AddKeyValue(_semanticRows, LocalizeDomain(uiText, domain.Domain), value,
-                comparisons.TryGetValue(domain.Domain, out RuntimeAuthorityDomainComparison? c) && c.Status == RuntimeAuthorityDomainComparisonStatus.Mismatch
-                    ? MainPanelTheme.Palette.Warning
-                    : null);
+            string label = LocalizeDomain(uiText, domain);
+            string hash = authority.Fingerprint.GetDomainHash(domain);
+            if (authority.FindSemanticDomain(domain) is not { AuthorityComplete: true } captured || string.IsNullOrWhiteSpace(hash))
+            {
+                AddKeyValue(_semanticRows, label, uiText.Get(Ui1TextKey.SaveStatusDomainUnavailable));
+                continue;
+            }
+
+            var status = interpretation.DomainComparisons.FirstOrDefault(item => item.Domain == domain)?.Status;
+            string state = uiText.Get(status switch
+            {
+                RuntimeAuthorityDomainComparisonStatus.Match => Ui1TextKey.SaveStatusDomainMatch,
+                RuntimeAuthorityDomainComparisonStatus.Mismatch => Ui1TextKey.SaveStatusDomainMismatch,
+                _ => Ui1TextKey.SaveStatusDomainCaptured
+            });
+            AddKeyValue(_semanticRows, label, uiText.Format(Ui1TextKey.SaveStatusDomainValue, state, captured.Count, ShortHash(hash)),
+                status == RuntimeAuthorityDomainComparisonStatus.Mismatch ? MainPanelTheme.Palette.Warning : null);
         }
     }
 

@@ -6,7 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="..\..\Core\Diagnostics\RuntimePredictionDiagnosticContracts.cs" Link="RuntimePredictionDiagnosticContracts.cs" />
-    <Compile Include="..\..\Infrastructure\Diagnostics\RuntimePredictionDiagnosticLogger.cs" Link="RuntimePredictionDiagnosticLogger.cs" />
+    <ProjectReference Include="..\..\RolltheSpire2.csproj" AdditionalProperties="Rt2ModsDir=" />
   </ItemGroup>
 </Project>

@@ -13,6 +13,7 @@ internal static class FamilyWorldChecks
 {
     internal static int Run(int count)
     {
+        CheckAuthoredAncientPremises();
         CheckScopedWorldAuthority();
         CheckScalarBossBranches();
         CheckSharedAncientSlices();
@@ -106,6 +107,11 @@ internal static class FamilyWorldChecks
             if (name is "Boss1" or "Mixed") checks += CheckModernEventScratch(request.Model, replay);
             if (name == "Boss1") checks += CheckEffectiveEventPair(request.Model, replay);
             if(!WorldFamily.TryCreate(request.Model, FilterExecutionPreferences.From(request.RunOptions), out var family)||family!.Coverage.Single()!="W.World")throw new Exception("W registration");
+            var tail = family.SmallTailCpuMatcher;
+            if (name is "LocalAncient3" or "SharedAncient3" && tail is null ||
+                name == "Mixed" && tail is not null ||
+                family.CpuAlternatives.Any(body => !ReferenceEquals(body.SmallTailCpuMatcher, tail)))
+                throw new Exception("W sparse tail eligibility differs across selected bodies: " + name);
             var executionPlan=FamilyExecutionCoordinator.Plan(request);
             if(!executionPlan.ExecutionOrderUnits.Any(f=>f.FamilyId=="W.World") || executionPlan.ExecutionOrderUnits.Any(f=>f.FamilyId is not ("W.World" or "V.VariantOpening")))throw new Exception("Production residual W/V registration");
             if (gpu.GroupingK != 4 || !gpu.Revision(false).Contains(".Dense.K4.") || !gpu.Revision(true).Contains(".CompactAbi1.K4."))
@@ -182,6 +188,8 @@ internal static class FamilyWorldChecks
                         Matches(core.Bosses.Where(p=>p.Act==b.Act&&p.Ordinal==1).Select(p=>p.BossKey),b.FirstBoss)&&
                         Matches(core.Bosses.Where(p=>p.Act==b.Act&&p.Ordinal==2).Select(p=>p.BossKey),b.SecondBoss));
                     bool actual=replay.Matches(root);if(truth!=actual)throw new Exception($"W CPU/Core parity {name} {seed} core={truth} W={actual}");
+                    if (tail is not null && tail(root) != truth)
+                        throw new Exception($"W sparse CPU/Core parity {name} {seed}");
                     if(actual)expected.Add(i);checks++;
                 }
                 foreach(bool compact in new[]{false,true})
@@ -198,6 +206,24 @@ internal static class FamilyWorldChecks
         File.Copy("tests/functional/Rt2FunctionalChecks/WorldGpuSanity.gd",Path.Combine(dir,"check.gd"),true);
         Console.WriteLine($"W_CPU_CORE_PASS checks={checks}; GPU fixtures={fixtures.Count}");return 0;
     }
+    private static void CheckAuthoredAncientPremises()
+    {
+        var broad = AncientOptionConditionProfile.BroadDefault;
+        var options = AncientOptionConditionProfile.AuthoredOptionKeys;
+        string[] owners = ["PAEL", "OROBAS", "TEZCATARA", "NONUPEIPE", "TANX", "DARV"];
+        var derivedPandora = new ModelKey("RELIC", "PANDORAS_BOX");
+        if (!owners.SelectMany(owner => AncientOptionConditionProfile.OptionsForAncient(new("EVENT", owner)))
+                .Where(key => key != derivedPandora).SequenceEqual(options) || options.Contains(derivedPandora))
+            throw new InvalidOperationException("Ancient premises must preserve the authoring order across owners");
+        foreach (var option in options)
+        {
+            var removed = broad.WithOptionEligibility(option, false);
+            if (removed.IsBroadDefault || removed.WithOptionEligibility(option, true) != broad ||
+                options.Any(other => !removed.TryGetOptionEligibility(other, out bool enabled) || enabled != (other != option)))
+                throw new InvalidOperationException("Ancient option toggled the wrong saved premise: " + option);
+        }
+    }
+
     private static void CheckScopedWorldAuthority()
     {
         var fixture = Beta109WorldFixtureFactory.Create();
@@ -265,7 +291,7 @@ internal static class FamilyWorldChecks
             if (!WorldReplayAssumptions.TryCreate(hooked, out var normal, out string reason))
                 throw new Exception("Post-shuffle filter and registered option rules had no conditional model");
             WorldPredictionResult ReplayLeaves(RolltheSpire2.Core.World.Snapshots.WorldAuthoritySnapshot world) =>
-                Beta109WorldPredictionProvider.PredictFromRootHash(0, "root-hash:0", 10, 0, source.CharacterKey, world,
+                Beta109WorldPredictionProvider.PredictFromRootHash(0, TrustedRootHashInput.RootOnly(0).SeedIdentity, 10, 0, source.CharacterKey, world,
                     AncientOptionConditionProfile.BroadDefault);
             var missingOptions = hooked with { Beta109Generation = hooked.Beta109Generation with
             {
@@ -282,7 +308,29 @@ internal static class FamilyWorldChecks
             SeedPredictionFacts Facts(WorldPredictionResult w) => new() { World = w, PredictorId = "test",
                 OriginalSeed = "0", CanonicalSeed = "0", Context = null! };
             var combined = SeedAnalysisModelResults.Combine(Facts(strict), Facts(estimated),
-                new Dictionary<SeedPredictionDomainSelection, string> { [SeedPredictionDomainSelection.World] = reason });
+                new Dictionary<SeedPredictionDomainSelection, string> { [SeedPredictionDomainSelection.World] = reason }, normal);
+            var input = TrustedRootHashInput.RootOnly(0);
+            var authority = Beta110FastSearchFixtureAuthority.CreateBeta111(source.CharacterKey, 10, 0, 1).WithWorldAuthority(hooked);
+            if (!SeedPredictionRequest.TryCreateFromRootHash(input, authority.Character, 10, 1, 0, authority,
+                AncientOptionConditionProfile.BroadDefault, SeedPredictionDomainSelection.World, 1, false, out var request, out var issue))
+                throw new Exception("Conditional Ancient menu fixture: " + issue);
+            var variants = SeedAncientPremiseVariants.Prepare(request!, combined with
+            {
+                Context = PredictionContext.FromRequest(request!, authority.GameVersion, authority.ProfileId)
+            });
+            if (variants.Failures.Count != 0) throw new Exception("Conditional Ancient menu preparation", variants.Failures[0].Error);
+            for (int mask = 0; mask < 8; mask++)
+            {
+                var conditions = request!.AncientOptionConditions with { PaelGoopyDefendCardsAtLeast3 = (mask & 1) != 0,
+                    PaelRemovableCardsAtLeast5 = (mask & 2) != 0, PaelAllowLegionNoEventPet = (mask & 4) != 0 };
+                WorldPredictionResult Replay(RolltheSpire2.Core.World.Snapshots.WorldAuthoritySnapshot world) =>
+                    Beta109WorldPredictionProvider.PredictFromRootHash(input.RootHash, input.SeedIdentity, 10, 0,
+                        source.CharacterKey, world, conditions);
+                var expectedMenu = SeedAnalysisModelResults.CombineWorld(Replay(hooked), Replay(normal), out _)!.Ancients;
+                if (System.Text.Json.JsonSerializer.Serialize(variants.Revise(conditions).Facts.World!.Ancients) !=
+                    System.Text.Json.JsonSerializer.Serialize(expectedMenu))
+                    throw new Exception($"Conditional Ancient menu diverged from full replay for {rules}, mask {mask}");
+            }
             var merged = combined.World!;
             var paelRow = merged.Ancients.Single(a => a.Act == 2);
             if (strict.EventPoolSequencePrediction?.Acts.Count != 0 || strict.Ancients.Single(a => a.Act == 2).Options.Count != 0 ||
@@ -469,24 +517,24 @@ internal static class FamilyWorldChecks
         WorldFastEventCandidate[] pool = [new(12, 0, false), new(11, 0, true), new(13, 0, true), new(12, 1, true)];
         var sample = replay.Plan.Acts[0] with { EventCandidates = pool, EventPredicates = [second, first] };
         int checks = 0;
-        void Check(WorldFastActPlan act, bool enabled, bool tagged, uint[]? expected = null)
+        void Check(WorldFastActPlan act, bool enabled, bool tagged, uint[]? expected = null, double? passBound = null)
         {
             var modern = new WorldFamilyReplay(model, replay.Plan with { Acts = [act], RngSemantics = RngSemanticProfileId.Modern113 });
             var gpu = new WorldFamilyGpuPlan(modern, trimEventScratch: true, effectiveEventPair: enabled);
             uint offset = gpu.Buffers[13][1];
-            if (((offset & 0x80000000u) != 0) != tagged ||
+            if (gpu.EventPairPassBound(act) != passBound || ((offset & 0x80000000u) != 0) != tagged ||
                 gpu.Buffers[2][13] != (tagged ? 0u : (uint)act.EventCandidates.Length) ||
                 gpu.Revision(false).Contains(".EffectiveEventPair.", StringComparison.Ordinal) != tagged ||
                 (expected != null && !gpu.Buffers[14].AsSpan((int)(offset & 0x7fffffffu), expected.Length).SequenceEqual(expected)))
                 throw new Exception("W effective pair admission, descriptor or event scratch");
             checks++;
         }
-        Check(sample, true, true, [14, 1, 3]);
+        Check(sample, true, true, [14, 1, 3], 1d / 6);
         Check(sample, false, false);
         Check(sample with { EventCandidates = [.. pool, new(11, 1, true)] }, true, false);
         Check(sample with { EventPredicates = [first with { SourceFilter = 0 }, second] }, true, false);
         Check(sample with { EventPredicates = [first, second with { RangeMode = 1 }] }, true, false);
-        Check(sample with { EventCandidates = [.. pool[..3]] }, true, true, [6, 1, uint.MaxValue]);
+        Check(sample with { EventCandidates = [.. pool[..3]] }, true, true, [6, 1, uint.MaxValue], 0);
         return checks;
     }
 

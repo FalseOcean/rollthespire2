@@ -96,12 +96,77 @@ internal static class RelicShopCpuChecks
             basis.Model.Authority.WorldAuthority, RuntimeProfileRegistry.Select(basis.Model.Detection));
         Func<ulong, bool> basisReference = basisReferencePlan.Reference;
         checks += RelicCpuChecks.CheckEnvelope(basis, RelicShopCpuPlan.TryCompile(original)!.Matches, basisReference);
+        var colorless = ProductionSearchReplay.Read<ProductionSearchReplayWorkload>("tools/ProductionSearchHost/Corpus/cpu-main-v1/S-three-slots.json");
+        var mixed = Compile(w.Query with {
+            RelicShopSequenceConditions = [new(1, CombatRewardSequenceOrderMode.Ordered, [keys[0]])],
+            MerchantColorlessConditions = [colorless.Query.MerchantColorlessConditions[0]]
+        });
+        checks += CheckSmallTail(mixed).GetAwaiter().GetResult();
         // No-replacement unordered multiplicity: two copies of one identity cannot occur.
         var duplicateDepth = (byte[])original.PositiveDepthByLane.Clone(); duplicateDepth[3] = 2;
         var duplicates = RelicShopCpuPlan.TryCompile(original with { ShopPredicates = [new(2, 1, [target, target])], PositiveDepthByLane = duplicateDepth })!;
         for (ulong root = 0; root < 8193; root++) { if (duplicates.Matches(root)) throw new InvalidDataException("shop duplicate multiplicity"); checks++; }
+        checks += CheckModernFirstRaw();
         Console.WriteLine($"SHOP_CPU_CHECKS PASS cases={queries.Count};checks={checks};filteredSynthetic=true");
         return 0;
+    }
+
+    private static async Task<int> CheckSmallTail(PreparedSearch request)
+    {
+        const int count = 1024;
+        var families = FamilyExecutionCoordinator.Plan(request, gpuAvailable: false).OrderedFamilies;
+        if (families.Count != 2) throw new InvalidDataException("Expected both shop CPU filters");
+        var profile = RuntimeProfileRegistry.Select(request.Model.Detection);
+        var input = FamilyCandidateSet.Dense(new SearchBatch(0, count));
+        await using var services = new FilterRuntimeServices(false);
+        foreach (var body in families)
+        {
+            var matches = body.SmallTailCpuMatcher ?? throw new InvalidDataException("Missing shop CPU tail: " + body.FamilyId);
+            var stage = body.CreateExecution!(body, services);
+            try
+            {
+                var selected = (await stage.FilterAsync(services, input, default)).EnumerateLogicalOrdinals().ToHashSet();
+                if (selected.Count is 0 or count) throw new InvalidDataException("Expected both shop dispositions");
+                for (ulong i = 0; i < count; i++)
+                    if (matches(profile.ComputeRootSeed(VisibleSeedCandidateCodec.FormatOrdinal(profile, i))) != selected.Contains(i))
+                        throw new InvalidDataException("Shop CPU tail differs from its full stage: " + body.FamilyId);
+            }
+            finally { await stage.DisposeAsync(services); }
+        }
+        return count * families.Count;
+    }
+
+    private static int CheckModernFirstRaw()
+    {
+        // The first raw entry is not for sale and shares the required identity
+        // with a sellable one. The second saleable observation still matters.
+        var pool = new RelicFamilyPool([2, 2, 3, 4], [0, 1, 1, 1], [0], [4], [1], [4], [2], 4)
+            { RngSemantics = RngSemanticProfileId.Modern113 };
+        var plan = new RelicFamilyPlan(pool, [], [], [new(2, 0, [2, 3])], [0, 0, 0, 2], new byte[4],
+            [], new int[4], new byte[4], 0, false);
+        var matcher = RelicShopCpuPlan.TryCompile(plan)!;
+        if (matcher.FirstRawRejectProbability != .5) throw new InvalidDataException("modern Shop gate eligibility");
+        bool positiveAfterUnsellable = false, positiveAfterImmediate = false, laterRejection = false;
+        for (ulong root = 0; root < 512; root++)
+        {
+            var parent = new Beta110FastRng(unchecked(root + RelicCpuPlan.UpFrontHash));
+            var rng = parent.ForkShuffle();
+            int[] order = [0, 1, 2, 3];
+            rng.UnstableShuffle<int>(order);
+            var seen = order.AsEnumerable().Reverse().Where(i => (pool.EntryFlags[i] & 1) != 0).Select(i => pool.DenseRelicIds[i]).ToArray();
+            bool match = seen[0] == 2 && seen[1] == 3;
+            if (match != matcher.Matches(root)) throw new InvalidDataException("modern first raw vs full Shop shuffle");
+            positiveAfterUnsellable |= match && order[^1] == 0;
+            positiveAfterImmediate |= match && order[^1] == 1;
+            laterRejection |= seen[0] == 2 && !match;
+        }
+        if (!positiveAfterUnsellable || !positiveAfterImmediate || !laterRejection)
+            throw new InvalidDataException("modern Shop parity samples missed a branch");
+        var singleton = pool with { DenseRelicIds = [2], EntryFlags = [1], BucketLengths = [1], MaxBucketLength = 1 };
+        if (!RelicShopCpuPlan.TryCompile(plan with { Pool = singleton, PositiveDepthByLane = [0, 0, 0, 1],
+                ShopPredicates = [new(1, 0, [2])] })!.Matches(11))
+            throw new InvalidDataException("singleton first Shop observation");
+        return 515;
     }
 
     private static int PrepareMixedFixtures(string directory)

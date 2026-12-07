@@ -43,6 +43,7 @@ internal static class OperationSurfaceHoverCapture
     internal static bool EventMayDisplay(EventModel ev, PredictorEventOption option, bool modern = false)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
+        if (ev.Id.Entry == "THE_FUTURE_OF_POTIONS" && option.PotionId == null) return false;
         return OperationPreviewEligibility.EventMayDisplay(ev.Id.Entry, option.Key,
             ev.Id.Entry == "TINKER_TIME" && ev.Description?.LocEntryKey.Contains("CHOOSE_RIDER", StringComparison.Ordinal) == true,
             ev.Id.Entry == "TABLET_OF_TRUTH" && option.Key == "DECIPHER"
@@ -97,10 +98,11 @@ internal static class OperationSurfaceHoverCapture
             _ => null
         };
         if (model == null) return false;
-        // A public card/bottle has no hidden purchase output without restock.
+        // Supported bottles also have a conditional result when bought and used.
         // Relic obtains can additionally open rewards or change other rewards.
         bool courier = inventory.Player.Relics.Any(r => !r.IsMelted && r.Id.Entry == "THE_COURIER");
         if (!courier && model.Id.Entry != "THE_COURIER" &&
+            !PotionOperationForecast.SupportsShopUse(PredictorLiveRunCapture.Key(model)) &&
             (model is not RelicModel acquiredRelic || !SurfaceOperationForecast.MayShowShopObtain(model.Id.Entry) ||
                 !MayDisplayRelicObtain(acquiredRelic))) return false;
         run = actual; entryId = PredictorLiveRunCapture.Id(entry); source = PredictorLiveRunCapture.Key(model);

@@ -1,6 +1,7 @@
 using HarmonyLib;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Verification;
+using RolltheSpire2.Infrastructure.Snapshots;
 
 namespace RolltheSpire2.Bootstrap;
 
@@ -72,48 +73,35 @@ internal static class ModRuntime
                 RuntimeLog.Error($"mod assembly hash evidence unavailable: {assemblyEvidence.FailureReason}");
             }
 
-            try
+            InstallPatchOwner("MainMenu", harmony => MainMenuPatchInstaller.Install(harmony));
+            InstallPatchOwner("OperationObservation", harmony =>
             {
-                var harmony = new Harmony(ModEntry.ModId + ".MainMenu");
-                MainMenuPatchInstaller.Install(harmony);
-            }
-            catch (Exception ex)
-            {
-                RuntimeLog.Fault("startupFault=true;phase=MainMenuPatchInstallation", ex);
-            }
-
-            try
-            {
-                var harmony = new Harmony(ModEntry.ModId + ".OperationObservation");
-                Infrastructure.Snapshots.PredictorOperationCapture.Install(harmony);
-            }
-            catch (Exception ex)
-            {
-                RuntimeLog.Fault("startupFault=true;phase=OperationObservationInstallation", ex);
-            }
-
-            try
-            {
-                var harmony = new Harmony(ModEntry.ModId + ".OperationEventObservation");
-                Infrastructure.Snapshots.PredictorOperationEventCapture.Install(harmony);
-            }
-            catch (Exception ex)
-            {
-                RuntimeLog.Fault("startupFault=true;phase=OperationEventObservationInstallation", ex);
-            }
-
-            try
-            {
-                NeowOperationPredictionPatch.Install(new Harmony(ModEntry.ModId + ".NeowOperationUi"));
-            }
-            catch (Exception ex)
-            {
-                RuntimeLog.Fault("startupFault=true;phase=NeowOperationUiInstallation", ex);
-            }
+                // The synchronized removal observer uses the common picker and
+                // purchase observations. An unsupported removal hook can fail
+                // independently while those common observations keep working.
+                if (StartupPatchInstallation.Install(harmony, "OperationObservation", PredictorOperationCapture.Install))
+                    StartupPatchInstallation.Install(harmony, "OperationShopRemoval", PredictorOperationCapture.InstallShopRemovalObserver);
+            });
+            InstallPatchOwner("OperationEventObservation", harmony =>
+                StartupPatchInstallation.Install(harmony, "OperationEventObservation", PredictorOperationEventCapture.Install));
+            InstallPatchOwner("NeowOperationUi", harmony =>
+                StartupPatchInstallation.Install(harmony, "NeowOperationUi", group => NeowOperationPredictionPatch.Install(group)));
 
             if (compatibility.AllowsProductionSearch)
                 Search.FamilyExecution.FamilyCanonicalMeasuredCost.BeginPreload();
             _initialized = true;
+        }
+    }
+
+    private static void InstallPatchOwner(string owner, Action<Harmony> install)
+    {
+        try
+        {
+            install(new Harmony($"{ModEntry.ModId}.{owner}"));
+        }
+        catch (Exception ex)
+        {
+            RuntimeLog.Fault($"startupFault=true;phase={owner}Installation", ex);
         }
     }
 }

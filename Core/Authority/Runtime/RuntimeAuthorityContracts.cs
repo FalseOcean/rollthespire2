@@ -93,6 +93,9 @@ internal sealed record RuntimeSemanticFingerprintBundle(
 {
     public string GetDomainHash(string domain) =>
         DomainHashes.TryGetValue(domain, out string? value) ? value : string.Empty;
+
+    public bool HasCompleteContent() => RuntimeAuthorityDomains.Schema1SemanticDomains.All(domain =>
+        !string.IsNullOrWhiteSpace(GetDomainHash(domain)));
 }
 
 internal sealed record RuntimeAuthoritySnapshot(
@@ -168,6 +171,15 @@ internal sealed record RuntimeAuthorityDomainComparison(
     RuntimeAuthorityDomainComparisonStatus Status,
     string RuntimeHash,
     string BaselineHash);
+
+internal sealed record RuntimeVanillaContentComparison(
+    SemanticEnvironmentStatus Status,
+    VerifiedVanillaBaseline? Baseline,
+    string Reason,
+    IReadOnlyList<RuntimeAuthorityDomainComparison> Domains,
+    bool BaselineSchemaCompatible,
+    bool SameGameVersionBaselineKnown,
+    bool DiffersFromKnownBaselines);
 
 internal sealed record RuntimeAuthorityInterpretation(
     SemanticEnvironmentStatus EnvironmentStatus,

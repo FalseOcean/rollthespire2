@@ -1163,6 +1163,8 @@ internal sealed partial class NeowEffectProjectionEngine
                 return NeowEffectProjection.Partial(relicKey, groups,
                     PredictionWarningCode.EffectAuthorityIncomplete, evidence) with
                 {
+                    ProductRelevantProjectionPrecision = PredictionPrecision.Unknown,
+                    ProductRelevantProjectionStatus = ProductRelevantProjectionStatus.Unknown,
                     DependencyImpact = EffectDependencyImpact.ConservativeUnknownImmediateHook(
                         PredictionWarningCode.EffectAuthorityIncomplete,
                         evidence) with
@@ -1195,7 +1197,11 @@ internal sealed partial class NeowEffectProjectionEngine
 
             if (AuthoredCapsuleEffects is { } authored &&
                 (!authored.TryGetValue(relicKey, out var modeled) || !modeled.Contains(pulled.RelicKey)))
+            {
+                // Declared pickups control deck replay. The actual modern pickup still takes its child seed.
+                if (nonCombatStateKnown) AdvanceUnprojectedCapsulePickup(state, pulled.RelicKey);
                 continue;
+            }
 
             // When an earlier player choice was deliberately not evaluated by
             // product policy, Capsule contents remain objective seed facts, but
@@ -1203,7 +1209,7 @@ internal sealed partial class NeowEffectProjectionEngine
             // fallback deck. Keep the nested relic and suppress only the dependent
             // automatic effect.
             if ((!executeNestedAutomaticEffects || !nonCombatStateKnown) &&
-                pulled.NestedEffectKind is NestedRelicEffectKind.Whetstone or NestedRelicEffectKind.WarPaint)
+                (UsesNonCombatGeneration || pulled.NestedEffectKind is NestedRelicEffectKind.Whetstone or NestedRelicEffectKind.WarPaint))
             {
                 nestedFullExact = false;
                 if (!nonCombatStateKnown)
@@ -1212,11 +1218,7 @@ internal sealed partial class NeowEffectProjectionEngine
                     nestedProductStatus = ProductRelevantProjectionStatus.Unknown;
                 }
                 else if (UsesNonCombatGeneration)
-                    capsuleImpact = capsuleImpact with
-                    {
-                        NonCombatGenerationRng = BonesContinuationDomainState.Invalidated(
-                            PredictionWarningCode.ComplexResultNotEvaluatedByPolicy, Evidence(relicKey, "capsule-upgrade-continuation-skipped"))
-                    };
+                    AdvanceUnprojectedCapsulePickup(state, pulled.RelicKey);
                 continue;
             }
 
@@ -1386,13 +1388,8 @@ internal sealed partial class NeowEffectProjectionEngine
         };
     }
 
-    private bool? IsStandardOpeningRelicEligible(NeowEffectRelicSnapshot relic)
-    {
-        if (!string.IsNullOrWhiteSpace(relic.SourceModId) ||
-            !string.Equals(relic.SourceAssembly, "sts2", StringComparison.OrdinalIgnoreCase)) return null;
-        return relic.RelicKey == Relics.StandardOpeningRelicEligibility.LastingCandy
-            ? Relics.StandardOpeningRelicEligibility.AllowsLastingCandy(_analysisAuthority) : true;
-    }
+    private bool? IsStandardOpeningRelicEligible(NeowEffectRelicSnapshot relic) =>
+        Relics.StandardOpeningRelicEligibility.AllowsCapsuleDrop(relic, _analysisAuthority);
 
     private NeowEffectProjection ProjectOrdinaryNestedRelic(
         NeowEffectRelicSnapshot relic,
@@ -1403,6 +1400,14 @@ internal sealed partial class NeowEffectProjectionEngine
         if (recursionDepth > 4)
         {
             return NeowEffectProjection.Unsupported(relic.RelicKey, Evidence(relic.RelicKey, "nested-depth-exceeded"));
+        }
+        if (UsesNonCombatGeneration && (!relic.NestedClassificationExact ||
+            !(relic.RelicKey == BaseGameModelKeys.OrdinaryRelics.Whetstone && relic.NestedEffectKind == NestedRelicEffectKind.Whetstone ||
+              relic.RelicKey == BaseGameModelKeys.OrdinaryRelics.WarPaint && relic.NestedEffectKind == NestedRelicEffectKind.WarPaint)))
+        {
+            AdvanceUnprojectedCapsulePickup(state, relic.RelicKey);
+            return NeowEffectProjection.Unsupported(relic.RelicKey,
+                Evidence(relic.RelicKey, "nested-hook-classification-incomplete"));
         }
         if (!relic.NestedClassificationExact)
         {
@@ -1446,7 +1451,11 @@ internal sealed partial class NeowEffectProjectionEngine
     {
         if (state.Deck is null || !state.Authority.DeckExact)
         {
-            return Unknown(relicKey, "deck-required-for-upgrade-relic");
+            var missing = Unknown(relicKey, "deck-required-for-upgrade-relic");
+            if (!UsesNonCombatGeneration) return missing;
+            AdvanceUnprojectedCapsulePickup(state, relicKey);
+            return missing with { DependencyImpact = EffectDependencyImpact.None(missing.EvidenceCode) with
+            { ShadowDeck = BonesContinuationDomainState.Unknown(PredictionWarningCode.EffectSnapshotIncomplete, missing.EvidenceCode) } };
         }
         List<NeowEffectCardSnapshot> candidates = state.Deck.Cards
             .Where(card => card.CardType == type && card.CanUpgrade)
@@ -2184,6 +2193,15 @@ internal sealed partial class NeowEffectProjectionEngine
             DependencyImpact = EffectDependencyImpact.None(evidence)
         };
     }
+
+    private static void AdvanceUnprojectedCapsulePickup(NeowEffectWorkingState state, ModelKey relic)
+    {
+        for (int i = 0; i < CapsuleNonCombatAdvance(relic); i++)
+            state.Rng.NonCombatGeneration?.NextUInt64();
+    }
+
+    internal static int CapsuleNonCombatAdvance(ModelKey relic) =>
+        relic == BaseGameModelKeys.OrdinaryRelics.Whetstone || relic == BaseGameModelKeys.OrdinaryRelics.WarPaint ? 1 : 0;
 
     private static bool TracksCapsuleObtain(ModelKey relic) =>
         relic == BaseGameModelKeys.OrdinaryRelics.Whetstone ||

@@ -1,46 +1,21 @@
-# Temporary Analysis Ancient Geometry Probe
+# Inspect the Ancient panel in seed information
 
-This is **not production instrumentation** and is not compiled by `RolltheSpire2.csproj`.
-Use only for the Owner 1600×900 visual/geometry smoke if exact rendered rectangles are needed.
+Open a seed with a known Ancient in act 2 or 3 at a logical window size of 1600 × 900. Select the act in the workbench. The inspector shows the identity and offers for the selected act. Switching acts replaces those controls. Use the same seed and select the other act for the second measurement.
 
-The production Ancient Group Card names the relevant Controls so a one-shot probe can locate them without changing prediction/UI semantics:
-
-```text
-AnalysisAncientGroupCard
-  ConditionsRow
-  Act2Row
-    ActLabel
-    AncientIdentityColumn
-    OptionsColumns
-      Option1
-      Option2
-      Option3
-  Act3Row
-    ...same columns...
-```
-
-At **AppShell logical size exactly 1600×900**, after the Analysis document has rendered, temporarily invoke equivalent main-thread code:
+In a one-off native host, wait for two layout frames after selecting the tab. On the Godot main thread, read the visible row and its children from the mounted analysis page.
 
 ```csharp
-static string Rect(Control c) =>
-    $"name={c.Name};global=({c.GlobalPosition.X:F1},{c.GlobalPosition.Y:F1});" +
-    $"size=({c.Size.X:F1},{c.Size.Y:F1});min=({c.CustomMinimumSize.X:F1},{c.CustomMinimumSize.Y:F1})";
+var row = page.FindChild("AncientIdentityAndOptions", true, false) as Control;
+if (row is null || !row.IsVisibleInTree())
+    throw new InvalidOperationException("Select an act with a visible Ancient.");
 
-Control group = (Control)FindChild("AnalysisAncientGroupCard", recursive: true, owned: false);
-GD.Print("RT2_ANCIENT_GEOMETRY " + Rect(group));
-foreach (string rowName in new[] { "ConditionsRow", "Act2Row", "Act3Row" })
-{
-    Control row = (Control)group.FindChild(rowName, recursive: true, owned: false);
-    GD.Print("RT2_ANCIENT_GEOMETRY " + Rect(row));
-    if (rowName == "ConditionsRow") continue;
-    foreach (string childName in new[] { "ActLabel", "AncientIdentityColumn", "OptionsColumns", "Option1", "Option2", "Option3" })
-    {
-        Control? child = row.FindChild(childName, recursive: true, owned: false) as Control;
-        if (child is not null) GD.Print("RT2_ANCIENT_GEOMETRY row=" + rowName + ";" + Rect(child));
-    }
-}
+var identity = row.GetNode<Control>("AncientIdentity");
+var offers = row.GetNode<Control>("AncientOffers");
+GD.Print($"Ancient row={row.GetGlobalRect()} identity={identity.GetGlobalRect()} offers={offers.GetGlobalRect()}");
+foreach (Control tile in offers.GetChildren().OfType<Control>().Where(tile => tile.IsVisibleInTree()))
+    GD.Print($"Offer child {tile.GetIndex()} rect={tile.GetGlobalRect()}");
 ```
 
-Run once after two deferred layout passes. Remove the temporary call after capturing the lines. Do not keep the probe in ordinary Production logging.
+For a Chinese screenshot with three named offers, choose a seed and an act that produce all three. Capture the rendered viewport after layout. A condition editor appears for Ancients with editable qualifications. Opening it can change the row's position, so record its state with the screenshot.
 
-Also capture one Chinese-localization screenshot with Act2/Act3 both present and three named options; include a target-identity case if available.
+The [production inspector](../../Ui/Pages/Analysis/AnalysisPage.Inspector.cs) owns these node names. The [native predictor check](../ProductionSearchHost/UiSurfaceChecks.Predictor.cs) exercises tab selection, visible conditions and translated output through `--predictor-surface-checks --analysis-model-premises`.

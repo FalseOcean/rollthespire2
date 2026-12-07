@@ -25,9 +25,9 @@ public static class Beta111MorphicGroveAuthorityCapture
         CaptureAuthoredBasics(authority, 2);
 
     internal static MorphicGroveScenario CaptureAuthoredEventResult(RuntimeContextAuthoritySnapshot authority,
-        RolltheSpire2.Search.Contracts.EventResultConditionKind kind, MegaCrit.Sts2.Core.Unlocks.UnlockState? explicitUnlocks = null)
+        RolltheSpire2.Search.Contracts.EventResultConditionKind kind, MegaCrit.Sts2.Core.Unlocks.UnlockState? explicitUnlocks = null, OrdinarySearchData? ordinary = null)
     {
-        var source = ObserveAuthoredBasics(authority, Search.Semantics.EventResultTransformSemantics.DrawCount(kind), explicitUnlocks);
+        var source = ObserveAuthoredBasics(authority, Search.Semantics.EventResultTransformSemantics.DrawCount(kind), explicitUnlocks, ordinary: ordinary);
         return new(source.Authority, source.Premises with { EventOccurrenceBasis =
             "Authored E entry: " + Search.Semantics.EventResultTransformSemantics.Entry(kind) +
             "; select the whitelisted transform option and legal initial Basics; unchanged local pool/RNG premise. " +
@@ -35,9 +35,10 @@ public static class Beta111MorphicGroveAuthorityCapture
     }
 
     internal static MorphicGroveScenario CaptureAuthoredBasics(RuntimeContextAuthoritySnapshot authority, int count,
-        MegaCrit.Sts2.Core.Unlocks.UnlockState? explicitUnlocks = null)
+        MegaCrit.Sts2.Core.Unlocks.UnlockState? explicitUnlocks = null, bool assumeAuthoredOpportunities = false, OrdinarySearchData? ordinary = null)
     {
-        var targets = CaptureAuthoredTargets(authority.ProfileId, authority.Character.CharacterKey, authority.PlayersCount, count, explicitUnlocks);
+        var targets = ordinary?.InitialBasicTargets(authority.Character.CharacterKey, authority.PlayersCount, count, assumeAuthoredOpportunities)
+            ?? CaptureAuthoredTargets(authority.ProfileId, authority.Character.CharacterKey, authority.PlayersCount, count, explicitUnlocks, assumeAuthoredOpportunities);
         if (count == 1)
             return new(authority, new("Authored event transform: one legal initial Strike/Defend target at entry; unchanged local pool and RNG. Event occurrence and deck history are premises.",
                 true, false, null), targets);
@@ -52,9 +53,9 @@ public static class Beta111MorphicGroveAuthorityCapture
     }
 
     internal static MorphicGroveScenario ObserveAuthoredBasics(RuntimeContextAuthoritySnapshot authority, int count,
-        MegaCrit.Sts2.Core.Unlocks.UnlockState? explicitUnlocks = null)
+        MegaCrit.Sts2.Core.Unlocks.UnlockState? explicitUnlocks = null, bool assumeAuthoredOpportunities = false, OrdinarySearchData? ordinary = null)
     {
-        try { return CaptureAuthoredBasics(authority, count, explicitUnlocks); }
+        try { return CaptureAuthoredBasics(authority, count, explicitUnlocks, assumeAuthoredOpportunities, ordinary); }
         catch (InitialBasicsUnavailable issue)
         {
             Diagnostics.RuntimeIssueLedger.Current.Record(issue, "InitialBasicCaptureUnavailable", "EventTransform",
@@ -66,7 +67,7 @@ public static class Beta111MorphicGroveAuthorityCapture
     }
 
     internal static MorphicGroveTarget[] CaptureAuthoredTargets(Compatibility.RuntimeProfileId profileId, ModelKey characterKey,
-        int players, int count, MegaCrit.Sts2.Core.Unlocks.UnlockState? explicitUnlocks = null)
+        int players, int count, MegaCrit.Sts2.Core.Unlocks.UnlockState? explicitUnlocks = null, bool assumeAuthoredOpportunities = false)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
         if (count is < 1 or > 2) throw new ArgumentOutOfRangeException(nameof(count));
@@ -78,17 +79,24 @@ public static class Beta111MorphicGroveAuthorityCapture
             var character = ModelDb.GetById<CharacterModel>(new ModelId("CHARACTER", characterKey.Entry));
             var unlocks = explicitUnlocks;
             var constraint = players > 1 ? CardMultiplayerConstraint.MultiplayerOnly : CardMultiplayerConstraint.SingleplayerOnly;
-            foreach (var basic in character.StartingDeck.Where(c => c.Rarity == CardRarity.Basic && c.IsRemovable &&
-                c.Type != CardType.Quest && (c.Tags.Contains(CardTag.Strike) || c.Tags.Contains(CardTag.Defend))).Take(count))
+            bool IsSource(CardModel card) => card.Rarity == CardRarity.Basic && card.Type != CardType.Quest &&
+                (card.Tags.Contains(CardTag.Strike) || card.Tags.Contains(CardTag.Defend));
+            var basics = character.StartingDeck.Where(c => IsSource(c) && (assumeAuthoredOpportunities || c.IsRemovable)).Take(count).ToList();
+            if (assumeAuthoredOpportunities && basics.Count < count)
+            {
+                var type = basics.FirstOrDefault() ?? character.CardPool.AllCards.FirstOrDefault(IsSource);
+                if (type is not null) while (basics.Count < count) basics.Add(type);
+            }
+            foreach (var basic in basics)
             {
                 unlocks ??= MegaCrit.Sts2.Core.Saves.SaveManager.Instance.GenerateUnlockStateFromProgress();
                 // Native out-of-combat Basic transformation, in source pool order.
                 var pool = basic.Pool.GetUnlockedCards(unlocks, constraint)
                     .Where(c => c.Rarity is CardRarity.Common or CardRarity.Uncommon or CardRarity.Rare)
                     .Where(c => c.Id != basic.Id).Select(Snapshot).ToArray();
-                if (pool.Length == 0 || targets.Count > 0 && !targets[0].OrderedSourceCandidates!.SequenceEqual(pool))
+                if (pool.Length == 0 || !assumeAuthoredOpportunities && targets.Count > 0 && !targets[0].OrderedSourceCandidates!.SequenceEqual(pool))
                     throw new InitialBasicsUnavailable("MorphicGrove.InitialBasicPoolsUnavailableOrDifferent", targets);
-                targets.Add(new($"basic:{targets.Count}", Snapshot(basic), pool));
+                targets.Add(new($"basic:{targets.Count}", assumeAuthoredOpportunities ? Snapshot(basic) with { CanTransform = true } : Snapshot(basic), pool));
             }
         }
         catch (Exception ex) when (ex is not (InitialBasicsUnavailable or OperationCanceledException or OutOfMemoryException))

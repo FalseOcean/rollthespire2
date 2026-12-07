@@ -23,6 +23,14 @@ if ((Get-FileHash -LiteralPath $manifestPath).Hash -ne
     throw 'Build manifest does not match the selected source tree.'
 }
 
+$binaryVersion = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($dll).ProductVersion
+$manifestVersion = [string]$manifest.version
+if ([string]::IsNullOrWhiteSpace($manifestVersion) -or [string]::IsNullOrWhiteSpace($binaryVersion) -or
+    ($binaryVersion -cne $manifestVersion -and
+     -not $binaryVersion.StartsWith($manifestVersion + '+', [StringComparison]::Ordinal))) {
+    throw "Build DLL version '$binaryVersion' does not match manifest version '$manifestVersion'."
+}
+
 # Explicit members: never archive an entire build, game or developer-input directory.
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 $temp = [System.IO.Path]::GetTempFileName()

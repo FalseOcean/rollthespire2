@@ -8,6 +8,13 @@ internal static class StandardOpeningRelicEligibility
 {
     internal static readonly ModelKey LastingCandy = new("RELIC", "LASTING_CANDY");
 
+    internal static bool? AllowsCapsuleDrop(Core.Effects.Snapshots.NeowEffectRelicSnapshot relic, RuntimeContextAuthoritySnapshot authority)
+    {
+        if (!string.IsNullOrWhiteSpace(relic.SourceModId) || !string.Equals(relic.SourceAssembly, "sts2", StringComparison.OrdinalIgnoreCase))
+            return relic.UsesDefaultDropEligibility == true ? true : null;
+        return relic.RelicKey == LastingCandy ? AllowsLastingCandy(authority) : true;
+    }
+
     // Lasting Candy's 0.113 opening eligibility depends on the roster.
     // Raw bag order is independent of the eligibility check.
     internal static bool? AllowsLastingCandy(RuntimeContextAuthoritySnapshot authority) =>

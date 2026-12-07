@@ -1,5 +1,6 @@
 using System.Reflection;
 using Godot;
+using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Relics;
@@ -95,25 +96,25 @@ internal static partial class UiSurfaceChecks
                 Results = Enumerable.Range(0, 80).Select(i => new PersistedSearchResult { Seed = "HISTORY" + i.ToString("D3") }).ToList() };
             persistence.Workspace.QueryHistory.Add(query);
             library.ShowSection(SeedLibraryCanvas.LibrarySection.History);
+            ShowAllLibraryRecords(library);
             for (int i = 0; i < 400 && library.FindChild("LibraryConditionSummary", true, false) is null; i++) await Frames(1);
-            await Frames(1);
             var summary = library.FindChild("LibraryConditionSummary", true, false);
             Check(summary is not null && !library.IsPresentationReady &&
                 summary.FindChildren("*", "Label", true, false).Count < 40, "large authored condition summary is also bounded across frames");
-            await Ready(library);
-            Check(summary!.FindChildren("*", "Label", true, false).OfType<Label>().Count(label => label.Text.StartsWith("R · ", StringComparison.Ordinal)) == 40,
-                "resumable summary preserves every authored condition line");
-            ((Button)library.FindChild("HistoryResults", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
-            await Frames(3);
+            for (int i = 0; i < 400 && library.FindChild("HistoryResultRowHISTORY079", true, false) is null; i++) await Frames(1);
             Check(!library.IsPresentationReady && library.FindChildren("HistoryResultRow*", "HBoxContainer", true, false).Count < query.Results.Count,
-                "history result controls are consumed in bounded batches");
+                "history result controls are consumed in bounded batches after the default conditions");
             library.ShowSection(SeedLibraryCanvas.LibrarySection.Favorites); await Ready(library);
             Check(Rows().Length == entries.Length && library.FindChildren("HistoryResultRow*", "HBoxContainer", true, false).Count == 0,
                 "section switch cancels pending detail rows without losing favorites");
-            library.ShowSection(SeedLibraryCanvas.LibrarySection.History); await Ready(library);
+            library.ShowSection(SeedLibraryCanvas.LibrarySection.History);
+            await Ready(library);
             var resultRows = library.FindChildren("HistoryResultRow*", "HBoxContainer", true, false);
             Check(resultRows.Count == query.Results.Count && resultRows[0].Name == "HistoryResultRowHISTORY079" &&
                 resultRows[resultRows.Count - 1].Name == "HistoryResultRowHISTORY000", "all saved result identities arrive in original newest-first order");
+            Check(library.FindChild("LibraryConditionSummary", true, false)!
+                .FindChildren("*", "Label", true, false).OfType<Label>().Count(label => label.Text.StartsWith("R · ", StringComparison.Ordinal)) == 40,
+                "resumable presentation preserves every authored condition alongside the results");
 
             library.RefreshEntries();
             surface.RemoveChild(library);
@@ -129,5 +130,79 @@ internal static partial class UiSurfaceChecks
             if (GodotObject.IsInstanceValid(library)) library.QueueFree();
             surface.QueueFree();
         }
+    }
+
+    // The same optional archived sample as --archived-history, rendered through the normal player entry.
+    internal static async Task CheckArchivedHistoryLayoutAsync(Node host, string output, ModRuntimeSnapshot runtime, string sample)
+    {
+        string root = Path.Combine(output, "archived-layout-state", Guid.NewGuid().ToString("N"));
+        string state = Path.Combine(root, "RolltheSpire2", "state");
+        Directory.CreateDirectory(state);
+        foreach (string file in new[] { "search_workspace.json", "user_preferences.json" })
+        {
+            string source = Path.Combine(sample, "RolltheSpire2", "state", file);
+            if (File.Exists(source)) File.Copy(source, Path.Combine(state, file));
+        }
+        var workspace = SearchWorkspace.Open(root);
+        workspace.SetLanguageOverride("zh");
+        MegaCrit.Sts2.Core.Localization.LocManager.Instance.SetLanguage("zhs");
+        WorkspaceShell.InitializeSearchEvidenceOnMainThread();
+        RuntimeAuthorityEnvironment.CaptureOnMainThread(runtime);
+        var surface = new Control { Size = host.GetViewport().GetVisibleRect().Size };
+        host.AddChild(surface);
+        var shell = new WorkspaceShell();
+        try
+        {
+            shell.InitializeWithPersistence(runtime, root); surface.AddChild(shell); shell.Open();
+            var navigation = (Button)typeof(WorkspaceShell).GetField("_seeds", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(shell)!;
+            navigation.EmitSignal(BaseButton.SignalName.Pressed);
+            var library = (SeedLibraryCanvas)shell.FindChild("SeedLibraryCanvas", true, false);
+            ((Button)library.FindChild("SeedLibraryHistory", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+            ShowAllLibraryRecords(library);
+            async Task Until(Func<bool> ready, string step)
+            {
+                for (int i = 0; i < 1800 && !ready(); i++) await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
+                if (!ready() || library.HasPresentationFailure) throw new InvalidOperationException("Archived history layout: " + step);
+            }
+            await Until(() => library.IsVisibleInTree() && library.IsPresentationReady, "open history");
+            var rows = library.FindChildren("LibraryItem*", "Button", true, false).OfType<Button>()
+                .ToDictionary(b => b.GetMeta("entry_id").AsString());
+            if (workspace.Workspace.QueryHistory.Any(h => (h.RunCount > 0 || h.Results.Count > 0) && !rows.ContainsKey(h.Id)))
+                throw new InvalidOperationException("History records are missing");
+            var ids = File.ReadAllLines(Path.Combine(sample, "history-samples.txt"));
+            var checker = library.CheckSavedSeeds!;
+            foreach (var (id, expected, name) in new[] { (ids[0], "仍符合", "match"), (ids[1], "不符合", "miss") })
+            {
+                var record = workspace.Workspace.QueryHistory.Single(h => h.Id == id);
+                var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                library.CheckSavedSeeds = async (draft, key, seeds, cancel) =>
+                {
+                    var result = await checker(draft, key, seeds, cancel).ConfigureAwait(false);
+                    await release.Task.WaitAsync(cancel).ConfigureAwait(false);
+                    return result;
+                };
+                var selected = rows[id];
+                foreach (var scroll in library.FindChildren("*", "ScrollContainer", true, false).OfType<ScrollContainer>())
+                    if (scroll.IsAncestorOf(selected)) scroll.EnsureControlVisible(selected);
+                selected.EmitSignal(BaseButton.SignalName.Pressed);
+                Label? Mark(string seed) => library.FindChild("HistorySeedStatus" + seed, true, false) as Label;
+                await Until(() => library.IsPresentationReady && Mark(record.Results[^1].Seed) is not null, "show original rows");
+                var mark = Mark(record.Results[^1].Seed)!;
+                release.SetResult();
+                await Until(() => library.IsPresentationReady && record.Results.All(r => Mark(r.Seed)?.Text == expected), id);
+                if (!ReferenceEquals(mark, Mark(record.Results[^1].Seed))) throw new InvalidOperationException("Checking rebuilt the original row");
+                var detail = (ScrollContainer)library.FindChild("LibraryDetailScroll", true, false);
+                detail.EnsureControlVisible(mark);
+                await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
+                if (!mark.IsVisibleInTree() || !mark.GetGlobalRect().Intersects(detail.GetGlobalRect()) ||
+                    !host.GetViewport().GetVisibleRect().Encloses(mark.GetGlobalRect()) || !selected.GetMeta("selected").AsBool())
+                    throw new InvalidOperationException("History mark or selection is not visible: " + id);
+                RenderingServer.ForceDraw();
+                using var image = host.GetViewport().GetTexture().GetImage();
+                if (image.SavePng(Path.Combine(output, $"history-{name}.png")) != Error.Ok) throw new IOException("Save history screenshot");
+            }
+            Console.WriteLine($"ArchivedHistoryLayout PASS;records={rows.Count};capture=match,miss");
+        }
+        finally { shell.CleanupForTopLevelClose(); surface.QueueFree(); }
     }
 }

@@ -120,9 +120,11 @@ internal sealed record RuntimeContextObservedInputs(
     bool? VanillaNeowCatalogExact, RequestSupportEvidence SupportEvidence)
 {
     internal NeowOfferCatalog? CapturedNeowOffers { get; init; }
+    public string? NeowCatalogEvidence { get; init; }
     internal bool SemanticEquals(RuntimeContextObservedInputs other) =>
         this with { Effect=other.Effect, World=other.World, SupportEvidence=other.SupportEvidence,
-            CapturedNeowOffers=other.CapturedNeowOffers } == other && SameNeow(CapturedNeowOffers, other.CapturedNeowOffers) &&
+            CapturedNeowOffers=other.CapturedNeowOffers, NeowCatalogEvidence=other.NeowCatalogEvidence } == other &&
+        SameNeow(CapturedNeowOffers, other.CapturedNeowOffers) &&
         ReflectionNeowEffectSnapshotAdapter.EffectInputsEqual(Effect,other.Effect) &&
         ReflectionNeowEffectSnapshotAdapter.WorldInputsEqual(World,other.World) &&
         SameSupport(SupportEvidence,other.SupportEvidence);
@@ -178,12 +180,14 @@ internal sealed record RuntimeContextObservedInputs(
             SourceAuthorityRules.SupportsExactIdentity(captured.UnlockAuthority);
         var authority = exact ? SourceAuthority.OfficialRuntimeExact : vanilla ? SourceAuthority.Incomplete :
             captured.UnlockAuthority == SourceAuthority.Unknown ? SourceAuthority.ModdedRuntimeBestEffort : captured.UnlockAuthority;
-        return new(Character, Ascension, PlayerSlotIndex, PlayersCount, true, VanillaNeowCatalogExact,
+        var authoritySnapshot = new RuntimeContextAuthoritySnapshot(Character, Ascension, PlayerSlotIndex, PlayersCount, true, VanillaNeowCatalogExact,
             captured.AllCharacterCardPoolsUnlocked, captured.UnlockedCommonCards, captured.UnlockedUncommonCards,
             GameVersion, profile.ProfileId, vanilla, vanilla ? null : "runtime-character", vanilla ? "sts2" : null,
             authority, unlockCaptured ? captured.UnlockCompleteness : SnapshotCompleteness.Missing,
             captured.CharacterResolution, captured.EffectAuthority, world, GameMode, GameModeAuthority,
             supportEvidence: SupportEvidence, capturedNeowOffers: CapturedNeowOffers);
+        PredictionInputObservations.Contexts.Add(authoritySnapshot, this);
+        return authoritySnapshot;
     }
 }
 
@@ -224,7 +228,7 @@ public static partial class RuntimeContextAuthorityCapture
                 Bootstrap.RuntimeLog.TryBackgroundWarning($"runtimeNeowCatalogAuthority={neow?.ToString() ?? "Unknown"};evidence={evidence};scope=Neow;noInventedCatalog=true");
             return new(rawSeed, character, ascension, gameVersion, profile.ProfileId, playersCount, playerSlotIndex,
                 predictionGameMode, predictionGameModeAuthority, effect, world, neow, support)
-                { CapturedNeowOffers = capturedOffers };
+                { CapturedNeowOffers = capturedOffers, NeowCatalogEvidence = evidence };
         });
     }
 }

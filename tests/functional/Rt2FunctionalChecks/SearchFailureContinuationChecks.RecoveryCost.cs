@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
@@ -260,7 +261,7 @@ internal static partial class SearchFailureContinuationChecks
             new FileInfo(actualPath).Length == actualWorkspace.LongLength,
             "isolated real workspace flush includes indented history/current continuation representation");
         long startedSave = Stopwatch.GetTimestamp();
-        SearchPersistenceFile.WriteAtomic(Path.Combine(directory, "measured-workspace-copy.json"), actualWorkspace);
+        AtomicFile.WriteAllBytes(Path.Combine(directory, "measured-workspace-copy.json"), actualWorkspace);
         double saveMs = Stopwatch.GetElapsedTime(startedSave).TotalMilliseconds;
         var restored = new SearchWorkspace(directory, false);
         Check(restored.DisplayPendingCandidates.Count == count && restored.Workspace.ResultContinuation!.NextOrdinal == count,

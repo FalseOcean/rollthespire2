@@ -120,7 +120,7 @@ internal sealed partial class DeveloperNotesPage
     }
 
     private int AnchorPosition(Control anchor) => Math.Max(0,
-        (int)(anchor.GetGlobalRect().Position.Y - _readingHost.GetGlobalRect().Position.Y) - 12);
+        Mathf.RoundToInt((_readingHost.GetGlobalTransform().AffineInverse() * anchor.GlobalPosition).Y) - 12);
 
     private void UpdateReadingProgress()
     {

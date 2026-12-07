@@ -47,6 +47,30 @@ internal static class GpuCostCalibrationChecks
         RolltheSpire2.Search.Runtime.SearchPerformanceProfileFoundation.ObserveGpuIdentity("Unknown test GPU", "unsupported-test-backend");
         Check(!FamilyPhysicalQuote.HasReferenceBackend(),"Measured backend boundary remains explicit");
         RolltheSpire2.Search.Runtime.SearchPerformanceProfileFoundation.ObserveGpuIdentity(device.GpuIdentity.Length==0 ? "Unknown" : device.GpuIdentity, device.RenderingBackend.Length==0 ? "unknown" : device.RenderingBackend);
+        // A second game process may have finished staging a cache but not yet renamed it.
+        // Each writer must publish its own complete sample document.
+        var directory = Directory.CreateTempSubdirectory("rt2-cost-store-");
+        string path = Path.Combine(directory.FullName, new string('g', 232) + ".json");
+        string otherStage = path + ".tmp";
+        string? previous = Environment.GetEnvironmentVariable("RT2_GPU_COST_EVIDENCE_PATH");
+        try
+        {
+            Environment.SetEnvironmentVariable("RT2_GPU_COST_EVIDENCE_PATH", path);
+            File.WriteAllText(otherStage, "another writer's pending bytes");
+            GpuCostCalibration.InitializeOnMainThread();
+            GpuCostCalibration.Submit([Peak("A", 4e9)]);
+            GpuCostCalibration.TryFlushPendingOnMainThread();
+            using var saved = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(path));
+            Check(saved.RootElement.GetProperty("Peaks")[0].GetProperty("PeakThroughput").GetDouble() == 4e9,
+                "Each writer publishes its own measurements");
+            Check(File.Exists(otherStage) && File.ReadAllText(otherStage) == "another writer's pending bytes",
+                "Publishing calibration preserves another writer's staged file");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("RT2_GPU_COST_EVIDENCE_PATH", previous);
+            directory.Delete(recursive: true);
+        }
         Console.WriteLine($"GpuCostCalibration checks={checks};PASS");return 0;
     }
 }

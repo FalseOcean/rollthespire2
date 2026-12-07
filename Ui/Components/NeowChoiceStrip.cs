@@ -1,4 +1,5 @@
 using Godot;
+using RolltheSpire2.Ui.Tooltips;
 using RolltheSpire2.Core.Effects;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Presentation.Ui1;
@@ -21,6 +22,7 @@ internal sealed partial class NeowChoiceStrip : VBoxContainer
     public const float ChildStretchRatio = 1f;
     public const int PrimaryIconMaxWidth = 38;
     public const int ChildIconMaxWidth = 32;
+    private const float BonesIconOnlyWidth = 60f;
 
     private readonly IGameIconResolver _icons;
     public bool HorizontalChoices { get; set; }
@@ -61,13 +63,8 @@ internal sealed partial class NeowChoiceStrip : VBoxContainer
                 selectedPrimary,
                 compact: false,
                 enabled: !splitBonesRoutes && IsBonesPrimarySelectable(choice),
-                missingIconTooltip);
-            primary.TooltipText = choice.Tooltip;
-            if (splitBonesRoutes)
-            {
-                primary.Text = string.Empty;
-                primary.AccessibilityName = choice.DisplayName;
-            }
+                missingIconTooltip,
+                iconOnly: splitBonesRoutes);
             if (!splitBonesRoutes)
             {
                 primary.Pressed += () =>
@@ -115,7 +112,6 @@ internal sealed partial class NeowChoiceStrip : VBoxContainer
                     enabled: true,
                     missingIconTooltip);
                 route.Text = firstRelic.DisplayName;
-                route.TooltipText = firstRelic.RelicDisplay.Tooltip;
                 string routeId = group.RepresentativeRouteId;
                 route.Pressed += () => SelectionRequested?.Invoke(choice.RelicKey, routeId);
                 var indent = new MarginContainer
@@ -153,27 +149,44 @@ internal sealed partial class NeowChoiceStrip : VBoxContainer
         bool selected,
         bool compact,
         bool enabled,
-        string missingIconTooltip)
+        string missingIconTooltip,
+        bool iconOnly = false)
     {
         IconDescriptor descriptor = _icons.Resolve(relic.ModelKey, relic.ContentKind, IconVariant.Small);
+        bool showIconOnly = iconOnly && !descriptor.IsMissing;
+        bool compactWidth = showIconOnly && HorizontalChoices;
         var button = new Button
         {
-            Text = relic.DisplayName,
+            Text = showIconOnly ? string.Empty : relic.DisplayName,
             Icon = descriptor.Texture,
             ExpandIcon = true,
             Alignment = HorizontalAlignment.Center,
-            CustomMinimumSize = new Vector2(0f, compact ? ChildMinimumHeight : PrimaryMinimumHeight),
-            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            CustomMinimumSize = new Vector2(compactWidth ? BonesIconOnlyWidth : 0f,
+                compact ? ChildMinimumHeight : PrimaryMinimumHeight),
+            SizeFlagsHorizontal = compactWidth ? Control.SizeFlags.Fill : Control.SizeFlags.ExpandFill,
             SizeFlagsStretchRatio = compact ? ChildStretchRatio : PrimaryStretchRatio,
             ClipText = true,
             TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             Disabled = !enabled,
-            TooltipText = descriptor.IsMissing
-                ? missingIconTooltip
-                : string.Empty
+            AccessibilityName = relic.DisplayName
         };
         button.AddThemeConstantOverride("icon_max_width", compact ? ChildIconMaxWidth : PrimaryIconMaxWidth);
-        WorkspacePalette.MainPanel.ApplyButton(button, selected: selected);
+        var palette = WorkspacePalette.MainPanel;
+        palette.ApplyButton(button, selected: selected);
+        if (enabled)
+            palette.ApplyCandidateSurface(button, selected);
+        if (compact && HorizontalChoices)
+        {
+            foreach (string state in new[] { "normal", "hover", "pressed", "hover_pressed", "disabled" })
+            {
+                StyleBox style = button.GetThemeStylebox(state);
+                style.ContentMarginLeft = style.ContentMarginRight = 8;
+            }
+        }
+        string detail = !showIconOnly && relic.Tooltip == relic.DisplayName ? string.Empty : relic.Tooltip;
+        if (descriptor.IsMissing)
+            detail = detail.Length == 0 ? missingIconTooltip : detail + "\n" + missingIconTooltip;
+        SearchTooltip.Set(button, detail);
         return button;
     }
 

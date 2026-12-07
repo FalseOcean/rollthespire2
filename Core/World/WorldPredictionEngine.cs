@@ -191,43 +191,8 @@ public static class WorldPredictionEngine
 
             ModelKey ancient = Next(ancientPool, upFront);
             int ancientCalls = upFront.CallCount;
-            var optionResult = Stable107AncientOptionPredictor.Predict(
-                canonicalSeed,
-                act.Act,
-                ancient,
-                characterKey,
-                playerSlotIndex,
-                world,
-                ancientOptionConditions);
-            AncientOptionPredictionResult[] options = optionResult.Options
-                .Select(option => option with { OptionPrecision = optionResult.Precision })
-                .ToArray();
-            ancients.Add(new AncientPredictionResult(
-                act.Act,
-                ancient,
-                PredictionPrecision.Exact,
-                optionResult.Precision,
-                world.SourceAuthority,
-                world.Completeness,
-                "up_front",
-                ancientCalls,
-                $"event:{ancient.Entry}:slot{(string.Equals(ancient.Entry, "DARV", StringComparison.Ordinal) ? 0 : playerSlotIndex)}",
-                optionResult.RngCalls,
-                options,
-                "batch-a.stable107.ancient.up-front-source-order",
-                optionResult.Evidence)
-            {
-                OptionsEvaluationStatus = optionResult.Precision switch
-                {
-                    PredictionPrecision.Exact when options.Length == 0 => AncientOptionsEvaluationStatus.EvaluatedKnownEmpty,
-                    PredictionPrecision.Exact => AncientOptionsEvaluationStatus.EvaluatedNonEmpty,
-                    PredictionPrecision.Unsupported => AncientOptionsEvaluationStatus.Unsupported,
-                    _ => AncientOptionsEvaluationStatus.UnknownMissingAuthority
-                },
-                OptionIssueCode = optionResult.Precision is PredictionPrecision.Exact
-                    ? string.Empty
-                    : optionResult.Evidence.ToString()
-            });
+            ancients.Add(PredictStableAncientMenu(canonicalSeed, act.Act, ancient, characterKey,
+                playerSlotIndex, world, ancientCalls, ancientOptionConditions));
 
             bool finalAct = index == acts.Count - 1;
             if (finalAct && ascension >= 10)
@@ -277,6 +242,67 @@ public static class WorldPredictionEngine
             })
         {
             EventPoolSequencePrediction = eventPrediction
+        };
+    }
+
+    internal static Func<AncientPredictionResult, AncientOptionConditionProfile, AncientPredictionResult> BindAncientMenu(
+        SeedPredictionRequest request, string canonicalSeed, WorldAuthoritySnapshot world)
+    {
+        var character = request.Character.CharacterKey;
+        int slot = request.PlayerSlotIndex;
+        if (world.CapturedProfileId == RuntimeProfileId.Stable107)
+            return (known, conditions) => PredictStableAncientMenu(canonicalSeed, known.Act, known.AncientKey,
+                character, slot, world, known.IdentityRngCallCount, conditions);
+
+        var source = world.Beta109Generation ?? throw new InvalidOperationException("ModernWorldGenerationSnapshotMissing");
+        var projected = request.TrustedRootHashInput is { } input
+            ? Beta109WorldSnapshotProjector.ProjectForRootHash(source, input.RootHash, input.SeedIdentity)
+            : Beta109WorldSnapshotProjector.ProjectForSeed(source, canonicalSeed);
+        return (known, conditions) => Beta109WorldPredictionProvider.PredictAncientMenu(projected, known.Act,
+            known.AncientKey, slot, character, known.Authority == Authority.SourceAuthority.OfficialRuntimeExact,
+            known.IdentityPrecision, known.IdentityRngCallCount, known.IdentityRngTrace, conditions);
+    }
+
+    private static AncientPredictionResult PredictStableAncientMenu(string canonicalSeed, int act, ModelKey ancient,
+        ModelKey characterKey, int playerSlotIndex, WorldAuthoritySnapshot world, int ancientCalls,
+        AncientOptionConditionProfile ancientOptionConditions)
+    {
+        var optionResult = Stable107AncientOptionPredictor.Predict(
+            canonicalSeed,
+            act,
+            ancient,
+            characterKey,
+            playerSlotIndex,
+            world,
+            ancientOptionConditions);
+        AncientOptionPredictionResult[] options = optionResult.Options
+            .Select(option => option with { OptionPrecision = optionResult.Precision })
+            .ToArray();
+        return new AncientPredictionResult(
+            act,
+            ancient,
+            PredictionPrecision.Exact,
+            optionResult.Precision,
+            world.SourceAuthority,
+            world.Completeness,
+            "up_front",
+            ancientCalls,
+            $"event:{ancient.Entry}:slot{(string.Equals(ancient.Entry, "DARV", StringComparison.Ordinal) ? 0 : playerSlotIndex)}",
+            optionResult.RngCalls,
+            options,
+            "batch-a.stable107.ancient.up-front-source-order",
+            optionResult.Evidence)
+        {
+            OptionsEvaluationStatus = optionResult.Precision switch
+            {
+                PredictionPrecision.Exact when options.Length == 0 => AncientOptionsEvaluationStatus.EvaluatedKnownEmpty,
+                PredictionPrecision.Exact => AncientOptionsEvaluationStatus.EvaluatedNonEmpty,
+                PredictionPrecision.Unsupported => AncientOptionsEvaluationStatus.Unsupported,
+                _ => AncientOptionsEvaluationStatus.UnknownMissingAuthority
+            },
+            OptionIssueCode = optionResult.Precision is PredictionPrecision.Exact
+                ? string.Empty
+                : optionResult.Evidence.ToString()
         };
     }
 

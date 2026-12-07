@@ -34,9 +34,7 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
     private readonly Control _openingDonors = new() { Visible = false };
     private readonly NeowChoiceStrip _neowChoiceStrip;
     private readonly NeowChoiceDetailPanel _neowChoiceDetail;
-    // These donors still own Ancient premise editing and native event tooltips.
-    private readonly AnalysisAncientGroupCard _ancientGroupCard;
-    private readonly AnalysisActPredictionCard[] _actCards;
+    private AncientOptionConditionProfile _ancientPremises = AncientOptionConditionProfile.BroadDefault;
     private IUiTextProvider? _uiText;
     private IGameContentNameResolver? _contentNames;
     private SeedAnalysisViewModel? _viewModel;
@@ -63,37 +61,47 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         SizeFlagsVertical = SizeFlags.ExpandFill;
         string initialSeed = runtime.Profile.ProfileId == RuntimeProfileId.Stable107
             ? "H0T0Z0S23C" : "VADSEV23455G";
-        _requestBar = new AnalysisRequestBar(initialSeed, runtime.Profile, characterPoolIcons, characterKeys);
+        _requestBar = new AnalysisRequestBar(initialSeed, runtime.Profile, characterPoolIcons, characterKeys,
+            runtime.Compatibility.UsesLegacyPartyPickupOrder);
         AddChild(_requestBar);
         AddChild(_openingDonors);
         _neowChoiceStrip = new NeowChoiceStrip(icons);
         _neowChoiceDetail = new NeowChoiceDetailPanel(icons, tooltipHost);
         _openingDonors.AddChild(_neowChoiceStrip);
         _openingDonors.AddChild(_neowChoiceDetail);
-        _ancientGroupCard = new AnalysisAncientGroupCard(icons, tooltipHost);
-        _openingDonors.AddChild(_ancientGroupCard);
-        var eventThumbnails = new EventThumbnailProvider();
-        _actCards = Enumerable.Range(1, 3).Select(act =>
-            new AnalysisActPredictionCard(act, icons, eventThumbnails, tooltipHost, () => _contentNames)).ToArray();
-        foreach (var card in _actCards) _openingDonors.AddChild(card);
 
         _requestBar.SubmitRequested += SubmitSeedDraft;
         _requestBar.ContextChanged += SubmitReactiveDraft;
         _requestBar.CopySeedRequested += seed => CopySeedRequested?.Invoke(seed);
-        _requestBar.RandomSeedRequested += () => RandomSeedRequested?.Invoke();
+        _requestBar.RandomSeedRequested += () =>
+        {
+            ClearResultNavigation();
+            RandomSeedRequested?.Invoke();
+        };
         _neowChoiceStrip.SelectionRequested += ApplyOpeningSelection;
-        _ancientGroupCard.ConditionsChanged += ApplyAncientPremises;
         BuildWorkbench(characterKeys);
-        _requestBar.InvalidSeedEdited += () => ClearWorkbenchResults("predictor.invalid_seed");
+        _requestBar.InvalidSeedEdited += () =>
+        {
+            ClearResultNavigation();
+            ClearWorkbenchResults("predictor.invalid_seed");
+        };
         _requestBar.CommittedSeedRestored += () =>
         {
             if (LastDocument?.CanonicalSeed == _requestBar.CommittedSeed) ReformatDocumentOnly();
         };
         _mapWorkspace = new MapWorkspace();
-        _mapWorkspace.Closed += () => { CancelMapLoad(); _workbenchRoot!.Show(); };
+        _mapWorkspace.Closed += () => { EndMapWitness(); _workbenchRoot!.Show(); };
         _mapWorkspace.ActRequested += LoadMapAct;
         AddChild(_mapWorkspace);
-        VisibilityChanged += () => { if (!IsVisibleInTree()) { ResetMaps(); ClosePartyConfiguration(); } };
+        VisibilityChanged += () =>
+        {
+            if (!IsVisibleInTree()) { ResetMaps(); ClosePartyConfiguration(); }
+            else if (_liveJuzuPreview.HasValue)
+            {
+                _liveJuzuPreview = null;
+                RefreshUnknownRoomPreview();
+            }
+        };
         TreeExiting += ResetMaps;
         ShowEmpty();
     }
@@ -131,8 +139,8 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
     public SeedPredictionRequest? LastRequest { get; private set; }
     public SeedPredictionFacts? LastFacts { get; private set; }
     public SeedPredictionDocument? LastDocument { get; private set; }
-    public AnalysisRequestDraft CurrentDraft => _requestBar.CurrentDraft with { AncientOptionConditions = _ancientGroupCard.CurrentConditions };
-    public AnalysisRequestDraft CurrentReactiveDraft => _requestBar.CurrentReactiveDraft with { AncientOptionConditions = _ancientGroupCard.CurrentConditions };
+    public AnalysisRequestDraft CurrentDraft => _requestBar.CurrentDraft with { AncientOptionConditions = _ancientPremises };
+    public AnalysisRequestDraft CurrentReactiveDraft => _requestBar.CurrentReactiveDraft with { AncientOptionConditions = _ancientPremises };
     public string PreferredOpeningRouteId => _preferredOpeningRouteId;
     public int? PreferredOpeningChoiceSlotIndex => _preferredOpeningChoiceSlotIndex;
     public string PreferredRewardRouteGroupId => _preferredRewardRouteGroupId;
@@ -146,8 +154,6 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         _contentNames = contentNames;
         _requestBar.ApplyLocalization(uiText, contentNames, uiText.Get(Ui1TextKey.MissingIconTooltip));
         _neowChoiceDetail.ApplyLocalization(uiText);
-        _ancientGroupCard.ApplyLocalization(uiText, contentNames);
-        foreach (var card in _actCards) card.ApplyLocalization(uiText);
         _mapWorkspace.ApplyLocalization(uiText);
         RefreshWorkbenchLabels();
 
@@ -177,7 +183,29 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
 
     public void SetCompact(bool compact) { }
 
-    public void SetSeedText(string seed, bool commit = false) => _requestBar.SetSeedText(seed, commit);
+    public void SetSeedText(string seed, bool commit = false)
+    {
+        ClearResultNavigation();
+        _requestBar.SetSeedText(seed, commit);
+    }
+
+    private bool _switchingResultSeed;
+
+    internal void WithAdjacentSeed(string seed, Action predict)
+    {
+        bool keepJuzu = UsesJuzuInPreview;
+        SetSeedText(seed, commit: true);
+        if (keepJuzu) _offlineJuzuPreviewSeed = CurrentDraft.RawSeed;
+        _openingPreselectionProvided = true;
+        _switchingResultSeed = true;
+        try { predict(); }
+        finally { _switchingResultSeed = false; }
+    }
+
+    internal void SetResultNavigation(int index, int count, Action<int>? openIndex) =>
+        _requestBar.SetResultNavigation(index, count, _liveRunPremises is null ? openIndex : null);
+
+    private void ClearResultNavigation() => SetResultNavigation(0, 0, null);
 
     /// <summary>
     /// Restores the last-known Predictor unlock summary for UI continuity only.
@@ -198,7 +226,7 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         bool notify)
     {
         _requestBar.SetContext(characterKey, ascension, playersCount, playerSlotIndex, notify: false);
-        _ancientGroupCard.SetConditions(ancientConditions, notify: false);
+        _ancientPremises = ancientConditions;
         _preferredOpeningRouteId = preferredOpeningRouteId?.Trim() ?? string.Empty;
         _preferredOpeningChoiceSlotIndex = preferredOpeningChoiceSlotIndex;
         _openingPreselectionProvided = _preferredOpeningChoiceSlotIndex.HasValue || !string.IsNullOrWhiteSpace(_preferredOpeningRouteId);
@@ -217,27 +245,28 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         ClearWorkbenchResults(Ui1TextKey.Analyzing);
         ResetMaps();
         _requestBar.SetBusy(true);
-        _ancientGroupCard.SetBusy(true);
     }
 
     public void ShowRequestError(SeedPredictionRequestError error)
     {
         ClearWorkbenchResults(UiTextKey.RequestError(error));
         _requestBar.SetBusy(false);
-        _ancientGroupCard.SetBusy(false);
     }
 
     public void ShowUnhandledError()
     {
         ClearWorkbenchResults(Ui1TextKey.AnalysisFailed);
         _requestBar.SetBusy(false);
-        _ancientGroupCard.SetBusy(false);
     }
 
     public void ShowFacts(
         SeedPredictionRequest request,
         SeedPredictionFacts facts,
-        MegaCrit.Sts2.Core.Unlocks.SerializableUnlockState? eventUnlocks = null)
+        MegaCrit.Sts2.Core.Unlocks.SerializableUnlockState? eventUnlocks = null) =>
+        ShowFacts(request, facts, eventUnlocks, null);
+
+    internal void ShowFacts(SeedPredictionRequest request, SeedPredictionFacts facts,
+        MegaCrit.Sts2.Core.Unlocks.SerializableUnlockState? eventUnlocks, Core.Authority.OrderedPartyAuthority? openingParty)
     {
         if (!ReferenceEquals(LastRequest, request) || !ReferenceEquals(LastFacts, facts))
             ClearWorkbenchProjections();
@@ -258,6 +287,9 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         _openingPreselectionProvided = false;
         LastRequest = request;
         LastFacts = facts;
+        _customOpening = ProjectCustomOpening(request, facts.CanonicalSeed, openingParty);
+        if (_liveRunPremises is null && _offlineJuzuPreviewSeed != facts.CanonicalSeed)
+            _offlineJuzuPreviewSeed = null;
         LastDocument = SeedPredictionDocument.FromFacts(facts);
         PrecomputeAncientPremises(request, facts);
         string committedSeed = string.IsNullOrWhiteSpace(facts.CanonicalSeed)
@@ -271,9 +303,8 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
             request.PlayerSlotIndex,
             notify: false);
         _requestBar.SetUnlockState(request.Authority.AllCharacterCardPoolsUnlocked);
-        _ancientGroupCard.SetConditions(request.AncientOptionConditions, notify: false);
+        _ancientPremises = request.AncientOptionConditions;
         _requestBar.SetBusy(false);
-        _ancientGroupCard.SetBusy(false);
         ReformatDocumentOnly();
         PredictorContextChanged?.Invoke(CurrentReactiveDraft, _preferredOpeningRouteId, _preferredOpeningChoiceSlotIndex, _preferredRewardRouteGroupId);
     }
@@ -294,7 +325,7 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
 
     // Presentation-only observations share the captured seed but have separate
     // inputs. A projection failure leaves only that observation unavailable.
-    private T? ObservePreview<T>(string stage, Func<T?> observe) where T : class
+    private T? ObservePreview<T>(string stage, Func<T?> observe)
     {
         try { return observe(); }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -302,34 +333,42 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
             Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(ex, "AnalysisPreviewFailed",
                 nameof(AnalysisPage), stage, "issues.prediction_failed",
                 correlationId: $"request={LastRequest?.RequestId.Serialized};seed={LastFacts?.CanonicalSeed}");
-            return null;
+            return default;
         }
     }
 
     private Beta111ShopColorlessProjection? BuildMerchantColorlessProjection()
     {
-        if (_merchantProjectionReady) return _merchantProjection;
+        if (!_merchantProjectionReady)
+        {
+            _merchantProjection = ProjectMerchantColorlessCards(null);
+            _merchantProjectionReady = _merchantProjection is not null;
+        }
+        return _merchantProjection;
+    }
+
+    private Beta111ShopColorlessProjection? ProjectMerchantColorlessCards(Core.World.Snapshots.Beta109RngStateSnapshot? shops)
+    {
         if (LastRequest?.Authority.ProfileId != RuntimeProfileId.Beta111 ||
             !TryGetProjectionRoot(out ulong rootHash))
             return null;
-        _merchantProjection = ObservePreview("ShopColorlessCards", () =>
+        return ObservePreview("ShopColorlessCards", () =>
         {
             var captured = LastRequest.Authority;
             var observed = Beta111NormalMerchantColorlessSequenceProjector.Project(rootHash,
-                Beta111MerchantColorlessAuthority.From(captured));
+                Beta111MerchantColorlessAuthority.From(captured), Beta111NormalMerchantColorlessSequenceProjector.MerchantCount, shops);
             if (observed.Precision != PredictionPrecision.Unknown ||
                 !Beta111MerchantColorlessAuthority.TryAssumeStandardRules(captured, out var merchantEffects, out var assumptions))
                 return observed;
             var modeled = Beta111NormalMerchantColorlessSequenceProjector.Project(rootHash,
-                Beta111MerchantColorlessAuthority.From(captured.WithEffectAuthority(merchantEffects)));
+                Beta111MerchantColorlessAuthority.From(captured.WithEffectAuthority(merchantEffects)),
+                Beta111NormalMerchantColorlessSequenceProjector.MerchantCount, shops);
             return modeled.Merchants.Count == 0 ? modeled : modeled with
             {
                 Precision = PredictionPrecision.Partial,
                 ReplayAssumption = assumptions
             };
         }) ?? Beta111ShopColorlessProjection.Unknown("MerchantColorlessProjectionFailed");
-        _merchantProjectionReady = true;
-        return _merchantProjection;
     }
 
     private Beta111EventResultProjection? BuildEventResultProjection()
@@ -579,13 +618,14 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
     {
         // AnalysisRequestBar emits only after the active runtime profile has accepted
         // a complete legal Seed. Intermediate edit states never reach prediction.
-        AnalysisRequestDraft draft = requestBarDraft with { AncientOptionConditions = _ancientGroupCard.CurrentConditions };
+        ClearResultNavigation();
+        AnalysisRequestDraft draft = requestBarDraft with { AncientOptionConditions = _ancientPremises };
         SubmitDraft(draft);
     }
 
     private void SubmitReactiveDraft(AnalysisRequestDraft requestBarDraft)
     {
-        AnalysisRequestDraft draft = requestBarDraft with { AncientOptionConditions = _ancientGroupCard.CurrentConditions };
+        AnalysisRequestDraft draft = requestBarDraft with { AncientOptionConditions = _ancientPremises };
         PredictorContextChanged?.Invoke(draft, _preferredOpeningRouteId, _preferredOpeningChoiceSlotIndex, _preferredRewardRouteGroupId);
         SubmitDraft(draft);
     }

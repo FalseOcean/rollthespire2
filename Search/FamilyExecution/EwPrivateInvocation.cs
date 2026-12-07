@@ -7,7 +7,8 @@ internal static class EwPrivateInvocation
     internal static FilterBodyDescription Prepare(SearchModel model, EventResultFamilyPlan e, WorldFamilyGpuPlan w, string mode)
     {
         string id = "E.EventResult";
-        string revision = "E.EventResult.Composite.W.World.PrivateOrdinal.CanonicalAbi1Ready.20260908.v2" + GpuRngRotation.Revision;
+        string revision = "E.EventResult.Composite.W.World.PrivateOrdinal.CanonicalAbi1Ready.20260908.v2.OrdinalPrefix.v1" +
+            (e.UsesTransformIntervals ? ".TransformIntervals.v1" : "") + GpuRngRotation.Revision;
         var preparation = new PreparedFilter(id) {
             Coverage = ["E.EventResult", "W.World"],
             AnalyticalCost = new(id, EwPrivateGpuExecutor.MaxRoots, [], "EwPrivateInvocation.ExistingWholeKernelUnpriced"),

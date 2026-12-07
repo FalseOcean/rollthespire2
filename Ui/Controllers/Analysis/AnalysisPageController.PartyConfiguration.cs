@@ -55,11 +55,11 @@ internal sealed partial class AnalysisPageController
                 SeedLibraryContextCapture.OpeningPremise(draft.Query.Players[p.Slot].Conditions),
                 selection.Choice.HasValue || !string.IsNullOrWhiteSpace(selection.Route)
                     ? new(selection.Choice, selection.Route ?? "", _partyExplicitSelections.Contains(p.Slot)) : null);
-        }).ToArray(), _partyDraft is null ? 0 : _page.CurrentDraft.PlayerSlotIndex);
+        }).ToArray(), _partyDraft is null ? 0 : _page.CurrentDraft.PlayerSlotIndex) { CustomRun = draft.Query.CustomRun };
 
     private void PersistPartyConfiguration()
     {
-        if (_capturedRunInformation is not null) return;
+        if (_capturedRunInformation is not null || _usingCustomLobby) return;
         if ((_partyDraft ?? _lastPartyDraft) is not { } draft) return;
         _lastPartyDraft = draft;
         _persistence.SavePredictorParty(PartyContext(draft), _partySelectionSeed, _partyDraft is not null);
@@ -93,7 +93,7 @@ internal sealed partial class AnalysisPageController
 
     private static WorkbenchSearchDraft PartyDraftFromContext(SeedLibraryContext context) => new(
         context.Players[0].Character, context.Ascension,
-        SearchQuery.Empty with { Players = context.Players.Select(p => new PlayerOfferQuery(p.Slot, ModelKeySetFilter.Empty)
+        SearchQuery.Empty with { CustomRun = context.CustomRun, Players = context.Players.Select(p => new PlayerOfferQuery(p.Slot, ModelKeySetFilter.Empty)
             { Conditions = p.OpeningPremise, AncientPremises = p.AncientPremises }).ToArray() },
         context.Players[0].AncientPremises)
     {

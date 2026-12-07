@@ -53,7 +53,7 @@ internal sealed partial class EventSearchEditor
                 (ResultDescriptor(condition.Event) is not null || OpportunitiesFor(condition.Event).Any());
             bool expanded = supported && _draft.ExpandedCondition == index;
             bool authored = StoredResultEvents().Contains(condition.Event.Entry);
-            bool managed = TransformTakenOver?.Invoke(_activeSeat, "E." + condition.Event.Entry) == true;
+            bool managed = StarterDeckReplaced?.Invoke() != true && TransformTakenOver?.Invoke(_activeSeat, "E." + condition.Event.Entry) == true;
             var row = new Control { Name = "EventCondition" + index, Position = new(0, y), Size = new(width, 80) };
             content.AddChild(row);
             row.AddChild(new EventThumbnailView(_thumbnails.Resolve(condition.Event), new Vector2(56, 56),
@@ -66,7 +66,8 @@ internal sealed partial class EventSearchEditor
             Text(row, $"{_text.Format("query.event.act", condition.Act)} · {range} · {match}", 88, 40, width - 384, 14, true);
             if (supported)
             {
-                string caption = InlineText(managed ? "managed" : authored ? "configured" : "optional");
+                string caption = authored && PausedResultOnly(condition.Event.Entry) ? _text.Get("query.combat.paused") :
+                    InlineText(managed ? "managed" : authored ? "configured" : "optional");
                 ModeButton(row, (expanded ? "▾ " : "› ") + caption, width - 272, 22, 204,
                     () => { _draft.ExpandedCondition = expanded ? -1 : captured; _draft.SelectedEvent = condition.Event; Render(); },
                     authored || managed, 36);
@@ -183,7 +184,7 @@ internal sealed partial class EventSearchEditor
 
     private float RenderBoundResults(Control host, ModelKey key, float width, float top)
     {
-        bool transform = _queuePickerPlayers == 1 && TransformationSources(_activeSeat).Any(s => s.Identity == key);
+        bool transform = StarterDeckReplaced?.Invoke() != true && _queuePickerPlayers == 1 && TransformationSources(_activeSeat).Any(s => s.Identity == key);
         if (transform)
         {
             bool managed = TransformTakenOver?.Invoke(_activeSeat, "E." + key.Entry) == true;
@@ -224,8 +225,8 @@ internal sealed partial class EventSearchEditor
             bind.Disabled = act == 0;
             Button(content, "×", width - 52, y, 38, () => { ClearEventResults(key); Render(); }, false, 36);
             string status = !IsResultActive(id) ? "retained_inactive"
-                : TransformTakenOver?.Invoke(_activeSeat, "E." + id) == true ? "managed" : "retained_active";
-            Text(content, InlineText(status),
+                : StarterDeckReplaced?.Invoke() != true && TransformTakenOver?.Invoke(_activeSeat, "E." + id) == true ? "managed" : "retained_active";
+            Text(content, PausedResultOnly(id) ? _text.Get("query.combat.paused") : InlineText(status),
                 16, y + 40, width - 32, 14, true);
             y += 80;
             if (open && OccurrenceDescription(key, includeActScope: false) is { } occurrence)
@@ -283,6 +284,10 @@ internal sealed partial class EventSearchEditor
             else draft.InactiveResultEvents.Add(eventId);
         }
     }
+
+    private bool PausedResultOnly(string eventId) => StarterDeckReplaced?.Invoke() == true && IsResultActive(eventId) &&
+        _draft.Results.Any(row => EventResultTransformSemantics.IsTransform(row.Key) && ResultEventId(row.Key) == eventId &&
+            row.Value.Any(card => card.HasValue)) && !AuthoredResultEvents().Contains(eventId);
 
     private HashSet<string> StoredResultEvents()
     {

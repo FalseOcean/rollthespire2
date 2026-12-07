@@ -102,6 +102,22 @@ internal sealed record SearchPresetProvenance(
             capturedAtUtc);
 }
 
+// A preset records observable game content. Execution catalogs, unlocks, and module
+// diagnostics stay with the search environment that actually used them.
+internal sealed record SearchPresetContentMarker(string GameVersion, int SemanticSchemaVersion,
+    Dictionary<string, string> Domains, string OverallHash, bool? VanillaData)
+{
+    internal static SearchPresetContentMarker From(SearchEnvironmentSignature environment) =>
+        new(environment.GameVersionIdentity, environment.SemanticSchemaVersion,
+            environment.SemanticDomains is null ? new() : new(environment.SemanticDomains),
+            environment.SemanticOverallHash, environment.VanillaData);
+
+    internal SearchEnvironmentSignature ToSignature() => new() {
+        GameVersionIdentity = GameVersion, SemanticSchemaVersion = SemanticSchemaVersion,
+        SemanticDomains = Domains ?? new(), SemanticOverallHash = OverallHash ?? "", VanillaData = VanillaData
+    };
+}
+
 /// <summary>
 /// Current preset intent. Historical formats exist only at the read boundary;
 /// unresolved original assets are opaque and cannot become executable branches.
@@ -130,6 +146,8 @@ internal sealed record SearchPresetDefinition(
         ? BuiltInDescription.Resolve(language) : Description;
     [JsonIgnore] public string SearchText => Title + " " + Description + " " + TitleFor("en") + " " + DescriptionFor("en");
     public string EnvironmentFingerprint { get; init; } = "";
+    // Captured when this marker was written. Provenance stays tied to the original query.
+    public SearchPresetContentMarker? MarkedEnvironment { get; init; }
     public SearchPresetUnresolvedAsset? UnresolvedAsset { get; init; }
     // Persistence provenance only; never used to execute a query.
     internal string PreservedSourceFileName { get; init; } = string.Empty;
@@ -146,6 +164,7 @@ internal sealed record SearchPresetCapture(
     SearchPresetProvenance Provenance,
     DateTimeOffset CapturedAtUtc)
 {
+    public SearchPresetContentMarker? MarkedEnvironment { get; init; }
 }
 
 internal sealed record SearchPresetUnresolvedAsset(

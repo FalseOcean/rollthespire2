@@ -109,6 +109,17 @@ internal sealed class GeneratedStandardMap
                     yield return node;
     }
 
+    internal (MapNode Start, MapNode Boss) TravelGraph(bool flight)
+    {
+        if (!flight) return (Start, Boss);
+        var rows = AllNodes().GroupBy(node => node.FinalRow).OrderBy(group => group.Key)
+            .Select(group => group.Select(node => new MapNode(node.FinalCol, node.FinalRow)
+                { PointType = node.PointType, CanBeModified = node.CanBeModified }).ToArray()).ToArray();
+        for (int i = 1; i < rows.Length; i++)
+            foreach (var from in rows[i - 1]) from.Children.UnionWith(rows[i]);
+        return (rows[0].Single(), rows[Boss.FinalRow].Single());
+    }
+
     internal IEnumerable<MapNode> AllNodes()
     {
         yield return Start;
@@ -170,7 +181,7 @@ internal static partial class Beta111StandardMapGenerator
 
     internal static GeneratedStandardMap GenerateStandardMap(string seed, ActContext context,
         CancellationToken cancellationToken = default,
-        MapReplayMode mode = MapReplayMode.GraphSegmentDiscovery)
+        MapReplayMode mode = MapReplayMode.GraphSegmentDiscovery, MapPointTypeCounts? countsOverride = null)
     {
         if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
         ValidateContext(context);
@@ -186,7 +197,7 @@ internal static partial class Beta111StandardMapGenerator
         MapNode start = new(MapWidth / 2, 0);
         MapNode? secondBoss = context.HasSecondBoss ? new(MapWidth / 2, mapLength + 1) : null;
         HashSet<MapNode> startMapPoints = new();
-        MapPointTypeCounts counts = GetMapPointTypes(context, rng);
+        MapPointTypeCounts counts = countsOverride ?? GetMapPointTypes(context, rng);
         GenerateMap(grid, rng, startMapPoints, start, boss, secondBoss);
         AssignPointTypes(grid, mapLength, context, counts, start, boss, secondBoss, rng);
         PruneAndRepair(grid, startMapPoints, start, boss, counts, rng);
@@ -195,6 +206,28 @@ internal static partial class Beta111StandardMapGenerator
         StraightenPaths(grid);
         cancellationToken.ThrowIfCancellationRequested();
         return new GeneratedStandardMap(canonical, context, rng, grid, start, boss, secondBoss, startMapPoints, counts);
+    }
+
+    internal static GeneratedStandardMap GenerateSearchMap(string seed, ActContext context, bool bigGameHunter, CancellationToken token)
+    {
+        var map = GenerateStandardMap(seed, context, token);
+        if (!bigGameHunter) return map;
+        var counts = BigGameCounts(map.AllNodes().Select(node => (node.PointType, node.CanBeModified)), context.RngSemantics);
+        return GenerateStandardMap(seed, context, token, countsOverride: counts);
+    }
+
+    internal static MapPointTypeCounts BigGameCounts(IEnumerable<(MapPointType Type, bool CanBeModified)> nodes,
+        RngSemanticProfileId semantics)
+    {
+        int unknown = 0, rest = 0, elite = 0;
+        foreach (var node in nodes)
+        {
+            if (node.Type == MapPointType.Elite) elite++;
+            if (!node.CanBeModified && semantics == RngSemanticProfileId.Modern113) continue;
+            if (node.Type == MapPointType.Unknown) unknown++;
+            if (node.Type == MapPointType.RestSite) rest++;
+        }
+        return new(unknown, rest, (int)Math.Round(elite * 2.5f)) { PointTypesThatIgnoreRules = [MapPointType.Elite] };
     }
 
     private static void ValidateContext(ActContext context)

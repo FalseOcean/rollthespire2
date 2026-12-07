@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Ui.Tooltips;
+using RolltheSpire2.Presentation.ContentNames;
 
 namespace RolltheSpire2.Infrastructure.ContentNames;
 
@@ -21,10 +22,8 @@ internal sealed class RuntimeRelicTooltipResolver : IRelicTooltipResolver
         @"\[(?:/?)[a-z][^\]]*\]",
         RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private readonly Type? _modelIdType;
+    private readonly RuntimeContentModels? _models;
     private readonly Type? _relicModelType;
-    private readonly ConstructorInfo? _modelIdConstructor;
-    private readonly MethodInfo? _getRelicById;
     private readonly PropertyInfo? _hoverTipProperty;
     private readonly PropertyInfo? _hoverTipTitleProperty;
     private readonly PropertyInfo? _hoverTipDescriptionProperty;
@@ -33,45 +32,8 @@ internal sealed class RuntimeRelicTooltipResolver : IRelicTooltipResolver
     {
         try
         {
-            Assembly? gameAssembly = AppDomain.CurrentDomain.GetAssemblies()
-                .FirstOrDefault(assembly => string.Equals(
-                    assembly.GetName().Name,
-                    "sts2",
-                    StringComparison.OrdinalIgnoreCase));
-            Type? modelDbType = gameAssembly?.GetType(
-                "MegaCrit.Sts2.Core.Models.ModelDb",
-                throwOnError: false,
-                ignoreCase: false);
-            _modelIdType = gameAssembly?.GetType(
-                "MegaCrit.Sts2.Core.Models.ModelId",
-                throwOnError: false,
-                ignoreCase: false);
-            _relicModelType = gameAssembly?.GetType(
-                "MegaCrit.Sts2.Core.Models.RelicModel",
-                throwOnError: false,
-                ignoreCase: false);
-            _modelIdConstructor = _modelIdType?.GetConstructor(new[] { typeof(string), typeof(string) });
-
-            MethodInfo? genericGetById = modelDbType?
-                .GetMethods(BindingFlags.Public | BindingFlags.Static)
-                .Where(method =>
-                {
-                    if (!string.Equals(method.Name, "GetByIdOrNull", StringComparison.Ordinal) ||
-                        !method.IsGenericMethodDefinition)
-                    {
-                        return false;
-                    }
-
-                    ParameterInfo[] parameters = method.GetParameters();
-                    return parameters.Length == 1 && parameters[0].ParameterType == _modelIdType;
-                })
-                .OrderBy(method => method.MetadataToken)
-                .FirstOrDefault();
-            if (genericGetById is not null && _relicModelType is not null)
-            {
-                _getRelicById = genericGetById.MakeGenericMethod(_relicModelType);
-            }
-
+            _models = RuntimeContentModels.FindLoaded();
+            _relicModelType = _models?.ModelType(GameContentKind.Relic);
             _hoverTipProperty = _relicModelType?.GetProperty(
                 "HoverTip",
                 BindingFlags.Public | BindingFlags.Instance);
@@ -101,10 +63,8 @@ internal sealed class RuntimeRelicTooltipResolver : IRelicTooltipResolver
             return Missing(relicKey, title, "RuntimeRelicTooltipInvalidModelKey");
         }
 
-        if (_modelIdType is null ||
-            _relicModelType is null ||
-            _modelIdConstructor is null ||
-            _getRelicById is null ||
+        if (_relicModelType is null ||
+            _models?.CanLookUp(GameContentKind.Relic) != true ||
             _hoverTipProperty is null ||
             _hoverTipTitleProperty is null ||
             _hoverTipDescriptionProperty is null)
@@ -114,8 +74,7 @@ internal sealed class RuntimeRelicTooltipResolver : IRelicTooltipResolver
 
         try
         {
-            object modelId = _modelIdConstructor.Invoke(new object[] { relicKey.Category, relicKey.Entry });
-            object? relic = _getRelicById.Invoke(null, new[] { modelId });
+            object? relic = _models.GetById(relicKey, GameContentKind.Relic);
             if (relic is null || !_relicModelType.IsInstanceOfType(relic))
             {
                 return Missing(relicKey, title, "RuntimeRelicTooltipModelNotFound");

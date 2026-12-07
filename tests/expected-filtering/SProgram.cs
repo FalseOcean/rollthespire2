@@ -3,6 +3,7 @@ using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Merchant;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.FamilyExecution;
+using RolltheSpire2.Search.Semantics;
 
 ModelKey[] uncommon = Enumerable.Range(0, 32)
     .Select(index => new ModelKey("CARD", $"U_{index:D2}"))
@@ -116,8 +117,93 @@ Print("OrderedHorizon5", orderedFixture.Expected);
 Print("UnorderedHorizon3", unorderedFixture.Expected);
 Print("MultipleConditionsReuseReplay", reused.Expected);
 Print("Empty", empty.Expected);
+CheckModernPreparedPricing();
 Console.WriteLine("sFamilyExpectedFilteringCostTests=PASS");
 return;
+
+void CheckModernPreparedPricing()
+{
+    var modern = authority with { UsesModern113 = true };
+    MerchantShopColorlessCpuPlan.PreparedWork Work(
+        MerchantColorlessSlotCondition[] slots, MerchantColorlessSequenceSearchCondition[] sequences,
+        Beta111MerchantColorlessAuthority? capture = null)
+    {
+        var evaluation = ExactSearchEvaluationProjection.Empty with
+        {
+            MerchantColorlessConditions = slots,
+            MerchantColorlessSequenceConditions = sequences
+        };
+        return (MerchantShopColorlessCpuPlan.TryCompile(evaluation, capture ?? modern) ??
+            throw new InvalidOperationException("Modern S fixture did not compile.")).EstimatePreparedWork();
+    }
+
+    var orderedFirst = ordered with { Slots = [uncommon[0], null, null, null, null] };
+    var orderedFirstAndLast = ordered with { Slots = [uncommon[0], null, null, null, uncommon[0]] };
+    var sameCall = Work([earlyStrict], [orderedFirst]);
+    RequireClose(sameCall.Calls, 35, "only the first uncommon slot is read even with an ordered five-shop horizon");
+    RequireClose(sameCall.Observations, 1, "fixed and ordered requirements on one slot share the same draw");
+    RequireClose(Work([earlyAlways], []).Calls, 38, "first rare draw follows the modern absolute call layout");
+    var earlyAndLate = Work([], [orderedFirstAndLast]);
+    RequireClose(earlyAndLate.Calls, 35 + 168 / 32d, "ordered misses reject before RNG for the fifth merchant");
+    RequireClose(earlyAndLate.Observations, 1 + 1 / 32d, "only one lane is observed per reached merchant");
+    RequireClose(Work([earlyStrict, lateStrict], []).Calls, earlyAndLate.Calls,
+        "equivalent fixed positions have the same RNG work");
+    var duplicatePool = modern with { UncommonPool = [.. uncommon, uncommon[0]] };
+    RequireClose(Work([], [orderedFirstAndLast], duplicatePool).Calls, 35 + 168 * 2 / 33d,
+        "replacement draw work retains duplicate-index weight");
+
+    var twoAny = orderedFirstAndLast with
+    {
+        OrderMode = CombatRewardSequenceOrderMode.Unordered,
+        Slots = [uncommon[0], null, null, null, uncommon[1]]
+    };
+    double fifthReach = 1 - Math.Pow(30 / 32d, 4);
+    RequireClose(Work([], [twoAny]).Calls, 35 + 42 * (3 + fifthReach),
+        "unordered prefix reaches merchant five when four slots contain either target");
+    var fiveCopies = twoAny with { Slots = Enumerable.Repeat<ModelKey?>(uncommon[0], 5).ToArray() };
+    double tailReach = Enumerable.Range(1, 4).Sum(index => Math.Pow(1 / 32d, index));
+    RequireClose(Work([], [fiveCopies]).Calls, 35 + 42 * tailReach,
+        "an unordered five-copy request rejects whenever a mandatory copy misses");
+    var multipleUnordered = Work([], [twoAny, fiveCopies]);
+    Require(multipleUnordered.FullUnorderedWork, "multiple unordered rows on one lane use the conservative envelope");
+    RequireClose(multipleUnordered.Calls, 203, "unmodeled unordered reach retains the lane's last actual call");
+
+    var geometry = new FamilyPhysicalQuoteRequest(false, false, 65536);
+    FamilyPhysicalQuote Quote(MerchantShopColorlessCpuPlan.PreparedWork work, int workers,
+        FamilyPhysicalQuoteRequest? request = null, bool singlePlayer = true) =>
+        MerchantShopColorlessWorkEstimate.QuoteCpuPrepared(work, request ?? geometry, workers, singlePlayer)
+            ?? throw new InvalidOperationException("Modern S fixture has no quote.");
+    var earlyQuote = Quote(earlyAndLate, 1);
+    var lateQuote = Quote(Work([lateStrict], []), 1);
+    Require(earlyQuote is not null && lateQuote is not null && earlyQuote.NanosecondsPerInput < lateQuote.NanosecondsPerInput &&
+        earlyQuote.Evidence.Contains("Calls=40.25;Observations=1.03125", StringComparison.Ordinal),
+        "CPU quote charges modeled reached work from the prepared observation plan");
+    RequireClose(Quote(sameCall, 1).NanosecondsPerInput, 66, "P1 dense first-call calibration");
+    RequireClose(Quote(Work([lateStrict], []), 16).NanosecondsPerInput, 20.5, "P16 dense fifth-call calibration");
+    var middle = Work([lateStrict with { MerchantOrdinal = 3 }], []);
+    RequireClose(Quote(middle, 1).NanosecondsPerInput, 153, "dense third-call interpolation");
+    RequireClose(Quote(middle, 16).NanosecondsPerInput, 14, "parallel dense third-call interpolation");
+    double middleP8 = Quote(middle, 8).NanosecondsPerInput;
+    Require(middleP8 is >= 14 and <= 153, "intermediate worker quote remains between same-shape anchors");
+    RequireClose(Quote(middle, 32).NanosecondsPerInput, 14, "above P16 retains the last measured worker anchor");
+    var oneShort = Quote(sameCall, 16, new(false, false, 65535));
+    Require(oneShort.NanosecondsPerInput is > 7.5 and < 7.501 &&
+        oneShort.Evidence.Contains("EstimatedPartitions=16", StringComparison.Ordinal),
+        "65,535 roots give the same partition count and a continuous price near the measured window");
+    var shortWindow = Quote(sameCall, 16, new(false, false, 4096));
+    Require(shortWindow.Evidence.Contains("EstimatedPartitions=4", StringComparison.Ordinal) &&
+        shortWindow.NanosecondsPerInput > oneShort.NanosecondsPerInput,
+        "short dense windows price only available numerical partitions");
+    var singlePartition = Quote(sameCall, 16, new(false, false, 1024));
+    Require(singlePartition.Evidence.Contains("EstimatedPartitions=1", StringComparison.Ordinal) &&
+        singlePartition.NanosecondsPerInput > shortWindow.NanosecondsPerInput,
+        "one-partition dense windows keep the conservative single-worker price");
+    Require(Quote(middle, 16, new(true, false, 65536)).Evidence.Contains("ExistingCpuCoefficients", StringComparison.Ordinal) &&
+        Quote(middle, 16, singlePlayer: false).Evidence.Contains("ExistingCpuCoefficients", StringComparison.Ordinal) &&
+        Quote(Work([], [twoAny]), 1).Evidence.Contains("ExistingCpuCoefficients", StringComparison.Ordinal),
+        "only singleplayer dense fixed-position work uses the new reference");
+    Console.WriteLine("sModernPreparedPricing=PASS");
+}
 
 Fixture Project(
     IReadOnlyList<MerchantColorlessSlotCondition> slots,

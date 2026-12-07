@@ -9,6 +9,8 @@ internal sealed partial class QueryWorkbenchFrame
     private void ChangeCharacter(ModelKey character)
     {
         if (character == (_multiplayer ? _seatCharacters[_seat] : _soloCharacter)) return;
+        MarkSearchContextManual();
+        RefreshRunConfiguration();
         if (_multiplayer) _seatCharacters[_seat] = character;
         else _soloCharacter = character;
         UpdateSeatReadLabels();

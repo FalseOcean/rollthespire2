@@ -1,6 +1,4 @@
-using System.Numerics;
 using RolltheSpire2.Core.Identity;
-using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Semantics;
 
@@ -31,13 +29,14 @@ internal static class AncientProbabilityEstimator
     public static JointSelectivityResult? Estimate(SearchSelectivityInput plan)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        var filter = ProbabilitySemanticProjection.From(plan).NumericalFilter;
+        var semantic = ProbabilitySemanticProjection.From(plan);
+        var filter = semantic.NumericalFilter;
         AncientSearchBranchCondition[] rows = filter.AncientBranchConditions
             .Where(branch => branch.IsValid)
             .ToArray();
-        bool hasLegacy = ProbabilitySemanticProjection.From(plan).NumericalFilter.AncientIdentityFilters.Any(item => !item.IsEmpty) ||
-                         ProbabilitySemanticProjection.From(plan).NumericalFilter.AncientOptionFilters.Any(item => !item.IsEmpty) ||
-                         ProbabilitySemanticProjection.From(plan).NumericalFilter.AncientSeaGlassTargetFilters.Any(item => !item.IsEmpty);
+        bool hasLegacy = filter.AncientIdentityFilters.Any(item => !item.IsEmpty) ||
+                         filter.AncientOptionFilters.Any(item => !item.IsEmpty) ||
+                         filter.AncientSeaGlassTargetFilters.Any(item => !item.IsEmpty);
         if (rows.Length == 0)
         {
             if (!hasLegacy) return null;
@@ -59,7 +58,6 @@ internal static class AncientProbabilityEstimator
                 .Select(key => new AncientSearchBranchCondition(act, key, [], [])))).ToArray();
         }
 
-        ProbabilitySemanticView semantic = ProbabilitySemanticProjection.From(plan);
         foreach (AncientSearchBranchCondition row in rows.Where(row => row.OptionAny.Count != 0 || row.SeaGlassTargetAny.Count != 0))
         {
             bool parentScoped = semantic.Relations.Any(relation =>
@@ -101,45 +99,15 @@ internal static class AncientProbabilityEstimator
                 acts.Select(act => "Act" + act).ToArray());
         }
 
-        Beta109WorldGenerationSnapshot? generation = plan.Authority.WorldAuthority?.Beta109Generation;
-        if (generation is null ||
-            !generation.ActSelectionAuthorityExact ||
-            !generation.SharedAncientCatalogExact ||
-            !generation.AllSharedAncientCatalogExact ||
-            !generation.UnlockFactsExact ||
-            !generation.DirectSourceAudited ||
-            (!generation.NoUnknownHooksOrModifiers && !plan.Authority.UsesBestEffortModel))
-        {
-            return JointSelectivityResult.Unpriced(
-                "Probability.Ancient.AuthorityMissing",
-                "Exact Ancient probability requires the immutable runtime unlock-filtered local/shared catalogs and exact Act-selection authority.",
-                "No fully-unlocked Beta110 constant is substituted.",
-                new[] { "RuntimeEligibleAncientCatalog", "SharedAncientAssignment" });
-        }
-
-        var localByAct = new Dictionary<int, (Beta109ActGenerationSnapshot Snapshot, double Weight)[]>();
-        foreach (int act in acts)
-        {
-            if (SearchSelectivityEstimator.TryResolveActAuthorityForSelectivity(generation, act, out var single, out _) && single is not null)
-            {
-                localByAct[act] = [(single, 1d)];
-                continue;
-            }
-            var groups = generation.ActSelectionGroups.Where(g => g.Act == act).ToArray();
-            if (groups.Length != 1 || !groups[0].EligibilityAndOrderExact ||
-                groups[0].EligibleActsInSourceOrder.Count == 0 || groups[0].SelectionMode == Beta109ActSelectionMode.Unsupported)
-                return JointSelectivityResult.Unpriced("Probability.Ancient.ActVariantAuthorityMissing", "Act variant priors unavailable.", "No guessed variant weights.");
-            var keys = groups[0].SelectionMode == Beta109ActSelectionMode.DeterministicFirst
-                ? groups[0].EligibleActsInSourceOrder.Take(1).ToArray() : groups[0].EligibleActsInSourceOrder.ToArray();
-            var variants = keys.Select(key => generation.OrderedActCatalog.FirstOrDefault(a => a.ActKey == key)).ToArray();
-            if (variants.Any(v => v is null || !v.HasExactGenerationInputs))
-                return JointSelectivityResult.Unpriced("Probability.Ancient.ActVariantCatalogMissing", "An eligible variant lacks its pool.", "Missing branches are not renormalized away.");
-            localByAct[act] = variants.Select(v => (v!, 1d / variants.Length)).ToArray();
-        }
+        var assignment = AncientAssignmentDistribution.Capture(plan, acts, out var failure);
+        if (assignment is null)
+            return JointSelectivityResult.Unpriced("Probability.Ancient." + failure!.Code, failure.Explanation,
+                "The complete shared Ancient assignment distribution is required.", failure.Requirements);
 
         var policiesByAct = new Dictionary<int, Dictionary<ModelKey, BranchPolicy>>();
         var optionComponents = new List<JointSelectivityComponent>();
         var unknown = new List<string>();
+        var unpricedParents = new HashSet<(int Act, ModelKey Key)>();
         foreach (int act in acts)
         {
             var policies = new Dictionary<ModelKey, BranchPolicy>(ModelKeyComparer.Instance);
@@ -147,6 +115,7 @@ internal static class AncientProbabilityEstimator
                          .Where(row => row.Act == act)
                          .GroupBy(row => row.AncientKey, ModelKeyComparer.Instance))
             {
+                if (!assignment.CanDraw(act, identityRows.Key)) continue;
                 AncientSearchBranchCondition[] sameParent = identityRows.ToArray();
                 var options = filter.AncientOptionFilters.Where(f => f.Act == act && !f.IsEmpty).Select(f => f.Keys).ToArray();
                 var seaTargets = filter.AncientSeaGlassTargetFilters.Where(f => f.Act == act && !f.IsEmpty).Select(f => f.Keys).ToArray();
@@ -166,6 +135,7 @@ internal static class AncientProbabilityEstimator
                     plan, act, identityRows.Key, sameParent, options, seaTargets);
                 if (!conditional.IsPriced || !conditional.Probability.HasValue)
                 {
+                    unpricedParents.Add((act, identityRows.Key));
                     unknown.Add($"Act{act}:{identityRows.Key.Serialized}:{conditional.EvidenceCode}");
                     continue;
                 }
@@ -188,7 +158,9 @@ internal static class AncientProbabilityEstimator
             policiesByAct[act] = policies;
         }
 
-        if (unknown.Count != 0)
+        bool impossible = assignment.HasImpossibleAct((act, candidate) => unpricedParents.Contains((act, candidate)) ||
+            policiesByAct[act].TryGetValue(candidate, out var policy) && policy.ConditionalAcceptance > 0);
+        if (!impossible && unknown.Count != 0)
         {
             return JointSelectivityResult.Partial(
                 "Probability.Ancient.ParentScopedOptionPartial",
@@ -206,36 +178,11 @@ internal static class AncientProbabilityEstimator
                 dependencyCoverage: "PartialParentScopedAncient");
         }
 
-        ModelKey[] shared = generation.SharedAncients
-            .Where(key => key.IsValid)
-            .Distinct(ModelKeyComparer.Instance)
-            .ToArray();
-        if (shared.Length > 12)
-        {
-            return JointSelectivityResult.Unpriced(
-                "Probability.Ancient.SharedPoolTooLargeForExactEnumeration",
-                $"Shared Ancient pool has {shared.Length} entries; the exact subset enumerator is intentionally capped at 12.",
-                "The cap is computational only; no approximate shared-assignment factor is substituted.",
-                new[] { "SharedAncientSubsetEnumeration" });
-        }
-
-        Beta109ActSelectionGroupSnapshot[] orderedGroups = generation.ActSelectionGroups
-            .OrderBy(group => group.Act)
-            .ToArray();
-        if (orderedGroups.Length < 2 ||
-            orderedGroups.Any(group => !group.EligibilityAndOrderExact || group.EligibleActsInSourceOrder.Count == 0))
-        {
-            return JointSelectivityResult.Unpriced(
-                "Probability.Ancient.AssignmentActGroupsMissing",
-                "Shared Ancient prefix assignment requires exact ordered Act-selection groups.",
-                "The shared latent state cannot be constructed.",
-                new[] { "SharedAncientAssignmentActGroups" });
-        }
-
-        ulong initialMask = shared.Length == 0 ? 0UL : (1UL << shared.Length) - 1UL;
-        var assignedByAct = new Dictionary<int, ulong>();
-        double probability = EnumerateAssignments(stepIndex: 1, remainingMask: initialMask, weight: 1d);
-        probability = Math.Clamp(probability, 0d, 1d);
+        if (!impossible && assignment.EnumerationIssue() is { } enumerationIssue)
+            return JointSelectivityResult.Unpriced("Probability.Ancient." + enumerationIssue.Code, enumerationIssue.Explanation,
+                "The complete shared Ancient assignment distribution is required.", enumerationIssue.Requirements);
+        double probability = impossible ? 0d : assignment.Probability((act, candidate) => policiesByAct[act].TryGetValue(candidate, out var policy)
+            ? policy.ConditionalAcceptance : 0d);
 
         var components = new List<JointSelectivityComponent>(optionComponents)
         {
@@ -258,7 +205,7 @@ internal static class AncientProbabilityEstimator
             JointSelectivityCombinationMethod.FiniteMixture,
             "Probability.Authority.AncientParentScopedSharedAssignment",
             "Exact Ancient query probability over runtime local/shared pools with parent-scoped OptionAny semantics.",
-            $"P(AncientQuery)={probability:G17}; sharedAncients={shared.Length}; acts={string.Join(',', acts)}",
+            $"P(AncientQuery)={probability:G17}; sharedAncients={assignment.SharedCount}; acts={string.Join(',', acts)}",
             BuildGraph(acts, policiesByAct, optionComponents),
             components,
             assumptions: new[]
@@ -266,59 +213,10 @@ internal static class AncientProbabilityEstimator
                 "OR over selected Ancient branches within each Act.",
                 "Within a branch: Identity=Ancient AND OptionPredicate(Ancient).",
                 "A branch with no option selection has conditional acceptance 1.",
-                "Shared Ancient assignment is one latent state; Darv cannot be assigned to both Act2 and Act3.",
+                "Shared Ancient assignment is one latent state; each shared reference can be assigned to at most one Act.",
                 "Act-local identity draws use the current AssumedIndependentUnlessStructuralDependencyRegistered policy after conditioning on shared assignment."
             },
             dependencyCoverage: "CompleteParentScopedAncient");
-
-        double EnumerateAssignments(int stepIndex, ulong remainingMask, double weight)
-        {
-            if (stepIndex >= orderedGroups.Length)
-                return weight * ConditionalIdentityProbability();
-
-            int act = orderedGroups[stepIndex].Act;
-            int remainingCount = BitOperations.PopCount(remainingMask);
-            double subtotal = 0d;
-            for (int take = 0; take <= remainingCount; take++)
-            {
-                double countWeight = 1d / (remainingCount + 1d);
-                long combinations = Binomial(remainingCount, take);
-                if (combinations <= 0) continue;
-                foreach (ulong subset in EnumerateSubsetsOfSize(remainingMask, take))
-                {
-                    assignedByAct[act] = subset;
-                    subtotal += EnumerateAssignments(
-                        stepIndex + 1,
-                        remainingMask & ~subset,
-                        weight * countWeight / combinations);
-                }
-            }
-            assignedByAct.Remove(act);
-            return subtotal;
-        }
-
-        double ConditionalIdentityProbability()
-        {
-            double p = 1d;
-            foreach (int act in acts)
-            {
-                double actAcceptance = 0;
-                foreach (var (snapshot, weight) in localByAct[act])
-                {
-                    var pool = snapshot.OrderedAncients.Where(key => key.IsValid).ToList();
-                    if (assignedByAct.TryGetValue(act, out ulong subset))
-                        for (int index = 0; index < shared.Length; index++)
-                            if ((subset & (1UL << index)) != 0UL) pool.Add(shared[index]);
-                    if (pool.Count == 0) continue;
-                    var policies = policiesByAct[act];
-                    actAcceptance += weight * pool.Sum(candidate => policies.TryGetValue(candidate, out var policy)
-                        ? policy.ConditionalAcceptance : 0d) / pool.Count;
-                }
-                p *= actAcceptance;
-                if (p == 0d) return 0d;
-            }
-            return p;
-        }
     }
 
     private static SelectivityDependencyGraph BuildGraph(
@@ -420,40 +318,5 @@ internal static class AncientProbabilityEstimator
             "Legacy Ancient identity contract remains unpriced by the consolidated branch authority.",
             new[] { "AncientLegacyIdentity" },
             assumptions: estimate.Assumptions);
-    }
-
-    private static IEnumerable<ulong> EnumerateSubsetsOfSize(ulong mask, int size)
-    {
-        if (size == 0)
-        {
-            yield return 0UL;
-            yield break;
-        }
-        int[] bits = Enumerable.Range(0, 64).Where(index => (mask & (1UL << index)) != 0UL).ToArray();
-        if (size > bits.Length) yield break;
-        foreach (ulong subset in Choose(0, size, 0UL)) yield return subset;
-
-        IEnumerable<ulong> Choose(int start, int remaining, ulong current)
-        {
-            if (remaining == 0)
-            {
-                yield return current;
-                yield break;
-            }
-            for (int index = start; index <= bits.Length - remaining; index++)
-            {
-                foreach (ulong subset in Choose(index + 1, remaining - 1, current | (1UL << bits[index])))
-                    yield return subset;
-            }
-        }
-    }
-
-    private static long Binomial(int n, int k)
-    {
-        if (k < 0 || k > n) return 0;
-        k = Math.Min(k, n - k);
-        long value = 1;
-        for (int i = 1; i <= k; i++) value = checked(value * (n - k + i) / i);
-        return value;
     }
 }

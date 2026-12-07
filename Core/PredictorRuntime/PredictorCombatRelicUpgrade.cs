@@ -6,8 +6,8 @@ internal static class PredictorCombatRelicUpgrade
 {
     // WarHammer.AfterCombatVictory runs after AfterCombatEnd and player cleanup.
     internal static (PredictorState State, ImmutableArray<long> CardIds) WarHammerVictory(
-        PredictorContext context, PredictorState state)
-        => PredictorObtainSources.FragrantMushroom(context, state, 4);
+        PredictorContext context, PredictorState state, bool allowUnordered = false)
+        => PredictorObtainSources.FragrantMushroom(context, state, 4, allowUnordered);
 
     // FishingRod.AfterCombatEnd counts only Monster encounter rooms, including
     // a third room with no upgradable cards. NextItem(empty) consumes no RNG.

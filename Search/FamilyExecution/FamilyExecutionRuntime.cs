@@ -40,7 +40,7 @@ public sealed class FilterRuntimeServices : IAsyncDisposable
         FamilyAuxiliaryEvidence.Read(family, stage, () =>
         {
             Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(exception, "FamilyGpuCleanupFailed",
-                family, stage, "issues.search_failed", correlationId: correlation);
+                family, stage, "workflow.cleanup_issue", correlationId: correlation);
             return true;
         }, false, correlation);
     }

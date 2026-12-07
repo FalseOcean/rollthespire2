@@ -1,4 +1,6 @@
 using RolltheSpire2.Ui.Persistence;
+using RolltheSpire2.Compatibility;
+using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Search.Contracts;
 using System.Security.Cryptography;
 using System.Text;
@@ -16,13 +18,14 @@ internal sealed partial class SearchWorkspace
     internal const int MaximumQueryHistoryLimit = 999;
     // Current-process display may exceed the disk quota when the search target does.
     private double _historyRunElapsed;
+    internal bool CanSaveQueryHistory => !_unreadableDocuments.Contains(WorkspaceFileName);
     internal string QueryHistoryIssue { get; private set; } = "";
     internal IReadOnlyList<PersistedSearchResult> DisplayResults => _resultBatch?.Results ?? _workspace.Results;
     internal string CurrentEnvironmentFingerprint => SearchEnvironmentIdentity.IsComparable(_environment) ? _environment.Fingerprint : "";
-    internal SearchEnvironmentComparison EnvironmentComparison(QueryHistoryEntry? record)
+    internal SearchEnvironmentComparison EnvironmentComparison(QueryHistoryEntry? record, SearchEnvironmentSignature? current = null)
     {
         var comparison = SearchEnvironmentIdentity.Compare(record?.EnvironmentSignature ?? (record is null ? null :
-            new SearchEnvironmentSignature(0) { GameVersionIdentity = record.Context?.GameVersion ?? record.Draft.GameVersion }), _environment);
+            new SearchEnvironmentSignature(0) { GameVersionIdentity = record.Context?.GameVersion ?? record.Draft.GameVersion }), current ?? _environment);
         return record is not null && QueryHistoryIdentity.UsesPreviousTreasureRules(record)
             ? comparison with { Status = SearchEnvironmentComparisonStatus.Changed, Reasons = [.. comparison.Reasons, "TreasureClaimRuleChanged"] }
             : comparison;
@@ -34,8 +37,83 @@ internal sealed partial class SearchWorkspace
         var result = record.Results.FirstOrDefault(r => r.Seed == seed) ??
             (record == ActiveHistory ? DisplayResults.FirstOrDefault(r => r.Seed == seed) : null);
         if (result is null) return null;
-        return AssociationFor(record, result);
+        return PresentedAssociation(record, result, AssociationFor(record, result));
     }
+    internal bool IsHistoricalTrialMatch(PersistedSearchResult result, QueryHistoryEntry? record = null)
+    {
+        record ??= result.SourceAssociation?.SearchRecordId is { Length: > 0 } id
+            ? _workspace.QueryHistory.FirstOrDefault(history => history.Id == id)
+            : ActiveHistory;
+        return PreviousTrialCaseMismatch(record, result);
+    }
+
+    private static bool PreviousTrialCaseMismatch(QueryHistoryEntry? record, PersistedSearchResult result)
+    {
+        // The persisted draft keeps the authored Trial requirement. A verified
+        // row for the wrong case is stale even when the old pool itself was not saved.
+        return result.EffectiveValidationDisposition == SearchDisposition.Match &&
+            record?.Draft is { Mode: WorldGameMode.Singleplayer, Players.Count: 0, Query.Players.Count: 0,
+                Query.TransformationAggregate.TrialNondescript: true } &&
+            PersistedSearchResult.HasUnrevisedTrialAggregate(result.QueryFingerprint) == true &&
+            ProfileSeedRules.TryCanonicalizePredictionSeed(Beta111Profile.Instance, result.Seed, out string seed, out _) &&
+            EventResultTransformSemantics.RejectsTrialCase(Beta111Profile.Instance.ComputeRootSeed(seed),
+                EventResultConditionKind.TrialNondescriptInitialBasicsContains, playerSlot: 0);
+    }
+
+    private static SeedQueryAssociation? PresentedAssociation(QueryHistoryEntry? record, PersistedSearchResult result,
+        SeedQueryAssociation? association) =>
+        association is not null && PreviousTrialCaseMismatch(record, result)
+            ? association with { Kind = SeedQueryAssociationKind.HistoricalFromSearch }
+            : association;
+
+    internal SeedLibraryEntry PresentFavorite(SeedLibraryEntry entry)
+    {
+        if (entry.ResultProvenance is not { ValidationDisposition: SearchDisposition.Match } origin) return entry;
+        if (!origin.IsHistoricalTrialMatch && origin.TrialEvidence != FavoriteTrialEvidence.ConflictingCase)
+        {
+            // One record can merge attempts from either side of the rule change.
+            // Its last 30 rows need not contain the attempt that was bookmarked.
+            var source = string.IsNullOrEmpty(origin.SearchRecordId) || string.IsNullOrEmpty(origin.SourceQueryKey) ||
+                string.IsNullOrEmpty(origin.SourceEnvironmentFingerprint) ? null :
+                _workspace.QueryHistory.FirstOrDefault(record => record.Id == origin.SearchRecordId &&
+                record.QueryKey == origin.SourceQueryKey && record.EnvironmentFingerprint == origin.SourceEnvironmentFingerprint);
+            var evidence = OriginalTrialEvidence(source, origin, entry);
+            if (evidence == origin.TrialEvidence) return entry;
+            origin = origin with { TrialEvidence = evidence };
+            if (evidence != FavoriteTrialEvidence.ConflictingCase) return entry with { ResultProvenance = origin };
+        }
+        return entry with
+        {
+            ResultProvenance = origin,
+            QueryAssociations = entry.QueryAssociations.Select(association => association.QueryKey == origin.SourceQueryKey &&
+                association.SearchRecordId == origin.SearchRecordId && association.EnvironmentFingerprint == origin.SourceEnvironmentFingerprint &&
+                association.Kind == SeedQueryAssociationKind.VerifiedFromSearch
+                ? association with { Kind = SeedQueryAssociationKind.HistoricalFromSearch } : association).Distinct().ToArray()
+        };
+    }
+
+    private static FavoriteTrialEvidence OriginalTrialEvidence(QueryHistoryEntry? source, SeedLibraryResultProvenance origin,
+        SeedLibraryEntry entry)
+    {
+        // An independent recheck with no association stored the row's semantic
+        // fingerprint as its source key. Ordinary linked favorites stored a hash.
+        var fallback = origin.TrialEvidence == FavoriteTrialEvidence.Unaffected ||
+            string.IsNullOrEmpty(origin.SearchRecordId) && PersistedSearchResult.HasUnrevisedTrialAggregate(origin.SourceQueryKey) == false
+            ? FavoriteTrialEvidence.Unaffected : FavoriteTrialEvidence.SourceMatchOnly;
+        if (source is null) return fallback;
+        if (source.Draft.Query.TransformationAggregate?.TrialNondescript != true) return FavoriteTrialEvidence.Unaffected;
+        if (source.Draft is not { Mode: WorldGameMode.Singleplayer, Players.Count: 0, Query.Players.Count: 0 } ||
+            !ProfileSeedRules.TryCanonicalizePredictionSeed(Beta111Profile.Instance, origin.SourceSeed, out var seed, out _)) return fallback;
+        var context = source.Context;
+        if (context is null && entry.Context is { } saved && entry.Seed == seed && !string.IsNullOrEmpty(origin.SourceContextIdentity) &&
+            origin.SourceContextIdentity == SeedLibraryStore.ContextIdentity(seed, saved)) context = saved;
+        if (context is not { Mode: WorldGameMode.Singleplayer, Profile: RuntimeProfileId.Beta111, Players.Count: 1 } ||
+            context.Players[0].Slot != 0) return fallback;
+        return EventResultTransformSemantics.RejectsTrialCase(Beta111Profile.Instance.ComputeRootSeed(seed),
+            EventResultConditionKind.TrialNondescriptInitialBasicsContains, playerSlot: 0)
+            ? FavoriteTrialEvidence.ConflictingCase : FavoriteTrialEvidence.Unaffected;
+    }
+
     private static SeedQueryAssociation AssociationFor(QueryHistoryEntry record, PersistedSearchResult result) =>
         new(record.QueryKey, result.IsUnverified || result.EffectiveValidationDisposition != SearchDisposition.Match
             ? SeedQueryAssociationKind.UnverifiedFromSearch
@@ -180,35 +258,44 @@ internal sealed partial class SearchWorkspace
         rows.Add(result);
     }
 
+    private static void NormalizeHistoryEntry(QueryHistoryEntry record)
+    {
+        if (record?.Draft is null || record.Draft.Version is not (1 or 2 or 3 or 4 or 5) || string.IsNullOrWhiteSpace(record.Id) || record.QueryKey is null || record.IdentityVersion > 2)
+            throw new InvalidDataException("QueryHistory.UnsupportedRecord");
+        SearchPresetCompatibilityResolver.ValidateWorkbenchShape(record.Draft);
+        record.Results ??= [];
+        record.MapScans ??= [];
+        record.RetainedContinuations ??= [];
+        record.ManualValidationSources ??= [];
+        record.ManualValidationCandidates ??= [];
+        // Trim and resume both dereference these obligations. An incomplete
+        // snapshot belongs with its original row, never with another query.
+        static bool Usable(SearchContinuationSnapshot? saved) =>
+            saved?.PendingCandidates is not null && saved.PublishedOrdinals is not null &&
+            saved.PendingCandidates.All(candidate => candidate is not null);
+        if ((record.Continuation is not null && !Usable(record.Continuation)) ||
+            record.RetainedContinuations.Any(c => !Usable(c)) ||
+            record.ManualValidationCandidates.Any(c => c?.Original is null || !Usable(c.Continuation)))
+            throw new InvalidDataException("QueryHistory.UnreadableContinuation");
+        if (record.IdentityVersion < 2)
+        {
+            // Historical environment evidence is retained, never assigned today's authority.
+            string intentKey = QueryHistoryIdentity.Key(record.Draft);
+            record.QueryKey = intentKey;
+            record.IdentityVersion = 1;
+        }
+        // Older rows can inherit only their actual containing record's
+        // provenance, never whichever query happens to be active now.
+        foreach (var result in record.Results)
+            result.SourceAssociation ??= AssociationFor(record, result);
+    }
+
     private void NormalizeQueryHistory()
     {
         _preferences.QueryHistoryLimit = Math.Clamp(_preferences.QueryHistoryLimit, 1, MaximumQueryHistoryLimit);
         _workspace.QueryHistory ??= [];
         _workspace.LegacyPresetQueryKeys ??= [];
         _workspace.LegacyQueryAliases ??= [];
-        foreach (var record in _workspace.QueryHistory)
-        {
-            if (record?.Draft is null || record.Draft.Version is not (1 or 2 or 3 or 4 or 5) || string.IsNullOrEmpty(record.Id) || record.IdentityVersion > 2)
-                throw new InvalidDataException("QueryHistory.UnsupportedRecord");
-            SearchPresetCompatibilityResolver.ValidateWorkbenchShape(record.Draft);
-            record.Results ??= [];
-            record.MapScans ??= [];
-            record.RetainedContinuations ??= [];
-            record.ManualValidationSources ??= [];
-            record.ManualValidationCandidates ??= [];
-            if (record.IdentityVersion < 2)
-            {
-                // Historical environment evidence is retained, never assigned today's authority.
-                string intentKey = QueryHistoryIdentity.Key(record.Draft);
-                _workspace.LegacyQueryAliases[record.QueryKey] = intentKey;
-                record.QueryKey = intentKey;
-                record.IdentityVersion = 1;
-            }
-            // Older rows can inherit only their actual containing record's
-            // provenance, never whichever query happens to be active now.
-            foreach (var result in record.Results)
-                result.SourceAssociation ??= AssociationFor(record, result);
-        }
         if (_workspace.QueryHistory.Count == 0 && _workspace.ResultDraft is { Version: < 5 } draft &&
             !_workspace.ResultBatchId.StartsWith("empty:", StringComparison.Ordinal) &&
             (_workspace.ResultsStartedAtUtc is not null || _workspace.Results.Count > 0))

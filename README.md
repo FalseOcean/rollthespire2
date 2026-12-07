@@ -10,7 +10,7 @@ RolltheSpire2 (RT2) is an in-game seed search and analysis mod for **Slay the Sp
 
 On Windows, the same RT2 installation automatically selects the rules for stable **0.111.1** and beta **0.114.0**.
 
-**RT2 1.4.12**　Improved seed search performance and brought common controls together in Search settings on the right side of the search page.
+**RT2 1.5.0**　Use Ordinary environment to find shareable seeds with vanilla rules and all content unlocked. Compatible environment can read a solo or multiplayer lobby and search using mods, save progress, or standard custom runs. Switch environments in Search settings.
 
 ## Seed search
 
@@ -54,7 +54,9 @@ Steam updates Workshop installations. For a manual update, exit the game and rep
 
 Open a preset in Library → Search presets and select **Copy share code**. To use a code someone sent you, copy it and select **Import from clipboard** to preview, use, or save the preset. The code carries the ordered roster, ascension, and active search conditions. You can search from the main menu with full unlocks for every seat.
 
-In Library → Search history, select a search and choose **Reload and check saved seeds**. RT2 loads the conditions and checks each saved seed under the current rules. You can open or favorite the results. The original search record and scan position are preserved.
+Select a search in **Search history** to see whether each saved seed still meets its original conditions in your current game and mod environment. Seeds that no longer match stay in their original rows. Automatic checks cover the current and preceding minor version series. For example, 0.114.x checks results from 0.113.x and 0.114.x. Earlier records remain available.
+
+Opening **Favorite seeds** checks the original conditions in your current game and mod environment for favorites saved in any version. Seeds that still qualify appear under **Current matches**. Unconfirmed results and manual favorites have their own groups. Choose **Original records** to see all your favorites and their saved verdicts.
 
 ## Before you use RT2
 

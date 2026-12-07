@@ -22,13 +22,12 @@ internal static class TreasureRelicProbability
         if (input.CompiledSearch.Context.Party is not null || input.Authority.PlayersCount != 1)
             return Unknown("PartyAllocationUnmodeled");
         var acquired = ExplicitOpeningRelicFacts.EnumerateGuaranteed(input.CompiledSearch.NormalizedQuery).ToHashSet();
-        var required = condition.Slots.Take(condition.Count).ToArray();
-        var usedOpening = new HashSet<ModelKey>();
-        for (int slot = 0; slot < required.Length; slot++)
-            if (required[slot] is { } target && acquired.Contains(target) && usedOpening.Add(target)) required[slot] = null;
+        var required = condition.RemainingAfterOpening(acquired);
         // Exact accepts each actual opening acquisition as one goal witness,
         // even when unrelated future treasure observations are unavailable.
         if (required.All(key => key is null)) return Result(1);
+        bool suppression = TreasureRelicPredictor.SuppressesFirstEncounter(acquired);
+        if (suppression && condition.NeedsFirstEncounter(required)) return Result(0);
         var generation = input.Authority.WorldAuthority?.Beta109Generation;
         if (generation is null || generation.SharedRelicBuckets.Count == 0 ||
             generation.SharedRelicBuckets.Any(bucket => !bucket.OrderExact)) return Unknown("SharedBagAuthorityMissing");
@@ -52,7 +51,6 @@ internal static class TreasureRelicProbability
         ModelKey[] targets = required.Where(key => key.HasValue).Select(key => key!.Value).Distinct().ToArray();
         int[] targetLanes = targets.Select(key => Array.FindIndex(bags, bag => bag.Contains(key))).ToArray();
         int circlet = Array.FindIndex(targets, key => key.Entry == "CIRCLET");
-        bool suppression = acquired.Any(key => key.Entry == "SILVER_CRUCIBLE");
         int end = condition.StartOrdinal + condition.Count - 1;
         var outputs = new int[end];
         var taken = new int[3];

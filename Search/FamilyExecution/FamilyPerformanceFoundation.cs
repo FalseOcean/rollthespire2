@@ -17,7 +17,8 @@ public static class FamilyPhysicalImplementationRevisions
     public const string MerchantShopColorlessStableOrderedCompaction =
         "S.MerchantShopColorless.Gpu.v12.CanonicalIdentity.ConditionalPrefixReject.StableOrderedCompaction.HostPrefixScatter.Base34Carry8.ProcessedWorkgroup.ConsumeOnly.HistoricalNextInt" + GpuRngRotation.Revision;
     public const string MerchantShopColorless = MerchantShopColorlessAtomicAppendHostSort;
-    public const string Relic = "R.Relic.Gpu.v7.TrackedPositions.Base34Carry8.ProcessedWorkgroup.CompactFullDecode.HistoricalNextInt" + GpuRngRotation.Revision;
+    internal const string RelicEntryRevision = ".SharedRelicEntry.20261206.v1";
+    public const string Relic = "R.Relic.Gpu.v7.TrackedPositions.Base34Carry8.ProcessedWorkgroup.CompactFullDecode.HistoricalNextInt" + GpuRngRotation.Revision + RelicEntryRevision;
     public const string RelicFull = RelicFullGpuPlan.AlgorithmRevision;
 
     public const string MerchantShopColorlessAtomicDensePerformance =
@@ -26,10 +27,13 @@ public static class FamilyPhysicalImplementationRevisions
         "S.MerchantShopColorless.Stable.DenseCarry8.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.20261015.v2" + GpuRngRotation.Revision;
     public const string MerchantShopColorlessCompactPerformance =
         "S.MerchantShopColorless.Atomic.CompactAbi1FullDecode.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.20261015.v2" + GpuRngRotation.Revision;
+    internal const string MerchantShopColorlessPrivateCompactPerformance =
+        "S.MerchantShopColorless.Atomic.CompactAbi1.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.20261015.v2" +
+        GpuRngRotation.Revision + MerchantShopColorlessGpuExecutor.PrivateCompactPrefixHashRevision;
     public const string RelicDensePerformance =
-        "R.Relic.DenseCarry8.CanonicalAbi1Ready.20260904.v1" + GpuRngRotation.Revision;
+        "R.Relic.DenseCarry8.CanonicalAbi1Ready.20260904.v1" + GpuRngRotation.Revision + RelicEntryRevision;
     public const string RelicCompactPerformance =
-        "R.Relic.CompactAbi1FullDecode.CanonicalAbi1Ready.20260904.v1" + GpuRngRotation.Revision;
+        "R.Relic.CompactAbi1FullDecode.CanonicalAbi1Ready.20260904.v1" + GpuRngRotation.Revision + RelicEntryRevision;
 }
 
 /// <summary>

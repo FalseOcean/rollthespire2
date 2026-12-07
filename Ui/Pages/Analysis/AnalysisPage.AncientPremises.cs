@@ -18,11 +18,13 @@ internal sealed partial class AnalysisPage
 
     private void ApplyAncientPremises(AncientOptionConditionProfile conditions)
     {
+        if (_ancientPremises == conditions) return;
+        _ancientPremises = conditions;
         if (!_wbHasResult || LastRequest is not { } originalRequest || LastFacts is null ||
             _ancientPremiseVariants is not { } variants) return;
         if (!variants.CanRevise(conditions))
         {
-            _ancientGroupCard.SetConditions(originalRequest.AncientOptionConditions, notify: false);
+            _ancientPremises = originalRequest.AncientOptionConditions;
             ReformatDocumentOnly();
             return;
         }

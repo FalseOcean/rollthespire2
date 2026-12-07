@@ -2,6 +2,7 @@ using System.Text.Json;
 using MegaCrit.Sts2.Core.Extensions;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.World.Snapshots;
+using RolltheSpire2.Core.Rng;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Identity;
@@ -34,6 +35,18 @@ internal static class MerchantRelicSearchChecks
             input.Character.CharacterKey, input.Ascension, input,
             new(version, version, "beta", "fixture", true, ""), AncientOptionConditionProfile.BroadDefault);
         var context = Context(authority);
+        // On this natural A1 map the same complete path pays all eight rooms.
+        // Removing the independent shop inventory observation keeps the seed unresolved.
+        const string mapSeed = "000000000020";
+        var mapQuery = SearchQuery.Empty with { StandardMapRoutes = [new(1, [new(
+            Enumerable.Repeat(StandardMapRoomType.RestSite, 4).Concat(Enumerable.Repeat(StandardMapRoomType.Elite, 4)).ToArray())])],
+            MerchantRelicConditions = [new(1, 1, new("RELIC", "ANCHOR"))] };
+        var mapContext = Context(Beta110FastSearchFixtureAuthority.CreateBeta111(BaseGameModelKeys.Characters.Defect, 1, 0, 1, version).WithWorldAuthority(null));
+        var mapPlan = SearchPreparationCompiler.Compile(SearchCompiler.Compile(mapQuery, mapContext), new(mapSeed, 1, 1, 1)).Plan!;
+        var mapResult = ProductionExactSearchEvaluator.Evaluate(mapPlan.Model, TrustedRootHashInput.FromCanonicalSeed(profile, mapSeed));
+        if (mapResult.Evaluation.Disposition != SearchDisposition.Unknown ||
+            !mapResult.Evaluation.Evidence.Any(e => e.Code == StandardMapExactEvaluator.RouteEvidenceCode && e.Act == 1))
+            throw new Exception("Expected independent four-rest/four-elite route and unresolved shop: " + mapResult.FailureCode);
         var root = TrustedRootHashInput.FromCanonicalSeed(profile, seed);
         var bags = RelicSequencePredictor.PredictFromRootHash(profile, root.RootHash, seed, authority.WorldAuthority);
         var offers = NormalMerchantRelicProjector.Project(root.RootHash, authority, bags, merchantCount: 2);
@@ -47,10 +60,33 @@ internal static class MerchantRelicSearchChecks
         SearchQueryEvaluation Evaluate(SearchQuery q, SearchContext? ctx = null) =>
             ProductionExactSearchEvaluator.Evaluate(Prepare(q, ctx:ctx).Model, root).Evaluation;
         void Check(bool ok, string name) { if (!ok) throw new InvalidDataException("MerchantRelic: " + name); }
+        var priced = NormalMerchantRelicProjector.ProjectForSeat(root.RootHash, authority, bags, 2, key => key == left ? null : 225);
+        var nativeShops = new MegaCrit.Sts2.Core.Random.Rng(root.RootHash, "shops");
+        foreach (var shop in priced.Merchants)
+        {
+            nativeShops.NextFloat(); nativeShops.NextFloat(); // left and middle rarities
+            int? NativePrice(ModelKey? key)
+            {
+                int price = (int)Math.Round(225 * nativeShops.NextFloat(.85f, 1.15f));
+                return key is null || key == left ? null : price;
+            }
+            var quotes = shop.Quotes!;
+            Check(quotes.Left == NativePrice(shop.Left.RelicKey) && quotes.Middle == NativePrice(shop.Middle.RelicKey)
+                && quotes.Right == NativePrice(quotes.RightRelic), "separate per-slot price rolls including unknown cost");
+            for (int i = 5; i < 42; ++i) nativeShops.NextFloat();
+        }
         Check113Bags(authority, root.RootHash);
+        CheckRawTailGate(authority);
         CheckRelicPoolCapture();
         Check113PotionStock();
         CheckColorlessPrefix(authority);
+        var shelfGpu = SelectShelfGpu(Prepare(query));
+        if (shelfGpu.MaximumRootWindowSize is not null || !shelfGpu.SupportsStandaloneLargeWindow)
+            throw new InvalidDataException("GPU shelf should expose its dense root window");
+        var dense = FamilyPhysicalQuote.Computation(shelfGpu, new(false, false, 1 << 20), null);
+        var compact = FamilyPhysicalQuote.Computation(shelfGpu, new(true, false, 1 << 20), null);
+        Check(dense?.NanosecondsPerInput is > 0 && compact?.NanosecondsPerInput > dense.NanosecondsPerInput &&
+            shelfGpu.QuotePhysicalWork(new(true, true, 100, true)) is null, "public shelf computation and compact ordinal work");
         var positive = Evaluate(query);
         Check(positive.Disposition == SearchDisposition.Match &&
             positive.Evidence.Any(e => e.RelatedKey == left && e.Ordinal == 1 && e.OutcomeId == "Left") &&
@@ -75,6 +111,26 @@ internal static class MerchantRelicSearchChecks
             Evaluate(query with { MerchantRelicConditions = [new(1, 2, later)] }, Context(partial)).Disposition == SearchDisposition.Unknown &&
             Evaluate(query with { MerchantRelicConditions = [new(1, 2, later), new(1, 1, later)] }, Context(partial)).Disposition == SearchDisposition.NoMatch,
             "partial window retains witnesses and independent rejections");
+        var five = NormalMerchantRelicProjector.Project(root.RootHash, authority, bags, merchantCount: 5);
+        var fifth = five.Merchants.Single(shop => shop.MerchantOrdinal == 5);
+        var fifthKey = fifth.Middle.RelicKey ?? throw new InvalidDataException("Missing fifth shelf witness");
+        var legacy = query with { MerchantRelicConditions = [new(1, 1, middle), new(5, 5, fifthKey)] };
+        var legacyHit = Evaluate(legacy);
+        Check(legacyHit.Disposition == SearchDisposition.Match && legacyHit.Evidence.Any(e => e.RelatedKey == fifthKey && e.Ordinal == 5),
+            "old independent windows retain the fifth visit and its Exact witness");
+        var outside = new[] { left, middle, later }.First(key => key != fifth.Left.RelicKey && key != fifth.Middle.RelicKey);
+        Check(Evaluate(query with { MerchantRelicConditions = [new(5, 5, outside)] }).Disposition == SearchDisposition.NoMatch,
+            "a target in an earlier shop does not satisfy a legacy lower bound");
+        var halfKnown = five with { Merchants = [
+            five.Merchants[0] with { Middle = five.Merchants[0].Middle with { RelicKey = null } }, fifth
+        ], IssueCode = "Fixture.UnknownOrdinarySlot" };
+        SearchDisposition Partial(params MerchantRelicCondition[] rows) =>
+            MerchantRelicQueryEvaluator.EvaluateProjection(rows, halfKnown, authority).Disposition;
+        Check(Partial(new MerchantRelicCondition(1, 1, left)) == SearchDisposition.Match &&
+            Partial(new MerchantRelicCondition(1, 1, later)) == SearchDisposition.Unknown &&
+            Partial(new(1, 1, later), new(5, 5, outside)) == SearchDisposition.NoMatch &&
+            Partial(new(5, 5, outside), new(1, 1, later)) == SearchDisposition.NoMatch,
+            "one unknown slot preserves a witnessed match and independent rejections in either condition order");
         var options = SearchPresetStore.CreateJsonOptions();
         var restored = JsonSerializer.Deserialize<SearchQuery>(JsonSerializer.Serialize(query, options), options)!;
         Check(Prepare(restored).Model.CompiledSearch.SemanticFingerprint == Prepare(query).Model.CompiledSearch.SemanticFingerprint &&
@@ -85,6 +141,17 @@ internal static class MerchantRelicSearchChecks
             throw new InvalidDataException("Invalid window accepted");
         }
         catch (ArgumentException ex) when (ex.Message == "MerchantRelic:InvalidWindow") { }
+        var partialRequest = Prepare(query, ctx: Context(partial));
+        SelectShelfGpu(partialRequest);
+        if (!NormalMerchantShelfGpuPlan.TryCompile(partialRequest.Model, out var retained, out _) ||
+            retained is null || !retained.MayRetainUnknown || !retained.Reference(root.RootHash))
+            throw new InvalidDataException("GPU reference must retain the partial second-store candidate");
+        var miss = Prepare(query with { MerchantRelicConditions = [new(1, 1, later), new(2, 2, left)] }, ctx: Context(partial));
+        Check(NormalMerchantShelfGpuPlan.TryCompile(miss.Model, out var rejecting, out _) && rejecting is not null &&
+            !rejecting.Reference(root.RootHash), "known first-store mismatch still rejects with uncertain future inventory");
+        if (Environment.GetEnvironmentVariable("RT2_SHELF_GPU_PARITY") == "1")
+            foreach (var request in new[] { Prepare(query), partialRequest, miss })
+                CheckGpuOrdinalsAsync(request).GetAwaiter().GetResult();
         foreach (bool skip in new[] { false, true })
         {
             var plan = Prepare(query, skip);
@@ -101,6 +168,146 @@ internal static class MerchantRelicSearchChecks
         }
         Console.WriteLine($"MERCHANT_RELIC_SEARCH=PASS;seed={seed};left={left};middle={middle};laterMiddle={later};partialWindowsAndSkipVerified=true");
         return 0;
+    }
+
+    private static void CheckRawTailGate(RuntimeContextAuthoritySnapshot authority)
+    {
+        var generation = authority.WorldAuthority!.Beta109Generation!;
+        var buckets = generation.PlayerRelicBuckets.Select((bucket, lane) =>
+        {
+            if (lane >= 2) return bucket;
+            var extra = Enumerable.Range(0, 5).Select(i => new Beta109RelicBucketEntrySnapshot(
+                new("RELIC", $"TAIL_LANE{lane}_{i}"), lane != 0 || i != 0, true));
+            var entries = bucket.OrderedEntries.Concat(extra).ToArray();
+            return bucket with { OrderedRelics = entries.Select(entry => entry.RelicKey).ToArray(), OrderedEntries = entries };
+        }).ToArray();
+        var exact = authority.WithWorldAuthority(authority.WorldAuthority with
+            { Beta109Generation = generation with { PlayerRelicBuckets = buckets } });
+        var query = SearchQuery.Empty with { MerchantRelicConditions =
+            [new(1, 3, new("RELIC", "M_PLAYER_C0")), new(1, 3, new("RELIC", "M_PLAYER_C1")), new(1, 3, new("RELIC", "M_PLAYER_U0"))] };
+
+        NormalMerchantShelfGpuPlan Prepare(RuntimeContextAuthoritySnapshot input)
+        {
+            var context = SearchContextFactory.From(input.ProfileId, input.Character.CharacterKey, input.Ascension, input,
+                new("0.113.1", "0.113.1", "beta", "fixture", true, ""), AncientOptionConditionProfile.BroadDefault);
+            var request = SearchPreparationCompiler.Compile(SearchCompiler.Compile(query, context),
+                new("000000000000", 1, 1, 1)).Plan!;
+            if (!NormalMerchantShelfGpuPlan.TryCompile(request.Model, out var plan, out string issue))
+                throw new InvalidDataException("ShelfRawTailPrepare:" + issue);
+            return plan!;
+        }
+
+        var body = Prepare(exact);
+        if (!body.UsesRawTailGate || Prepare(exact.WithEffectAuthority(exact.EffectAuthority! with
+                { MerchantInitialInventoryShapeExact = false, MerchantPotionStock = null })).UsesRawTailGate)
+            throw new InvalidDataException("ShelfRawTailRequiresKnownStockAndShape");
+        uint[] meta = body.Buffers[0];
+        int cursor = 23 + (int)meta[1] * 3;
+        int groupCount = (int)meta[cursor++];
+        var groups = new List<(int Fork, int Length, (int Position, int Deadline)[] Targets)>();
+        for (int group = 0; group < groupCount; group++)
+        {
+            int fork = (int)meta[cursor++], length = (int)meta[cursor++], count = (int)meta[cursor++];
+            var targets = new (int Position, int Deadline)[count];
+            for (int i = 0; i < count; i++) targets[i] = ((int)meta[cursor++], (int)meta[cursor++]);
+            groups.Add((fork, length, targets));
+        }
+        if (groupCount != 2 || !groups.Any(g => g.Targets.Length == 2 && g.Targets.All(t => t.Deadline == 6)) ||
+            !groups.Any(g => g.Targets is [{ Deadline: 4 }]))
+            throw new InvalidDataException("ShelfRawTailCrossLaneAndExcludedEntryBound");
+
+        var pairLane = groups.Single(g => g.Targets.Length == 2);
+        var singleLane = groups.Single(g => g.Targets.Length == 1);
+        double gatePass = 6d * 5 / (pairLane.Length * (pairLane.Length - 1)) * 4 / singleLane.Length;
+        if (body.RawTailSurvival is not double estimated || Math.Abs(estimated - gatePass) > 1e-12)
+            throw new InvalidDataException("ShelfRawTailPricesDistinctPositionsWithoutReplacement");
+
+        bool CheckTail(ulong root)
+        {
+            bool keep = true;
+            foreach (var group in groups)
+            {
+                var upfront = new Xoshiro256StarStar(Beta111Profile.Instance.DeriveNamedStreamSeed(root, "up_front"));
+                for (int i = 0; i < group.Fork; i++) upfront.NextUInt64();
+                ulong seed = upfront.NextUInt64();
+                var shuffled = Enumerable.Range(0, group.Length).ToArray();
+                new Xoshiro256StarStar(seed).UnstableShuffle(shuffled);
+                bool full = group.Targets.All(t => Array.IndexOf(shuffled, t.Position) >= group.Length - t.Deadline);
+
+                var rng = new Xoshiro256StarStar(seed);
+                var pending = group.Targets.ToArray();
+                bool tracked = true;
+                for (int draw = 1; draw <= pending.Max(t => t.Deadline); draw++)
+                {
+                    int last = group.Length - draw, chosen = rng.NextInt(last + 1);
+                    for (int i = 0; i < pending.Length; i++)
+                    {
+                        var (position, deadline) = pending[i];
+                        if (position < 0) continue;
+                        if (position == chosen) pending[i].Position = -1;
+                        else
+                        {
+                            if (draw == deadline) tracked = false;
+                            if (position == last) pending[i].Position = chosen;
+                        }
+                    }
+                }
+                if (tracked != full) throw new InvalidDataException("ShelfRawTailTrackedPositionsDisagreeWithShuffle");
+                keep &= tracked;
+            }
+            return keep;
+        }
+
+        int hits = 0, rejects = 0;
+        for (ulong root = 0; root < 1024; root++)
+        {
+            bool keep = CheckTail(root), reference = body.Reference(root);
+            if (!keep && reference) throw new InvalidDataException("ShelfRawTailFalseReject:" + root);
+            if (reference) hits++;
+            if (!keep) rejects++;
+        }
+        if (hits == 0 || rejects == 0) throw new InvalidDataException("ShelfRawTailPositiveAndNegativeCoverage");
+        Console.WriteLine($"SHELF_RAW_TAIL_CPU_PASS roots=1024;hits={hits};gateRejects={rejects};crossLane=true;unknownStockBypass=true");
+    }
+
+    private static FilterBodyDescription SelectShelfGpu(PreparedSearch request)
+    {
+        var plan = FamilyExecutionCoordinator.Plan(request, gpuAvailable: true, gpuFloat64Available: false);
+        var stage = plan.OrderedFamilies.SingleOrDefault(family => family.Coverage.Contains(MerchantRelicCondition.Domain));
+        if (stage?.UsesGpu != true || stage.NumericRequirements != GpuNumericRequirements.Int64)
+            throw new InvalidDataException("Production plan must select the pure integer ordinary shelf GPU stage");
+        if (FamilyExecutionCoordinator.Plan(request, gpuAvailable: false).OrderedFamilies.Any(family =>
+            family.Coverage.Contains(MerchantRelicCondition.Domain)))
+            throw new InvalidDataException("CPU-only ordinary shelf must keep the Exact obligation");
+        return stage;
+    }
+
+    private static async Task CheckGpuOrdinalsAsync(PreparedSearch request)
+    {
+        const int count = 259;
+        var batch = new SearchBatch(13, count);
+        var body = SelectShelfGpu(request);
+        await using var services = new FilterRuntimeServices(requiresGpu: true, failOnPhysicalRecovery: true);
+        var execution = body.CreateExecution!(body, services);
+        try
+        {
+            bool[] keep = Enumerable.Range(0, count).Select(i =>
+            {
+                var seed = Beta110SeedCodec.FormatOrdinal(batch.BatchBase + (ulong)i);
+                var input = TrustedRootHashInput.FromCanonicalSeed(Beta111Profile.Instance, seed);
+                return ProductionExactSearchEvaluator.Evaluate(request.Model, input).Evaluation.Disposition != SearchDisposition.NoMatch;
+            }).ToArray();
+            foreach (var input in new[] { FamilyCandidateSet.Dense(batch), FamilyCandidateSet.FromSortedAbi1(batch,
+                Enumerable.Range(0, count).Where(i => i % 3 != 1).Select(i => (ulong)i).ToArray()) })
+            {
+                var actual = await execution.FilterAsync(services, input, CancellationToken.None);
+                var expected = input.EnumerateLogicalOrdinals().Where(i => keep[(int)i]).ToArray();
+                if (actual.Batch != batch || !actual.ExportAbi1().ToArray().SequenceEqual(expected))
+                    throw new InvalidDataException("Ordinary shelf GPU ordered ordinals differ from full Production Exact");
+                Console.WriteLine($"SHELF_GPU_ABI1_PASS dense={input.IsDense};base={batch.BatchBase};inputs={input.Count};kept={expected.Length}");
+            }
+        }
+        finally { await execution.DisposeAsync(services); }
     }
 
     private sealed class ObservedPool(object? result)
@@ -286,6 +493,51 @@ internal static class MerchantRelicSearchChecks
         var prefix = Project(partial).Lanes.Single(l => l.Kind == RelicSequenceKind.Shop);
         if (prefix.Precision != PredictionPrecision.Partial || prefix.FullEntries.Count != 1 || prefix.Entries[0].RelicKey != shop[0].RelicKey)
             throw new Exception("Uncertain eligibility erased or extended proven shop prefix");
+        var observedFirst = shop[0].RelicKey;
+        var contextual = inputs with { PlayerRelicBuckets = inputs.PlayerRelicBuckets.Select(bucket =>
+            !bucket.BucketId.EndsWith(":Shop") ? bucket : bucket with { OrderedEntries = bucket.OrderedEntries.Select(entry =>
+                entry.RelicKey == observedFirst ? entry with { UnmodeledRunEligibility = true } : entry).ToArray() }).ToArray() };
+        var contextualBags = Project(contextual);
+        var uncertain = NormalMerchantRelicProjector.ProjectForSeat(root, authority, contextualBags, 1, _ => 150).Merchants.Single();
+        if (uncertain.Quotes?.RightRelic is not null || uncertain.Left.RelicKey is null || uncertain.Middle.RelicKey is null ||
+            contextualBags.GetPlayerLane(RelicSequenceKind.Shop)!.Entries.Count != 0)
+            throw new Exception("A contextual right-slot candidate must not shadow independent, observed slots");
+        var denied = contextual with { PlayerRelicBuckets = contextual.PlayerRelicBuckets.Select(bucket => bucket with {
+            OrderedEntries = bucket.OrderedEntries.Select(entry => entry.RelicKey == observedFirst ?
+                entry with { IsAllowedInShops = false } : entry).ToArray() }).ToArray() };
+        var next = NormalMerchantRelicProjector.ProjectForSeat(root, authority, Project(denied), 1, _ => 150).Merchants.Single();
+        if (next.Quotes?.RightRelic != shop[1].RelicKey)
+            throw new Exception("Denied sale must advance to the next eligible right-slot identity");
+        var singleton = inputs with { PlayerRelicBuckets = inputs.PlayerRelicBuckets.Select(bucket =>
+            !bucket.BucketId.EndsWith(":Shop") ? bucket : bucket with { OrderedRelics = [observedFirst],
+                OrderedEntries = [bucket.OrderedEntries.Single(e => e.RelicKey == observedFirst)] }).ToArray() };
+        void VerifySearch(Beta109WorldGenerationSnapshot generation, CombatRewardSequenceOrderMode mode,
+            SearchDisposition expected, params ModelKey?[] targets)
+        {
+            const string seed = "6Q8LL102Y4CF";
+            var captured = authority.WithWorldAuthority(world with { Beta109Generation = generation });
+            var q = SearchQuery.Empty with { RelicShopSequenceConditions = [new(3, mode, targets)] };
+            var search = SearchPreparationCompiler.Compile(SearchCompiler.Compile(q, context with { Authority = captured }),
+                new(seed, 1, 1, 1)).Plan!;
+            var exact = ProductionExactSearchEvaluator.Evaluate(search.Model, TrustedRootHashInput.FromCanonicalSeed(Beta111Profile.Instance, seed));
+            if (exact.Evaluation.Disposition != expected)
+                throw new Exception($"Shop prefix Exact {mode}: {exact.Evaluation.Disposition}, {exact.FailureCode}, expected {expected}");
+            async Task Scan()
+            {
+                await using var session = FamilyExecutionCoordinator.Start(search, gpuAvailable: false);
+                await session.Completion.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+                bool delivered = session.TryReadCandidate(out var candidate);
+                if (delivered != (expected != SearchDisposition.NoMatch) || delivered && candidate!.ValidationDisposition != expected)
+                    throw new Exception("Selected shop reference stage disagrees with Exact: " + expected);
+            }
+            Scan().GetAwaiter().GetResult();
+        }
+        VerifySearch(singleton, CombatRewardSequenceOrderMode.Ordered, SearchDisposition.Match, observedFirst, null, null);
+        VerifySearch(singleton, CombatRewardSequenceOrderMode.Unordered, SearchDisposition.Match, null, null, observedFirst);
+        VerifySearch(singleton, CombatRewardSequenceOrderMode.Unordered, SearchDisposition.NoMatch, observedFirst, observedFirst, null);
+        VerifySearch(singleton, CombatRewardSequenceOrderMode.Ordered, SearchDisposition.NoMatch, shop[1].RelicKey, null, null);
+        VerifySearch(contextual, CombatRewardSequenceOrderMode.Ordered, SearchDisposition.Unknown, observedFirst, null, null);
+        VerifySearch(denied, CombatRewardSequenceOrderMode.Ordered, SearchDisposition.Match, shop[1].RelicKey, null, null);
         var ordinaryOnly = inputs with { RelicShopEligibilityAuthorityExact = false,
             PlayerRelicBuckets = inputs.PlayerRelicBuckets.Select(b => b.BucketId.EndsWith(":Common") ?
                 b with { OrderedEntries = b.OrderedEntries.Select(e => e with { ShopEligibilityExact = false }).ToArray() } : b).ToArray() };
@@ -325,13 +577,18 @@ internal static class MerchantRelicSearchChecks
                 // Three potion prices and five colored cards. Then U/upgrade/price, R/upgrade/price, sale/price.
                 for (int i = 0; i < 23; i++) native.NextUnsignedLong();
                 var uncommon = authority.UncommonPool[native.NextInt(authority.UncommonPool.Count)];
-                native.NextUnsignedLong(); native.NextUnsignedLong();
+                native.NextUnsignedLong();
+                int uncommonPrice = (int)MathF.Round(86 * native.NextFloat(.95f, 1.05f));
                 var rare = authority.RarePool[native.NextInt(authority.RarePool.Count)];
-                for (int i = 0; i < 4; i++) native.NextUnsignedLong();
+                native.NextUnsignedLong();
+                int rarePrice = (int)MathF.Round(172 * native.NextFloat(.95f, 1.05f));
+                native.NextUnsignedLong(); native.NextUnsignedLong();
                 var shop = five.Merchants[ordinal - 1];
                 if (shop.UncommonColorless != uncommon || shop.RareColorless != rare ||
+                    MerchantCardPrice.Calculate(EffectCardRarity.Uncommon, true, shop.UncommonPriceRoll) != uncommonPrice ||
+                    MerchantCardPrice.Calculate(EffectCardRarity.Rare, true, shop.RarePriceRoll) != rarePrice ||
                     shop.OutgoingShopsState.CallCount != native.ToSerializable().counter)
-                    throw new Exception("Native colorless identity or outgoing Shops stream disagrees");
+                    throw new Exception("Native colorless identity, price or outgoing Shops stream disagrees");
             }
             var prefix = Beta111NormalMerchantColorlessSequenceProjector.Project(root, authority with { PotionStock = sparse }, 5);
             if (prefix.Merchants.Count != firstIncomplete - 1) throw new Exception("Seed-dependent potion stock prefix");

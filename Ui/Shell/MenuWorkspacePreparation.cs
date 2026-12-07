@@ -164,7 +164,7 @@ internal sealed class MenuWorkspacePreparation : IDisposable
             freshGlobal = fresh.CompleteOnMainThread(); }
         bool reuseGlobal = globalInput.SemanticEquals(freshGlobal);
         RuntimeAuthoritySnapshot global = reuseGlobal
-            ? (_globalDerived ??= Compute(globalInput.Derive)).GetAwaiter().GetResult() with { CapturedAtUtc = freshGlobal.CapturedAtUtc }
+            ? freshGlobal.Bind((_globalDerived ??= Compute(globalInput.Derive)).GetAwaiter().GetResult() with { CapturedAtUtc = freshGlobal.CapturedAtUtc })
             : Compute(freshGlobal.Derive).GetAwaiter().GetResult();
         var draft = _workspace.RefreshPreparedWorkbenchRead(_draft!.GetAwaiter().GetResult());
         SelectContext(draft);

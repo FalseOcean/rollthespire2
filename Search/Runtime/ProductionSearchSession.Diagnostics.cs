@@ -71,11 +71,11 @@ public sealed partial class ProductionSearchSession
             first?.Code ?? string.Empty, first?.Seed ?? string.Empty);
     }
 
-    private void LogFault(Exception exception, string phase)
+    private void LogFault(Exception exception, string phase, string messageKey = "issues.search_failed")
     {
         if(!_loggedExceptions.Add(exception.GetBaseException())) { RuntimeLog.TryBackgroundWarning($"searchFaultTransition=true;phase={phase};canonicalFaultAlreadyRecorded=true"); return; }
         Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(exception,
-            "SearchExecutionFailed", nameof(ProductionSearchSession), phase, "issues.search_failed",
+            "SearchExecutionFailed", nameof(ProductionSearchSession), phase, messageKey,
             correlationId: $"session={RuntimeLog.SessionId};plan={ExecutionPlan.PlanId};start={_plan.CanonicalStartSeed};safeCursor={GetSafeNextOrdinal()};context={_plan.SnapshotFingerprint}");
         if(Interlocked.Exchange(ref _loggedFault, 1)!=0)
         {
@@ -114,8 +114,8 @@ public sealed partial class ProductionSearchSession
         _representativeSeeds.TryAdd(code, seed);
         Interlocked.CompareExchange(ref _firstFailure, new(code, seed), null);
         TryDiagnostic(() => Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(exception, code,
-            nameof(ProductionSearchSession), stage, "issues.search_failed",
-            correlationId: $"seed={seed};ordinal={ordinal};query={_model.CompiledSearch.SemanticFingerprint};context={_plan.SnapshotFingerprint};plan={ExecutionPlan.PlanId};pending=true"), stage);
+            nameof(ProductionSearchSession), stage, "issues.candidate_pending",
+            Infrastructure.Diagnostics.RuntimeIssueSeverity.Warning, correlationId: $"seed={seed};ordinal={ordinal};query={_model.CompiledSearch.SemanticFingerprint};context={_plan.SnapshotFingerprint};plan={ExecutionPlan.PlanId};pending=true"), stage);
     }
 
     private void RecordCleanupFailure(Exception exception, string stage)
@@ -123,7 +123,7 @@ public sealed partial class ProductionSearchSession
         // The owner is disposed once and is never reused. Retain the calculation
         // outcome and report cleanup separately, including its original chain.
         _cleanupIssue += (string.IsNullOrEmpty(_cleanupIssue) ? "" : "\n") + stage + ": " + exception;
-        TryDiagnostic(() => LogFault(exception, stage), stage);
+        TryDiagnostic(() => LogFault(exception, stage, "workflow.cleanup_issue"), stage);
     }
 
     private string[] BatchExecutionWarnings(SearchBatch batch)

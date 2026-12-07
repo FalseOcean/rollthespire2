@@ -211,7 +211,8 @@ internal sealed partial class DeveloperNotesPage : MarginContainer, IAppPage, IR
         }
         else
         {
-            _articleNotice.Text = Local("未能打开浏览器，可自行访问：", "Could not open the browser. Visit: ") + url;
+            _articleNotice.Text = JsonUiTextProvider.CreateUi13(_uiText?.LanguageCode ?? "en")
+                .Format("issues.notes_browser_failed", url);
             _articleNotice.Show();
         }
     }

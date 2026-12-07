@@ -100,6 +100,7 @@ internal sealed record PredictorRouteNodeKnowledge(PredictorPosition Position,
 {
     // These improve already projected card effects; they never block the node.
     public ImmutableArray<ModelKey> UnmodeledRelics { get; init; } = [];
+    public ImmutableArray<ModelKey> UnmodeledExternalSources { get; init; } = [];
     public PredictorDowsingPremise? DowsingPremise { get; init; }
     public ImmutableArray<PredictorOptionalObtainInput> OptionalObtainInputs { get; init; } = [];
     public ImmutableArray<PredictorObtainHealthEffect> ObtainHealthEffects { get; init; } = [];

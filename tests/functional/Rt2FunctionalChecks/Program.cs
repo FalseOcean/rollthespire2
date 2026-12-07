@@ -33,6 +33,7 @@ if (args.Contains("--crystal-search-integration", StringComparer.Ordinal)) retur
 if (args.Contains("--event-operation-authority", StringComparer.Ordinal)) return EventOperationAuthorityChecks.Run();
 if (args.Contains("--crystal-native-pools", StringComparer.Ordinal)) return CrystalNativePoolChecks.Run();
 if (args.Contains("--event-opportunity-persistence", StringComparer.Ordinal)) return EventOpportunityPersistenceChecks.Run();
+if (args.Contains("--event-opportunities-gpu", StringComparer.Ordinal)) return EventOpportunityGpuChecks.Run();
 if (args.Contains("--event-opportunities", StringComparer.Ordinal)) return EventOpportunityChecks.Run();
 if (args.Contains("--crystal-seed-goals", StringComparer.Ordinal)) return CrystalSeedGoalChecks.Run();
 if (args.Contains("--event-opportunity-editor", StringComparer.Ordinal)) return EventOpportunityEditorChecks.Run();
@@ -118,6 +119,7 @@ if (args.Contains("--predictor-runtime-obtain", StringComparer.Ordinal)) return 
 if (args.Contains("--predictor-runtime-map", StringComparer.Ordinal)) return PredictorRuntimeSourceChecks.Run(domain: "map");
 if (args.Contains("--predictor-operation", StringComparer.Ordinal)) return PredictorRuntimeSourceChecks.Run(domain: "operation");
 if (args.Contains("--neow-operation", StringComparer.Ordinal)) return PredictorRuntimeSourceChecks.Run(domain: "neow-operation");
+if (args.Contains("--hextech-rune-availability", StringComparer.Ordinal)) return HextechRuneAvailabilityChecks.Run();
 if (args.Contains("--predictor-runtime-native-events", StringComparer.Ordinal)) return PredictorRuntimeSourceChecks.Run(domain: "events");
 if (args.Contains("--transformation-relic")) return TransformationRelicContinuationChecks.Run();
 if (args.Contains("--runtime-version-profile", StringComparer.Ordinal)) return RuntimeVersionProfileChecks.Run();
@@ -140,7 +142,10 @@ if (args.Contains("--feedback-search", StringComparer.Ordinal)) return SearchFee
 if (args.Contains("--shared-presets", StringComparer.Ordinal)) return PresetShareChecks.Run();
 if (args.Contains("--preset-workbench", StringComparer.Ordinal)) return PresetWorkbenchChecks.Run();
 if (args.Contains("--party-search-context", StringComparer.Ordinal)) return PresetWorkbenchChecks.RunPartySearchContext();
+if (args.Contains("--custom-run-search-checks", StringComparer.Ordinal)) return CustomRunSearchChecks.Run();
+if (args.Contains("--custom-run-workbench", StringComparer.Ordinal)) return CustomRunWorkbenchChecks.Run();
 if (args.Contains("--seed-library-workflow", StringComparer.Ordinal)) return SeedLibraryWorkflowChecks.Run();
+if (args.Contains("--custom-result-analysis", StringComparer.Ordinal)) return SeedLibraryWorkflowChecks.Run(customResultOnly: true);
 if (args.Contains("--archived-history", StringComparer.Ordinal)) return SeedLibraryWorkflowChecks.Run(archivedHistory: true);
 if (args.Contains("--seed-library-persistence", StringComparer.Ordinal)) return SeedLibraryPersistenceChecks.Run();
 if (args.Contains("--card-collection-store", StringComparer.Ordinal)) return CardCollectionStoreChecks.Run();

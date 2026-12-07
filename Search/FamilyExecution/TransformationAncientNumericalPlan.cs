@@ -18,14 +18,16 @@ internal sealed partial class TransformationAncientNumericalPlan
 
     private static readonly TransformationAncientNumericalPlan Impossible = new(0, 0, [], 0, 0, 0, false);
     private readonly ulong _streamSeedOffset;
+    private readonly int _openingDraws;
     private readonly int _drawCount, _counterCount, _minimumTargets, _minimumRare;
     private readonly CandidateRule[] _candidateRules;
     private readonly bool _requiresRareRemainder;
 
     private TransformationAncientNumericalPlan(ulong streamSeedOffset, int drawCount, CandidateRule[] candidateRules,
-        int counterCount, int minimumTargets, int minimumRare, bool requiresRareRemainder)
+        int counterCount, int minimumTargets, int minimumRare, bool requiresRareRemainder, int openingDraws = 0)
     {
         _streamSeedOffset = streamSeedOffset;
+        _openingDraws = openingDraws;
         _drawCount = drawCount;
         _candidateRules = candidateRules;
         _counterCount = counterCount;
@@ -40,17 +42,16 @@ internal sealed partial class TransformationAncientNumericalPlan
         var evaluation = model.Evaluation;
         if (evaluation.TransformationAggregate is not { UsesAncient: true, UsesNeow: false, UsesEvents: false } condition ||
             authority.ProfileId != RuntimeProfileId.Beta111 || authority.PlayersCount != 1 ||
-            authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113 ||
-            !ScopedTransformationPools.StartsAncientAtInitialCursor(model, evaluation.NeowRoute?.RouteRelicKey))
+            authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113)
             return null;
 
-        // The opening preserves the initial cursor. Its offer is checked by N
-        // and Exact; the query already carries the planned material count.
+        // Only the named opening advances this stream. The Ancient uses the authored count.
+        int openingDraws = ScopedTransformationPools.OpeningDrawCount(model, evaluation.NeowRoute?.RouteRelicKey);
         int drawCount = condition.AncientOpportunityCount;
         if (drawCount > TransformationRelicProjector.ProjectionDrawBudget) return null;
         if (drawCount == 0) return Impossible;
 
-        var projector = TransformationRelicProjector.Capture(authority.EffectAuthority);
+        var projector = TransformationRelicProjector.Capture(authority.EffectAuthority, assumeAuthoredBasics: true);
         if (projector is null) return null;
         var ordered = projector.OrderedCandidates;
         var rarities = new Dictionary<ModelKey, bool>();
@@ -102,13 +103,14 @@ internal sealed partial class TransformationAncientNumericalPlan
             candidateRules[index] = byCard[ordered[index].CardKey];
         // Beta111 named streams add their name hash to the player root.
         ulong streamSeedOffset = Beta111Profile.Instance.DeriveNamedStreamSeed((ulong)authority.PlayerSlotIndex, "transformations");
-        return new(streamSeedOffset, drawCount, candidateRules, counterCount, (int)minimumTargets, minimumRare, requiresRareRemainder);
+        return new(streamSeedOffset, drawCount, candidateRules, counterCount, (int)minimumTargets, minimumRare, requiresRareRemainder, openingDraws);
     }
 
     internal bool Matches(ulong root)
     {
         if (_drawCount == 0) return false;
         var rng = new Beta110FastRng(unchecked(root + _streamSeedOffset));
+        for (int i = 0; i < _openingDraws; i++) rng.NextDouble();
         Span<int> occurrences = stackalloc int[_counterCount];
         occurrences.Clear();
         int targets = _minimumTargets, rare = _minimumRare;
@@ -131,7 +133,7 @@ internal sealed partial class TransformationAncientNumericalPlan
     // A shared counter belongs to the card identity and observes all its occurrences.
     internal uint[][] PackGpu()
     {
-        uint[] meta = new uint[8 + 2 * _counterCount];
+        uint[] meta = new uint[9 + 2 * _counterCount];
         meta[0] = (uint)_streamSeedOffset;
         meta[1] = (uint)(_streamSeedOffset >> 32);
         meta[2] = (uint)_drawCount;
@@ -140,6 +142,7 @@ internal sealed partial class TransformationAncientNumericalPlan
         meta[5] = (uint)_minimumRare;
         meta[6] = _requiresRareRemainder ? 1u : 0u;
         meta[7] = (uint)_counterCount;
+        meta[^1] = (uint)_openingDraws;
         var pool = new uint[_candidateRules.Length];
         for (int index = 0; index < pool.Length; index++)
         {

@@ -226,6 +226,7 @@ internal sealed partial class PredictorRun
                 _restModelTrace?.DigBefore(this);
                 var digging = Working;
                 ModelKey pulled = PredictorRewardGeneration.PullRelic(Context, ref digging);
+                Context.Operation?.KnownResults?.RecordModel(new("RELIC", "SHOVEL"), OperationOutcomeAction.ObtainRelic, pulled);
                 PredictorSettlementEffects.RequireImplementedRelic(pulled, context: Context);
                 Working = digging;
                 _restModelTrace?.DigAfter(this, pulled);

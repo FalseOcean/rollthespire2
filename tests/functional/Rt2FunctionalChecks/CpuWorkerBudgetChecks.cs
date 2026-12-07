@@ -89,15 +89,21 @@ internal static class CpuWorkerBudgetChecks
         foreach (ulong start in starts)
         {
             var seed = CpuPackedSeed12.FromOrdinal(start);
+            var dense = new CpuDenseSeedRoots(start);
             Beta110SeedCodec.WriteOrdinal(start, oracle);
             for (int offset = 0; offset < 70; offset++)
             {
                 BinaryPrimitives.WriteUInt64LittleEndian(bytes, seed.First8);
                 BinaryPrimitives.WriteUInt32LittleEndian(bytes[8..], seed.Tail4);
                 Check(bytes.SequenceEqual(oracle), "packed preserves all twelve visible bytes and radix34 carry");
-                Check(seed.Hash() == XxHash64.Hash(oracle, 0), "packed hash matches general xxHash64 seed0");
+                ulong expectedRoot = XxHash64.Hash(oracle, 0);
+                Check(seed.Hash() == expectedRoot, "packed hash matches general xxHash64 seed0");
+                Check(dense.Hash() == expectedRoot, "dense cached prefix matches general xxHash64 seed0");
                 if (offset + 1 < 70)
+                {
                     Check(seed.Advance() == Beta110SeedCodec.Advance(oracle, 1), "packed carry agrees with byte codec");
+                    dense.Advance();
+                }
             }
         }
         var last = CpuPackedSeed12.FromOrdinal(Beta110SeedCodec.SpaceSize - 1);

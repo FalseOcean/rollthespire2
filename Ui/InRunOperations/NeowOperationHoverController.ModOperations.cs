@@ -25,10 +25,8 @@ internal sealed partial class NeowOperationHoverController
             _stamp = ModCaptureFailureStamp(error);
             RuntimeLog.Fault("operationPredictionFailed=true;stage=mod-operation-capture;feature=" +
                 _request!.Mod!.Setting.Id + ";source=" + _request.Source, error);
-            PresentPreview(new(_request.Source, [], [], false, [], [])
+            PrepareView(new(_request.Source, [], [], false, [], [])
             { Faults = [new("ModOperationCapture", [], error)] });
-            PositionView();
-            _poll = .5;
             return false;
         }
     }

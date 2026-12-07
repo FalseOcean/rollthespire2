@@ -32,12 +32,12 @@ internal sealed partial class NeowFamily
             SurvivalResolver=null,ExpectedCostResolver=null
         };
         Func<FamilyPhysicalQuoteRequest,FamilyPhysicalQuote?> raw=g=>capsuleNiche ? null : NeowWorkEstimate.Cpu(this,_workEstimate,g,workers,
-            gate,fixedPair:pair is not null,directLocal:local is not null,fourWay:fourWay);
+            gate,fixedPair:pair is not null,directLocal:local is not null,fourWay:fourWay,drawGate:local?.DrawGate);
         var snapshot=FamilyAuxiliaryEvidence.Read<CpuCostSnapshot?>(nameof(NeowFamily),"CostSnapshot",CpuCostCalibration.Capture,null);
         yield return new(prepared,revision,_profile.ProfileId)
         {
             CpuWorkers=workers,WindowCapacity=65536,PreferredRootWindowSize=65536,CpuChunkCapacity=CpuFilterExecution.Capacity,InputIdentity=_inputIdentity,
-            PlayersCount=_plan.Authority.PlayersCount,
+            PlayersCount=_plan.Authority.PlayersCount, SmallTailCpuMatcher=matcher,
             PerformanceProjection=compact=>CpuFilterExecution.Describe(FamilyId,revision,workers,65536,true,fourWay is not null,compact,fourWay is {Enabled:true}?fourWay:null),
             Cost=new(){CalibrationQuote=raw,CanonicalScope=_canonicalScope,
                 CanonicalWorkShape=_=>FamilyCanonicalCostShape.DescribeNeow(_plan,_gpuPlan),

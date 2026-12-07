@@ -26,9 +26,15 @@ internal static class SeedLibraryContextCapture
             ? draft.Players.Select(p => new SeedLibraryPlayer(p.Slot, p.Character, LobbyUnlockReadout.Copy(p.RequireUnlocks()),
                 p.UnlockSource, draft.Query.Players[p.Slot].AncientPremises,
                 OpeningPremise(draft.Query.Players[p.Slot].Conditions), null)).ToArray()
-            : [new SeedLibraryPlayer(0, draft.Character, (draft.UseFullUnlocks ? UnlockState.all : SaveManager.Instance.GenerateUnlockStateFromProgress()).ToSerializable(),
-                draft.UseFullUnlocks ? "AssumedFullyUnlocked" : "CapturedLocalProfile", draft.AncientPremises, OpeningPremise(draft.Query), null)];
-        return new(runtime.Detection.NormalizedVersion, runtime.Profile.ProfileId, draft.Mode, draft.Ascension, players);
+            : [new SeedLibraryPlayer(0, draft.Character, SeedSearchEnvironmentInputs.Ordinary(draft.Environment, runtime)?.FullUnlocks() ?? (draft.SoloLobbyUnlocks is { } slot
+                    ? LobbyUnlockReadout.Copy(slot)
+                    : (draft.UseFullUnlocks ? UnlockState.all : SaveManager.Instance.GenerateUnlockStateFromProgress()).ToSerializable()),
+                draft.SoloLobbyUnlocks is not null ? "CapturedLobbySlot" : draft.UseFullUnlocks ? "AssumedFullyUnlocked" : "CapturedLocalProfile", draft.AncientPremises, OpeningPremise(draft.Query), null)];
+        return new(runtime.Detection.NormalizedVersion, runtime.Profile.ProfileId, draft.Mode, draft.Ascension, players)
+        {
+            SearchEnvironment = draft.Environment,
+            CustomRun = draft.Query.CustomRun is { } config ? config with { Modifiers = config.Modifiers.ToArray() } : null
+        };
     }
 
     internal static SeedLibraryContext WithWitness(SeedLibraryContext context, SearchCandidate candidate)

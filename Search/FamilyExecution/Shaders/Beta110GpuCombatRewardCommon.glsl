@@ -216,7 +216,7 @@ bool cr_replay_query_literal_relic_consumption(uint relic,uint64_t root_hash,ino
     // Capsule nested outputs are deliberately not executed. The authored Capsule
     // itself consumes one Rewards rarity roll per nested relic; hidden nested relic
     // behavior belongs to Exact unless explicitly represented by Reward context.
-#ifndef RT2_C_OPENING_REPLAY_CROP
+#if !defined(RT2_C_OPENING_REPLAY_CROP) || defined(RT2_C_LITERAL_OPENING)
     if(relic==3u){cr_next_float(state.rewards);cr_next_float(state.rewards);return true;}
     if(relic==28u){cr_next_float(state.rewards);return true;}
 #endif

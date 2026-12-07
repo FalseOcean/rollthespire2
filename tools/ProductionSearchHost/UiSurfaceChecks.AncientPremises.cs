@@ -5,11 +5,22 @@ using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.World;
-using RolltheSpire2.Ui.Components;
+using RolltheSpire2.Core.Identity;
+using Godot;
 using RolltheSpire2.Ui.Pages.Analysis;
 
 internal static partial class UiSurfaceChecks
 {
+    private static CheckButton VisibleAncientPremise(Node page, IReadOnlyList<Button> tabs, int act, ModelKey key)
+    {
+        tabs[act - 1].EmitSignal(Button.SignalName.Pressed);
+        string name = "AncientPremise" + key.Entry;
+        if (page.FindChild(name, true, false) is null)
+            ((Button)page.FindChild("AncientConditionsToggle", true, false)).EmitSignal(Button.SignalName.Pressed);
+        return page.FindChild(name, true, false) is CheckButton { Disabled: false } toggle
+            ? toggle : throw new InvalidOperationException("Editable Ancient premise missing: " + key);
+    }
+
     private static async Task RunAncientPremiseChecksAsync(AnalysisPage page)
     {
         object Field(string name) => page.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(page)!;
@@ -24,8 +35,7 @@ internal static partial class UiSurfaceChecks
         var maps = Entries((IDictionary)Field("_overviewMaps"));
         var routes = Entries((IDictionary)Field("_overviewRoutes"));
         var selection = page.PreferredOpeningRouteId;
-        var mapSurface = page.FindChild("Act2OverviewMap", true, false);
-        var editor = (AnalysisAncientGroupCard)Field("_ancientGroupCard");
+        var tabs = (List<Button>)Field("_wbTabs");
         int analyses = 0, variants = 0;
         void Analyze(AnalysisRequestDraft _) => analyses++;
         page.AnalyzeRequested += Analyze;
@@ -35,12 +45,18 @@ internal static partial class UiSurfaceChecks
             {
                 var table = entry.Value!;
                 var keys = (RolltheSpire2.Core.Identity.ModelKey[])table.GetType().GetProperty("Keys")!.GetValue(table)!;
+                int act = ((ValueTuple<int, ModelKey>)entry.Key).Item1;
+                VisibleAncientPremise(page, tabs, act, keys[0]);
+                var mapSurface = page.FindChild($"Act{act}OverviewMap", true, false);
                 for (int mask = 0; mask < 1 << keys.Length; mask++)
                 {
                     var conditions = request.AncientOptionConditions;
-                    for (int i = 0; i < keys.Length; i++) conditions = conditions.WithOptionEligibility(keys[i], (mask & (1 << i)) != 0);
-                    // Exercise the real editor event, not the private cache selector.
-                    editor.SetConditions(conditions, notify: true);
+                    for (int i = 0; i < keys.Length; i++)
+                    {
+                        bool enabled = (mask & (1 << i)) != 0;
+                        conditions = conditions.WithOptionEligibility(keys[i], enabled);
+                        VisibleAncientPremise(page, tabs, act, keys[i]).ButtonPressed = enabled;
+                    }
                     var expected = WorldPredictionEngine.Predict(Beta111Profile.Instance, document.CanonicalSeed,
                         request.Ascension, request.PlayerSlotIndex, request.Character.CharacterKey,
                         request.Authority.WorldAuthority, request.Authority.EffectAuthority, conditions);
@@ -56,28 +72,37 @@ internal static partial class UiSurfaceChecks
                         maps.Any(m => !ReferenceEquals(((IDictionary)Field("_overviewMaps"))[m.Key], m.Value)) ||
                         routes.Any(r => !ReferenceEquals(((IDictionary)Field("_overviewRoutes"))[r.Key], r.Value)) ||
                         selection != page.PreferredOpeningRouteId || analyses != 0 ||
-                        !ReferenceEquals(mapSurface, page.FindChild("Act2OverviewMap", true, false)))
+                        !ReferenceEquals(mapSurface, page.FindChild($"Act{act}OverviewMap", true, false)))
                         throw new Exception("Ancient premise editing invalidated independent observations");
                     variants++;
                 }
+                foreach (var key in keys)
+                {
+                    request.AncientOptionConditions.TryGetOptionEligibility(key, out bool original);
+                    VisibleAncientPremise(page, tabs, act, key).ButtonPressed = original;
+                }
             }
             if (variants == 0) throw new Exception("Fixture did not cover Ancient premise alternatives");
-            editor.SetConditions(request.AncientOptionConditions, notify: true);
             // Hold an existing map result until after a premise revision. The
             // async surface must still bind it without a fresh prediction.
             var mapCache = (IDictionary)Field("_overviewMaps");
-            var originalMap = (Task<MapPrediction>)mapCache[2]!;
+            var (pendingAct, pendingOwner) = cachedVariants.Select(e => ((int, ModelKey))e.Key).OrderBy(pair => pair.Item1).First();
+            var pendingKey = AncientOptionConditionProfile.OptionsForAncient(pendingOwner).First();
+            VisibleAncientPremise(page, tabs, pendingAct, pendingKey);
+            var originalMap = (Task<MapPrediction>)mapCache[pendingAct]!;
             var pending = new TaskCompletionSource<MapPrediction>(TaskCreationOptions.RunContinuationsAsynchronously);
-            mapCache[2] = pending.Task;
+            mapCache[pendingAct] = pending.Task;
             page.GetType().GetMethod("RenderWorkbench", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(page, null);
             var revision = page.LastRequest!.RequestId;
-            editor.SetConditions(request.AncientOptionConditions with { PaelGoopyDefendCardsAtLeast3 = false }, notify: true);
+            request.AncientOptionConditions.TryGetOptionEligibility(pendingKey, out bool originalValue);
+            VisibleAncientPremise(page, tabs, pendingAct, pendingKey).ButtonPressed = !originalValue;
             pending.SetResult(await originalMap);
             for (int frame = 0; frame < 3; frame++) await page.ToSignal(page.GetTree(), Godot.SceneTree.SignalName.ProcessFrame);
-            if (page.LastRequest.RequestId == revision || page.FindChild("Act2OverviewMap", true, false).GetChildCount() == 0 || analyses != 0)
+            if (page.LastRequest.RequestId == revision || page.FindChild($"Act{pendingAct}OverviewMap", true, false).GetChildCount() == 0 || analyses != 0)
                 throw new Exception("Premise revision discarded an in-flight map");
-            mapCache[2] = originalMap;
-            editor.SetConditions(request.AncientOptionConditions, notify: true);
+            mapCache[pendingAct] = originalMap;
+            VisibleAncientPremise(page, tabs, pendingAct, pendingKey).ButtonPressed = originalValue;
+            tabs[1].EmitSignal(Button.SignalName.Pressed);
             Godot.GD.Print($"ANCIENT_PREMISES_PASS variants={variants};fullAnalyses={analyses};authorityAndMapsReused=true;openingPreserved=true;inFlightMap=true");
         }
         finally { page.AnalyzeRequested -= Analyze; }

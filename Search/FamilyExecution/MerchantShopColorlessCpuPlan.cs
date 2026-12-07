@@ -8,7 +8,7 @@ namespace RolltheSpire2.Search.FamilyExecution;
 
 // S-owned exact CPU realization for slot/sequence predicates. Compile immutable pools and
 // observation calls once. No prediction documents/traces or old FastPlan owner.
-internal sealed class MerchantShopColorlessCpuPlan
+internal sealed partial class MerchantShopColorlessCpuPlan
 {
     private static readonly ulong ShopsHash = XxHash64.Hash("shops"u8, 0);
     private readonly record struct Predicate(int Call, int PoolLength, bool[] AcceptedIndexes);

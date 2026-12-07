@@ -18,7 +18,10 @@ namespace RolltheSpire2.Ui.Controllers;
 internal sealed partial class AnalysisPageController
 {
     private SerializableUnlockState? _librarySoloUnlocks, _lastPredictionUnlocks;
+    private CustomRunSearchConfig? _librarySoloCustomRun;
     private string _librarySoloUnlockSource = "CapturedLocalProfile";
+    private SeedSearchEnvironment? _sourceSearchEnvironment;
+    private string? _sourceEnvironmentSeed;
     private string _strictLibrarySeed = "", _libraryPredictionIssue = "";
     private SeedLibraryOpeningSelection? _librarySoloSelection;
     private SearchQuery _librarySoloPremise = SearchQuery.Empty;
@@ -28,19 +31,22 @@ internal sealed partial class AnalysisPageController
 
     internal void ClearSeedLibraryOverrides(bool preserveResultOrigin = false)
     {
+        _usingCustomLobby = false;
         ClearLiveRunPredictionBinding();
         _capturedRunInformation = null;
         _capturedRunInformationSeed = "";
         _page.SetCapturedRunParty(0);
+        _librarySoloCustomRun = null;
+        _page.SetSearchRunConfiguration(null);
         _librarySoloUnlocks = null; _librarySoloSelection = null;
         _librarySoloPremise = SearchQuery.Empty;
         _soloExplicitOpening = false;
         _librarySoloUnlockSource = "CapturedLocalProfile"; _strictLibrarySeed = "";
         _searchOpeningPending = false; _searchOpeningQuery = SearchQuery.Empty;
-        _searchOpeningUnavailable = false;
         if (!preserveResultOrigin)
         {
-            _resultOrigin = null; _resultAssociation = null;
+            _sourceSearchEnvironment = null; _sourceEnvironmentSeed = null;
+            _resultOrigin = null; _resultAssociation = null; _recheckedFavorite = null;
         }
         RefreshResultOrigin();
     }
@@ -63,22 +69,28 @@ internal sealed partial class AnalysisPageController
             request.Character.CharacterKey != current.CharacterKey || request.Ascension != current.Ascension ||
             request.PlayersCount != current.PlayersCount || request.PlayerSlotIndex != current.PlayerSlotIndex)
             throw new InvalidOperationException("SeedLibrary.ValidPredictionRequired");
-        if (_partyDraft is { } draft) return PartyContext(draft);
+        var environment = seed == _sourceEnvironmentSeed ? _sourceSearchEnvironment : null;
+        if (_partyDraft is { } draft) return PartyContext(draft) with { SearchEnvironment = environment };
         if (_lastPredictionUnlocks is null) throw new InvalidOperationException("SeedLibrary.UnlockContextMissing");
         return new(_runtime.Detection.NormalizedVersion, _runtime.Profile.ProfileId, WorldGameMode.Singleplayer,
             current.Ascension, [new(0, current.CharacterKey, LobbyUnlockReadout.Copy(_lastPredictionUnlocks), _librarySoloUnlockSource,
                 current.AncientOptionConditions, _librarySoloPremise,
-                new(_page.PreferredOpeningChoiceSlotIndex, _page.PreferredOpeningRouteId, _soloExplicitOpening))]);
+                new(_page.PreferredOpeningChoiceSlotIndex, _page.PreferredOpeningRouteId, _soloExplicitOpening))])
+            { CustomRun = _librarySoloCustomRun, SearchEnvironment = environment };
     }
 
     internal void OpenSeedLibraryEntry(SeedLibraryEntry entry)
     {
         if (!entry.CanOpen || entry.Context is not { } context) throw new InvalidOperationException(entry.Issue);
         OpenPredictionContext(entry.Seed, context);
-        var association = entry.QueryAssociations.FirstOrDefault(a => a.QueryKey == entry.ResultProvenance?.SourceQueryKey &&
-            a.SearchRecordId == entry.ResultProvenance.SearchRecordId);
-        InstallResultOrigin(entry.ResultProvenance, association, entry.Seed, context);
+        InstallResultOrigin(entry.ResultProvenance, FavoriteSourceAssociation(entry), entry.Seed, context);
     }
+
+    private static SeedQueryAssociation? FavoriteSourceAssociation(SeedLibraryEntry entry) =>
+        entry.ResultProvenance is { } source
+            ? entry.QueryAssociations.FirstOrDefault(link => link.QueryKey == source.SourceQueryKey &&
+                link.SearchRecordId == source.SearchRecordId)
+            : null;
 
     internal void OpenPredictionContext(string rawSeed, SeedLibraryContext context)
     {
@@ -112,6 +124,9 @@ internal sealed partial class AnalysisPageController
             SeedLibraryStore.ValidateCapturedRunContext(context, Bootstrap.RuntimeAuthorityEnvironment.Current.Authority);
         else
             SeedLibraryStore.ValidateRuntimeReferences(context, Bootstrap.RuntimeAuthorityEnvironment.Current.Authority);
+        if (context.Mode == WorldGameMode.Multiplayer)
+            foreach (var player in context.Players)
+                SearchCompiler.ValidateAuthoredShape(player.OpeningPremise);
         // A live capture belongs to the running game. A stored context supplies the
         // player's inputs for a fresh prediction, with its original identity kept by the caller.
         if (premises is not null && (context.GameVersion != _runtime.Detection.NormalizedVersion || context.Profile != _runtime.Profile.ProfileId))
@@ -135,6 +150,7 @@ internal sealed partial class AnalysisPageController
         if (context.Mode == WorldGameMode.Singleplayer)
         {
             var player = context.Players[0];
+            _librarySoloCustomRun = context.CustomRun;
             _librarySoloUnlocks = LobbyUnlockReadout.Copy(player.Unlocks);
             _librarySoloUnlockSource = player.UnlockSource;
             _librarySoloSelection = player.Selection;
@@ -158,7 +174,6 @@ internal sealed partial class AnalysisPageController
                     ? PartyNeowAdmission.ObservationVersion : OrderedPartyAuthority.ObservationVersion };
             // Explicitly install every slot before analysis; SetPartyDraft would
             // otherwise analyze P1 before the saved selection table is present.
-            draft.Compile(_runtime, out _);
             _partyDraft = draft;
             if (_capturedRunInformation is null) _lastPartyDraft = draft;
             _partySelectionSeed = seed;

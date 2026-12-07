@@ -31,6 +31,7 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
     internal bool UsesObservedOpeningHotLoop => UsesObservedOpening && UsesHotLoop;
     internal bool UsesLazyObservedBag => ObservedOpeningData.Length > 10 && ObservedOpeningData[10] != 0;
     private OpeningReplay? OpeningReplayMask { get; init; }
+    private bool CountObservedOpeningDraws { get; init; }
     internal bool UsesOpeningReplayCrop => OpeningReplayMask.HasValue;
     internal bool UsesGenericDirectCardPool { get; init; }
     internal bool UsesUnobservedCardBurn { get; init; }
@@ -43,6 +44,7 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
         (UsesNeutralWitness ? CombatRewardNeutralWitness.Revision : "") +
         (UsesObservedOpening ? CombatRewardObservedOpening.Revision + ".BucketCapacity" + ObservedOpeningData[8] : "") +
         (SharesObservedBonesPair ? ".SharedDynamicBonesPair.20261121.v1" : "") +
+        (CountObservedOpeningDraws ? ".ObservedOpeningDrawCounts.v1" : "") +
         (UsesObservedOpeningHotLoop ? ".ActualHotOrExact.20261102.v1" : "") +
         (UsesLazyObservedBag ? ".LazyObservedCapsuleLanes.20261115.v1" : "") +
         (OpeningReplayMask is { } opening ? ".OpeningReplayCrop.20261115.v1.Group" + (int)opening : "") +
@@ -128,8 +130,11 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
                 (unobservedCardBurn ?? CaptureFollowupTrial("RT2_C_UNOBSERVED_CARD_BURN")),
             ObservedOpeningData = replay.UsesObservedOpening ? replay.ObservedOpening!.GpuData : [],
             ObservedBonesIds = replay.UsesObservedOpening ? replay.ObservedOpening!.BonesIds.Select(id => (uint)id).ToArray() : [],
+            CountObservedOpeningDraws = replay.UsesChildShuffle && !replay.IsMultiplayer && replay.UsesObservedOpening &&
+                replay.ObservedOpening!.DynamicBones && replay.KaleidoscopeCountOnly && HasOpeningDrawSupply(catalog),
             OpeningReplayMask = replay.UsesChildShuffle && !replay.ConservativelyKeeps &&
-                replay.ObservedOpening is { Available: true, DynamicBones: false } &&
+                (replay.ObservedOpening is { Available: true, DynamicBones: false } ||
+                 !replay.UsesObservedOpening && reward.OpeningConsumption.HasReplay) &&
                 (openingReplayCrop ?? CaptureFollowupTrial("RT2_C_OPENING_REPLAY_CROP"))
                     ? FixedOpeningReplayMask(reward.OpeningConsumption.OrderedRelicIds, replay.IsMultiplayer) : null,
             NeedsCompleteMatchingReference = reward.NeedsCompleteMatchingReference,
@@ -156,9 +161,8 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
         ScrollBoxes = 32
     }
 
-    // Fixed observed routes contain at most two top-level grants. Their order
-    // stays in the plan buffer. Nested Capsule pickups use capability data and
-    // never dispatch a top-level replay opcode. Dynamic Bones retains the donor.
+    // Literal and fixed observed routes read their top-level grants from the
+    // plan. Nested capsule pickups in an observed route use capability data.
     private static OpeningReplay FixedOpeningReplayMask(byte[] relics, bool multiplayer)
     {
         OpeningReplay mask = OpeningReplay.None;
@@ -263,12 +267,31 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
             pool.Common.Concat(pool.Uncommon).Concat(pool.Rare).All(ids.Add);
     }
 
+    // C observes the Rewards stream after these grants. Successful selection
+    // consumes one draw even for a singleton; an exhausted fallback lane consumes none.
+    private static bool HasOpeningDrawSupply(Beta110FastEffectCatalog catalog)
+    {
+        static bool Supplies(IEnumerable<ushort> ids, int count)
+        {
+            var unique = ids.ToHashSet();
+            return unique.Count >= count && !unique.Contains(Beta110FastDenseId.Invalid);
+        }
+        var cards = catalog.CharacterRewardPool;
+        var colorless = catalog.ColorlessRewardPool;
+        var potions = catalog.PotionPool;
+        // Scroll Boxes excludes at most five previous selections, including across bundles.
+        return Supplies(cards.Common, 6) && Supplies(cards.Uncommon, 6) && Supplies(cards.Rare, 3) &&
+            Supplies(colorless.Common.Concat(colorless.Uncommon).Concat(colorless.Rare), 2) &&
+            Supplies(potions.Common, 1) && Supplies(potions.Uncommon, 1) && Supplies(potions.Rare, 1);
+    }
+
     internal string ShaderSource(bool forceGeneric = false)
     {
         string source = FamilyGpuComputeUtility.LoadEmbeddedShader("CombatRewardFamily.comp.glsl")
         .Replace("/*__C_OBSERVED_OPENING__*/", UsesObservedOpening
             ? "#define RT2_C_OBSERVED_OPENING 1\n#define RT2_C_OBSERVED_HOT " + (UsesObservedOpeningHotLoop ? "1\n" : "0\n") +
               "#define RT2_C_SHARED_BONES_PAIR " + (SharesObservedBonesPair && !forceGeneric ? "1\n" : "0\n") +
+              (CountObservedOpeningDraws && !forceGeneric ? "#define RT2_C_OPENING_DRAW_COUNTS 1\n" : "") +
               "#define RT2_C_LAZY_OBSERVED_BAG " + (UsesLazyObservedBag ? "1\n" : "0\n") +
               "#define RT2_C_BAG_CAPACITY " + Math.Max(1, ObservedOpeningData[8]) + "\n" +
               FamilyGpuComputeUtility.LoadEmbeddedShader("CombatRewardOpening.glsl")
@@ -279,6 +302,9 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
             FamilyGpuComputeUtility.LoadEmbeddedShader("VisibleSeedRootHashCommon.glsl") : "", StringComparison.Ordinal)
         .Replace("/*__C_TERMINAL_CARD_GATE__*/", TerminalCardGateSource, StringComparison.Ordinal)
         .Replace("/*__C_CAPSULE_DEFINES__*/", "#define RT2_C_ASSIGNMENT " + (Meta[56] + Meta[59] > 0 ? "1\n" : "0\n") +
+            (Routes == 1 && !forceGeneric ? "#define RT2_C_SINGLE_ROUTE 1\n" : "") +
+            (!UsesObservedOpening && Meta[40] == 0 && Meta[41] == 0 && !forceGeneric ? "#define RT2_C_EMPTY_OPENING_REPLAY 1\n" : "") +
+            (!UsesObservedOpening && UsesOpeningReplayCrop ? "#define RT2_C_LITERAL_OPENING 1\n" : "") +
             "#define RT2_C_MULTIPLAYER " + (Meta[3] > 1 ? "1\n" : "0\n") +
             "#define RT2_C_CARD_FREE_TERMINAL " + (UsesCardFreeTerminal ? "1\n" : "0\n") +
             (UsesGenericDirectCardPool && !forceGeneric ? "#define RT2_C_GENERIC_DIRECT_CARD_POOL 1\n" : "") +

@@ -68,6 +68,8 @@ internal sealed partial class PredictorRun
         int count = checked(Working.Relics[wingIndex].RewardsSacrificed + 1);
         var state = Working;
         ModelKey? gift = count % 2 == 0 ? PredictorRewardGeneration.PullRelic(Context, ref state) : null;
+        if (gift is { } drawn)
+            Context.Operation?.KnownResults?.RecordModel(Working.Relics[wingIndex].Key, OperationOutcomeAction.ObtainRelic, drawn);
         state = state with { Relics = state.Relics.SetItem(wingIndex, state.Relics[wingIndex] with { RewardsSacrificed = count }) };
         Working = state;
         Accept(new("PaelsWingSacrifice", input.WingRelicId, [input.RewardId], null, null));

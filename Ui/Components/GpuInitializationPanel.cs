@@ -12,7 +12,8 @@ internal sealed partial class GpuInitializationPanel : VBoxContainer
     private readonly Func<bool> _searchBusy;
     private readonly bool _compact;
     private readonly Label _state, _detail;
-    private readonly Button _retry;
+    private readonly Button _retry, _copy;
+    private string _diagnosticEvidence = "";
     private long _revision = -1;
     private Task<string>? _displayedRetry;
     private bool _displayedCompleted;
@@ -34,7 +35,12 @@ internal sealed partial class GpuInitializationPanel : VBoxContainer
             CustomMinimumSize = new(0, 38), SizeFlagsHorizontal = SizeFlags.ShrinkBegin };
         MainPanelTheme.ApplyButton(_retry, Ui1ButtonRole.Secondary);
         _retry.Pressed += Retry;
-        AddChild(_state); AddChild(_detail); AddChild(_retry);
+        _copy = new Button { Name = "CopyGpuInitializationDiagnostics",
+            Text = JsonUiTextProvider.CreateUi13(language).Get("issues.copy"),
+            CustomMinimumSize = new(0, 38), SizeFlagsHorizontal = SizeFlags.ShrinkBegin };
+        MainPanelTheme.ApplyButton(_copy, Ui1ButtonRole.Secondary);
+        _copy.Pressed += () => DisplayServer.ClipboardSet(_diagnosticEvidence);
+        AddChild(_state); AddChild(_detail); AddChild(_retry); AddChild(_copy);
         Refresh();
     }
 
@@ -78,13 +84,13 @@ internal sealed partial class GpuInitializationPanel : VBoxContainer
             details.Add(_text.Get("ui1.devices.creation_failed_help"));
         else if (!_compact)
             details.Add(_text.Get("ui1.devices.creation_scope"));
-        if (state.LastFailure is { } failure && (failed || !_compact))
-        {
-            details.Add(_text.Format(failed ? "ui1.devices.failure_details" : "ui1.devices.previous_failure_details",
-                failure.Stage, failure.ExceptionType + ": " + failure.Reason));
-        }
         if (retryError.Length > 0 && !failed)
-            details.Add(_text.Format("ui1.devices.retry_error", retryError));
+            details.Add(_text.Get("ui1.devices.retry_error"));
+        _diagnosticEvidence = state.LastFailure is { } failure && (failed || !_compact)
+            ? $"{failure.Stage}\n{failure.ExceptionType}: {failure.Reason}" : "";
+        if (retryError.Length > 0)
+            _diagnosticEvidence = string.Join("\n", new[] { _diagnosticEvidence, retryError }.Where(value => value.Length > 0));
+        _copy.Visible = _diagnosticEvidence.Length > 0;
         _detail.Text = string.Join("\n", details);
         _detail.Visible = details.Count > 0;
         _retry.Text = _text.Get(pending ? "ui1.devices.creating" : "ui1.devices.retry");

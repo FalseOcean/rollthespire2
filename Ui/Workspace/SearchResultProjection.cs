@@ -10,10 +10,27 @@ namespace RolltheSpire2.Ui.Workspace;
 
 internal static class SearchResultProjection
 {
+    internal static PersistedSearchResult FromCandidate(SearchCandidate candidate, string queryFingerprint,
+        SeedLibraryContext? context, Action<Exception> reportContextFailure)
+    {
+        var result = FromCandidate(candidate, queryFingerprint);
+        result.Context = context;
+        if (context is not null && !candidate.IsUnverified)
+        {
+            try { result.Context = SeedLibraryContextCapture.WithWitness(context, candidate); }
+            catch (Exception exception)
+            {
+                result.ExecutionWarnings = result.ExecutionWarnings.Append(exception.ToString()).ToArray();
+                reportContextFailure(exception);
+            }
+        }
+        return result;
+    }
+
     internal static PersistedSearchResult FromCandidate(SearchCandidate candidate, string queryFingerprint)
     {
-        var route = candidate.PrimaryWitness is { OpeningRouteId.Length: > 0 } primary
-            ? primary : candidate.Witnesses.FirstOrDefault(witness => !string.IsNullOrWhiteSpace(witness.OpeningRouteId));
+        var route = candidate.IsUnverified ? null : candidate.Witnesses.FirstOrDefault(witness =>
+            !string.IsNullOrWhiteSpace(witness.OpeningRouteId));
         return new()
         {
             Seed = candidate.Seed, CharacterKey = candidate.CharacterKey.Serialized, Ascension = candidate.Ascension,
@@ -21,8 +38,19 @@ internal static class SearchResultProjection
             IsUnfiltered = candidate.IsUnverified && candidate.IsUnfiltered, ValidationDisposition = candidate.ValidationDisposition,
             ReplayEstimate = candidate.Evaluation.ReplayEstimate, ValidationIssue = candidate.ValidationIssue, SupportScope = candidate.SupportScope, MapSearch = candidate.MapSearch,
             ExecutionWarnings = candidate.ExecutionWarnings.ToArray(), WitnessOpeningRouteId = route?.OpeningRouteId ?? "",
-            TreasureSources = TreasureSources(candidate), MapRouteWitnesses = MapRouteWitnessProjection.FromCandidate(candidate)
+            TreasureSources = TreasureSources(candidate), MapRouteWitnesses = MapRouteWitnessProjection.FromCandidate(candidate),
+            CustomOpening = CustomOpening(candidate)
         };
+    }
+
+    internal static CustomOpeningAward[]? CustomOpening(SearchCandidate candidate)
+    {
+        if (candidate.ValidationDisposition != SearchDisposition.Match) return null;
+        var groups = candidate.MatchEvidence.Where(e => e.Code == "CustomRun.OpeningGroup" &&
+            e.Ordinal > 0 && e.OutcomeId != null && e.AcquisitionOrder is { Count: > 0 }).Select(e =>
+            new CustomOpeningAward(e.Ordinal!.Value, e.OutcomeId!, e.AcquisitionOrder!.Select(key => key.Entry).ToArray(),
+                e.OutcomeId is "DRAFT" or "SEALED_DECK" ? e.OrderedOptionKeys?.Select(key => key.Entry).ToArray() : null)).ToArray();
+        return groups.Length == 0 ? null : groups;
     }
 
     internal static IReadOnlyList<PersistedTreasureSource> TreasureSources(SearchCandidate candidate)

@@ -9,6 +9,16 @@ internal sealed partial class AnalysisPage
 {
     private readonly Dictionary<int, (Control Row, Button Open, Label Status)> _mapWitnessEntries = [];
     private SeedPredictionRequest? _mapWitnessRequest;
+    private SeedLibraryResultProvenance? _mapWitnessSource;
+
+    private bool MapWitnessSourceChanged(SeedLibraryResultProvenance? next) =>
+        _mapWitnessSource is { } source && !ReferenceEquals(source, next) &&
+        (next is null || source.SourceSeed != next.SourceSeed || source.SourceQueryKey != next.SourceQueryKey ||
+            source.SearchRecordId != next.SearchRecordId || source.SourceContextIdentity != next.SourceContextIdentity ||
+            source.SourceEnvironmentFingerprint != next.SourceEnvironmentFingerprint ||
+            source.AppliesToCurrentContext != next.AppliesToCurrentContext || source.IsUnverified != next.IsUnverified ||
+            source.ValidationDisposition != next.ValidationDisposition ||
+            !source.MapRouteWitnesses.SequenceEqual(next.MapRouteWitnesses));
 
     private void AddMapWitnessEntry(Node parent, int act)
     {
@@ -32,7 +42,6 @@ internal sealed partial class AnalysisPage
         if (!source.AppliesToCurrentContext || LastFacts is null ||
             !string.Equals(source.SourceSeed, LastFacts.CanonicalSeed, StringComparison.OrdinalIgnoreCase))
             return (null, "context");
-        if (source.IsUnverified || source.ValidationDisposition != SearchDisposition.Match) return (null, "unverified");
         return matches.Length switch
         {
             1 => (matches[0], ""),
@@ -49,16 +58,21 @@ internal sealed partial class AnalysisPage
             entry.Row.Visible = witness.Witness is not null || witness.Issue.Length > 0;
             entry.Open.Text = Text("ui1.map.witness.open");
             entry.Open.Disabled = witness.Witness is null;
-            entry.Status.Visible = witness.Issue.Length > 0;
-            entry.Status.Text = witness.Issue.Length > 0 ? Text("ui1.map.witness." + witness.Issue) : "";
+            string status = witness.Issue;
+            if (witness.Witness is not null && _resultOrigin?.IsUnverified == true) status = "partial";
+            entry.Status.Visible = status.Length > 0;
+            entry.Status.Text = status.Length > 0 ? Text("ui1.map.witness." + status) : "";
         }
     }
 
     private void OpenMapWitness(int act, Control opener)
     {
-        if (MapWitnessForAct(act).Witness is not { } witness || LastFacts is null || _uiText is null) return;
-        _mapWitnessRequest = LastRequest;
+        if (_resultOrigin is not { } source || LastRequest is not { } request || LastFacts is null || _uiText is null) return;
+        var witnesses = Enumerable.Range(1, 3).Select(MapWitnessForAct).ToArray();
+        if (witnesses[act - 1].Witness is null) return;
+        _mapWitnessRequest = request;
+        _mapWitnessSource = source;
         _workbenchRoot!.Hide();
-        _mapWorkspace.OpenResultWitness(act, LastFacts.CanonicalSeed, _uiText, opener, witness);
+        _mapWorkspace.OpenResultWitness(act, LastFacts.CanonicalSeed, _uiText, opener, witnesses);
     }
 }

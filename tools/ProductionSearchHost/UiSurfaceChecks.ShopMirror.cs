@@ -185,9 +185,9 @@ internal static partial class UiSurfaceChecks
             int cost = mirror.Cost;
             var purchasedMirror = mirror.Model!;
             var selector = new MirrorNativeSelector(targets[2]);
-            using (CardSelectCmd.UseSelector(selector))
+            using (NativeGameFixture.UseSelector(selector))
             {
-                var purchase = mirror.OnTryPurchaseWrapper(inventory);
+                var purchase = NativeRunFixture.Purchase(mirror, inventory);
                 var timeout = System.Diagnostics.Stopwatch.StartNew();
                 while (!purchase.IsCompleted && timeout.Elapsed < TimeSpan.FromSeconds(5))
                     await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);

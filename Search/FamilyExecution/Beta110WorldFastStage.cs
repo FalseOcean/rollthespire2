@@ -621,7 +621,7 @@ internal static class Beta110WorldFastPlanCompiler
             // The compact encounter output indices assume a value was emitted for each requested slot.
             if (encounterPredicates.Length > 0 && (weak.Length == 0 || regular.Length == 0 || elite.Length == 0))
                 return Beta110WorldFastPlan.Disabled("EncounterQueueHasEmptySource");
-            bool needsDiscovery = act.ActKey.Entry == "OVERGROWTH" && (!generation.TestModeFactExact || generation.TestModeIsOff);
+            bool needsDiscovery = !generation.CustomRunSkipsDiscovery && act.ActKey.Entry == "OVERGROWTH" && (!generation.TestModeFactExact || generation.TestModeIsOff);
             int discovery = !needsDiscovery || world.EncounterNumberOfRuns > 0 ? 0 :
                 world.EncounterNumberOfRuns == 0 && profile == RuntimeProfileId.Beta111 && generation.TestModeFactExact &&
                 generation.ModeFactsExact && generation.GameMode == WorldGameMode.Singleplayer ? 1 : 2;

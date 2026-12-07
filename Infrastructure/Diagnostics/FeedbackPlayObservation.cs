@@ -45,13 +45,13 @@ internal static class FeedbackPlayObservation
         }
     }
 
-    internal static void InstallRewardObserver(Harmony harmony) => harmony.Patch(
-        MainMenuPatchInstaller.RequiredMethod(typeof(NRewardButton), "_Ready", Type.EmptyTypes),
-        postfix: new HarmonyMethod(MainMenuPatchInstaller.RequiredMethod(typeof(FeedbackPlayObservation), nameof(RewardReady))));
+    internal static void InstallRewardObserver(StartupPatchInstallation group) => group.Patch(
+        StartupPatchInstallation.RequiredMethod(typeof(NRewardButton), "_Ready", Type.EmptyTypes),
+        postfix: new HarmonyMethod(StartupPatchInstallation.RequiredMethod(typeof(FeedbackPlayObservation), nameof(RewardReady))));
 
-    internal static void InstallAncientObserver(Harmony harmony) => harmony.Patch(
-        MainMenuPatchInstaller.RequiredMethod(typeof(NAncientEventLayout), nameof(NAncientEventLayout.OnSetupComplete), Type.EmptyTypes),
-        postfix: new HarmonyMethod(MainMenuPatchInstaller.RequiredMethod(typeof(FeedbackPlayObservation), nameof(AncientReady))));
+    internal static void InstallAncientObserver(StartupPatchInstallation group) => group.Patch(
+        StartupPatchInstallation.RequiredMethod(typeof(NAncientEventLayout), nameof(NAncientEventLayout.OnSetupComplete), Type.EmptyTypes),
+        postfix: new HarmonyMethod(StartupPatchInstallation.RequiredMethod(typeof(FeedbackPlayObservation), nameof(AncientReady))));
 
     internal static void Bind(NTopBar topBar, IRunState run)
     {

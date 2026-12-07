@@ -96,18 +96,37 @@ internal static class NeowSingleplayerGpuPlan
         if (plan.First != 255 && plan.Second != 255)
             requiredPair |= Beta110FastRelicCatalog.Bit(plan.First) | Beta110FastRelicCatalog.Bit(plan.Second);
         byte[] tracked = a.BonesEligibleRelicIds.Where(id => (requiredPair & Beta110FastRelicCatalog.Bit(id)) != 0).ToArray();
+        int bonesOrdinal = Array.IndexOf(a.EligibleCurseRelicIds, Beta110FastRelicCatalog.NeowsBones);
+        bool bonesFirstDraw = bonesOrdinal >= 0 && topGate.AcceptedCurseOrdinalMask == (1u << bonesOrdinal) &&
+            (topGate.AcceptedCurseOrdinalMask | topGate.RejectedCurseOrdinalMask) == (1u << a.EligibleCurseRelicIds.Length) - 1u;
         if (plan.Bones && System.Numerics.BitOperations.PopCount(requiredPair) == 2 && tracked.Length == 2)
         {
             meta[67] = 1;
             meta[25] = (uint)Array.IndexOf(a.BonesEligibleRelicIds, tracked[0]);
             meta[26] = (uint)Array.IndexOf(a.BonesEligibleRelicIds, tracked[1]);
             meta[27] = tracked[0]; meta[28] = tracked[1];
-            int bonesOrdinal = Array.IndexOf(a.EligibleCurseRelicIds, Beta110FastRelicCatalog.NeowsBones);
             // Tiny synthetic/unusual pools are dense at the pair checkpoint;
             // use the full-capacity fused physical instead of predictable overflow.
-            if (a.BonesEligibleRelicIds.Length >= 16 && bonesOrdinal >= 0 && topGate.AcceptedCurseOrdinalMask == (1u << bonesOrdinal) &&
-                (topGate.AcceptedCurseOrdinalMask | topGate.RejectedCurseOrdinalMask) == (1u << a.EligibleCurseRelicIds.Length) - 1u)
+            if (a.BonesEligibleRelicIds.Length >= 16 && bonesFirstDraw)
                 meta[66] = 1;
+        }
+        // A single required identity proves no partner. Compact references to the
+        // Bones entry checkpoint, then replay its actual pair only for survivors.
+        ulong singleRequired = plan.BonesAll != 0 ? plan.BonesAll : plan.BonesAny;
+        if (plan.Bones && bonesFirstDraw && a.UsesChildShuffle && plan.AuditedModern113IdentityReplay &&
+            a.BonesEligibleRelicIds.Length >= 2 && a.EligibleCurseRelicIds.Length >= 5 &&
+            System.Numerics.BitOperations.PopCount(singleRequired) == 1 &&
+            (plan.BonesAny == 0 || (plan.BonesAny & singleRequired) != 0) && plan.BonesBan == 0 &&
+            plan.First == 255 && plan.Second == 255 &&
+            (!plan.HasFinalCurseFastProjection || plan.EnabledDomains == Beta110FastDomain.FinalCurse && plan.StructuredConditions.Length == 0))
+        {
+            int id = System.Numerics.BitOperations.TrailingZeroCount(singleRequired);
+            int pos = Array.IndexOf(a.BonesEligibleRelicIds, (byte)id);
+            if (pos >= 0 && Array.LastIndexOf(a.BonesEligibleRelicIds, (byte)id) == pos)
+            {
+                meta[66] = 2;
+                meta[25] = (uint)pos;
+            }
         }
         void U64(int at, ulong value) { meta[at] = (uint)value; meta[at + 1] = (uint)(value >> 32); }
         U64(31, XxHash64.Hash("NEOW"u8, 0)); U64(33, NeowSingleplayerReplay.RewardsHash);
@@ -167,6 +186,20 @@ internal static class NeowSingleplayerGpuPlan
         Append(plan.RequiredFinalCurseIds, trailer + 6); Append(plan.BannedFinalCurseIds, trailer + 8);
         Append(c.GeneratedCurseIds, trailer + 12);
         rows = NeowLocalObservationPacking.Apply(plan, sources, meta, rows);
+        int companionOffset = -1;
+        bool shareOrder = meta[67] == 1 && NeowBonesOrderReuse.CanShare(plan, tracked);
+        // A fixed partner may shift the observed pickup's RNG even when only
+        // one reward was requested. Use the same arrival proof as an open pair.
+        bool fixedObserved = meta[67] == 1 && !shareOrder && plan.AuthoredUpgrades is null &&
+            plan.CapsuleNicheContinuation is null && plan.StructuredConditions is [var row, ..] &&
+            tracked.Contains(row.SourceRelicId);
+        byte observation = meta[66] == 2 ? a.BonesEligibleRelicIds[(int)meta[25]]
+            : fixedObserved ? plan.StructuredConditions[0].SourceRelicId : Beta110FastRelicCatalog.InvalidId;
+        if (observation != Beta110FastRelicCatalog.InvalidId && NeowSingleBonesArrival.TryPack(plan, observation, sources, out var companions))
+        {
+            companionOffset = rows.Length;
+            rows = [..rows, ..companions];
+        }
         gpu = new(meta, poolMeta, cards.ToArray(), c.LeafyStrikeTransformPool.Select(x => (uint)x).ToArray(),
             c.LeafyDefendTransformPool.Concat(c.NewLeafTransformPool).Select(x => (uint)x).ToArray(),
             a.BonesEligibleRelicIds.Select(x => (uint)x).ToArray(), rows) {
@@ -177,8 +210,9 @@ internal static class NeowSingleplayerGpuPlan
                     (plan.BonesAny | plan.BonesAll | plan.BonesBan) == 0 && plan.Filter.RequiredBonesAcquisitionOrder.Count == 0 &&
                     plan.First == Beta110FastRelicCatalog.InvalidId && plan.Second == Beta110FastRelicCatalog.InvalidId &&
                     plan.EnabledDomains == Beta110FastDomain.None && plan.StructuredConditions.Length == 0 && plan.FilterRemainders.Length == 0,
+                SingleBonesArrivalOffset = companionOffset,
                 HasAuthoredUpgrades = plan.AuthoredUpgrades is not null,
-                ReuseBonesOrder = meta[67] == 1 && NeowBonesOrderReuse.CanShare(plan, tracked),
+                ReuseBonesOrder = shareOrder,
                 HasSingleKaleidoscopeWithLeafy = plan.StructuredConditions.Length == 2 && leafy.Length == 1 &&
                     plan.StructuredConditions.Any(x => x.SourceRelicId == Beta110FastRelicCatalog.Kaleidoscope &&
                         x.Kind == Beta110FastStructuredConditionKind.KaleidoscopeIndependentOfferTargets &&
@@ -218,6 +252,14 @@ internal static class NeowSingleplayerGpuPlan
                 4 or 9 => selectedMode,
                 _ => 0
             } };
+        }
+        if (direct && selectedMode == -1 && plan.Selected == Beta110FastRelicCatalog.Kaleidoscope &&
+            plan.StructuredConditions is [var offers] && offers.TargetCount == 2 &&
+            offers.Kind == Beta110FastStructuredConditionKind.KaleidoscopeIndependentOfferTargets &&
+            NeowKaleidoscopeDrawGate.TryPack(c.OtherCharacterPools, a.Ascension, offers.Target0, offers.Target1, out var bounds))
+        {
+            meta[NeowKaleidoscopeDrawGate.OffsetIndex] = (uint)gpu.Conditions.Length;
+            gpu = gpu with { DirectNestedMode = 50, Conditions = [..gpu.Conditions, ..bounds] };
         }
         if (direct && plan.StructuredConditions.Length == 1)
         {
@@ -308,6 +350,19 @@ internal static class NeowSingleplayerGpuPlan
             // The shared route owns every dependent predicate in this body.
             uint[] continuationMeta=(uint[])gpu.Meta.Clone(); continuationMeta[70]=0;
             gpu=gpu with { Meta=continuationMeta, DirectNestedMode=0 };
+        }
+        gpu = NeowDynamicBonesCurse.Apply(plan, gpu);
+        // The shared-order proof for this row establishes a partner that leaves
+        // both Kaleidoscope streams alone. Modern Bones itself forks NonCombat.
+        if (gpu.UsesStagedDense && gpu.UsesIndependentBonesOrder(2) &&
+            plan.StructuredConditions is [{ Kind: Beta110FastStructuredConditionKind.KaleidoscopeIndependentOfferTargets,
+                TargetCount: 1 } singleOffer] && a.AllCharacterCardPoolsUnlocked && c.OtherCharacterCardAuthorityExact &&
+            NeowKaleidoscopeDrawGate.TryPack(c.OtherCharacterPools, a.Ascension, [singleOffer.Target0], out var singleBounds))
+        {
+            uint groups = !singleOffer.OrderedKaleidoscope ? 3u :
+                singleOffer.KaleidoscopeFirstTarget != Beta110FastDenseId.Invalid ? 1u : 2u;
+            gpu.Meta[NeowKaleidoscopeDrawGate.OffsetIndex] = (uint)gpu.Conditions.Length;
+            gpu = gpu with { Conditions = [..gpu.Conditions, ..singleBounds, groups] };
         }
         return true;
     }

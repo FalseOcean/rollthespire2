@@ -1,4 +1,5 @@
 using Godot;
+using RolltheSpire2.Ui.Tooltips;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Theme;
@@ -36,12 +37,11 @@ internal sealed partial class EncyclopediaCanvas
 
     private void Render()
     {
-        foreach (Node child in GetChildren().Where(child => child != _rail && child != _main).ToArray())
+        foreach (Node child in GetChildren().Where(child => child != _rail && child != _main && child != _tooltip).ToArray())
         { RemoveChild(child); child.QueueFree(); }
         if (_articleId is { } id) ExpandArticlePath(id);
 
         Label(this, T("百科", "Encyclopedia"), 28, 8, 5);
-        Label(this, T("理解约定背后的选择。", "Understand the choices behind each convention."), 17, 270, 17, true);
         Label(this, T("游戏版本", "Game version"), 17, 666, 17, true);
         var edition = new OptionButton { Name = "EncyclopediaEdition", Position = new(788, 4),
             Size = new(230, 46), FitToLongestItem = false };
@@ -110,10 +110,10 @@ internal sealed partial class EncyclopediaCanvas
             string title = topic is not null ? NameOf(topic) : authored is not null ? ChildName(authored) : ArticleName(definition);
             var item = RailItem(content, title, y,
                 _articleId == id, depth == 0 ? 18 : 16, icons.Length == 0 ? 16 : 54, () => ShowArticle(id), indent);
-            if (authored is not null) item.TooltipText = T(authored.Title, authored.EnLabel);
             if (children.Length == 0)
                 foreach (string state in new[] { "normal", "hover", "pressed" })
                     ((StyleBoxFlat)item.GetThemeStylebox(state)).ContentMarginRight = 10;
+            if (authored is not null) BindClippedTitle(item);
             float iconSize = Math.Min(20, 42f / Math.Max(1, icons.Length));
             for (int i = 0; i < icons.Length; i++) AddIcon(item, icons[i], 12 + i * iconSize, (40 - iconSize) / 2, iconSize);
             if (_articleId == id) selected = item;
@@ -124,8 +124,8 @@ internal sealed partial class EncyclopediaCanvas
                 toggle.AddThemeStyleboxOverride("hover", _palette.Box(_palette.Hover));
                 toggle.AddThemeStyleboxOverride("pressed", _palette.Box(_palette.SelectedSurface));
                 toggle.AddThemeStyleboxOverride("focus", _palette.FocusRing());
-                if (topic is not null)
-                    toggle.TooltipText = T(expanded ? "收起目录" : "展开目录", expanded ? "Collapse topics" : "Expand topics");
+                toggle.AccessibilityName = T(expanded ? "收起目录" : "展开目录", expanded ? "Collapse topics" : "Expand topics");
+                if (topic is not null) SearchTooltip.Set(toggle, toggle.AccessibilityName);
                 toggle.Draw += () => toggle.DrawPolyline(expanded
                     ? [new Vector2(8, 11), new Vector2(14, 17), new Vector2(20, 11)]
                     : [new Vector2(11, 8), new Vector2(17, 14), new Vector2(11, 20)],
@@ -148,6 +148,24 @@ internal sealed partial class EncyclopediaCanvas
             if (reveal && GodotObject.IsInstanceValid(selected)) RevealRailItem(selected!);
         }).CallDeferred();
     }
+    private static void BindClippedTitle(Button button, Label? label = null)
+    {
+        Control textControl = (Control?)label ?? button;
+        void Refresh()
+        {
+            if (!IsInstanceValid(textControl) || !IsInstanceValid(button)) return;
+            string text = label?.Text ?? button.Text;
+            float width = textControl.GetThemeFont("font").GetStringSize(text,
+                fontSize: textControl.GetThemeFontSize("font_size")).X;
+            float available = label is not null ? label.Size.X
+                : button.Size.X - button.GetThemeStylebox("normal").GetMinimumSize().X;
+            SearchTooltip.Set(button, width > available ? text : string.Empty);
+        }
+        textControl.Resized += Refresh;
+        textControl.ThemeChanged += Refresh;
+        Refresh();
+    }
+
     private Button RailItem(Control parent, string title, float y, bool selected, int size, int textOffset, Action action, float indent = 0)
     {
         var button = Button(parent, title, 4 + indent, y, 246 - indent, 40, action);

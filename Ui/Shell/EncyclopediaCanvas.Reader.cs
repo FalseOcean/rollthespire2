@@ -254,7 +254,7 @@ internal sealed partial class EncyclopediaCanvas
             button.AddChild(title);
             button.ClipContents = true;
             Label(button, i == 0 ? "·" : i.ToString("00"), 12, 9, 12, true);
-            button.TooltipText = chapterTitle;
+            button.AccessibilityName = chapterTitle;
             button.Pressed += () => article.ScrollVertical = number == 0 ? 0 : Math.Max(0, (int)chapter.Anchor.Position.Y + 14);
             items.AddChild(button); links.Add(button);
         }
@@ -293,8 +293,6 @@ internal sealed partial class EncyclopediaCanvas
         }
         ArticleDefinition? previous = Articles.FirstOrDefault(a => a.NextId == definition.Id);
         ArticleDefinition? next = Articles.FirstOrDefault(a => a.Id == definition.NextId);
-        if (previous is not null || next is not null)
-            content.AddChild(ArticleText(T("推荐阅读", "SUGGESTED READING"), 14, _palette.Secondary));
         var row = new HBoxContainer(); row.AddThemeConstantOverride("separation", 14); content.AddChild(row);
         foreach (var (target, caption) in new[] { (previous, T("←  上一篇", "←  Previous")), (next, T("下一篇  →", "Next  →")) })
         {
@@ -304,7 +302,8 @@ internal sealed partial class EncyclopediaCanvas
             Label(button, caption, 14, 18, 12, true);
             var name = Label(button, ArticleName(target), 20, 18, 40);
             name.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis; name.Size = new Vector2(366, 30);
-            button.TooltipText = ArticleName(target);
+            button.AccessibilityName = caption + " · " + ArticleName(target);
+            BindClippedTitle(button, name);
             button.Pressed += () => ShowArticle(target.Id);
             row.AddChild(button);
         }

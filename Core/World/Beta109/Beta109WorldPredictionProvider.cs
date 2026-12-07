@@ -101,12 +101,6 @@ public static class Beta109WorldPredictionProvider
         SnapshotCompleteness bossCompleteness = bossExact
             ? SnapshotCompleteness.Complete
             : SnapshotCompleteness.Partial;
-        SourceAuthority ancientAuthority = ancientIdentityExact
-            ? SourceAuthority.OfficialRuntimeExact
-            : SourceAuthority.Incomplete;
-        SnapshotCompleteness ancientCompleteness = ancientIdentityExact
-            ? SnapshotCompleteness.Complete
-            : SnapshotCompleteness.Partial;
 
         if ((snapshot.ModeFactsExact && snapshot.GameMode is not (WorldGameMode.Singleplayer or WorldGameMode.Multiplayer)) ||
             !snapshot.IsVanilla ||
@@ -315,40 +309,11 @@ public static class Beta109WorldPredictionProvider
             }
 
             ModelKey ancient = upFront.NextModelKey(ancientPool, $"act{act.Act}:ancient:identity");
-            Beta109AncientOptionPrediction optionPrediction = Beta109AncientOptionProvider.Predict(
-                snapshot,
-                act.Act,
-                ancient,
-                playerSlotIndex,
-                characterKey,
-                runtimeAuthorityExact: ancientIdentityExact,
-                conditions: ancientOptionConditions);
             PredictionPrecision ancientIdentityPrecision = ancientIdentityExact && prefixExact && act.HasExactGenerationInputs
                 ? PredictionPrecision.Exact
                 : PredictionPrecision.Partial;
-            ancients.Add(new AncientPredictionResult(
-                act.Act,
-                ancient,
-                ancientIdentityPrecision,
-                optionPrediction.Precision,
-                ancientAuthority,
-                ancientCompleteness,
-                "up_front",
-                upFront.CallCount,
-                "event-local",
-                optionPrediction.RngCallCount,
-                optionPrediction.Options,
-                Evidence(snapshot, "direct-source.ancient.identity.up-front"),
-                optionPrediction.EvidenceCode)
-            {
-                IdentityRngTrace = upFront.Trace.ToArray(),
-                OptionRngTrace = optionPrediction.Trace,
-                AuthorityFingerprint = snapshot.SnapshotFingerprint,
-                GenerationRuleFingerprint = snapshot.GenerationRuleFingerprint,
-                OptionsEvaluationStatus = optionPrediction.EvaluationStatus,
-                OptionReplayAssumption = optionPrediction.OptionReplayAssumption,
-                OptionIssueCode = optionPrediction.IssueCode
-            });
+            ancients.Add(PredictAncientMenu(snapshot, act.Act, ancient, playerSlotIndex, characterKey,
+                ancientIdentityExact, ancientIdentityPrecision, upFront.CallCount, upFront.Trace.ToArray(), ancientOptionConditions));
         }
 
         if (interrupted is null && snapshot.SelectedActs.Count > 0 && ascension >= 10)
@@ -493,6 +458,44 @@ public static class Beta109WorldPredictionProvider
             rng.UnstableShuffle(items, "initialize:player-relic-bag:" + bucket.BucketId);
         }
         return rng;
+    }
+
+    internal static AncientPredictionResult PredictAncientMenu(Beta109WorldGenerationSnapshot snapshot,
+        int act, ModelKey ancient, int playerSlotIndex, ModelKey characterKey, bool ancientIdentityExact,
+        PredictionPrecision ancientIdentityPrecision, int identityRngCalls, IReadOnlyList<WorldRngTraceEntry> identityTrace,
+        AncientOptionConditionProfile ancientOptionConditions)
+    {
+        Beta109AncientOptionPrediction optionPrediction = Beta109AncientOptionProvider.Predict(
+            snapshot,
+            act,
+            ancient,
+            playerSlotIndex,
+            characterKey,
+            runtimeAuthorityExact: ancientIdentityExact,
+            conditions: ancientOptionConditions);
+        return new AncientPredictionResult(
+            act,
+            ancient,
+            ancientIdentityPrecision,
+            optionPrediction.Precision,
+            ancientIdentityExact ? SourceAuthority.OfficialRuntimeExact : SourceAuthority.Incomplete,
+            ancientIdentityExact ? SnapshotCompleteness.Complete : SnapshotCompleteness.Partial,
+            "up_front",
+            identityRngCalls,
+            "event-local",
+            optionPrediction.RngCallCount,
+            optionPrediction.Options,
+            Evidence(snapshot, "direct-source.ancient.identity.up-front"),
+            optionPrediction.EvidenceCode)
+        {
+            IdentityRngTrace = identityTrace,
+            OptionRngTrace = optionPrediction.Trace,
+            AuthorityFingerprint = snapshot.SnapshotFingerprint,
+            GenerationRuleFingerprint = snapshot.GenerationRuleFingerprint,
+            OptionsEvaluationStatus = optionPrediction.EvaluationStatus,
+            OptionReplayAssumption = optionPrediction.OptionReplayAssumption,
+            OptionIssueCode = optionPrediction.IssueCode
+        };
     }
 
     internal static Dictionary<int, List<ModelKey>> AssignSharedAncients(

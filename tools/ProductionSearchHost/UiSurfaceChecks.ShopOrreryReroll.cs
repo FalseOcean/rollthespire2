@@ -115,10 +115,11 @@ internal static partial class UiSurfaceChecks
             var canonicalOrrery = shopBag.OfType<Orrery>().Single();
             check(canonicalOrrery.IsAllowedInShops && canonicalOrrery.IsAllowed(run), "Orrery is a legal available Shop-bag member");
             shopBag.Remove(canonicalOrrery); shopBag.Add(canonicalOrrery);
-            merchant = new MerchantRoom(); run.PushRoom(merchant); set(merchant, "_runState", run);
+            merchant = new MerchantRoom(); run.PushRoom(merchant);
             run.AppendToMapPointHistory(MapPointType.Shop, RoomType.Shop, null);
             player.Gold = 999;
-            var inventory = MerchantInventory.CreateForNormalMerchant(player); merchant.Inventories.Add(inventory);
+            var inventory = MerchantInventory.CreateForNormalMerchant(player);
+            using var mountedInventory = NativeGameFixture.UseRoomInventory(run, merchant, inventory);
             var entry = inventory.RelicEntries[2];
             check(entry.Model is Orrery, "normal native merchant generation supplies Orrery in its Shop-rarity slot");
             long entryId = PredictorLiveRunCapture.Id(entry);
@@ -234,7 +235,7 @@ internal static partial class UiSurfaceChecks
                     throw;
                 }
                 finally { overlays.MouseFilter = emptyOverlayMouseFilter; }
-                purchase = entry.OnTryPurchaseWrapper(inventory);
+                purchase = NativeRunFixture.Purchase(entry, inventory);
                 await Until(() => overlays.Peek() is NRewardsScreen || purchase.IsCompleted,
                     "normal Orrery purchase opens its original card rewards");
                 if (purchase.IsFaulted) throw new InvalidOperationException("Normal Orrery original purchase failed", purchase.Exception);
@@ -254,7 +255,7 @@ internal static partial class UiSurfaceChecks
                 passed = true;
                 return;
             }
-            purchase = entry.OnTryPurchaseWrapper(inventory);
+            purchase = NativeRunFixture.Purchase(entry, inventory);
             await Until(() => overlays.Peek() is NRewardsScreen || purchase.IsCompleted,
                 "original Orrery merchant purchase naturally opens its reward set");
             if (purchase.IsFaulted) throw new InvalidOperationException("Orrery original purchase failed", purchase.Exception);

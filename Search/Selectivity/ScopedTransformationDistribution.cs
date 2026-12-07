@@ -200,13 +200,13 @@ internal static class ScopedTransformationDistribution
         string ancientSource = "A." + condition.RequiredAncientKey.Entry;
         bool countAncient = condition.UsesAncient && sources.Contains(ancientSource) && condition.AncientOpportunityCount > 0;
         var opening = condition.UsesNeow ? condition.RequiredOpeningKey : model.Evaluation.NeowRoute?.RouteRelicKey;
-        if ((openingSource is not null || countAncient) && opening.HasValue)
+        // Moving the personal cursor changes a particular seed, but not the marginal
+        // distribution of an Ancient draw in this independent-draw estimate.
+        if (openingSource is not null && opening.HasValue)
         {
             if (effects is null || effects.CapturedProfileId != model.Authority.ProfileId) return null;
             ModelKey[][] first;
             ModelKey[][]? second = null;
-            // A separately selected Bones pair can establish the Ancient cursor
-            // without contributing any opening card to a transformation row.
             if (opening == BaseGameModelKeys.Relics.NeowsBones)
             {
                 if (ScopedTransformationPools.Bones(model, condition) is not { } pickups) return null;
@@ -214,19 +214,16 @@ internal static class ScopedTransformationDistribution
             }
             else if (ScopedTransformationPools.Opening(model, opening, effects) is { } pools) first = pools;
             else return null;
-            if (openingSource is not null)
-            {
-                // Exact reads opening-output rarity from TransformPool by identity.
-                var rarities = effects.TransformPool?.GroupBy(c => c.CardKey)
-                    .ToDictionary(g => g.Key, g => (bool?)(g.First().Rarity == EffectCardRarity.Rare));
-                Card[] Cards(ModelKey[] pool) => pool.Select(key => new Card(key, rarities?.GetValueOrDefault(key))).ToArray();
-                for (int i = 0; i < first.Length; i++)
-                    blocks.Add(new(openingSource, Cards(first[i]), 1, second is null ? null : Cards(second[i]), condition.IsBones));
-            }
+            // Exact reads opening-output rarity from TransformPool by identity.
+            var rarities = effects.TransformPool?.GroupBy(c => c.CardKey)
+                .ToDictionary(g => g.Key, g => (bool?)(g.First().Rarity == EffectCardRarity.Rare));
+            Card[] Cards(ModelKey[] pool) => pool.Select(key => new Card(key, rarities?.GetValueOrDefault(key))).ToArray();
+            for (int i = 0; i < first.Length; i++)
+                blocks.Add(new(openingSource, Cards(first[i]), 1, second is null ? null : Cards(second[i]), condition.IsBones));
         }
         if (countAncient)
         {
-            if (TransformationRelicProjector.Capture(effects) is not { } projector) return null;
+            if (TransformationRelicProjector.Capture(effects, assumeAuthoredBasics: true) is not { } projector) return null;
             var pool = projector.OrderedCandidates.ToArray().Select(c => new Card(c.CardKey, c.Rarity == EffectCardRarity.Rare));
             blocks.Add(new(ancientSource, pool.ToArray(), condition.AncientOpportunityCount));
         }

@@ -20,7 +20,8 @@ namespace RolltheSpire2.Ui.Workspace;
 internal sealed partial class SearchWorkspace
 {
     internal bool TryManualValidationSource(string seed, out QueryHistoryEntry history,
-        out PersistedSearchResult result, out string issue, string? historyId = null, SearchPendingCandidate? pending = null)
+        out PersistedSearchResult result, out string issue, string? historyId = null, SearchPendingCandidate? pending = null,
+        SearchEnvironmentSignature? sourceEnvironment = null)
     {
         history = (historyId is null ? ActiveHistory : _workspace.QueryHistory.FirstOrDefault(record => record.Id == historyId))!;
         var recoveries = (history?.ManualValidationCandidates ?? []).Where(recovery => recovery.Original.Seed == seed &&
@@ -28,13 +29,13 @@ internal sealed partial class SearchWorkspace
         result = (recoveries.Length == 1 ? recoveries[0].Original :
             history?.Results.FirstOrDefault(row => row.Seed == seed) ??
             (history?.Id == _workspace.ActiveHistoryId ? DisplayResults.FirstOrDefault(row => row.Seed == seed) : null))!;
-        var environment = history?.Draft is not null ? EnvironmentComparison(history) : EnvironmentComparison(null);
+        var environment = EnvironmentComparison(history?.Draft is null ? null : history, sourceEnvironment);
         issue = "";
         if (recoveries.Length > 1) issue = "ManualValidationPendingSourceAmbiguous";
         else if (environment.Status != SearchEnvironmentComparisonStatus.Same)
             issue = "ManualValidationOriginalEnvironment" + environment.Status + ":" + string.Join(";", environment.Reasons);
         else if (history is null || history.Draft is null || history.IdentityVersion != 2 || !history.EnvironmentKnown ||
-            history.EnvironmentFingerprint != QueryHistoryIdentity.EnvironmentKey(history.Draft, _environment))
+            history.EnvironmentFingerprint != QueryHistoryIdentity.EnvironmentKey(history.Draft, sourceEnvironment ?? _environment))
             issue = "ManualValidationOriginalEnvironmentUnavailable";
         else if (result is null || string.IsNullOrWhiteSpace(result.QueryFingerprint) || history.Draft is null ||
             (result.Context ?? history.Context) is null)
@@ -86,13 +87,14 @@ internal sealed partial class SearchWorkspace
 
     internal (PersistedSearchResult Original, SearchContinuationSnapshot? Continuation, SearchStartContext Start, SearchResultAction Action)
         PrepareManualValidation(QueryHistoryEntry history, PersistedSearchResult original,
-        PreparedSearch plan, SearchResultAction? action)
+        PreparedSearch plan, SearchResultAction? action, SearchEnvironmentSignature? sourceEnvironment = null)
     {
         if (Runtime.HasSearchInFlight) throw new InvalidOperationException("ManualValidationAlreadyRunning");
         if (Runtime.HasManualCandidateDelivery(history.Id, original.Seed)) throw new InvalidOperationException("ManualValidationAwaitingDelivery");
         if (!ProvesManualValidationSource(history, original, plan.Model.CompiledSearch, plan.Model.CombatRewardRoutePolicy))
             throw new InvalidOperationException("ManualValidationOriginalAuthorityMismatch");
-        if (!TryManualValidationSource(original.Seed, out var selected, out _, out var sourceIssue, history.Id) || selected.Id != history.Id)
+        if (!TryManualValidationSource(original.Seed, out var selected, out _, out var sourceIssue, history.Id,
+                sourceEnvironment: sourceEnvironment) || selected.Id != history.Id)
             throw new InvalidOperationException(sourceIssue.Length > 0 ? sourceIssue : "ManualValidationOriginalHistoryMismatch");
         var source = ManualValidationContinuation(history, original.Seed, original.QueryFingerprint);
         if (source?.PendingCandidates.Any(candidate => candidate.Seed == original.Seed) != true) source = null;
@@ -106,7 +108,7 @@ internal sealed partial class SearchWorkspace
         history.ManualValidationSources.Add(identity);
         MarkWorkspaceDirty();
         action ??= ResultAction(frozen, history.Id);
-        var start = new SearchStartContext(action.Draft ?? FreezeDraft(history.Draft), plan, _environment.Snapshot(), history.QueryKey,
+        var start = new SearchStartContext(action.Draft ?? FreezeDraft(history.Draft), plan, (sourceEnvironment ?? _environment).Snapshot(), history.QueryKey,
             history.EnvironmentFingerprint, history.Id, action.BatchId, DateTimeOffset.UtcNow,
             frozen.Context ?? history.Context, new(plan, source, ""));
         if (!_processBatches.ContainsKey(history.Id))
@@ -179,51 +181,11 @@ internal sealed partial class SearchWorkspace
             return;
         }
 
-        var updated = FreezeResult(original);
-        updated.ValidationDisposition = exact.Evaluation.Disposition;
-        updated.ReplayEstimate = exact.Evaluation.ReplayEstimate;
-        updated.QueryFingerprint = plan.Model.CompiledSearch.SemanticFingerprint;
-        updated.ValidationIssue = (string.IsNullOrWhiteSpace(exact.Evaluation.FailureCode) ? exact.FailureCode : exact.Evaluation.FailureCode) + string.Concat(exact.Evaluation.RouteRejections.Select(rejection =>
-            $"\nroute={rejection.RouteId};disposition={rejection.Disposition};reason={rejection.Reason}"));
-        foreach (var scope in exact.Evaluation.Evidence.Where(evidence => evidence.Code == "Party.ChildEvaluationScope").Take(4))
-            updated.ValidationIssue += $"\nsource=P{scope.Ordinal};character={scope.RelatedKey}";
-        updated.IsUnverified = !exact.IsMatch;
-        updated.IsUnfiltered = false;
-        updated.SupportScope = exact.Authority.SupportScope;
-        updated.Party = null;
-        updated.WitnessOpeningRouteId = "";
-        updated.MapRouteWitnesses = [];
-        updated.TreasureSources = [];
-        updated.SourceAssociation = new(history.QueryKey, exact.IsMatch && history.EnvironmentKnown && history.IdentityVersion == 2
-            ? SeedQueryAssociationKind.VerifiedFromSearch : SeedQueryAssociationKind.UnverifiedFromSearch,
-            history.EnvironmentFingerprint, history.Id);
-        var candidate = new SearchCandidate(original.Seed, plan.Model.ProfileId, plan.Model.CharacterKey, plan.Model.Ascension,
-            exact.IsMatch ? string.Join("|", new[] { plan.SnapshotFingerprint, exact.Authority.EffectSnapshotFingerprint,
-                exact.Authority.WorldSnapshotFingerprint }.Where(value => !string.IsNullOrWhiteSpace(value))) : plan.SnapshotFingerprint,
-            exact.Authority, exact.Evaluation)
-        {
-            Facts = exact.Facts, ValidationIssue = exact.IsMatch ? "" : updated.ValidationIssue,
-            ExecutionWarnings = original.ExecutionWarnings, MapSearch = original.MapSearch
-        };
-        operation.Candidate = candidate;
-        updated.Party = candidate.Party;
-        if (exact.IsMatch)
-        {
-            updated.ValidationIssue = "";
-            var projection = SearchResultProjection.FromCandidate(candidate, updated.QueryFingerprint);
-            updated.WitnessOpeningRouteId = projection.WitnessOpeningRouteId;
-            updated.MapRouteWitnesses = projection.MapRouteWitnesses;
-            updated.TreasureSources = projection.TreasureSources;
-            if ((original.Context ?? history.Context) is { } context)
-            {
-                try { updated.Context = SeedLibraryContextCapture.WithWitness(context, candidate); }
-                catch (Exception exception)
-                {
-                    RecordPresentationFailure(exception, "ManualValidationResultContext", original.Seed);
-                    updated.ExecutionWarnings = updated.ExecutionWarnings.Append(exception.ToString()).ToArray();
-                }
-            }
-        }
+        var candidate = exact.ToCandidate(plan, original.Seed, original.ExecutionWarnings, original.MapSearch);
+        var updated = SearchResultProjection.FromCandidate(candidate, plan.Model.CompiledSearch.SemanticFingerprint,
+            original.Context ?? history.Context,
+            exception => RecordPresentationFailure(exception, "ManualValidationResultContext", original.Seed));
+        updated.SourceAssociation = AssociationFor(history, updated);
         if (operation.SourceContinuation is { } pendingSource)
         {
             StoreManualRecovery(history, original, pendingSource);
@@ -235,10 +197,7 @@ internal sealed partial class SearchWorkspace
         }
         ReceiveManualObservation(history, updated);
         if (_processBatches.TryGetValue(history.Id, out var batch))
-        {
-            if (operation.Candidate is { } liveCandidate) RecordLiveResult(liveCandidate, batch, operation.Start);
-            else batch.LiveResults.Remove(updated.Seed);
-        }
+            RecordLiveResult(candidate, batch, operation.Start);
         operation.ObservationReceived = true;
         // First commit the real observation while the original obligation still
         // exists. A failed save must leave both the new in-memory result and the

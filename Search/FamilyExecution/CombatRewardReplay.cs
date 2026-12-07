@@ -1,5 +1,6 @@
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Compatibility;
+using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Seed;
 using RolltheSpire2.Core.Rewards;
@@ -47,21 +48,52 @@ internal sealed partial class CombatRewardReplay
     internal bool ConservativelyKeeps => ConservativeOpeningReason.Length != 0;
 
     internal static bool TryCompile(SearchModel request, out Beta110FastEffectCatalog catalog,
-        out Beta110CombatRewardFastPlan plan, out string issue)
+        out Beta110CombatRewardFastPlan plan, out string issue) =>
+        TryCompile(request, out catalog, out plan, out issue, requireCapturedPools: true);
+
+    private static bool TryCompile(SearchModel request, out Beta110FastEffectCatalog catalog,
+        out Beta110CombatRewardFastPlan plan, out string issue, bool requireCapturedPools)
     {
+        var effects = request.Authority.EffectAuthority;
         var keys = request.Evaluation.NormalCombatRewardConditions.SelectMany(c => c.Cards.Any.Concat(c.Cards.All)
             .Concat(c.Cards.Ban).Concat(c.Potions.Any).Concat(c.Potions.All).Concat(c.Potions.Ban));
         if (request.Evaluation.CombatCardExclusion is { IsEmpty: false } collection) keys = keys.Concat(collection.CardKeys);
-        catalog = Beta110FastEffectCatalogCompiler.Compile(request.Authority.EffectAuthority, keys);
+        catalog = Beta110FastEffectCatalogCompiler.Compile(effects, keys);
         if (request.Authority.PlayersCount > 1) catalog = CombatRewardPartyCatalog.Project(request, catalog);
         plan = Beta110CombatRewardFastPlanCompiler.CompileForFamily(request, catalog);
         issue = plan.DisableReason;
-        if (plan.Enabled && (catalog.CombatRewardCardPool.TotalCount < 3 || !catalog.CombatRewardPotionPool.HasAtLeastPerRarity(1)))
-        {
-            issue = catalog.CombatRewardCardPool.TotalCount < 3 ? "CombatRewardCardPoolUnavailable" : "CombatRewardPotionPoolUnavailable";
-            return false;
-        }
-        return plan.Enabled;
+        if (!plan.Enabled) return false;
+
+        // Both numerical bodies consume the ordered pools. A partial copy can
+        // still have every rarity and select a different identity from the
+        // native pool. The physical input check is independent of hook and
+        // behavior verification. Cards have a separate identity observation.
+        issue = catalog.CombatRewardCardPool.TotalCount < 3 ? "CombatRewardCardPoolUnavailable"
+            : !catalog.CombatRewardPotionPool.HasAtLeastPerRarity(1) ? "CombatRewardPotionPoolUnavailable"
+            : requireCapturedPools ? PoolCaptureIssue(effects) : string.Empty;
+        if (issue.Length == 0) return true;
+        plan = Beta110CombatRewardFastPlan.Disabled(issue, plan.Fingerprint);
+        return false;
+    }
+
+    private static string PoolCaptureIssue(NeowEffectAuthoritySnapshot? effects) => effects switch
+    {
+        { CharacterRewardPoolExact: false, CharacterRewardIdentityPoolExact: false } => "CombatRewardCardPoolCaptureIncomplete",
+        { PotionPoolExact: false } => "CombatRewardPotionPoolCaptureIncomplete",
+        _ => string.Empty
+    };
+
+    internal static bool HasIncompletePoolCapture(NeowEffectAuthoritySnapshot? effects) => PoolCaptureIssue(effects).Length > 0;
+
+    internal static bool CouldPreviouslyFilterWithIncompletePools(SearchModel model)
+    {
+        if (!HasIncompletePoolCapture(model.Authority.EffectAuthority) ||
+            !CombatRewardFamily.AllowsModel(model) ||
+            !TryCompile(model, out var catalog, out var plan, out _, requireCapturedPools: false)) return false;
+        // Only reconstruct plan eligibility. No candidate draws are executed.
+        // A party opening may have had a known shared arrival, so examine the
+        // supported case here even when that arrival is no longer available.
+        return !new CombatRewardReplay(model, 0, catalog, plan, cpuAssignmentEarly: false).ConservativelyKeeps;
     }
 
     internal CombatRewardReplay(SearchModel request, int? precedingNicheDraws = 0,

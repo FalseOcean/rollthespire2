@@ -23,6 +23,8 @@ internal sealed partial class WorkspaceShell
     private IUiTextProvider? _settingsText;
     private string _logReceiptKey = "";
     private CheckButton _skipExact = null!;
+    private CheckButton _anyRewardOpening = null!;
+    private CheckButton _searchFrameRate = null!;
     private CheckButton _gpuPowerDiagnostics = null!;
     private SpinBox _queryHistoryLimit = null!;
     private bool SettingsSearchBusy => _references?.HasActiveSearch == true || _persistence?.Runtime.HasSearchInFlight == true;
@@ -36,6 +38,7 @@ internal sealed partial class WorkspaceShell
     private readonly List<(Button Button, ScrollContainer? Page)> _settingsCategories = [];
     private VBoxContainer _settingsPages = null!;
     private int _settingsCategory;
+    private OptionButton? _settingsSearchEnvironment;
 
     private void EnsureSettings()
     {
@@ -211,6 +214,26 @@ internal sealed partial class WorkspaceShell
     private IEnumerable<object?> BuildSettingsSearch(VBoxContainer search)
     {
         var rows = CreateSettingsPanel(search);
+        var environment = SettingsRow(rows, "settings.search_environment.title", "settings.search_environment.scope");
+        _settingsSearchEnvironment = new OptionButton
+        {
+            Name = "SettingsSearchEnvironment", FitToLongestItem = false, SizeFlagsHorizontal = SizeFlags.ShrinkBegin,
+            CustomMinimumSize = new(360, 42)
+        };
+        _settingsSearchEnvironment.AddThemeFontSizeOverride("font_size", 20);
+        environment.AddChild(_settingsSearchEnvironment);
+        Components.SeedSearchEnvironmentControls.Bind(_settingsSearchEnvironment, _persistence!,
+            _settingsText ?? JsonUiTextProvider.CreateUi13(_languageCode));
+        _searchFrameRate = new() { Name = "SettingsLowerSearchFrameRate" };
+        BindSettingsToggle(SettingsRow(rows, "settings.search_fps.title", "settings.search_fps.help"), _searchFrameRate,
+            "settings.search_fps.enable", enabled => _persistence!.SetLowerSearchFrameRate(enabled));
+        _anyRewardOpening = new() { Name = "SettingsAnyCombatRewardOpening" };
+        BindSettingsToggle(SettingsRow(rows, "settings.reward_opening.title", "settings.reward_opening.help"),
+            _anyRewardOpening, "settings.reward_opening.enable", enabled =>
+            {
+                _persistence!.SetAllowAnyCombatRewardOpening(enabled);
+                _references?.ApplyRewardOpeningPreference();
+            });
         BuildMapLossySettings(rows);
         yield return null;
 
@@ -414,6 +437,12 @@ internal sealed partial class WorkspaceShell
         RefreshSettings();
     }
 
+    private void UpdateSettingsSearchEnvironment(RolltheSpire2.Search.Contracts.SeedSearchEnvironment _)
+    {
+        if (_settingsSearchEnvironment is not null && _settingsText is not null && _persistence is not null)
+            Components.SeedSearchEnvironmentControls.Refresh(_settingsSearchEnvironment, _persistence, _settingsText);
+    }
+
     private void RefreshSettings()
     {
         if (_settingsText is not { } text || _persistence is not { } persistence) return;
@@ -429,11 +458,15 @@ internal sealed partial class WorkspaceShell
             _consoleScale.SetValueNoSignal(persistence.Preferences.InRunConsoleScalePercent);
             RefreshOperationPredictionSettings(text, persistence);
         }
+        if (_settingsSearchEnvironment is not null)
+            Components.SeedSearchEnvironmentControls.Refresh(_settingsSearchEnvironment, persistence, text);
         if (_builtPageViews.Contains(2))
         {
             _deadSeedResearch.SetPressedNoSignal(persistence.Preferences.ShowDeadSeedResearch);
             _gpuPowerDiagnostics.SetPressedNoSignal(persistence.Preferences.EnableGpuPowerDiagnostics);
+            _anyRewardOpening.SetPressedNoSignal(persistence.Preferences.AllowAnyCombatRewardOpening);
             _skipExact.SetPressedNoSignal(persistence.Preferences.SkipExactValidation);
+            _searchFrameRate.SetPressedNoSignal(persistence.Preferences.LowerSearchFrameRate);
             _skipExact.Disabled = SettingsSearchBusy;
             RefreshMapLossySettings(persistence);
         }

@@ -6,6 +6,9 @@ namespace RolltheSpire2.Search.FamilyExecution;
 
 internal static partial class MerchantShopColorlessFamily
 {
+    internal const int CpuWindowCapacity = 65536;
+    internal const int CpuMinimumPartitionInputs = 1024;
+
     private static FilterBodyDescription PrepareCpu(PreparedFilter preparation, MerchantShopColorlessPreparation inputs,
         MerchantShopColorlessCompactionDecision decision, IRuntimeProfile profile, string identity, int workers)
     {
@@ -20,16 +23,20 @@ internal static partial class MerchantShopColorlessFamily
             sequence ? "S.MerchantShopColorless.Cpu.Sequence.20261013.v2" : "S.MerchantShopColorless.Cpu.Slot.20261013.v2";
         revision += inputs.Authority.RuleRevision;
         bool numericalRoots = profile.ProfileId == RuntimeProfileId.Beta111;
+        var preparedWork = inputs.Authority.UsesModern113 ? plan?.EstimatePreparedWork() : null;
         var costs = FamilyAuxiliaryEvidence.Read<CpuCostSnapshot?>(Id, "CpuCostSnapshot", CpuCostCalibration.Capture, null);
         FamilyPhysicalQuote? Raw(FamilyPhysicalQuoteRequest geometry) =>
             (priced && workers is 1 or 16 ? FamilyCpuReferenceCost.QuoteAdmitted(geometry, Id, "S.ThreeUncommonSlots", workers,
                 workers == 1 ? "23.197-23.656" : "4.976-5.592") : null) ??
+            (preparedWork is { } work ? MerchantShopColorlessWorkEstimate.QuoteCpuPrepared(
+                work, geometry, workers, inputs.Authority.PlayersCount == 1) : null) ??
             MerchantShopColorlessWorkEstimate.Quote(inputs, decision, preparation.ExpectedFilteringCost!, geometry,
                 cpu: true, workers: workers, compiledMatcher: plan is not null);
         return new(preparation, revision, profile.ProfileId) {
             InputIdentity = identity, PlayersCount = inputs.Authority.PlayersCount,
-            WindowCapacity = 65536, CpuChunkCapacity = CpuFilterExecution.Capacity, CpuWorkers = workers,
-            PerformanceProjection = compact => CpuFilterExecution.Describe(Id, revision, workers, 65536, numericalRoots, false, compact),
+            SmallTailCpuMatcher = plan is null ? null : plan.Matches,
+            WindowCapacity = CpuWindowCapacity, CpuChunkCapacity = CpuFilterExecution.Capacity, CpuWorkers = workers,
+            PerformanceProjection = compact => CpuFilterExecution.Describe(Id, revision, workers, CpuWindowCapacity, numericalRoots, false, compact),
             Cost = new() {
                 CanonicalScope = inputs.Authority.PlayersCount == 1 && !inputs.Authority.UsesModern113,
                 CanonicalWorkShape = _ => FamilyCanonicalCostShape.DescribeShop(inputs.Evaluation, inputs.Authority),
@@ -39,7 +46,7 @@ internal static partial class MerchantShopColorlessFamily
                         selected.ResolveConditionPerformance(geometry.CompactInput).PhysicalImplementationRevision, workers, geometry.CompactInput) ?? raw : null)
             },
             CreateExecution = (selected, _) => new CpuFilterExecution(selected, profile,
-                plan is null ? inputs.Reference : plan.Matches, numericalRoots)
+                plan is null ? inputs.Reference : plan.Matches, numericalRoots, minimumPartitionInputs: CpuMinimumPartitionInputs)
         };
     }
 }

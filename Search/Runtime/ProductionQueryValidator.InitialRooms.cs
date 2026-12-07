@@ -40,8 +40,10 @@ public static partial class ProductionQueryValidator
         bool monster = plan.Evaluation.FirstActUnknownMonsterPrefixCount > 0;
         string id = monster ? "FirstActUnknownMonsterPrefix" : "FirstActUnknownEventPrefix";
         bool juzu = ExplicitOpeningRelicFacts.HasDeclaredJuzuForUnknownRooms(plan.CompiledSearch.NormalizedQuery);
-        var sequence = OrdinaryUnknownRoomPredictor.ForAct1Filter(rootHash, count, juzu);
-        return sequence.Steps.All(step => step.Room == (monster ? UnknownRoomCategory.Monster : UnknownRoomCategory.Event))
+        var matches = CustomWorldRules.MatchesUnknownPrefix(plan.CompiledSearch.Context, rootHash, juzu, count,
+            (_, room) => room == (monster ? UnknownRoomCategory.Monster : UnknownRoomCategory.Event));
+        if (matches is null) return SearchQueryEvaluation.Unknown("UnknownRoomPrefix.MissingFirstRunFact");
+        return matches.Value
             ? SearchQueryEvaluation.Match([new SearchMatchEvidence(id + "Matched",
                 juzu ? new ModelKey("RELIC", "JUZU_BRACELET") : null,
                 EvidenceCode: "search.initial-rooms.standard-singleplayer", ProfileId: plan.ProfileId,
@@ -94,20 +96,17 @@ public static partial class ProductionQueryValidator
             if (plan.Evaluation.TreasureRelics is not { IsEmpty: false } condition)
                 return SearchQueryEvaluation.Match();
             var evidence = new List<SearchMatchEvidence>();
-            var remaining = new List<(int Slot, ModelKey Key)>();
-            var usedOpeningKeys = new HashSet<ModelKey>();
-            for (int slot = 0; slot < condition.Count; slot++)
-            {
-                if (condition.Slots[slot] is not { } target) continue;
-                if (acquired.Contains(target) && usedOpeningKeys.Add(target))
-                    evidence.Add(Evidence("TreasureRelicObtainedAtOpening", "TreasureRelics.Slot" + (slot + 1), target));
-                else remaining.Add((slot, target));
-            }
+            var remaining = condition.RemainingAfterOpening(acquired);
+            for (int slot = 0; slot < remaining.Length; slot++)
+                if (remaining[slot] is null && condition.Slots[slot] is { } obtained)
+                    evidence.Add(Evidence("TreasureRelicObtainedAtOpening", "TreasureRelics.Slot" + (slot + 1), obtained));
             // An actual acquisition proves the requested goal even when some
             // unrelated future bag observation is unavailable.
-            if (remaining.Count == 0) return SearchQueryEvaluation.Match(evidence);
+            if (remaining.All(key => !key.HasValue)) return SearchQueryEvaluation.Match(evidence);
             if (!acquisitionsExact)
                 return SearchQueryEvaluation.Unknown("TreasureRelics.OpeningAcquisitionsUnresolved");
+            if (TreasureRelicPredictor.SuppressesFirstEncounter(acquired) && condition.NeedsFirstEncounter(remaining))
+                return SearchQueryEvaluation.NoMatch("TreasureRelics.FirstEncounterSuppressed");
             var initial = document?.Relics;
             if (initial is null) return SearchQueryEvaluation.Unknown("TreasureRelics.SharedBagUnavailable");
             var prediction = TreasureRelicPredictor.Predict(RuntimeProfileRegistry.Select(plan.Detection), rootHash,
@@ -117,8 +116,9 @@ public static partial class ProductionQueryValidator
             if (prediction.Status != SeedDomainEvaluationStatus.Evaluated || prediction.Precision != PredictionPrecision.Exact)
                 return SearchQueryEvaluation.Unknown("TreasureRelics.SharedBagNotExact:" + prediction.IssueCode);
             var usedEncounters = new HashSet<int>();
-            foreach (var (slot, target) in remaining)
+            for (int slot = 0; slot < remaining.Length; slot++)
             {
+                if (remaining[slot] is not { } target) continue;
                 var found = prediction.Entries.FirstOrDefault(entry => entry.RelicKey == target &&
                     entry.EncounterOrdinal >= condition.StartOrdinal &&
                     entry.EncounterOrdinal < condition.StartOrdinal + condition.Count &&

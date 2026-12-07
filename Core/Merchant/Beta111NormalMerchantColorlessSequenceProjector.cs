@@ -4,6 +4,7 @@ using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.World.Beta109;
+using RolltheSpire2.Core.World.Snapshots;
 
 namespace RolltheSpire2.Core.Merchant;
 
@@ -156,7 +157,10 @@ public static class Beta111NormalMerchantColorlessSequenceProjector
     public static Beta111ShopColorlessProjection Project(
         ulong rootHash,
         Beta111MerchantColorlessAuthority authority,
-        int merchantCount = MerchantCount)
+        int merchantCount = MerchantCount) => Project(rootHash, authority, merchantCount, null);
+
+    internal static Beta111ShopColorlessProjection Project(ulong rootHash, Beta111MerchantColorlessAuthority authority,
+        int merchantCount, Beta109RngStateSnapshot? currentShops)
     {
         ArgumentNullException.ThrowIfNull(authority);
         if (authority.ProfileId != RuntimeProfileId.Beta111)
@@ -177,7 +181,8 @@ public static class Beta111NormalMerchantColorlessSequenceProjector
         unchecked
         {
             ulong playerSeed = (ulong)((long)rootHash + authority.PlayerSlotIndex);
-            Beta109WorldRng shops = Beta109WorldRng.CreateNamed(playerSeed, "shops");
+            var shops = currentShops is null ? Beta109WorldRng.CreateNamed(playerSeed, "shops") :
+                Beta109WorldRng.FromCheckpoint(currentShops, "shops");
             var merchants = new List<Beta111NormalMerchantProjection>(merchantCount);
             for (int ordinal = 1; ordinal <= merchantCount; ordinal++)
             {

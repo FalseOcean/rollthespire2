@@ -308,12 +308,17 @@ bool mc_matches(uint64_t root) {
     uint heads[9] = uint[9](MC_UNTRACKED, MC_UNTRACKED, MC_UNTRACKED,
         MC_UNTRACKED, MC_UNTRACKED, MC_UNTRACKED, MC_UNTRACKED, MC_UNTRACKED, MC_UNTRACKED);
     bool ready = false;
-    bool forward = mc_route(root, player_root, first, second, ready, lane_seeds, initialized, heads);
 #if MC_BONES
-    return forward || (mc_value(3u) == MC_NONE &&
-        mc_route(root, player_root, second, first, ready, lane_seeds, initialized, heads));
+    uint orders = mc_value(3u) == MC_NONE ? 2u : 1u;
+    for (uint order = 0u; order < orders; ++order) {
+        if (mc_route(root, player_root, first, second, ready, lane_seeds, initialized, heads)) return true;
+        uint prior = first;
+        first = second;
+        second = prior;
+    }
+    return false;
 #else
-    return forward;
+    return mc_route(root, player_root, first, second, ready, lane_seeds, initialized, heads);
 #endif
 }
 #endif

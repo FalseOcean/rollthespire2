@@ -49,7 +49,7 @@ internal sealed partial class QueryWorkbenchFrame
         _familyEntries.Clear(); RenderFamilyDashboard();
         _executionOrderPending = true; _executionOrderIssue = ""; RenderExecutionOrder();
         _expectationContext = awaitingRefresh
-            ? (_language == "zh" ? "环境已变化，等待更新条件估算…" : "Environment changed; awaiting updated estimates…")
+            ? (_language == "zh" ? "等待更新条件估算…" : "Awaiting updated estimates…")
             : (_language == "zh" ? "正在计算当前条件…" : "Calculating current conditions…");
         PresentExpectations(null, null, null);
         if (_expectationValues[0] is { } rarity)
@@ -92,9 +92,7 @@ internal sealed partial class QueryWorkbenchFrame
             seconds<86400 ? _text.Format("workflow.hours",(seconds/3600).ToString("0.#",CultureInfo.InvariantCulture)) :
             _text.Format("workflow.days",CompactNumber(seconds/86400));
     }
-    private int SearchWorkers => SearchWorkspace.ResolveSearchWorkers(
-        _persistence.Preferences.SearchWorkerBudget, System.Environment.ProcessorCount);
-    private string AnalysisKey(string query) => query+_editorInputs.Freshness+_language+":"+_target+":"+_persistence.Preferences.SearchMode+":"+SearchWorkers+
+    private string AnalysisKey(string query) => query+_editorInputs.Freshness+_language+":"+_target+":"+_persistence.Preferences.SearchMode+":"+_persistence.SearchWorkers+
         ":gpu="+FamilyDeviceProfileFoundation.Initialization.Capture().Revision+":map="+_persistence.MapLossyPreferences.Identity+":gpuRootBatch="+_persistence.Preferences.GpuRootBatchSize;
     private string _draftCompileIssue="";
     private bool UpdateProbabilityPanel(WorkbenchSearchDraft draft,string serialized)
@@ -128,7 +126,7 @@ internal sealed partial class QueryWorkbenchFrame
             return false;
         }
         PresentPendingProbabilityPreview();
-        _probabilityPreview.Submit(new(_analysisKey, compiled, _target, SearchWorkers, _persistence.Preferences.SearchMode == "CPU",
+        _probabilityPreview.Submit(new(_analysisKey, compiled, _target, _persistence.SearchWorkers, _persistence.Preferences.SearchMode == "CPU",
             _manualFamilyOrder?.ToArray(), _persistence.MapLossyPreferences, _persistence.Preferences.GpuRootBatchSize));
         // Estimate failures do not change admission; canonical compile failures do.
         return true;
@@ -165,7 +163,7 @@ internal sealed partial class QueryWorkbenchFrame
     }
 
     internal string DescribeProbability(CompiledSearch compiled) => DescribeProbability(compiled,
-        WorkbenchProbabilityPreview.Compute(compiled, _target, SearchWorkers, _persistence.Preferences.SearchMode == "CPU",
+        WorkbenchProbabilityPreview.Compute(compiled, _target, _persistence.SearchWorkers, _persistence.Preferences.SearchMode == "CPU",
             _manualFamilyOrder, _persistence.MapLossyPreferences, _persistence.Preferences.GpuRootBatchSize));
 
     internal string DescribeProbability(CompiledSearch compiled, WorkbenchProbabilityPreview preview)
@@ -292,9 +290,7 @@ internal sealed partial class QueryWorkbenchFrame
                 _ => (_text.Get("coverage.shop"),Keys(q.MerchantColorlessSequenceConditions.SelectMany(c=>c.Slots).Where(k=>k.HasValue).Select(k=>k!.Value)),Cost("S.MerchantShopColorless"))
             };
             if(row.Kind==SearchProbabilityRowKind.TransformationAggregate && row.Probability is null)
-                detail += (detail.Length>0 ? "\n" : "") + (_language=="zh"
-                    ? "概率未知：这组来源或开局副作用的联合模型尚未闭合；不会用独立相乘代替。"
-                    : "Probability unknown: the joint model for these sources or opening effects is incomplete; no independent-product substitute is used.");
+                detail += (detail.Length>0 ? "\n" : "") + _text.Get("issues.transform_probability_unconfirmed");
             string id=row.Kind switch {
                 SearchProbabilityRowKind.Neow=>"N",SearchProbabilityRowKind.Relic=>"R",SearchProbabilityRowKind.CapsuleRelicJoint=>"N/R",
                 SearchProbabilityRowKind.Ancient=>"A",SearchProbabilityRowKind.WorldEvent=>"W",SearchProbabilityRowKind.CombatReward=>"C",

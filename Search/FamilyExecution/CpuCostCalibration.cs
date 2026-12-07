@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using System.Text.Json;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Search.Runtime;
@@ -115,9 +116,10 @@ internal static class CpuCostCalibration
             if(!_loaded||!_dirty)return;
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(StorePath)!);
-                File.WriteAllText(StorePath+".tmp",JsonSerializer.Serialize(new Document(1,Peaks.Values.ToList()),new JsonSerializerOptions{WriteIndented=true}));
-                File.Move(StorePath+".tmp",StorePath,true);_dirty=false;
+                var document = new Document(1, Peaks.Values.ToList());
+                byte[] payload = JsonSerializer.SerializeToUtf8Bytes(document, new JsonSerializerOptions { WriteIndented = true });
+                AtomicFile.WriteAllBytes(StorePath, payload, flushToDisk: false);
+                _dirty = false;
                 RuntimeLog.Info("cpuCostStoreFlush=true;diskIoThread=GodotMain");
             }
             catch(Exception ex){RuntimeLog.Warn("cpuCostStoreFlushFailed="+ex.GetType().Name);}

@@ -62,9 +62,9 @@ internal static partial class PartyPhase1Checks
                     slot % 2 == 0 ? UnlockState.all : UnlockState.none, (ulong)(1000 + slot * 17))).ToArray();
                 TestMode.IsOn = true;
                 var players = CreatePlayers();
-                var run = RunState.CreateForTest(players, gameMode: GameMode.Custom, ascensionLevel: 10, seed: seed);
+                var run = NativeRunFixture.CustomRun(players, 10, seed);
                 var oraclePlayers = CreatePlayers();
-                var oracle = RunState.CreateForTest(oraclePlayers, gameMode: GameMode.Custom, ascensionLevel: 10, seed: seed);
+                var oracle = NativeRunFixture.CustomRun(oraclePlayers, 10, seed);
                 var expectedOffers = new string[count][];
                 RunManager.Instance.SetUpTest(oracle, new NetSingleplayerGameService(), shouldSave: false);
                 try
@@ -108,8 +108,11 @@ internal static partial class PartyPhase1Checks
                     var selector = Field<OptionButton>(bar, "_partyPlayer");
                     Check(selector.ItemCount == count && selector.Selected == count - 1,
                         $"{count}p player selector exposes all slots and selects the local player");
-                    Check(Field<Label>(bar, "_partySummary").Text.Contains($"P1 → P{count}", StringComparison.Ordinal),
-                        $"{count}p pickup-order premise names the actual complete party");
+                    var summary = Field<Label>(bar, "_partySummary").Text;
+                    Check(runtime.Compatibility.SemanticProfileId == RngSemanticProfileId.Modern113
+                        ? summary == $"P{count}/{count}"
+                        : summary.Contains($"P1 → P{count}", StringComparison.Ordinal),
+                        $"{count}p summary follows the game version and selected seat");
                     var visited = new List<object>();
                     void CheckSelected(int slot)
                     {

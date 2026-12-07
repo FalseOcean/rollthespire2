@@ -3,6 +3,7 @@ using Godot;
 using MegaCrit.Sts2.Core.Models;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Presentation.ContentNames;
 
 namespace RolltheSpire2.Ui.Icons;
@@ -15,23 +16,12 @@ namespace RolltheSpire2.Ui.Icons;
 internal sealed class ReflectionGameIconResolver : IGameIconResolver
 {
     private readonly Dictionary<string, IconDescriptor> _cache = new(StringComparer.Ordinal);
-    private readonly Assembly? _gameAssembly;
-    private Type[]? _gameTypes;
-    private readonly Type? _modelDb;
-    private readonly Type? _modelIdType;
-    private readonly ConstructorInfo? _modelIdConstructor;
-    private readonly IReadOnlyDictionary<GameContentKind, MethodInfo> _runtimeModelLookups;
+    private readonly RuntimeContentModels? _models = RuntimeContentModels.FindLoaded();
     private string _catalogFingerprint;
 
     public ReflectionGameIconResolver(string catalogFingerprint)
     {
         _catalogFingerprint = catalogFingerprint ?? string.Empty;
-        _gameAssembly = AppDomain.CurrentDomain.GetAssemblies()
-            .FirstOrDefault(assembly => string.Equals(assembly.GetName().Name, "sts2", StringComparison.OrdinalIgnoreCase));
-        _modelDb = _gameAssembly?.GetType("MegaCrit.Sts2.Core.Models.ModelDb", throwOnError: false, ignoreCase: false);
-        _modelIdType = _gameAssembly?.GetType("MegaCrit.Sts2.Core.Models.ModelId", throwOnError: false, ignoreCase: false);
-        _modelIdConstructor = _modelIdType?.GetConstructor(new[] { typeof(string), typeof(string) });
-        _runtimeModelLookups = BuildRuntimeModelLookups(_gameAssembly, _modelDb, _modelIdType);
     }
 
     public IconDescriptor Resolve(ModelKey key, GameContentKind kind, IconVariant variant)
@@ -82,13 +72,13 @@ internal sealed class ReflectionGameIconResolver : IGameIconResolver
         evidence = "icon-model-unavailable";
         try
         {
-            if (_gameAssembly is null)
+            if (_models is null)
             {
                 evidence = "icon-sts2-assembly-missing";
                 return false;
             }
 
-            if (_modelDb is null)
+            if (_models.Database is null)
             {
                 evidence = "icon-modeldb-not-found";
                 return false;
@@ -120,7 +110,11 @@ internal sealed class ReflectionGameIconResolver : IGameIconResolver
                 }
             }
 
-            object? runtimeModel = ResolveRuntimeModelById(key, kind);
+            // World compendium images use the audited catalog above. Other
+            // visual kinds retain their existing type-based compatibility path.
+            object? runtimeModel = kind is GameContentKind.Character or GameContentKind.Card or
+                GameContentKind.Relic or GameContentKind.Potion or GameContentKind.Event or GameContentKind.Act
+                ? _models.TryGetById(key, kind) : null;
             if (runtimeModel is not null)
             {
                 string[] runtimePropertyNames = kind switch
@@ -147,13 +141,7 @@ internal sealed class ReflectionGameIconResolver : IGameIconResolver
                 }
             }
 
-            string normalizedEntry = NormalizeIdentityToken(key.Entry);
-            Type[] modelTypes = (_gameTypes ??= GetLoadableTypes(_gameAssembly))
-                .Where(type =>
-                    !type.IsAbstract &&
-                    type.FullName?.Contains(".Models.", StringComparison.Ordinal) == true &&
-                    ModelTypeMatches(type.Name, normalizedEntry, kind))
-                .ToArray();
+            Type[] modelTypes = _models.FindModelTypes(key, kind);
             if (modelTypes.Length == 0)
             {
                 evidence = "icon-model-type-not-found";
@@ -176,7 +164,7 @@ internal sealed class ReflectionGameIconResolver : IGameIconResolver
             var failures = new List<string>();
             foreach (Type modelType in modelTypes)
             {
-                object? model = ResolveModel(_modelDb, modelType, kind);
+                object? model = _models.ResolveByType(modelType, kind);
                 if (model is null)
                 {
                     failures.Add($"{modelType.Name}:model-unavailable");
@@ -317,7 +305,7 @@ internal sealed class ReflectionGameIconResolver : IGameIconResolver
             return false;
         }
 
-        Type? imageHelper = _gameAssembly?.GetType("MegaCrit.Sts2.Core.Helpers.ImageHelper", throwOnError: false);
+        Type? imageHelper = _models?.Game.GetType("MegaCrit.Sts2.Core.Helpers.ImageHelper", throwOnError: false);
         if (imageHelper is not null)
         {
             MethodInfo? getRoomIconPath = imageHelper.GetMethods(BindingFlags.Public | BindingFlags.Static)
@@ -386,65 +374,6 @@ internal sealed class ReflectionGameIconResolver : IGameIconResolver
         return nullableUnderlying?.IsInstanceOfType(modelId) == true;
     }
 
-    private object? ResolveRuntimeModelById(ModelKey key, GameContentKind kind)
-    {
-        if (_modelIdConstructor is null || !_runtimeModelLookups.TryGetValue(kind, out MethodInfo? lookup))
-        {
-            return null;
-        }
-        try
-        {
-            object id = _modelIdConstructor.Invoke(new object[] { key.Category, key.Entry });
-            return lookup.Invoke(null, new[] { id });
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static IReadOnlyDictionary<GameContentKind, MethodInfo> BuildRuntimeModelLookups(
-        Assembly? gameAssembly,
-        Type? modelDb,
-        Type? modelIdType)
-    {
-        var output = new Dictionary<GameContentKind, MethodInfo>();
-        if (gameAssembly is null || modelDb is null || modelIdType is null)
-        {
-            return output;
-        }
-
-        var modelTypes = new Dictionary<GameContentKind, string>
-        {
-            [GameContentKind.Character] = "MegaCrit.Sts2.Core.Models.CharacterModel",
-            [GameContentKind.Card] = "MegaCrit.Sts2.Core.Models.CardModel",
-            [GameContentKind.Relic] = "MegaCrit.Sts2.Core.Models.RelicModel",
-            [GameContentKind.Potion] = "MegaCrit.Sts2.Core.Models.PotionModel",
-            [GameContentKind.Event] = "MegaCrit.Sts2.Core.Models.EventModel",
-            [GameContentKind.Act] = "MegaCrit.Sts2.Core.Models.ActModel"
-        };
-        MethodInfo[] candidates = modelDb.GetMethods(BindingFlags.Public | BindingFlags.Static)
-            .Where(method =>
-            {
-                if (!string.Equals(method.Name, "GetByIdOrNull", StringComparison.Ordinal) ||
-                    !method.IsGenericMethodDefinition || method.GetGenericArguments().Length != 1)
-                    return false;
-                ParameterInfo[] parameters = method.GetParameters();
-                return parameters.Length == 1 && parameters[0].ParameterType == modelIdType;
-            })
-            .ToArray();
-        if (candidates.Length != 1) return output;
-
-        foreach ((GameContentKind kind, string typeName) in modelTypes)
-        {
-            Type? type = gameAssembly.GetType(typeName, throwOnError: false, ignoreCase: false);
-            if (type is null) continue;
-            try { output[kind] = candidates[0].MakeGenericMethod(type); }
-            catch { }
-        }
-        return output;
-    }
-
     private static bool IsTextureUsable(Texture2D texture)
     {
         try { return GodotObject.IsInstanceValid(texture); }
@@ -453,7 +382,7 @@ internal sealed class ReflectionGameIconResolver : IGameIconResolver
 
     private object? ResolveCatalogModel(string catalogPropertyName, string entry)
     {
-        PropertyInfo? catalogProperty = _modelDb?.GetProperty(
+        PropertyInfo? catalogProperty = _models?.Database?.GetProperty(
             catalogPropertyName,
             BindingFlags.Public | BindingFlags.Static);
         if (catalogProperty is null)
@@ -468,7 +397,7 @@ internal sealed class ReflectionGameIconResolver : IGameIconResolver
                 return null;
             }
 
-            string normalizedEntry = NormalizeIdentityToken(entry);
+            string normalizedEntry = RuntimeContentModels.NormalizeIdentityToken(entry);
             foreach (object? model in models)
             {
                 if (model is null)
@@ -485,7 +414,7 @@ internal sealed class ReflectionGameIconResolver : IGameIconResolver
                     BindingFlags.Public | BindingFlags.Instance);
                 string? modelEntry = entryProperty?.GetValue(id)?.ToString();
                 if (modelEntry is not null &&
-                    string.Equals(NormalizeIdentityToken(modelEntry), normalizedEntry, StringComparison.Ordinal))
+                    string.Equals(RuntimeContentModels.NormalizeIdentityToken(modelEntry), normalizedEntry, StringComparison.Ordinal))
                 {
                     return model;
                 }
@@ -505,44 +434,6 @@ internal sealed class ReflectionGameIconResolver : IGameIconResolver
             ? "AllEncounters"
             : "AllAncients";
         return ResolveCatalogModel(catalogPropertyName, entry);
-    }
-
-    private static object? ResolveModel(Type modelDb, Type modelType, GameContentKind kind)
-    {
-        string preferredMethod = kind switch
-        {
-            GameContentKind.Relic => "Relic",
-            GameContentKind.Character => "Character",
-            GameContentKind.Potion => "Potion",
-            GameContentKind.Card => "Card",
-            GameContentKind.Event => "Event",
-            GameContentKind.Act => "Act",
-            _ => string.Empty
-        };
-
-        MethodInfo[] candidates = modelDb.GetMethods(BindingFlags.Public | BindingFlags.Static)
-            .Where(method => method.IsGenericMethodDefinition && method.GetParameters().Length == 0)
-            .OrderByDescending(method => string.Equals(method.Name, preferredMethod, StringComparison.Ordinal))
-            .ThenBy(method => method.Name, StringComparer.Ordinal)
-            .ToArray();
-
-        foreach (MethodInfo method in candidates)
-        {
-            try
-            {
-                object? model = method.MakeGenericMethod(modelType).Invoke(null, null);
-                if (model is not null && modelType.IsInstanceOfType(model))
-                {
-                    return model;
-                }
-            }
-            catch
-            {
-                // The method belongs to another model category. Continue safely.
-            }
-        }
-
-        return null;
     }
 
     private static Texture2D? FindPotionSmallTexture(
@@ -833,7 +724,7 @@ internal sealed class ReflectionGameIconResolver : IGameIconResolver
 
     private static bool IsVisualMemberName(string name)
     {
-        string normalized = NormalizeIdentityToken(name);
+        string normalized = RuntimeContentModels.NormalizeIdentityToken(name);
         if (normalized.Contains("OUTLINE", StringComparison.Ordinal) ||
             normalized.Contains("MASK", StringComparison.Ordinal) ||
             normalized.Contains("SHADOW", StringComparison.Ordinal))
@@ -850,7 +741,7 @@ internal sealed class ReflectionGameIconResolver : IGameIconResolver
 
     private static bool IsVisualPathMemberName(string name)
     {
-        string normalized = NormalizeIdentityToken(name);
+        string normalized = RuntimeContentModels.NormalizeIdentityToken(name);
         return normalized.Contains("PATH", StringComparison.Ordinal) && IsVisualMemberName(normalized);
     }
 
@@ -863,52 +754,5 @@ internal sealed class ReflectionGameIconResolver : IGameIconResolver
 
         string compact = string.Join(",", failures.Take(3));
         return compact.Length <= 240 ? compact : compact[..240];
-    }
-
-    private static Type[] GetLoadableTypes(Assembly assembly)
-    {
-        try
-        {
-            return assembly.GetTypes();
-        }
-        catch (ReflectionTypeLoadException ex)
-        {
-            return ex.Types.Where(type => type is not null).Cast<Type>().ToArray();
-        }
-    }
-
-    private static bool ModelTypeMatches(string typeName, string normalizedEntry, GameContentKind kind)
-    {
-        string normalizedType = NormalizeIdentityToken(typeName);
-        if (string.Equals(normalizedType, normalizedEntry, StringComparison.Ordinal))
-        {
-            return true;
-        }
-        string[] suffixes = kind switch
-        {
-            GameContentKind.Character => new[] { "CHARACTER", "CHARACTERMODEL", "MODEL" },
-            GameContentKind.Relic => new[] { "RELIC", "RELICMODEL", "MODEL" },
-            GameContentKind.Card => new[] { "CARD", "CARDMODEL", "MODEL" },
-            GameContentKind.Potion => new[] { "POTION", "POTIONMODEL", "MODEL" },
-            GameContentKind.Event => new[] { "EVENT", "EVENTMODEL", "MODEL" },
-            GameContentKind.Act => new[] { "ACT", "ACTMODEL", "MODEL" },
-            _ => new[] { "MODEL" }
-        };
-        return suffixes.Any(suffix => string.Equals(normalizedType, normalizedEntry + suffix, StringComparison.Ordinal));
-    }
-
-    private static string NormalizeIdentityToken(string value)
-    {
-        Span<char> buffer = stackalloc char[value.Length];
-        int length = 0;
-        foreach (char character in value)
-        {
-            if (!char.IsLetterOrDigit(character))
-            {
-                continue;
-            }
-            buffer[length++] = char.ToUpperInvariant(character);
-        }
-        return new string(buffer[..length]);
     }
 }

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Merchant;
 using RolltheSpire2.Core.Rng;
 using RolltheSpire2.Core.Rewards;
 
@@ -11,6 +12,8 @@ internal sealed record PredictorShopRelicOption(ModelKey Key, string Rarity, int
 internal sealed record PredictorShopEntry(long Id, PredictorShopEntryKind Kind, ModelKey? Key,
     PredictorCard? Card, int BaseCost, bool IsOnSale, bool Stocked, int Revision)
 {
+    internal bool IdentityOnly { get; init; }
+    internal string? RefillIssue { get; init; }
     internal PredictorOperationShopRefill? OperationRefill { get; init; }
 }
 internal sealed record PredictorOperationShopRefill(ImmutableArray<NeowEffectCardSnapshot> Pool,
@@ -56,7 +59,7 @@ internal sealed partial class PredictorRun
     {
         int cost = ShopCost(e);
         bool selectable = Phase == PredictorPhase.Shop && _shopInventoryOpen && !_parasolActive &&
-            _shopRemovalEntry == null && e.Stocked &&
+            _shopRemovalEntry == null && e.Stocked && !e.IdentityOnly &&
             Working.GoldBudget >= cost && (e.Kind != PredictorShopEntryKind.CardRemoval ||
                 Working.Deck.Any(id => Working.Card(id).Removable));
         return new PredictorShopOffer(e.Id, e.Kind, e.Key, e.Card, cost, e.IsOnSale,
@@ -253,7 +256,7 @@ internal sealed partial class PredictorRun
         else return PredictorInputResult.Invalid;
         if (revision != _shopRevision) return PredictorInputResult.Stale;
         int slot = _shopEntries.FindIndex(e => e.Id == id);
-        if (slot < 0 || !_shopEntries[slot].Stocked) return PredictorInputResult.Invalid;
+        if (slot < 0 || !_shopEntries[slot].Stocked || _shopEntries[slot].IdentityOnly) return PredictorInputResult.Invalid;
         var entry = _shopEntries[slot];
         int price = ShopCost(entry);
         if (Working.GoldBudget < price) return PredictorInputResult.Invalid;
@@ -378,9 +381,30 @@ internal sealed partial class PredictorRun
         return (int)price;
     }
 
+    // The native shop deck pickers affect the deck, and may trigger copy/gold
+    // effects. None change the relic bag, price multipliers or refill streams.
+    // Price this slot from the already-paid state without accepting a deck choice.
+    internal static PredictorShopOffer PreviewRelicRefill(PredictorOperationSnapshot snapshot,
+        PredictorOperationShopScene scene, PredictorOperationResult paid, long entryId)
+    {
+        var known = new OperationKnownResults();
+        var context = snapshot.Context with { Operation = snapshot.Context.Operation! with { KnownResults = known } };
+        var run = new PredictorRun(context, paid.State);
+        scene.Restore(run);
+        int slot = run._shopEntries.FindIndex(entry => entry.Id == entryId && entry.Kind == PredictorShopEntryKind.Relic);
+        try
+        {
+            run.RestockShop(slot);
+            return run.ShopOffers[slot];
+        }
+        catch (Exception error) when (error is not OperationCanceledException && known.Sections.Count > 0)
+        { throw known.Interrupt(error); }
+    }
+
     private void RestockShop(int slot)
     {
         var old = _shopEntries[slot];
+        if (old.RefillIssue is { } issue) throw new InvalidOperationException(issue);
         var state = Working;
         PredictorShopEntry replacement;
         switch (old.Kind)
@@ -388,7 +412,7 @@ internal sealed partial class PredictorRun
             case PredictorShopEntryKind.CharacterCard or PredictorShopEntryKind.ColorlessCard:
                 var pool = old.Kind == PredictorShopEntryKind.CharacterCard ? Context.Catalog!.CharacterCards : Context.Catalog!.ColorlessCards;
                 EffectCardType? type = old.Kind == PredictorShopEntryKind.CharacterCard ? old.Card!.Type : null;
-                EffectCardRarity? rarity = old.Kind == PredictorShopEntryKind.ColorlessCard ?
+                EffectCardRarity? rarity = old.OperationRefill == null && old.Kind == PredictorShopEntryKind.ColorlessCard ?
                     Context.Catalog!.ColorlessCards.Single(c => c.CardKey == old.Key).Rarity : null;
                 if (Context.Operation != null && old.OperationRefill is { } actual)
                 {
@@ -397,6 +421,7 @@ internal sealed partial class PredictorRun
                     rarity = actual.Rarity;
                 }
                 (var card, state) = ShopCard(state, pool, _shopEntries, type, rarity);
+                RecordRestockIdentity(card.Key, card);
                 (int cardPrice, state) = PriceCard(state, card, old.Kind == PredictorShopEntryKind.ColorlessCard, false,
                     Context.Operation != null && old.OperationRefill != null ? pool.FirstOrDefault(c => c.CardKey == card.Key)?.Rarity : null);
                 replacement = old with { Key = card.Key, Card = card, BaseCost = cardPrice, IsOnSale = false, Revision = _shopRevision + 1 };
@@ -406,11 +431,13 @@ internal sealed partial class PredictorRun
                     ? PredictorStream.Shops : PredictorStream.Rewards);
                 var blacklist = _shopEntries.Where(e => e.Kind == PredictorShopEntryKind.Relic && e.Key != null).Select(e => e.Key!.Value).ToImmutableHashSet();
                 (var key, state) = ShopRelic(state, relicRarity, blacklist);
+                RecordRestockIdentity(key, null);
                 (int relicPrice, state) = PriceRelic(state, key);
                 replacement = old with { Key = key, BaseCost = relicPrice, Revision = _shopRevision + 1 };
                 break;
             case PredictorShopEntryKind.Potion:
                 var potion = PredictorRewardGeneration.GeneratePotions(Context, ref state, 1, PredictorStream.Shops)[0];
+                RecordRestockIdentity(potion, null);
                 (int potionPrice, state) = PricePotion(state, potion);
                 replacement = old with { Key = potion, BaseCost = potionPrice, Revision = _shopRevision + 1 };
                 break;
@@ -418,6 +445,20 @@ internal sealed partial class PredictorRun
         }
         Working = state;
         _shopEntries = _shopEntries.SetItem(slot, replacement);
+        if (Context.Operation?.KnownResults is { } known)
+        {
+            var section = known.Sections[^1];
+            known.Sections[^1] = section with { Rows = [section.Rows[0] with { Price = ShopCost(replacement) }] };
+        }
+    }
+
+    private void RecordRestockIdentity(ModelKey key, PredictorCard? card)
+    {
+        if (Context.Operation?.KnownResults is not { } known) return;
+        var row = card == null ? new OperationOutcome(OperationOutcomeAction.Restock, [key], [], false)
+            : new OperationOutcome(OperationOutcomeAction.Restock, [], [card], false);
+        known.Sections.Add(new(new("RELIC", "THE_COURIER"), [row], [])
+            { Category = OperationOutcomeCategory.ShopRestock, FeatureId = "shop:restock" });
     }
 
     private void RefreshShopCards()
@@ -450,7 +491,7 @@ internal sealed partial class PredictorRun
         ImmutableArray<NeowEffectCardSnapshot> initialPool, IEnumerable<PredictorShopEntry> current,
         EffectCardType? type, EffectCardRarity? fixedRarity)
     {
-        var excluded = current.Where(e => e.Card != null).Select(e => e.Card!.Key).ToImmutableHashSet();
+        var excluded = current.Where(e => e.Key.HasValue && e.Kind is PredictorShopEntryKind.CharacterCard or PredictorShopEntryKind.ColorlessCard).Select(e => e.Key!.Value).ToImmutableHashSet();
         bool modern = Context.UsesNonCombatGeneration;
         var pool = (modern ? initialPool : initialPool.Where(c => !excluded.Contains(c.CardKey))).ToList();
         var currentCharacterCards = Context.Catalog!.CharacterCards.Select(c => c.CardKey).ToImmutableHashSet();
@@ -500,18 +541,11 @@ internal sealed partial class PredictorRun
     {
         var rarity = capturedRarity ?? (colorless ? Context.Catalog!.ColorlessCards : Context.Catalog!.AllCharacterCards)
             .First(c => c.CardKey == card.Key).Rarity;
-        int basePrice = rarity switch
-        {
-            EffectCardRarity.Rare => 150,
-            EffectCardRarity.Uncommon => 75,
-            _ => 50
-        };
-        if (colorless) basePrice = (int)MathF.Round(basePrice * 1.15f);
         var rng = state.Streams.Single(s => s.Stream == PredictorStream.Shops).Restore();
-        int price = (int)MathF.Round(basePrice * NextRange(rng, .95f, 1.05f));
+        int price = MerchantCardPrice.Calculate(rarity, colorless, rng.NextDouble());
         if (sale)
         {
-            price = (int)MathF.Round(basePrice * NextRange(rng, .95f, 1.05f)) / 2;
+            price = MerchantCardPrice.Calculate(rarity, colorless, rng.NextDouble()) / 2;
         }
         return (price, state.WithRng(PredictorStream.Shops, rng));
     }
@@ -539,7 +573,7 @@ internal sealed partial class PredictorRun
     {
         var option = Context.Catalog!.ShopRelics.Single(r => r.Key == key);
         var rng = state.Streams.Single(s => s.Stream == PredictorStream.Shops).Restore();
-        int cost = (int)Math.Round(option.MerchantCost * NextRange(rng, .85f, 1.15f));
+        int cost = MerchantRelicPrice.Calculate(option.MerchantCost, MerchantRelicPrice.Roll(rng));
         return (cost, state.WithRng(PredictorStream.Shops, rng));
     }
 

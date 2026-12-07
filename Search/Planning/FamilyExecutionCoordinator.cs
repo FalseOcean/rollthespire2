@@ -150,11 +150,14 @@ public static partial class FamilyExecutionCoordinator
         bool modern = model.Authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113;
         var expected = new List<FilterObligation>();
         var eventResultRemainders = new List<string>();
+        var anyOpeningRewardSeats = new HashSet<int?>();
         void Need(bool required, string domain, int? slot = null, int? through = null)
         { if (required) expected.Add(new(domain, slot, through)); }
         void Personal(SearchModel child, int? slot)
         {
             var e = child.Evaluation;
+            if (child.CombatRewardRoutePolicy.FastPolicy == CombatRewardFastRoutePolicy.DeferRealRoutesToExact)
+                anyOpeningRewardSeats.Add(slot);
             Need(e.HasNeowConstraints, "N.Neow", slot);
             bool capsule = NeowReplayPlan.HasCapsule(child);
             Need(e.RelicSequenceConditions.Any(c => !c.IsEmpty) || e.RelicShopSequenceConditions.Any(c => !c.IsEmpty) ||
@@ -213,9 +216,12 @@ public static partial class FamilyExecutionCoordinator
             !party && domain == InitialRoomsInvocation.UnknownCoverage ? "FirstActUnknownEventPrefix" :
             !party && domain == VariantOpeningFamily.Id ? "ActVariants" : domain;
         var missing = expected.Distinct().Where(e => !Covers(e)).ToArray();
+        bool custom = Semantics.CustomRunPredicates.RequiresCustomFilters(query);
         var remainder = missing.Select(e => Label(e.Domain) + Scope(e) +
-            (e.Domain is Semantics.MerchantRelicCondition.Domain or "ElitePrefixResearch" or "CombatCardExclusion" or "R.Capsule" or InitialRoomsInvocation.TreasureCoverage or InitialRoomsInvocation.UnknownCoverage or VariantOpeningFamily.Id
+            (custom || e.Domain == "C.CombatReward" && anyOpeningRewardSeats.Contains(e.PlayerSlot) ||
+             e.Domain is Semantics.MerchantRelicCondition.Domain or "ElitePrefixResearch" or "CombatCardExclusion" or "R.Capsule" or InitialRoomsInvocation.TreasureCoverage or InitialRoomsInvocation.UnknownCoverage or VariantOpeningFamily.Id
                 ? ":ProductionExactOnly" : ":NoSelectedFilter")).ToList();
+        if (custom) remainder.Add("CustomRun:ProductionExactOnly");
         remainder.AddRange(eventResultRemainders);
         remainder.AddRange(Compilation.SearchRuleRemainders.For(model.CompiledSearch).Causes);
         if (!party)
@@ -236,13 +242,12 @@ public static partial class FamilyExecutionCoordinator
         // The retained final duty and the absent filtering unit are separate
         // facts. A partial V may still check Unknown rooms and report its own
         // variant cause; only an entirely absent V gets NoSelectedFilter.
-        if (!bodies.Any(body => body.Coverage.Contains(VariantOpeningFamily.Id)))
+        if (!custom && !bodies.Any(body => body.Coverage.Contains(VariantOpeningFamily.Id)))
             remainder.AddRange(missing.Where(e => e.Domain == VariantOpeningFamily.Id)
                 .Select(e => VariantOpeningFamily.Id + Scope(e) + ":NoSelectedFilter"));
         foreach (var body in Descendants(bodies))
         {
-            remainder.AddRange(body.Preparation.Remainders.Select(r => body.Coverage.Any(domain =>
-                r.StartsWith(domain + ":", StringComparison.Ordinal)) ? r : body.FamilyId + ":" + r));
+            remainder.AddRange(body.Preparation.QualifiedRemainders);
             remainder.AddRange(body.Preparation.Issues.Where(i => !IsGpuPreparationIssue(i))
                 .Select(i => body.FamilyId + ":" + i.Cause));
         }
@@ -436,8 +441,7 @@ public static partial class FamilyExecutionCoordinator
             families[0].MaximumGpuRootWindow > PrivateOrdinalBuffer.Capacity &&
             (families.Count == 1 || CanExpandPublicOrder(families)))
         {
-            int ceiling = families.Count == 1 ? families[0].MaximumGpuRootWindow :
-                Math.Min(families[0].MaximumGpuRootWindow, 1 << 25);
+            int ceiling = PublicRootLimit(families, families[0].MaximumGpuRootWindow);
             return Math.Min(plan.RunOptions.GpuRootBatchSize, ceiling);
         }
         // A public root preference is distinct from private CPU chunks and GPU
@@ -450,16 +454,21 @@ public static partial class FamilyExecutionCoordinator
     }
 
     private static bool CanExpandPublicOrder(IReadOnlyList<FilterBodyDescription> families) =>
-        families[0].UsesGpu && families.All(body => !body.Coverage.Contains(StandardMapFamily.Id) &&
-            body.MaximumRootWindowSize is null && body.MaximumEntryRootWindowSize is null &&
+        families[0].UsesGpu && families[0].MaximumEntryRootWindowSize is null &&
+        families.All(body => !body.Coverage.Contains(StandardMapFamily.Id) &&
+            body.MaximumRootWindowSize is null &&
             (!body.UsesGpu || (body.PreferredRootWindowSize ?? PrivateOrdinalBuffer.Capacity) >= PrivateOrdinalBuffer.Capacity));
+
+    // A later public GPU needs space for its own resident buffers on the same device.
+    private static int PublicRootLimit(IReadOnlyList<FilterBodyDescription> families, int requested) =>
+        families.Skip(1).Any(family => family.UsesGpu) ? Math.Min(requested, 1 << 25) : requested;
 
     internal static FamilyExecutionPlan WithGpuRootBatchSize(FamilyExecutionPlan selected, int requested)
     {
         if (requested <= PrivateOrdinalBuffer.Capacity || selected.Stages.Count == 0 ||
             selected.Stages.Count > 1 && !CanExpandPublicOrder(selected.OrderedFamilies)) return selected;
         var stage = selected.Stages[0];
-        int limit = selected.Stages.Count == 1 ? requested : Math.Min(requested, 1 << 25);
+        int limit = PublicRootLimit(selected.OrderedFamilies, requested);
         var body = stage.Family;
         if (body.IsPrivateTransport && body.MaximumGpuRootWindow > PrivateOrdinalBuffer.Capacity)
         {
@@ -479,7 +488,9 @@ public static partial class FamilyExecutionCoordinator
         bool float64 = !gpu || (gpuFloat64Available ?? FamilyDeviceProfileFoundation.Initialization.Capture().CanAttemptFloat64);
         var preferences = FilterExecutionPreferences.From(plan.RunOptions);
         var model = Compilation.SearchRuleRemainders.ForExecution(plan.Model, Compilation.SearchRuleRemainders.For(plan.Model.CompiledSearch));
-        var registered = model.CompiledSearch.Context.Party is not null
+        var registered = Semantics.CustomRunPredicates.RequiresCustomFilters(model.CompiledSearch.NormalizedQuery)
+            ? CreateCustomRunFamilies(model, preferences, gpu, float64)
+            : model.CompiledSearch.Context.Party is not null
             ? CreatePartyFamilies(model, preferences, gpu, float64)
             : CreateSingleplayerFamilies(model, preferences, gpu, float64);
         if (!gpu || float64) return registered;
@@ -494,6 +505,29 @@ public static partial class FamilyExecutionCoordinator
                 "originalQueryRetained=true;remainingQueryOwner=ProductionExact;filterCompletenessNotClaimed=true");
         }
         return compatible;
+    }
+
+    private static IReadOnlyList<FilterBodyDescription> CreateCustomRunFamilies(SearchModel model,
+        FilterExecutionPreferences preferences, bool gpu, bool float64)
+    {
+        var compiled = model.CompiledSearch;
+        var query = compiled.NormalizedQuery;
+        var config = query.CustomRun;
+        if (config == null || Semantics.CustomRunPredicates.Unsupported(config) != null) return [];
+        var families = new List<FilterBodyDescription>();
+        if (query.FishingRodDrawResearch) families.Add(FishingRodDrawResearchFilter.Prepare(model, preferences));
+        // W consumes the projected custom discovery flags. Its world/queue body never rolls question rooms.
+        var numeric = float64 ? GpuNumericalVariant.NativeFloat64 : GpuNumericalVariant.IntegerRne;
+        if (WorldFamily.TryCreate(model, preferences, out var world, gpu, numeric) && world != null) families.Add(world);
+        if (compiled.Context.Party != null) return families;
+        if (Semantics.CustomWorldRules.PreservesColorlessShelf(compiled.Context, model.Authority) &&
+            MerchantShopColorlessFamily.TryCreate(model, preferences, out var shelf, gpu) && shelf != null)
+            families.Add(shelf);
+        bool scalarMap = query.StandardMaps.Count > 0 || query.ElitePrefixResearch != null;
+        if (model.ProfileId == RuntimeProfileId.Beta111 && (scalarMap || query.StandardMapRoutes.Count > 0) &&
+            !config.Has("BIG_GAME_HUNTER") && !config.Has("FLIGHT"))
+            families.Add(StandardMapFamily.Prepare(model, preferences, gpu, float64));
+        return families;
     }
 
     private static IReadOnlyList<FilterBodyDescription> CreateSingleplayerFamilies(SearchModel model,
@@ -514,26 +548,35 @@ public static partial class FamilyExecutionCoordinator
             gpuPlanFactory: preferGpu && !preferGpuFloat64 ? NeowFamilyGpuPlan.TryCreateIntegerUnitFloat : null) && neow is not null)
             families.Add(neow);
         if (MerchantShopColorlessFamily.TryCreate(model, preferences, out var shop, preferGpu) && shop is not null) families.Add(shop);
-        bool unresolvedRelic = Semantics.TransformationAggregateCondition.HasUnresolvedRelicContinuation(model.CompiledSearch.NormalizedQuery);
-        bool unresolvedReward = Semantics.TransformationAggregateCondition.HasUnresolvedRewardContinuation(model.CompiledSearch.NormalizedQuery);
+        if (preferGpu && model.CompiledSearch.NormalizedQuery.MerchantRelicConditions.Count > 0 &&
+            NormalMerchantShelfFilter.TryPrepare(model, preferences) is { } shelf)
+            families.Add(shelf);
+        var query = model.CompiledSearch.NormalizedQuery;
+        // The actual partner can change the bag and the battle rewards. The
+        // independent R and C filters cannot reject before the shared pickup.
+        bool perRoute = query.TransformationAggregate?.AnyBonesCompanion == true;
+        bool deferRelic = perRoute && model.Evaluation.HasInitialBagConditions ||
+            Semantics.TransformationAggregateCondition.HasUnresolvedRelicContinuation(query);
+        bool deferReward = perRoute && query.HasCombatRewardConstraints ||
+            Semantics.TransformationAggregateCondition.HasUnresolvedRewardContinuation(query);
         FilterBodyDescription? relic = null;
         if (!ModernCapsuleRelicFamily.TryCreate(model, preferences, out relic, preferGpu, numerical,
-                includeOrdinary: !unresolvedRelic) && !unresolvedRelic)
+                includeOrdinary: !deferRelic) && !deferRelic)
         {
             if (NeowReplayPlan.HasCapsule(model) &&
                 model.Authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113)
                 CapsuleRelicFamily.TryCreate(model, preferences, out relic, preferGpu, numerical);
             else RelicFamily.TryCreate(model, preferences, out relic, preferGpu, numerical);
         }
-        if (unresolvedRelic) RuntimeLog.TryBackgroundInfo("relicFilterUnavailable=true;scope=OrdinaryRelics;cause=TransformationContinuationUnresolved;remainingQueryOwner=ProductionExact;matchClaimed=false");
+        if (deferRelic) RuntimeLog.TryBackgroundInfo("relicFilterUnavailable=true;scope=OrdinaryRelics;cause=TransformationContinuationRequiresExact;remainingQueryOwner=ProductionExact;matchClaimed=false");
         // Treasure is an independent bounded predicate. Ordinary-R failure must
         // not discard it or substitute an unrelated continuation.
         if (InitialRoomsPlan.TryCompileTreasure(model, numerical) is { } treasure)
             relic = InitialRoomsInvocation.Prepare(model, preferences, "R.Relic", treasure, relic, preferGpu);
         if (relic is not null) families.Add(relic);
-        if (!unresolvedReward && CombatRewardFamily.TryCreate(model, preferences, out var combat, preferGpu, numerical) && combat is not null)
+        if (!deferReward && CombatRewardFamily.TryCreate(model, preferences, out var combat, preferGpu, numerical) && combat is not null)
             families.Add(combat);
-        if (unresolvedReward) RuntimeLog.TryBackgroundInfo("combatRewardFilterUnavailable=true;cause=TransformationContinuationUnresolved;remainingQueryOwner=ProductionExact;matchClaimed=false");
+        if (deferReward) RuntimeLog.TryBackgroundInfo("combatRewardFilterUnavailable=true;cause=TransformationContinuationRequiresExact;remainingQueryOwner=ProductionExact;matchClaimed=false");
         VariantOpeningFamily.TryPrepare(model, preferences, out var variant, preferGpu, numerical);
         if (variant is not null) families.Add(variant.Body);
         WorldFamily.TryCreate(model, preferences, out var world, preferGpu, numerical, variant?.Plan.CheckedPreparation);

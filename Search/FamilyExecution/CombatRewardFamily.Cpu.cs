@@ -33,6 +33,7 @@ internal static partial class CombatRewardFamily
                 CombatRewardWorkEstimate.Cpu(replay, workers, geometry);
         return new(preparation, revision, profile.ProfileId) {
             InputIdentity = identity, PlayersCount = pricing.Authority.PlayersCount,
+            SmallTailCpuMatcher = replay.ConservativelyKeeps ? null : potionPrefix ? replay.MatchesPotionPrefix : replay.Matches,
             WindowCapacity = 65536, CpuChunkCapacity = CpuFilterExecution.Capacity, CpuWorkers = workers,
             PerformanceProjection = compact => CpuFilterExecution.Describe(Id, revision, workers, 65536, numericalRoots, false, compact),
             Cost = new() {

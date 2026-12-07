@@ -23,7 +23,7 @@ internal static class PresetShareChecks
 {
     public static int Run()
     {
-        var runtime = NativeWorkbenchCheckEnvironment.Initialize("PresetShare");
+        var runtime = NativeWorkbenchCheckEnvironment.InitializeFromGamePack("PresetShare", "0.111.0");
         var store = SearchWorkspace.Open(OS.GetUserDataDir());
         var frame = new QueryWorkbenchFrame(runtime, store);
         var library = new SeedLibraryCanvas(new SeedLibraryStore(OS.GetUserDataDir()), store, "zh");
@@ -96,7 +96,9 @@ internal static class PresetShareChecks
                 Check(rebound.UseFullUnlocks && rebound.Ascension == source.Ascension && rebound.Character == source.Character &&
                     rebound.Players.Count == source.Players.Count, "Imported context changed");
                 var actual = rebound.Compile(runtime, out var actualAuthority);
-                var expected = oldPreview.Workbench!.BindPresetIntent(runtime, _ => throw new Exception("Read a local seat"));
+                var ordinary = SeedSearchEnvironmentInputs.Ordinary(SeedSearchEnvironment.Ordinary, runtime)!;
+                var expected = (oldPreview.Workbench! with { Environment = SeedSearchEnvironment.Ordinary })
+                    .BindPresetIntent(runtime, _ => (ordinary.FullUnlocks(), "AssumedFullyUnlocked"));
                 var compiled = expected.Compile(runtime, out _);
                 Check(actual.SemanticFingerprint == compiled.SemanticFingerprint, "Search semantics changed");
                 Check(actualAuthority.AllCharacterCardPoolsUnlocked == true, "Production authority missing full unlocks");

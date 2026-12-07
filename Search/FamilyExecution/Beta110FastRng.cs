@@ -46,7 +46,13 @@ internal struct Beta110FastRng
     public float NextFloat() => (float)NextDouble();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public double NextDouble() => (NextUInt64() >> 11) * DoubleUnit;
+    public double NextDouble() => NextUnit53() * DoubleUnit;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal ulong NextUnit53() => NextUInt64() >> 11;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal uint NextHigh32() => (uint)(NextUInt64() >> 32);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void UnstableShuffle<T>(Span<T> values)

@@ -1,6 +1,5 @@
 using System.Collections.Immutable;
 using RolltheSpire2.Core.Identity;
-using RolltheSpire2.Core.PredictorRuntime;
 
 namespace RolltheSpire2.Core.PredictorRuntime;
 
@@ -34,10 +33,23 @@ internal static class TransformSelectionForecast
         _ => null
     };
 
-    internal static bool IsRandomEventTransform(string entry, string? branch) => (entry, branch) is
-        ("AROMA_OF_CHAOS", "LET_GO") or ("MORPHIC_GROVE", "GROUP") or
-        ("SYMBIOTE", "KILL_WITH_FIRE") or ("WHISPERING_HOLLOW", "HUG") or
-        ("ENDLESS_CONVEYOR", "GRAB_JELLY_LIVER") or ("TRIAL", "NONDESCRIPT_INNOCENT");
+    internal static bool HasRandomEventTransform(string? entry) => RandomEventTransformBranch(entry) != null;
+
+    internal static bool IsRandomEventTransform(string? entry, string? branch) =>
+        RandomEventTransformBranch(entry) is { } supported && supported == branch;
+
+    internal static bool SupportsRelicPicker(string? entry) => entry is "NEW_LEAF" or "ASTROLABE";
+
+    private static string? RandomEventTransformBranch(string? entry) => entry switch
+    {
+        "AROMA_OF_CHAOS" => "LET_GO",
+        "MORPHIC_GROVE" => "GROUP",
+        "SYMBIOTE" => "KILL_WITH_FIRE",
+        "WHISPERING_HOLLOW" => "HUG",
+        "ENDLESS_CONVEYOR" => "GRAB_JELLY_LIVER",
+        "TRIAL" => "NONDESCRIPT_INNOCENT",
+        _ => null
+    };
 
     internal static PredictorInput Input(PredictorOperationSnapshot snapshot, ImmutableArray<long> orderedIds)
     {
@@ -54,8 +66,16 @@ internal static class TransformSelectionForecast
     {
         if (orderedIds.IsDefaultOrEmpty || orderedIds.Distinct().Count() != orderedIds.Length)
             throw new ArgumentException("TransformSelectionIdsInvalid", nameof(orderedIds));
-        var result = PredictorOperation.Preview(snapshot, Input(snapshot, orderedIds), token);
-        return Read(result, orderedIds);
+        try
+        {
+            var result = PredictorOperation.Preview(snapshot, [Input(snapshot, orderedIds)], token, keepKnown: true);
+            return Read(result, orderedIds);
+        }
+        catch (OperationForecastInterrupted interruption) when (!interruption.Transformations.IsEmpty)
+        {
+            return orderedIds.Where(interruption.Transformations.ContainsKey)
+                .Select(id => new Result(id, interruption.Transformations[id])).ToImmutableArray();
+        }
     }
 
     internal static ImmutableArray<Result> Read(PredictorOperationResult result, ImmutableArray<long> orderedIds)
@@ -63,12 +83,15 @@ internal static class TransformSelectionForecast
         if (result.Disposition != PredictorInputResult.Accepted)
             throw new InvalidOperationException("TransformSelectionRejected:" + result.Disposition);
         var changes = result.Effects.SelectMany(effect => effect.Transformations).ToArray();
-        return orderedIds.Select(id =>
+        return orderedIds.SelectMany(id =>
         {
-            var change = changes.Single(change => change.OriginalId == id);
+            var matching = changes.Where(change => change.OriginalId == id).Take(2).ToArray();
+            if (matching.Length != 1 || !result.State.Cards.Any(card => card.Id == matching[0].ReplacementId))
+                return Array.Empty<Result>();
+            var change = matching[0];
             // Preserve the final result state, including Astrolabe's upgrade
             // and actual automatic add-card hooks, rather than its prototype.
-            return new Result(id, result.State.Card(change.ReplacementId));
+            return new[] { new Result(id, result.State.Card(change.ReplacementId)) };
         }).ToImmutableArray();
     }
 }

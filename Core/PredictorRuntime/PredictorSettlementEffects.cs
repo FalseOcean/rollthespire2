@@ -69,6 +69,10 @@ internal static class PredictorSettlementEffects
             if (card.Enchantment is { } enchantment && operation.IgnoresBehavior(enchantment))
                 card = card with { Enchantment = null, EnchantmentAmount = 0 };
         }
+        var omitted = context?.DrawingUnmodeledExternalSources ?? [];
+        if (card.Enchantment is { } externalEnchantment && omitted.Contains(externalEnchantment))
+            card = card with { Enchantment = null, EnchantmentAmount = 0 };
+        bool externalCard = omitted.Contains(card.Key);
         if (crystalBestEffort && card.Key.IsValid && card.Key.Category == "CARD") return;
         // Source-specific lifetime and persistent fields are admitted only with
         // their handlers; ordinary identities do not need a basic-card whitelist.
@@ -76,7 +80,8 @@ internal static class PredictorSettlementEffects
         // mutate a master instance or an out-of-combat stream when played; combat
         // inventory/life consequences remain part of the battle fact contract.
         if (card.Key.Category != "CARD" || (card.Enchantment != null && card.Enchantment.Value.Entry is not ("INKY" or "SLUMBERING_ESSENCE" or "GLAM" or "SOWN" or "NIMBLE" or "CORRUPTED" or "VIGOROUS" or "CLONE" or "SWIFT" or "INSTINCT" or "GOOPY" or "PERFECT_FIT" or "SLITHER" or "SHARP" or "SPIRAL" or "TEZCATARAS_EMBER" or "SOULS_POWER" or "STEADY" or "IMBUED" or "ADROIT" or "MOMENTUM" or "ROYALLY_APPROVED")) ||
-            (card.IncreasedBlock != 0 && card.Key.Entry != "GENETIC_ALGORITHM") || (card.IncreasedDamage != 0 && card.Key.Entry != "THE_SCYTHE"))
+            !externalCard && ((card.IncreasedBlock != 0 && card.Key.Entry != "GENETIC_ALGORITHM") ||
+                (card.IncreasedDamage != 0 && card.Key.Entry != "THE_SCYTHE")))
             throw new NotImplementedException($"Predictor card hooks pending: {card.Key}");
     }
 
@@ -137,8 +142,7 @@ internal static class PredictorSettlementEffects
         if (key.Entry is not ("WHETSTONE" or "WAR_PAINT")) return state;
         EffectCardType type = key.Entry == "WHETSTONE" ? EffectCardType.Attack : EffectCardType.Skill;
         var candidates = state.Deck.Select(state.Card).Where(c => c.Type == type && c.UpgradeLevel < c.MaxUpgradeLevel).ToList();
-        PredictorCardStableOrder.Sort(candidates, context);
-        state = state.Shuffle(context, PredictorStream.Niche, candidates);
+        state = PredictorCardStableOrder.ShuffleUpgradeTargets(state, context, candidates, 2);
         foreach (var card in candidates.Take(2)) state = state.WithCard(card with { UpgradeLevel = card.UpgradeLevel + 1 });
         return state;
     }

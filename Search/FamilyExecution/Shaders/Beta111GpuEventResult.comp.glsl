@@ -100,6 +100,38 @@ uint64_t root_hash_for_ordinal(uint64_t ordinal) {
     return hash;
 }
 
+#ifdef RT2_E_LOCAL_OPPORTUNITIES
+bool matches_local_opportunity(uint64_t root, uint kind, uint pos) {
+    rng_initialize(root + make_u64(event_plan_buffer.values[pos], event_plan_buffer.values[pos + 1u]));
+    if (kind == 9u || kind == 10u) {
+        uint count = event_plan_buffer.values[pos + 2u], wanted = event_plan_buffer.values[pos + 3u];
+        if (kind == 9u) return next_int(count) == wanted;
+#ifdef RT2_E_CHILD_SHUFFLE
+        rng_initialize(next_u64());
+#endif
+        // Track the named doll through swaps until only the two offered slots remain.
+        for (; count > 2u; count--) {
+            uint removed = next_int(count);
+            if (wanted == removed) return false;
+            if (wanted == count - 1u) wanted = removed;
+        }
+        return true;
+    }
+    if (event_plan_buffer.values[pos + 3u] != 0u && next_int(3u) != 0u) return false;
+    for (uint i = 0u; i < event_plan_buffer.values[pos + 2u]; i++) next_u64();
+    uint mask = event_plan_buffer.values[pos + 4u], wanted = event_plan_buffer.values[pos + 6u];
+    bool require_all = event_plan_buffer.values[pos + 5u] != 0u;
+    uint64_t common_cutoff = make_u64(event_plan_buffer.values[pos + 7u], event_plan_buffer.values[pos + 8u]);
+    uint64_t uncommon_cutoff = make_u64(event_plan_buffer.values[pos + 9u], event_plan_buffer.values[pos + 10u]);
+    for (; mask != 0u; mask >>= 1u) {
+        uint64_t roll = next_u64() >> 11u;
+        uint rarity = roll < common_cutoff ? 0u : roll < uncommon_cutoff ? 1u : 2u;
+        if ((mask & 1u) != 0u && (rarity == wanted) != require_all) return !require_all;
+    }
+    return require_all;
+}
+#endif
+
 bool evaluate_event_results(uint64_t root) {
 #ifndef RT2_E_PREPARED_GROUPS
     uint condition_count = event_plan_buffer.values[0u];
@@ -182,6 +214,12 @@ bool evaluate_event_results(uint64_t root) {
             }
             continue;
         }
+#ifdef RT2_E_LOCAL_OPPORTUNITIES
+        if (kind >= 9u && kind <= 11u) {
+            if (!matches_local_opportunity(root, kind, target)) return false;
+            continue;
+        }
+#endif
         if (kind == 4u || kind == 5u || kind == 6u) {
             uint64_t event_hash = make_u64(event_plan_buffer.values[target], event_plan_buffer.values[target + 1u]);
             uint count = event_plan_buffer.values[target + 2u];
@@ -311,6 +349,12 @@ bool evaluate_event_results(uint64_t root) {
         uint index = event_plan_buffer.values[indices + i];
         uint kind = event_plan_buffer.values[9u + index * 2u];
         uint target = event_plan_buffer.values[10u + index * 2u];
+#ifdef RT2_E_LOCAL_OPPORTUNITIES
+        if (kind >= 9u && kind <= 11u) {
+            if (!matches_local_opportunity(root, kind, target)) return false;
+            continue;
+        }
+#endif
         if (kind == 4u || kind == 5u || kind == 6u) {
             uint64_t event_hash = make_u64(event_plan_buffer.values[target], event_plan_buffer.values[target + 1u]);
             uint count = event_plan_buffer.values[target + 2u];

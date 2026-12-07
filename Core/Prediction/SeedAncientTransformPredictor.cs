@@ -11,7 +11,7 @@ internal enum SeedAncientTransformStatus
 }
 
 internal sealed record SeedAncientTransformResult(SeedAncientTransformStatus Status,
-    IReadOnlyList<TransformationRelicCard> Cards, int? PreviewCount = null);
+    IReadOnlyList<TransformationRelicCard> Cards, int? PreviewCount = null, bool SupportsManualCount = false);
 
 /// <summary>Previews consecutive replacements of same-character Basic cards from the selected opening cursor.</summary>
 internal static class SeedAncientTransformPredictor
@@ -39,25 +39,27 @@ internal static class SeedAncientTransformPredictor
         if (facts.Context.RequestId != request.RequestId || facts.InputStatus != SeedPredictionInputStatus.Ready)
             return new(SeedAncientTransformStatus.ContextUnavailable, []);
 
+        if (pandoraCount == 0) return new(SeedAncientTransformStatus.Ready, [], 0, SupportsManualCount: true);
         var opening = ResolveOpening(request, facts, openingChoiceSlot, openingRouteId);
-        if (opening is null) return new(SeedAncientTransformStatus.OpeningUnavailable, []);
+        int? count = astrolabe ? TransformationRelicProjector.AstrolabeTargetCount : pandoraCount ??
+            (semantics == RngSemanticProfileId.Modern113 ? DefaultPandoraPreviewCount : opening?.BasicStrikeDefendCount);
+        SeedAncientTransformResult Unavailable(SeedAncientTransformStatus status) => new(status, [], count, !astrolabe);
+        if (opening is null) return Unavailable(SeedAncientTransformStatus.OpeningUnavailable);
         if (semantics != RngSemanticProfileId.Modern113)
         {
             // Legacy uses the shared Niche stream. Only an empty box is settled without that cursor.
-            int? legacyCount = astrolabe ? null : pandoraCount ?? opening.BasicStrikeDefendCount;
-            return new(legacyCount == 0 ? SeedAncientTransformStatus.Ready : SeedAncientTransformStatus.UnsupportedVersion,
-                [], legacyCount);
+            return count == 0 ? new(SeedAncientTransformStatus.Ready, [], 0, true)
+                : Unavailable(SeedAncientTransformStatus.UnsupportedVersion);
         }
 
-        int count = astrolabe ? TransformationRelicProjector.AstrolabeTargetCount : pandoraCount ?? DefaultPandoraPreviewCount;
-        if (count == 0) return new(SeedAncientTransformStatus.Ready, [], count);
-        if (count > TransformationRelicProjector.ProjectionDrawBudget)
-            return new(SeedAncientTransformStatus.DrawBudgetExceeded, [], count);
-        if (opening.StreamOffset is not { } offset) return new(SeedAncientTransformStatus.StreamUnknown, [], count);
+        int draws = count!.Value;
+        if (draws > TransformationRelicProjector.ProjectionDrawBudget)
+            return Unavailable(SeedAncientTransformStatus.DrawBudgetExceeded);
+        if (opening.StreamOffset is not { } offset) return Unavailable(SeedAncientTransformStatus.StreamUnknown);
         var projector = TransformationRelicProjector.Capture(authority.EffectAuthority);
-        if (projector is null) return new(SeedAncientTransformStatus.PoolUnknown, [], count);
+        if (projector is null) return Unavailable(SeedAncientTransformStatus.PoolUnknown);
         return new(SeedAncientTransformStatus.Ready, projector.Project(Beta111Profile.Instance, root, request.PlayerSlotIndex,
-            semantics, offset, count, upgrade: astrolabe), count);
+            semantics, offset, draws, upgrade: astrolabe), draws, !astrolabe);
     }
 
     private static OpeningTransformationContinuation? ResolveOpening(SeedPredictionRequest request, SeedPredictionFacts facts,

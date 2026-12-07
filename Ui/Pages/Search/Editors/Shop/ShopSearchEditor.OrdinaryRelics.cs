@@ -86,6 +86,7 @@ internal sealed partial class ShopSearchEditor
         if (!SupportsOrdinaryRelics || _draft.Relics is not { } catalog) return;
         var targets = _draft.OrdinaryShelf;
         var candidates = catalog.OrdinaryShopCandidates
+            .Where(AllowsBagRelic)
             .Where(key => !targets.Contains(key) || (slot is int i && targets[i] == key)).ToArray();
         _picker.Open(new(candidates, key =>
         {
@@ -94,4 +95,5 @@ internal sealed partial class ShopSearchEditor
             Render();
         }, _names, _text, _icons, key => catalog.Categories.GetValueOrDefault(key).ToString()));
     }
+    internal Func<ModelKey, bool> AllowsBagRelic { get; set; } = _ => true;
 }

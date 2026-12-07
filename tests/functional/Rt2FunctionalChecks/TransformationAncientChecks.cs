@@ -97,6 +97,11 @@ internal static class TransformationAncientChecks
                 && Read(astro).Cards.All(c => c.Upgraded), "Astrolabe uses the same initial prefix with upgrades");
             Check(Read(box, choice.SlotIndex, "absent route").Status == SeedAncientTransformStatus.OpeningUnavailable,
                 "A stale selected route cannot silently use the initial sequence");
+            var unresolved = Read(box, choice.SlotIndex, "absent route", 2);
+            var empty = Read(box, choice.SlotIndex, "absent route", 0);
+            Check(unresolved is { Status: SeedAncientTransformStatus.OpeningUnavailable, SupportsManualCount: true, PreviewCount: 2 } &&
+                empty is { Status: SeedAncientTransformStatus.Ready, Cards.Count: 0, PreviewCount: 0, SupportsManualCount: true },
+                "An unresolved pickup keeps the manual quantity available; zero materials require no transformation stream");
             if (selected == BaseGameModelKeys.Relics.NeowsBones)
             {
                 Check(choice.BonesOutcome!.OriginalRoutes.Count > 0 && choice.BonesOutcome.OriginalRoutes.All(route =>

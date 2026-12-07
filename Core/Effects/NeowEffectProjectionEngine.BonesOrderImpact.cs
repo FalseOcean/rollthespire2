@@ -1,3 +1,5 @@
+using RolltheSpire2.Compatibility;
+using RolltheSpire2.Core.Rng;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Effects.Coverage;
@@ -22,6 +24,15 @@ internal sealed partial class NeowEffectProjectionEngine
         BonesDependencyContinuity Continuity,
         IReadOnlyList<PlayerChoiceSelectionTrace> PlayerChoiceSelections);
 
+    internal static ModelKey[]? RollBonesOffer(IReadOnlyList<ModelKey> pool, Xoshiro256StarStar rng,
+        RngSemanticProfileId semantics)
+    {
+        var valid = pool.Where(key => key != BaseGameModelKeys.Relics.NeowsBones).ToList();
+        if (valid.Count < 2) return null;
+        rng.UnstableShuffle(valid, semantics);
+        return [valid[0], valid[1]];
+    }
+
     private NeowEffectProjection ProjectBones(ModelKey relicKey, NeowEffectWorkingState? state, int recursionDepth)
     {
         if (state is null ||
@@ -32,16 +43,8 @@ internal sealed partial class NeowEffectProjectionEngine
             return Unknown(relicKey, "bones-eligible-relic-pool-required");
         }
 
-        List<ModelKey> valid = state.Authority.BonesEligibleRelics
-            .Where(key => key != BaseGameModelKeys.Relics.NeowsBones)
-            .ToList();
-        if (valid.Count < 2)
-        {
-            return Unknown(relicKey, "bones-relic-pool-too-small");
-        }
-
-        (state.Rng.NonCombatGeneration ?? state.Rng.Rewards).UnstableShuffle(valid, _rngSemantics);
-        ModelKey[] offered = valid.Take(2).ToArray();
+        var offered = RollBonesOffer(state.Authority.BonesEligibleRelics, state.Rng.NonCombatGeneration ?? state.Rng.Rewards, _rngSemantics);
+        if (offered is null) return Unknown(relicKey, "bones-relic-pool-too-small");
         IReadOnlyList<ModelKey>[] acquisitionOrders =
         {
             new[] { offered[0], offered[1] },
@@ -234,7 +237,7 @@ internal sealed partial class NeowEffectProjectionEngine
                         finalDeckComposition
                     }));
 
-            RouteProjectionStatus routeStatus = ResolveRouteProjectionStatus(
+            RouteProjectionStatus routeStatus = BonesAcquisitionRouteResult.ClassifyProjection(
                 productStatus,
                 productPrecision,
                 continuation.FinalCursePrecision);
@@ -303,21 +306,6 @@ internal sealed partial class NeowEffectProjectionEngine
             branch.Continuity.NicheRng, branch.Continuity.ShadowDeck, unresolvedTransform || unresolvedRemoval, unresolvedTransform);
     }
 
-
-    private static RouteProjectionStatus ResolveRouteProjectionStatus(
-        ProductRelevantProjectionStatus productStatus,
-        PredictionPrecision productPrecision,
-        PredictionPrecision finalCursePrecision) => productStatus switch
-    {
-        ProductRelevantProjectionStatus.NotEvaluatedByPolicy => RouteProjectionStatus.NotEvaluatedByPolicy,
-        ProductRelevantProjectionStatus.Unsupported => RouteProjectionStatus.Unsupported,
-        ProductRelevantProjectionStatus.Unknown => RouteProjectionStatus.Unknown,
-        ProductRelevantProjectionStatus.Evaluated
-            when productPrecision == PredictionPrecision.Exact &&
-                 finalCursePrecision == PredictionPrecision.Exact => RouteProjectionStatus.Exact,
-        ProductRelevantProjectionStatus.Evaluated => RouteProjectionStatus.Partial,
-        _ => RouteProjectionStatus.Unknown
-    };
 
     private IReadOnlyList<BonesRouteBranchState>? ApplyBonesRelic(
         ModelKey bonesKey,

@@ -22,6 +22,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         public string CanonicalSeed { get; init; } = "";
         public bool IsAuditedVanilla { get; init; }
         public bool SelectedCharacterUnlocked { get; init; }
+        public IReadOnlyList<ModelKey>? StartingRelics { get; init; }
         public PoolCapture SelectedCards { get; init; } = new(null, false, false, "unobserved");
         public PoolCapture ColorlessCards { get; init; } = new(null, false, false, "unobserved");
         public PoolCapture CurseCards { get; init; } = new(null, false, false, "unobserved");
@@ -340,6 +341,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             ObservedMerchantPotionStock = observedMerchantPotionStock,
             OtherCharacterIdentityPoolsExact = observed.OtherIdentityExact,
             KaleidoscopePools = kaleidoscopePools, KaleidoscopePoolIssue = observed.KaleidoscopePoolIssue,
+            StartingRelics = observed.StartingRelics,
             EventCatalogParts = observed.EventCatalogParts,
             ColorfulCandidateColors = observed.ColorfulCandidateColors
         };
@@ -458,11 +460,13 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         {
             colorfulCandidates = ObserveColorfulCandidates(unlockState, PropertyPool("CardPool"),
                 RuntimeVersionCompatibility.Resolve(gameVersion).SemanticProfileId);
-            if (ModelDbContainsAll(assembly, "AllCards", Core.Events.Beta111EventResultCatalog.TrashHeapGrabCards))
+            var cards = ReadRegisteredModelKeys(assembly, "AllCards");
+            var relics = ReadRegisteredModelKeys(assembly, "AllRelics");
+            if (cards?.IsSupersetOf(Core.Events.Beta111EventResultCatalog.TrashHeapGrabCards) == true)
                 events |= Core.Events.EventResultCatalogParts.TrashGrab;
-            if (ModelDbContainsAll(assembly, "AllRelics", Core.Events.Beta111EventResultCatalog.TrashHeapDiveRelics))
+            if (relics?.IsSupersetOf(Core.Events.Beta111EventResultCatalog.TrashHeapDiveRelics) == true)
                 events |= Core.Events.EventResultCatalogParts.TrashDive;
-            if (ModelDbContainsAll(assembly, "AllRelics", Core.Events.Beta111EventResultCatalog.FakeMerchantRelics))
+            if (relics?.IsSupersetOf(Core.Events.Beta111EventResultCatalog.FakeMerchantRelics) == true)
                 events |= Core.Events.EventResultCatalogParts.FakeMerchant;
         }
         var descriptors = new List<string>();
@@ -472,6 +476,8 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             descriptors.Add(descriptor);
         }
         return new() { Rules=rules, ObservedAtUtc=DateTimeOffset.UtcNow, CanonicalSeed=canonicalSeed, IsAuditedVanilla=audited, SelectedCharacterUnlocked=unlocked,
+            StartingRelics = (model as MegaCrit.Sts2.Core.Models.CharacterModel)?.StartingRelics
+                .Select(r => new ModelKey(r.Id.Category, r.Id.Entry)).ToArray(),
             SelectedCards=selected, ColorlessCards=colorless, CurseCards=curses, OtherCharacterPools=others,
             KaleidoscopePools=kaleidoscope.Pools, KaleidoscopePoolIssue=kaleidoscope.Issue, NativeCharacterPoolOrder=nativeOrder,
             OtherPoolsExact=otherExact, Deck=deck, DeckExact=deckExact, CharacterPotions=characterPotions,

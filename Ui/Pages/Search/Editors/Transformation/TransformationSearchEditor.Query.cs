@@ -9,7 +9,7 @@ internal sealed partial class TransformationSearchEditor
     // A removed source suspends its takeover draft. Missing observations for a
     // still-declared source must remain visible when building the query.
     private bool IsSourceDeclared(string id) => _declaredSourceIds is null || _declaredSourceIds.Contains(id) ||
-        id is not ("N.LeafyPoultice" or "N.NewLeaf" or "N.BonesLeafyNewLeaf" or "N.BonesLeafyOther" or
+        id is not ("N.LeafyPoultice" or "N.NewLeaf" or "N.BonesLeafyNewLeaf" or "N.BonesLeafyOther" or "N.BonesLeafyAnyCompanion" or
             "E.MORPHIC_GROVE" or "E.AROMA_OF_CHAOS" or "E.WHISPERING_HOLLOW" or "E.SYMBIOTE" or "E.TRIAL" or
             TransformationSearchSource.AstrolabeId or TransformationSearchSource.PandoraId);
 
@@ -38,6 +38,18 @@ internal sealed partial class TransformationSearchEditor
     internal TransformationAggregateCondition? ExportCondition(SearchQuery query,
         IReadOnlyList<AncientTransformationResult>? ancientResults = null)
     {
+        try { return BuildCondition(query, ancientResults); }
+        catch (InvalidOperationException e) when (StarterDeckReplaced?.Invoke() == true &&
+            (e.Message.StartsWith("TransformationDeclaredSourcesUnavailable:", StringComparison.Ordinal) ||
+             e.Message is "query.transform.ancient.exclusive" or "query.transform.pandora.automatic_unavailable" or "integration.transform.capacity"))
+        {
+            // The disabled editor still exports its authored groups and local targets in the draft snapshots.
+            return query.TransformationAggregate;
+        }
+    }
+
+    private TransformationAggregateCondition? BuildCondition(SearchQuery query, IReadOnlyList<AncientTransformationResult>? ancientResults)
+    {
         var groups = Groups.Select(group => (Group: group, Sources: ActiveTakeovers(group).Order(StringComparer.Ordinal).ToArray()))
             .Where(entry => entry.Sources.Length > 0).ToArray();
         var active = groups.SelectMany(group => group.Sources).ToHashSet(StringComparer.Ordinal);
@@ -57,6 +69,7 @@ internal sealed partial class TransformationSearchEditor
         var opening = active.Contains("N.LeafyPoultice") ? TransformationOpening.LeafyPoultice :
             active.Contains("N.NewLeaf") ? TransformationOpening.NewLeaf :
             active.Contains("N.BonesLeafyNewLeaf") ? TransformationOpening.BonesLeafyNewLeaf :
+            active.Contains("N.BonesLeafyAnyCompanion") ? TransformationOpening.BonesLeafyAnyCompanion :
             active.Contains("N.BonesLeafyOther") ? TransformationOpening.BonesLeafyOther : TransformationOpening.None;
         var order = ResolvePickupOrder(opening, query.OpeningRouteRelicRequirement);
         var companion = opening == TransformationOpening.BonesLeafyOther

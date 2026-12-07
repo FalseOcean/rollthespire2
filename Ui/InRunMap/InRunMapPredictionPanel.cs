@@ -1,4 +1,7 @@
 using Godot;
+using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
@@ -8,6 +11,7 @@ using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Ui.InRunConsole;
 using RolltheSpire2.Ui.Settings;
 
 namespace RolltheSpire2.Ui.InRunMap;
@@ -30,6 +34,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
     private string? _message;
     private bool _featureEnabled;
     private int _featureRevision;
+    private Player? _potionOwner;
     internal bool PredictionEnabled => _featureEnabled;
     internal PredictorMapRouteDraft? DisplayedDraft => _drafts.GetValueOrDefault(_actIndex);
     private sealed record PointVisual(Control Node, Vector2 Scale);
@@ -56,6 +61,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
     {
         RefreshLocalization();
         if (ReferenceEquals(_run, run)) return;
+        ObservePotionInventory(null);
         CancelStroke(); _visuals.Clear();
         _drafts.Clear(); ResetInformation();
         _run = run; _actIndex = run.CurrentActIndex;
@@ -72,6 +78,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
         _map.AddChild(_ink);
         GetWindow().FocusExited += CancelStroke;
         InitializeInformation();
+        ConsoleActions.RunInputsChanged += OnConsoleInputsChanged;
         InitializeCollectionPicker();
         _forecastStatus.AddThemeColorOverride("font_outline_color", Colors.Black);
         _forecastStatus.AddThemeConstantOverride("outline_size", 4);
@@ -90,6 +97,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
             if (enabled) { RefreshLocalization(); OnMapChanged(); return; }
             // Keep local mode, route drafts, chosen outcomes and session history.
             // Only the active gesture and rendered observations are transient.
+            ObservePotionInventory(null);
             CancelStroke(); _ink.Hide();
             CloseInformation(); ClearAnnotations();
         }
@@ -150,6 +158,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
         if (!_featureEnabled || _map == null) return;
         try
         {
+            ObservePotionInventory(LocalContext.GetMe(_run));
             CancelStroke();
             if (_run.Map is MegaCrit.Sts2.Core.Map.NullActMap) return;
             int actual = _run.CurrentActIndex;
@@ -173,6 +182,42 @@ internal sealed partial class InRunMapPredictionPanel : Control
     {
         CancelStroke(); _ink.Hide(); CloseInformation();
     }
+
+    private void ObservePotionInventory(Player? player)
+    {
+        if (ReferenceEquals(player, _potionOwner)) return;
+        if (_potionOwner is { } previous)
+        {
+            previous.PotionProcured -= PotionChanged;
+            previous.PotionDiscarded -= PotionChanged;
+            previous.UsedPotionRemoved -= PotionChanged;
+            previous.MaxPotionCountChanged -= PotionCapacityChanged;
+        }
+        _potionOwner = player;
+        if (player == null) return;
+        player.PotionProcured += PotionChanged;
+        player.PotionDiscarded += PotionChanged;
+        player.UsedPotionRemoved += PotionChanged;
+        player.MaxPotionCountChanged += PotionCapacityChanged;
+    }
+
+    // The top bar can change bottles while the same map and room stay open.
+    // Defer the normal refresh so it reads the updated native belt in order.
+    private void PotionChanged(PotionModel _) => RefreshPotionInventory();
+    private void PotionCapacityChanged(int _) => RefreshPotionInventory();
+    private void RefreshPotionInventory()
+    {
+        if (_screen.IsOpen) QueueInformationRefresh();
+    }
+    private void OnConsoleInputsChanged(RunState run)
+    {
+        if (!ReferenceEquals(_run, run)) return;
+        _prediction.InvalidateLiveCapture();
+        ClearAnnotations();
+        CloseInformation();
+        if (_screen.IsOpen) OnMapChanged();
+    }
+
     private void BindDraft(int act, MapPrediction map, MapPosition? previous, PredictorMapTravelAllowance travel)
     {
         if (!_drafts.TryGetValue(act, out var draft))
@@ -289,6 +334,8 @@ internal sealed partial class InRunMapPredictionPanel : Control
     }
     public override void _ExitTree()
     {
+        ObservePotionInventory(null);
+        ConsoleActions.RunInputsChanged -= OnConsoleInputsChanged;
         InRunFeaturePreferences.MapChanged -= ApplyFeaturePreference;
         RunManager.Instance.RoomEntered -= RememberEnteredRoute;
         _featureRevision++;

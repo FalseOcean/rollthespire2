@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.IO.Compression;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Neow;
@@ -90,10 +91,20 @@ internal static class FamilyQuoteEntryChecks
             Quote("canonical-C", combat, new(false, false, 1 << 24));
             var historical = new FamilyCanonicalCostSnapshot(source.Rows, source.CompleteCallCurves);
             var currentKey = FamilyCanonicalCostShape.Describe(combat, false, 1 << 24)!;
-            string currentCombatRevision = curve.Key.PhysicalRevision.Replace(".Dense.", ".DenseCarry8.20261030.v1.Dense.", StringComparison.Ordinal) +
+            string currentCombatRevision = curve.Key.PhysicalRevision.Replace(".Dense.",
+                CombatRewardNeutralWitness.Revision + ".DenseCarry8.20261030.v1.Dense.", StringComparison.Ordinal) +
                 NeowIdentityOfferFacts.Revision + GpuRngRotation.Revision;
-            Check((currentKey with { PhysicalRevision = curve.Key.PhysicalRevision, RootWindow = curve.Key.RootWindow }) == curve.Key,
-                "C retained work shape and device metadata match the historical body before its explicit physical revisions");
+            // The neutral-opening proof extends the physical work key around the original reward calculation.
+            string prefix = curve.Key.WorkShape[..curve.Key.WorkShape.IndexOf('{')];
+            Check(currentKey.WorkShape.StartsWith(prefix, StringComparison.Ordinal), "C source shape revision is preserved");
+            using var shape = JsonDocument.Parse(currentKey.WorkShape[prefix.Length..]);
+            var witness = shape.RootElement.GetProperty("RealNeutralWitness");
+            string rewardWork = prefix + shape.RootElement.GetProperty("SourceWork").GetRawText();
+            Check((currentKey with { WorkShape = rewardWork, PhysicalRevision = curve.Key.PhysicalRevision,
+                    RootWindow = curve.Key.RootWindow }) == curve.Key &&
+                witness.GetProperty("NeutralMask").GetUInt32() == 629422147 &&
+                !witness.GetProperty("RequiresAllOffers").GetBoolean() && witness.GetProperty("Available").GetBoolean(),
+                "C preserves the measured device and reward workload and adds the captured neutral-opening proof");
             Check(currentKey.PhysicalRevision == currentCombatRevision &&
                 FamilyCanonicalMeasuredCost.IsCanonicalQuote(historical.Quote(curve.Key with { RootWindow = 1 << 24 }, new(false, false, 1 << 24))) &&
                 historical.Quote(currentKey, new(false, false, 1 << 24)) is null,
@@ -123,6 +134,12 @@ internal static class FamilyQuoteEntryChecks
             Quote("ordinary-S-GPU", shop, new(false, false, 1 << 24));
             var cpu = shop.CpuAlternatives.Single(cpu => cpu.CpuWorkers == Math.Clamp(shop.CpuWorkers, 1, 32));
             Quote("configured-S-CPU-Compact", cpu, new(true, false, cpu.WindowCapacity));
+            var denseShopGeometry = new FamilyPhysicalQuoteRequest(false, false, cpu.WindowCapacity);
+            var denseShopPrice = cpu.QuotePhysicalWork(denseShopGeometry);
+            Check(FamilyCanonicalMeasuredCost.TryQuote(cpu, denseShopGeometry, cpu.WindowCapacity) is null &&
+                FamilyCoarsePricing.IsEstimate(denseShopPrice) &&
+                !FamilyCanonicalMeasuredCost.IsCanonicalQuote(denseShopPrice),
+                "configured S CPU Dense uses its work estimate at the revised invocation identity");
             Plan("ordinary-S-plan", shopRequest, true);
             Plan("configured-S-CPU-plan", shopRequest, false);
             var preview = WorkbenchProbabilityPreview.Compute(shopRequest.Model.CompiledSearch, 30, 4, false);
@@ -214,15 +231,16 @@ internal static class FamilyQuoteEntryChecks
 
             var snapshot = JsonSerializer.SerializeToElement(new { BaselineRevision, Values = values }, Json);
             using var baseline = JsonDocument.Parse(File.ReadAllText(path));
-            CheckRotationBaseline(baseline.RootElement, snapshot, Check);
-            Compare(baseline.RootElement, snapshot, "$", Check);
+            var expected = ExpectedWorkChanges(baseline.RootElement);
+            CheckRotationBaseline(expected, snapshot, Check);
+            Compare(expected, snapshot, "$", Check);
         }
         finally
         {
             Environment.SetEnvironmentVariable("PROCESSOR_IDENTIFIER", beforeCpu);
             SearchPerformanceProfileFoundation.ObserveGpuIdentity(before.GpuIdentity, before.RenderingBackend);
         }
-        Console.WriteLine("FamilyQuoteEntry: retained consumer parity, explicit rotation measurement separation and computation/complete-call boundaries passed.");
+        Console.WriteLine("FamilyQuoteEntry: historical reward work, real-opening witness, per-seat N and computation/complete-call boundaries passed.");
         return 0;
     }
 
@@ -241,6 +259,35 @@ internal static class FamilyQuoteEntryChecks
         part.Contains("HistoricalWrapperCoefficients", StringComparison.Ordinal) ||
         part.Contains("SharedArrivalWitnessUnchanged", StringComparison.Ordinal)).Distinct().Order(StringComparer.Ordinal).ToArray();
 
+    private static JsonElement ExpectedWorkChanges(JsonElement historical)
+    {
+        var root = JsonNode.Parse(historical.GetRawText())!;
+        var values = root["Values"]!;
+        // This six-battle query now proves the real opening before rejecting a neutral replay.
+        // Twenty additional RNG draws at the existing 0.15 ns/draw price add 3 ns per root.
+        var combat = values["canonical-C"]!;
+        var work = combat["Computation"]!;
+        const double witnessNs = 3;
+        work["Shape"] = work["Shape"]!.GetValue<string>() + ".RealNeutralWitness.20261102.v1";
+        work["NanosecondsPerInput"] = work["NanosecondsPerInput"]!.GetValue<double>() + witnessNs;
+        combat["ComputationMs"] = combat["ComputationMs"]!.GetValue<double>() + (1 << 24) * witnessNs / 1e6;
+        var combatPlan = values["canonical-C-plan"]!;
+        var stage = combatPlan["Stages"]![0]!;
+        stage["PerInputTimeMs"] = stage["PerInputTimeMs"]!.GetValue<double>() + witnessNs / 1e6;
+        combatPlan["ExpectedFamilyPipelineMsPerRoot"] = combatPlan["ExpectedFamilyPipelineMsPerRoot"]!.GetValue<double>() + witnessNs / 1e6;
+        combatPlan["FilterRemainders"]!.AsArray().Add("C.CombatReward:UnprovenRealNeutralOpeningRetainedForExact");
+
+        // Two player offer stages each charge their own 1.6 ns once. The old child also multiplied by seat count.
+        // The complete public call still has its historical transport envelope.
+        var party = values["party-N-Compact"]!;
+        var shared = party["Computation"]!;
+        shared["NanosecondsPerInput"] = shared["NanosecondsPerInput"]!.GetValue<double>() / 2;
+        party["ComputationMs"] = party["ComputationMs"]!.GetValue<double>() / 2;
+        var partyStage = values["party-plan"]!["Stages"]![1]!;
+        partyStage["PerInputTimeMs"] = partyStage["PerInputTimeMs"]!.GetValue<double>() / 2;
+        return JsonSerializer.SerializeToElement(root);
+    }
+
     private static void CheckRotationBaseline(JsonElement expected, JsonElement actual, Action<bool, string> check)
     {
         var before = expected.GetProperty("Values");
@@ -252,7 +299,7 @@ internal static class FamilyQuoteEntryChecks
         // Pin the replacement to independent pre-rotation computation fields;
         // keep the measured complete-call fixture and its actual body intact.
         foreach (var property in retained.EnumerateObject().Where(p => p.Name != "Source"))
-            Compare(property.Value, replacement.GetProperty(property.Name), "C retained coarse coefficient." + property.Name, check);
+            Compare(property.Value, replacement.GetProperty(property.Name), "C neutral-witness computation coefficient." + property.Name, check);
         var oldEta = before.GetProperty("canonical-C-plan").GetProperty("Eta");
         var eta = after.GetProperty("canonical-C-plan").GetProperty("Eta");
         var stage = eta.GetProperty("Stages")[0];
@@ -285,7 +332,7 @@ internal static class FamilyQuoteEntryChecks
         {
             "$.Values.canonical-C.Revision" or "$.Values.canonical-C-plan.Stages[0].PhysicalImplementationRevision" =>
                 ("C.CombatReward.Gpu.NeutralHotLoop.Dense.CanonicalAbi1Ready.20260907.v1",
-                 "C.CombatReward.Gpu.NeutralHotLoop.DenseCarry8.20261030.v1.Dense.CanonicalAbi1Ready.20260907.v1" + identity + rotation),
+                 "C.CombatReward.Gpu.NeutralHotLoop.RealNeutralWitness.20261102.v1.DenseCarry8.20261030.v1.Dense.CanonicalAbi1Ready.20260907.v1" + identity + rotation),
             "$.Values.initial-R-Compact.Revision" =>
                 ("R.Relic.InitialTreasure.WithOrdinary.Public.20261024.v1.Gpu.CompactAbi1.CanonicalAbi1Ready",
                  "R.Relic.InitialTreasure.WithOrdinary.Public.DeclaredUnknownJuzu.20261029.v2.Gpu.CompactAbi1.CanonicalAbi1Ready" + rotation),
@@ -294,19 +341,22 @@ internal static class FamilyQuoteEntryChecks
                  "R.Relic.InitialTreasure.WithOrdinary.Public.DeclaredUnknownJuzu.20261029.v2.Gpu.Dense.CanonicalAbi1Ready" + rotation),
             "$.Values.M-unpriced.Revision" or "$.Values.M-plan.Stages[0].PhysicalImplementationRevision" =>
                 ("M.StandardMap.Cpu.Final.EndpointReach.20261028.v2.RootMode2.P4.B8192.Dense.CanonicalAbi1Ready",
-                 "M.StandardMap.Cpu.Final.EndpointReach.RouteSequence.20261028.v3.RootMode2.P4.B8192.Dense.CanonicalAbi1Ready"),
+                 "M.StandardMap.Cpu.Final.EndpointReach.RouteSequence.20261028.v3.RootMode2.P4.B8192.Dense.PrefixHash.v1.CanonicalAbi1Ready"),
             "$.Values.ordinary-S-GPU.Revision" or "$.Values.ordinary-S-plan.Stages[0].PhysicalImplementationRevision" =>
                 ("S.MerchantShopColorless.Atomic.DenseCarry8.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.20261015.v2",
                  "S.MerchantShopColorless.Atomic.DenseCarry8.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.20261015.v2" + rotation),
+            "$.Values.configured-S-CPU-plan.Stages[0].PhysicalImplementationRevision" =>
+                ("S.MerchantShopColorless.Cpu.Sequence.20261013.v2.RootMode2.P4.B65536.Dense.CanonicalAbi1Ready",
+                 "S.MerchantShopColorless.Cpu.Sequence.20261013.v2.RootMode2.P4.B65536.Dense.PrefixHash.v1.CanonicalAbi1Ready"),
             "$.Values.party-N-Compact.Revision" or "$.Values.party-plan.Stages[1].PhysicalImplementationRevision" =>
                 ("N.Neow.PartyEffects.Gpu.v6.Fused.CompactAbi1.DirectCompactCast.20261016.v1",
-                 "N.Neow.PartyEffects.Gpu.v6.Fused.CompactAbi1.DirectCompactCast.20261016.v1" + identity + rotation),
+                 "N.Neow.PartyEffects.Gpu.v6.Fused.CompactAbi1.DirectCompactCast.20261016.v1.PartyLocalObservations.20261114.v1" + identity + rotation),
             "$.Values.party-S.Revision" or "$.Values.party-plan.Stages[0].PhysicalImplementationRevision" =>
                 ("S.MerchantShopColorless.Party.20260922.v1.PrivateOrdinal.Dense.PartyPrefixReject.20261016.v1.GreedyPlayers.20261026.v1",
                  "S.MerchantShopColorless.Party.20260922.v1.PrivateOrdinal.Dense.PartyPrefixReject.20261016.v1.GreedyPlayers.20261026.v1" + rotation),
             "$.Values.V-CPU.Revision" or "$.Values.V-plan.Stages[0].PhysicalImplementationRevision" =>
                 ("V.VariantOpening.Cpu.20261028.v1.RootMode2.P4.B65536.Dense.CanonicalAbi1Ready",
-                 "V.VariantOpening.Cpu.DeclaredOpeningJuzu.20261029.v2.RootMode2.P4.B65536.Dense.CanonicalAbi1Ready"),
+                 "V.VariantOpening.Cpu.DeclaredOpeningJuzu.20261029.v2.RootMode2.P4.B65536.Dense.PrefixHash.v1.CanonicalAbi1Ready"),
             _ => null
         };
         return revision is { } known && expected == known.Prior && actual == known.Current;

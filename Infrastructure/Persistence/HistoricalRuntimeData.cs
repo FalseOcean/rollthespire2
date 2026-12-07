@@ -141,9 +141,7 @@ internal static class HistoricalRuntimeData
     private static void Save(string path,Manifest value)
     {
         CheckLinks(path);
-        string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-        try{File.WriteAllText(temp,JsonSerializer.Serialize(value,Json));File.Move(temp,path,true);}
-        finally{if(File.Exists(temp))File.Delete(temp);}
+        AtomicFile.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(value, Json), flushToDisk: false);
     }
     private static string Identify(string name,byte[] content)
     {

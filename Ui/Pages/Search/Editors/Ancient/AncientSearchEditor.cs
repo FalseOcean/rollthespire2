@@ -221,6 +221,7 @@ internal sealed partial class AncientSearchEditor : Control
         }
         var settings = new Control { Name = "AncientMatchingSettings", Size = new(width, 1) };
         content.AddChild(settings);
+        float modesTop = RenderEligibilityConfiguration(settings, 0) + 8;
         const float modeGap = 8;
         float modeWidth = (width - 16 - modeGap * 2) / 3;
         string[] modes = ["default", "option_any", "option_group"];
@@ -229,14 +230,14 @@ internal sealed partial class AncientSearchEditor : Control
         {
             int mode = i;
             var button = ModeButton(settings, _text.Get("query.ancient.mode." + modes[i]), 8 + i * (modeWidth + modeGap),
-                0, modeWidth, () => SelectMode(mode), _draft.Mode == i, 36);
+                modesTop, modeWidth, () => SelectMode(mode), _draft.Mode == i, 36);
             button.Name = "AncientMode" + names[i];
             button.AddThemeFontSizeOverride("font_size", 14);
             button.Disabled = i == 2 && _multiplayer && _partyIdentities[1].Any(pair => pair.Value.Count > 1 &&
                 _draft.Modes[2].Acts[pair.Key].Any(row => pair.Value.Contains(row.Ancient, ModelKeyComparer.Instance) && row.Options.Count > 0));
             if (button.Disabled) SearchTooltip.Set(button, _text.Get("query.ancient.party.group_requires_one"));
         }
-        float hintTop = RenderEligibilityConfiguration(settings, 44) + 8;
+        float hintTop = modesTop + 44;
         string hintKey = _draft.Mode switch
         {
             1 => "query.ancient.mode.any_hint",
@@ -265,6 +266,7 @@ internal sealed partial class AncientSearchEditor : Control
         var toggle = ModeButton(content, _text.Get("query.ancient.eligibility.edit"), 8, top, 164,
             () => { _draft.EligibilityExpanded = !_draft.EligibilityExpanded; Render(); },
             _draft.EligibilityExpanded, 36);
+        toggle.Name = "AncientEligibilityToggle";
         toggle.AddThemeFontSizeOverride("font_size", 14);
         SearchTooltip.Set(toggle, _text.Get("query.ancient.eligibility.hint"));
         if (!_draft.EligibilityExpanded) return top + 36;
@@ -297,7 +299,6 @@ internal sealed partial class AncientSearchEditor : Control
             "NUTRITIOUS_SOUP" => "TEZCATARA",
             "BEAUTIFUL_BRACELET" => "NONUPEIPE",
             "TRI_BOOMERANG" => "TANX",
-            "PANDORAS_BOX" => "DARV",
             _ => null
         };
         if (ancientEntry is null) return template;
@@ -621,7 +622,8 @@ internal sealed partial class AncientSearchEditor : Control
         return definition is not null && definition.CanOfferTogether(row.Options.Append(candidate));
     }
 
-    private bool IsOptionEligible(ModelKey option) =>
+    internal Func<bool> PandoraAvailable { get; set; } = () => true;
+    private bool IsOptionEligible(ModelKey option) => option.Entry == "PANDORAS_BOX" ? PandoraAvailable() :
         !_draft.Eligibility.TryGetOptionEligibility(option, out bool eligible) || eligible;
 
     private void RevalidateOfferedSelections(ModeDraft mode)

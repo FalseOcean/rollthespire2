@@ -49,19 +49,34 @@ internal static class NativeGameFixture
             : Activator.CreateInstance(typeof(MerchantCardEntry), player, inventory, pool, type)!);
     }
 
-    public static void SetRoomInventory(RunState run, MerchantRoom room, MerchantInventory inventory)
+    private sealed class Restore(Action restore) : IDisposable { public void Dispose() => restore(); }
+
+    public static IDisposable UseRoomInventory(RunState run, MerchantRoom room, MerchantInventory inventory)
     {
         var property = typeof(RunManager).GetProperty("MerchantSynchronizer");
         if (property == null)
         {
-            ((List<MerchantInventory>)typeof(MerchantRoom).GetProperty("Inventories")!.GetValue(room)!).Add(inventory);
-            return;
+            var inventories = (List<MerchantInventory>)typeof(MerchantRoom).GetProperty("Inventories")!.GetValue(room)!;
+            var state = typeof(MerchantRoom).GetField("_runState", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            object? previousRun = state.GetValue(room);
+            state.SetValue(room, run);
+            inventories.Add(inventory);
+            return new Restore(() => { inventories.Remove(inventory); state.SetValue(room, previousRun); });
+        }
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        var inventoriesField = property.PropertyType.GetField("_inventories", fields)!;
+        object? previousOwner = property.GetValue(RunManager.Instance);
+        if (previousOwner != null && ReferenceEquals(property.PropertyType.GetField("_runState", fields)!.GetValue(previousOwner), run))
+        {
+            var previousInventories = inventoriesField.GetValue(previousOwner);
+            inventoriesField.SetValue(previousOwner, new List<MerchantInventory> { inventory });
+            return new Restore(() => inventoriesField.SetValue(previousOwner, previousInventories));
         }
         var synchronizer = RuntimeHelpers.GetUninitializedObject(property.PropertyType);
-        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
         property.PropertyType.GetField("_runState", fields)!.SetValue(synchronizer, run);
-        property.PropertyType.GetField("_inventories", fields)!.SetValue(synchronizer, new List<MerchantInventory> { inventory });
+        inventoriesField.SetValue(synchronizer, new List<MerchantInventory> { inventory });
         property.SetValue(RunManager.Instance, synchronizer);
+        return new Restore(() => property.SetValue(RunManager.Instance, previousOwner));
     }
 
     public static RelicModel PullRewardRelic(Player player)

@@ -1,6 +1,6 @@
 using System.Text.Json;
 using RolltheSpire2.Bootstrap;
-using RolltheSpire2.Ui.Persistence;
+using RolltheSpire2.Infrastructure.Persistence;
 
 namespace RolltheSpire2.Ui.InRunConsole;
 
@@ -41,7 +41,7 @@ internal sealed class ConsolePreferencesStore
             preferences[category] = compactIcons;
             var compactIconsByCategory = CategoryKeys.Select((key, index) => (key, value: preferences[index]))
                 .ToDictionary(item => item.key, item => item.value);
-            SearchPersistenceFile.WriteAtomic(_path, JsonSerializer.SerializeToUtf8Bytes(new { version = 2, compactIconsByCategory }));
+            AtomicFile.WriteAllBytes(_path, JsonSerializer.SerializeToUtf8Bytes(new { version = 2, compactIconsByCategory }));
         }
         catch (Exception ex)
         {

@@ -20,6 +20,7 @@ internal static partial class EventResultFamily
             EventResultWorkEstimate.Cpu(plan, workers, geometry, compiled);
         return new(preparation, revision, profile.ProfileId) {
             InputIdentity = identity, PlayersCount = authority.PlayersCount,
+            SmallTailCpuMatcher = !plan.NumericalSupported ? null : compiled is null ? plan.Matches : compiled.Matches,
             WindowCapacity = 65536, CpuChunkCapacity = CpuFilterExecution.Capacity, CpuWorkers = workers,
             PerformanceProjection = compact => CpuFilterExecution.Describe(Id, revision, workers, 65536, numericalRoots, false, compact),
             Cost = new() {

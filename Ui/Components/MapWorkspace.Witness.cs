@@ -1,3 +1,4 @@
+using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Infrastructure.Diagnostics;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Workspace;
@@ -6,51 +7,49 @@ namespace RolltheSpire2.Ui.Components;
 
 internal sealed partial class MapWorkspace
 {
-    private PersistedMapRouteWitness? _pendingWitness;
-    private string _pendingWitnessSeed = "";
-    private bool _isWitnessPreview;
-    private bool _witnessMapMode;
-    private string _witnessIssue = "";
-    internal bool IsWitnessPreview => _isWitnessPreview;
+    private (string Seed, IReadOnlyList<(PersistedMapRouteWitness? Witness, string Issue)> Acts)? _witnessSource;
+    private MapPrediction? _routeMap;
+    private bool _witnessFailed;
+    private string _witnessSourceIssue = "";
+    internal IReadOnlyList<MapPosition>? PreviewRoute { get; private set; }
+    internal bool IsWitnessPreview => PreviewRoute is not null;
 
-    internal void PreviewResultWitness(PersistedMapRouteWitness witness, string seed)
+    private void ClearMap()
     {
-        if (!_witnessMapMode) throw new InvalidOperationException("MapWitness.StandardMapViewRequired");
-        _pendingWitness = witness;
-        _pendingWitnessSeed = seed;
-        if (_routeMap is not null) ApplyResultWitness();
+        _routeMap = null;
+        PreviewRoute = null;
+        _witnessFailed = false;
+        _witnessSourceIssue = "";
+        _map.Clear();
+        RefreshWitnessStatus();
     }
 
-    private void ClearResultWitness()
+    private void RefreshWitnessStatus()
     {
-        _pendingWitness = null;
-        _pendingWitnessSeed = "";
-        _isWitnessPreview = false;
-        _witnessIssue = "";
+        if (_text is null) return;
+        _routeState.Text = _routeMap is null ? "" :
+            IsWitnessPreview ? _text.Get("ui1.map.witness.preview") :
+            _witnessFailed ? _text.Get("ui1.map.witness.failed") :
+            _text.Get(_witnessSourceIssue.Length > 0 ? "ui1.map.witness." + _witnessSourceIssue : "ui1.map.witness.missing");
     }
 
     private void ApplyResultWitness()
     {
-        if (_pendingWitness is not { } witness || _routeMap is null) return;
-        var seed = _pendingWitnessSeed;
-        _pendingWitness = null;
+        if (_witnessSource is not { } source || _routeMap is null) return;
+        var (witness, issue) = source.Acts[SelectedAct - 1];
+        _witnessSourceIssue = issue;
         try
         {
-            var path = MapRouteWitnessProjection.Read(witness, seed, _routeMap);
-            _suppressUnknownOverlay = true;
-            _optimalRoutes = null; _optimalMetric = null;
-            _preview = path;
-            _isWitnessPreview = true;
-            _witnessIssue = "";
+            PreviewRoute = witness is not null ? MapRouteWitnessProjection.Read(witness, source.Seed, _routeMap) : null;
         }
         catch (Exception exception)
         {
-            _isWitnessPreview = false;
-            _preview = null;
-            _witnessIssue = exception.Message;
+            PreviewRoute = null;
+            _witnessFailed = true;
             RuntimeIssueLedger.Current.Record(exception, "MapWitnessPreviewFailed", nameof(MapWorkspace),
-                "ResultMapWitness", "issues.capture_failed", correlationId: $"seed={seed};act={witness.Act}");
+                "ResultMapWitness", "ui1.map.witness.failed", correlationId: $"seed={source.Seed};act={SelectedAct}");
         }
-        PresentRoute(true);
+        _map.SetRoute(PreviewRoute, false, true, showFlightJumps: witness?.Flight == true);
+        RefreshWitnessStatus();
     }
 }

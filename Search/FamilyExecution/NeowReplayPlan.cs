@@ -247,7 +247,7 @@ internal sealed record NeowReplayPlan(
         if (!authority.IdentityAuthorityExact || bones && !authority.BonesAuthorityExact)
             throw new InvalidOperationException("NeowFamilyReplayAuthorityUnavailable");
         ModelKey[] sources = request.Evaluation.StructuredNeowEffects.Where(c => !c.IsEmpty)
-            .Select(c => c.SourceRelicKey).Where(k => k != BaseGameModelKeys.Relics.NeowsBones).Distinct().ToArray();
+            .SelectMany(ExplicitOpeningRelicFacts.BonesObservationSources).Distinct().ToArray();
         // N owns source identity even when the corresponding nested observation is R-owned.
         ulong sourceMask = !capsule && bones ? Mask(sources) : 0;
         ulong requiredCapsules = !capsule ? Mask(new[] {
@@ -334,8 +334,8 @@ internal sealed record NeowReplayPlan(
             RemovableBasicDefends = checkRemoval && hasLeafyPredicate ? RemovableBasics(false) : 0,
             AuditedModern113IdentityReplay = vanillaCapture && newOpeningStreams
         };
-        if (modernBones && NeowCapsuleNonCombatContinuation.NeedsRemainder(plan))
-            plan = plan with { ExactOnly = [..plan.ExactOnly, NeowCapsuleNonCombatContinuation.Remainder] };
+        if (modernBones && NeowCapsuleNonCombatContinuation.DescribeRemainder(plan) is { } capsuleRemainder)
+            plan = plan with { ExactOnly = [..plan.ExactOnly, capsuleRemainder] };
         if (modernBones && NeowModernTransformGate.TryCreate(plan, request.Authority) is { } transformGate)
             plan = plan with { ModernTransformGate = transformGate };
         if (!capsule && NeowCapsuleRarityGate.CanApply(request, plan))
@@ -371,7 +371,7 @@ internal sealed record NeowReplayPlan(
                     condition.Kind == (slots == 1 ? NeowStructuredConditionKind.ExactSingle : NeowStructuredConditionKind.ExactUnorderedPair) &&
                     condition.OutputKeys.Count == slots && condition.OutputKeys.Distinct().Count() == slots &&
                     condition.OutputKeys.All(key => snapshots.Contains(key) &&
-                        snapshots[key].All(relic => NeowCapsuleNonCombatContinuation.NativeAdvance(relic) == 0)));
+                        snapshots[key].All(NeowCapsuleNonCombatContinuation.HasAuditedNeutralObtain)));
             }
             // 0.113 pickup code: deterministic resources, non-Basic card
             // additions, or in-place upgrades. None uses Transformations.

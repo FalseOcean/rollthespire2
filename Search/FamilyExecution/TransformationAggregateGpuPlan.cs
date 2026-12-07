@@ -44,9 +44,11 @@ internal sealed class TransformationAggregateGpuPlan
     internal bool AncientFixedPool { get; }
     internal bool ScopedCount { get; }
     internal bool ScopedJoint { get; }
+    private bool PartialRows { get; }
     private bool HasEventPrefix { get; }
     private bool RareRemainder { get; }
     private bool LimitTargetCopies { get; }
+    internal bool ScopedCountInterval { get; }
     internal bool UsesModern113 { get; }
     internal bool PrefixReuse { get; }
     internal const string PrefixReuseRevision = ".DensePrefixReuse.20261027.v1";
@@ -59,9 +61,10 @@ internal sealed class TransformationAggregateGpuPlan
     internal GpuNumericRequirements NumericRequirements => Supported ? GpuIntegerNumerics.Requirements(NumericalVariant) : GpuNumericRequirements.None;
     internal string NumericalRevision => NumericalVariant == GpuNumericalVariant.IntegerRne ? ".IntegerRne.20261025.v1" : "";
     internal string Revision(bool compact) => AncientFixedPool ?
-        (ScopedJoint ? "T.Gpu.ScopedJoint.20261125.v1." : HasEventPrefix ? "T.Gpu.ScopedStreamCount.EventPrefix.20261124.v1." : ScopedCount ? "T.Gpu.ScopedStreamCount.20261124.v2." : "T.Gpu.Ancient.FixedPool.PrefixTable.20261121.v1.") +
+        (ScopedJoint ? (PartialRows ? "T.Gpu.ScopedJoint.NecessaryRows.20261201.v1." : "T.Gpu.ScopedJoint.20261125.v1.") : HasEventPrefix ? "T.Gpu.ScopedStreamCount.EventPrefix.20261124.v1." : ScopedCount ? "T.Gpu.ScopedStreamCount.20261124.v2." : "T.Gpu.Ancient.FixedPool.PrefixTable.20261121.v1.") +
         (RareRemainder ? (LimitTargetCopies ? "ExactCopies." : "") + "RareRemainder.20261125.v1." : "") +
-        (compact ? "CompactAbi1" : "Dense") + NumericalRevision + GpuRngRotation.Revision :
+        (compact ? "CompactAbi1" : "Dense") + (ScopedCountInterval ? ".ScopedCountInterval.20261206.v1" : "") +
+        NumericalRevision + GpuRngRotation.Revision :
         (BonesOptimized ? "T.Gpu.BonesTracked."+(FullTarget?"TransformFirst.Carry8.AllRequired":"OpeningFirst.Generic")+".20261001.v1" :
         FullTarget?FullTargetRevision:GenericRevision)+"."+(compact?"CompactAbi1":"Dense")+".CanonicalAbi1Ready" + NumericalRevision +
         (EntryIdentityTracked ? EntryIdentityRevision : "") + (PrefixReuse ? PrefixReuseRevision : "") +
@@ -80,11 +83,17 @@ internal sealed class TransformationAggregateGpuPlan
         HasEventPrefix = plan.HasEventPrefix;
         RareRemainder = plan.RequiresRareRemainder;
         LimitTargetCopies = plan.LimitTargetCopies;
+        if (plan.PackGpuIntervalMetadata() is { } interval)
+        {
+            Buffers[0] = interval;
+            ScopedCountInterval = true;
+        }
     }
     internal TransformationAggregateGpuPlan(ScopedTransformationGeneralPlan plan,
         GpuNumericalVariant numericalVariant) : this(plan.PackGpu(), numericalVariant)
     {
         ScopedJoint = true;
+        PartialRows = plan.PartialCoverage is not null;
         RareRemainder = plan.NeedsAllDraws;
     }
     private TransformationAggregateGpuPlan(uint[][] buffers, GpuNumericalVariant numericalVariant)
@@ -202,11 +211,20 @@ internal sealed class TransformationAggregateGpuPlan
         {
             string ancient = FamilyGpuComputeUtility.LoadEmbeddedShader("TransformationAncientFixedPool.comp.glsl")
                 .Replace("/*__RNG__*/", rng, StringComparison.Ordinal)
-                .Replace("/*__SCOPED_COUNT__*/", (ScopedJoint ? "#define SCOPED_JOINT" : ScopedCount ? "#define SCOPED_COUNT" : "") +
+                .Replace("/*__SCOPED_COUNT__*/", (ScopedJoint ? "#define SCOPED_JOINT" :
+                    ScopedCountInterval ? "#define SCOPED_COUNT_INTERVAL" : ScopedCount ? "#define SCOPED_COUNT" : "") +
                     (HasEventPrefix ? "\n#define EVENT_PREFIX" : "") + (RareRemainder ? "\n#define RARE_REMAINDER" : "") +
                     (LimitTargetCopies ? "\n#define LIMIT_TARGET_COPIES" : ""), StringComparison.Ordinal)
                 .Replace("/*__COUNTERS__*/", (ScopedJoint ? Buffers[0][0] : ScopedCount ? 0u : Buffers[0][7]).ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
                 .Replace("/*__PREFIX__*/", FamilyGpuComputeUtility.LoadEmbeddedShader("NeowSeedPrefixTable.glsl"), StringComparison.Ordinal);
+            if (ScopedCountInterval)
+            {
+                const string scopedCount = "#elif defined(SCOPED_COUNT)";
+                if (!ancient.Contains(scopedCount, StringComparison.Ordinal))
+                    throw new InvalidOperationException("T.ScopedCountIntervalShaderSeamChanged");
+                string interval = FamilyGpuComputeUtility.LoadEmbeddedShader("TransformationScopedCountInterval.glsl");
+                ancient = ancient.Replace(scopedCount, interval.TrimEnd() + "\n" + scopedCount, StringComparison.Ordinal);
+            }
             return NumericalVariant == GpuNumericalVariant.IntegerRne ? TransformationAggregateGpuNumericalSource.IntegerRne(ancient) : ancient;
         }
         string body=FamilyGpuComputeUtility.LoadEmbeddedShader("TransformationAggregate.comp.glsl");

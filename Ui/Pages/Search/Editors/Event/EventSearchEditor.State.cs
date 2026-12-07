@@ -65,12 +65,12 @@ internal sealed partial class EventSearchEditor
         var resultEvents = new HashSet<string>(StringComparer.Ordinal);
         foreach ((EventResultConditionKind kind, ModelKey?[] slots) in _draft.Results)
         {
-            if (!slots.Any(key => key.HasValue)) continue;
+            if (!slots.Any(key => key.HasValue) || StarterDeckReplaced?.Invoke() == true && EventResultTransformSemantics.IsTransform(kind)) continue;
             string eventId = ResultEventId(kind);
             if (IsResultActive(eventId) && TransformTakenOver?.Invoke(_activeSeat, "E." + eventId) != true) resultEvents.Add(eventId);
         }
         if (IsResultActive("COLORFUL_PHILOSOPHERS") && _draft.CharacterColor.HasValue) resultEvents.Add("COLORFUL_PHILOSOPHERS");
-        if (IsResultActive("TRIAL") && _draft.TrialCase >= 0 && TransformTakenOver?.Invoke(_activeSeat, "E.TRIAL") != true)
+        if (IsResultActive("TRIAL") && _draft.TrialCase >= 0 && (StarterDeckReplaced?.Invoke() == true || TransformTakenOver?.Invoke(_activeSeat, "E.TRIAL") != true))
             resultEvents.Add("TRIAL");
         if (IsResultActive("TINKER_TIME") && _draft.TinkerType >= 0) resultEvents.Add("TINKER_TIME");
         foreach (var condition in _draft.OpportunityResults)

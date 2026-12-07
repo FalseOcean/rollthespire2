@@ -18,33 +18,37 @@ internal static class ShopSequenceSemantics
         CombatRewardSequenceOrderMode orderMode,
         IReadOnlyList<ModelKey?> slots)
     {
-        if (count < 0 || actual.Count < count || slots.Count < count) return false;
+        return MatchPrefix(actual, count, orderMode, slots, complete: true) == true;
+    }
 
+    // A shop-exclusive bag may run out before the selected horizon. Remaining
+    // shops then sell ordinary stock in this slot. An unobserved suffix, on
+    // the other hand, can still contain some or all of the missing targets.
+    internal static bool? MatchPrefix(IReadOnlyList<ModelKey> actual, int count,
+        CombatRewardSequenceOrderMode orderMode, IReadOnlyList<ModelKey?> slots, bool complete)
+    {
+        if (count < 0 || slots.Count < count) return false;
+        int observed = Math.Min(actual.Count, count);
         if (orderMode == CombatRewardSequenceOrderMode.Ordered)
         {
-            for (int index = 0; index < count; index++)
+            bool missing = false;
+            for (int i = 0; i < count; i++)
             {
-                ModelKey? target = slots[index];
-                if (target.HasValue && actual[index] != target.Value) return false;
+                if (slots[i] is not { } target) continue;
+                if (i >= observed) missing = true;
+                else if (actual[i] != target) return false;
             }
-            return true;
+            return missing && !complete ? null : !missing;
         }
-
         if (orderMode != CombatRewardSequenceOrderMode.Unordered) return false;
-        for (int index = 0; index < count; index++)
-        {
-            ModelKey? target = slots[index];
-            if (!target.HasValue) continue;
-            int requested = 0;
-            int available = 0;
-            for (int probe = 0; probe < count; probe++)
-            {
-                if (slots[probe] == target) requested++;
-                if (actual[probe] == target.Value) available++;
-            }
-            if (available < requested) return false;
-        }
-        return true;
+        var needed = new Dictionary<ModelKey, int>();
+        foreach (var slot in slots.Take(count))
+            if (slot is { } key) needed[key] = needed.GetValueOrDefault(key) + 1;
+        for (int i = 0; i < observed; i++)
+            if (needed.TryGetValue(actual[i], out int remaining) && remaining > 0) needed[actual[i]] = remaining - 1;
+        int missingCount = needed.Values.Sum();
+        if (missingCount == 0) return true;
+        return complete || missingCount > count - observed ? false : null;
     }
 
     public static bool MatchesDense(

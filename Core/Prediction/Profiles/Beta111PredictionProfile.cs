@@ -50,7 +50,7 @@ public sealed class Beta111PredictionProfile : ISeedPredictionProfile
                 if (domains == SeedPredictionDomainSelection.None) return facts;
                 var estimate = ObserveCore(request.ForModelReplay(modeled, domains), detection, input, analysis: true,
                     captureTransformationContinuation: request.PlayersCount == 1);
-                return SeedAnalysisModelResults.Combine(facts, estimate, assumptions);
+                return SeedAnalysisModelResults.Combine(facts, estimate, assumptions, modeled.WorldAuthority);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

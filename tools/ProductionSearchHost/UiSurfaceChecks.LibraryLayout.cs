@@ -121,19 +121,32 @@ internal static partial class UiSurfaceChecks
             await Frames(); library.Refresh(scenario.Language); await Ready();
             Press(Action("SeedLibraryPresets")); await Select(preset.Id);
             await FullTitle(longTitle);
-            await ActionsFit("UseLibraryPreset", "ViewPresetHistory", "EditLibraryPreset", "DeleteLibraryPreset", "UpdatePresetEnvironment");
+            await ActionsFit("UseLibraryPreset", "ViewPresetHistory", "EditLibraryPreset", "DeleteLibraryPreset", "LibraryOriginalRecord");
+            Check(library.FindChild("UpdatePresetEnvironment", true, false) is null, "preset update starts folded");
+            Press(Action("LibraryOriginalRecord")); await Ready();
+            await ActionsFit("UpdatePresetEnvironment");
+            Press(Action("LibraryOriginalRecord")); await Ready();
             Press(Action("ViewPresetHistory")); await Ready();
+            Check(Action("RecordDisplayRange").IsVisibleInTree(), "History exposes its display range");
+            ShowAllLibraryRecords(library); await Ready();
             string associatedTitle = string.Join(" / ", persistence.PresetsForQuery(query.QueryKey).Select(p => p.TitleFor(scenario.Language)));
             Check(persistence.PresetsForQuery(query.QueryKey).Count == 19, "history includes every associated preset");
-            await FullTitle(associatedTitle); await ActionsFit("ReloadHistory", "HistoryConditions", "HistoryResults");
+            await FullTitle(associatedTitle); await ActionsFit("ReloadHistory", "LibraryOriginalRecord");
+            Check(library.FindChild("LibraryConditionSummary", true, false) is not null &&
+                library.FindChild("HistoryConditions", true, false) is null && library.FindChild("HistoryResults", true, false) is null,
+                "history conditions share the details area with results and need no view tabs");
             string prefix = $"library-layout-{scenario.Language}-{scenario.Font}-{scenario.Size.X}";
             RenderingServer.ForceDraw();
             Check(host.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, prefix + "-history.png")) == Error.Ok, "history screenshot");
             screenshots.Add(prefix + "-history.png");
             Press(Action("SeedLibraryCardCollections")); await Ready();
             Check(collectionStore.LoadIssues.Count == 4, "all four real file failures remain recorded");
+            Check(RolltheSpire2.Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Snapshot()
+                .Count(issue => issue.Code == "CardCollectionPersistenceFailed" &&
+                    issue.MessageKey == "issues.collection_load_failed" && issue.CorrelationId.Contains("broken-layout-")) == 4,
+                "run notices identify all four failures as collection reads");
             var receipt = Field<Label>(library, "_receipt");
-            var details = Field<TextEdit>(library, "_issueDetails");
+            var details = Field<Label>(library, "_issueDetails");
             RenderingServer.ForceDraw();
             host.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, prefix + "-summary-latest.png"));
             Check(receipt.IsVisibleInTree() && receipt.MaxLinesVisible == 1 && receipt.Size.Y + 1 >= receipt.GetLineHeight() &&
@@ -143,13 +156,12 @@ internal static partial class UiSurfaceChecks
             Fits(receipt, "bounded error summary remains visible");
             Press(Action("LibraryIssueExpand")); await Frames();
             Check(details.IsVisibleInTree() && details.Size.Y <= 149 &&
-                collectionStore.LoadIssues.All(issue => details.Text.Contains(issue.Replace("\r\n", "\n"), StringComparison.Ordinal)),
-                "fixed-height scrollable details retain every full original cause; size=" + details.Size);
-            details.ScrollVertical = int.MaxValue; await Frames();
-            Check(details.ScrollVertical > 0, "long original reasons can be read to the end");
+                details.Text.Length > 0 &&
+                collectionStore.LoadIssues.All(issue => !details.Text.Contains(issue.Replace("\r\n", "\n"), StringComparison.Ordinal)),
+                "expanded details explain the impact without exposing file diagnostics; size=" + details.Size);
             Press(Action("LibraryIssueCopy"));
             string copied = DisplayServer.ClipboardGet().Replace("\r\n", "\n");
-            Check(copied == Field<string>(library, "_issueMessage").Replace("\r\n", "\n") &&
+            Check(copied == Field<string>(library, "_issueEvidence").Replace("\r\n", "\n") &&
                 collectionStore.LoadIssues.All(issue => copied.Contains(issue.Replace("\r\n", "\n"), StringComparison.Ordinal)),
                 "copy retains every original error cause through the native clipboard");
             await ActionsFit("NewCardCollection", "EditCardCollection", "DuplicateCardCollection", "DeleteCardCollection");

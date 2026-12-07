@@ -7,7 +7,8 @@ internal sealed partial class CombatRewardSearchEditor
 {
     internal IReadOnlyList<ModelKey> RemoveUnavailableSelectionsAfterCharacterChange()
     {
-        if (!_draft.CardSupportKnown || _catalog is not { CardSupportProofAvailable: true } catalog) return [];
+        if (PlayConfig()?.PausesCombatRewardFilters == true || !_draft.CardSupportKnown ||
+            _catalog is not { CardSupportProofAvailable: true } catalog) return [];
         var known = ModelDb.AllCards.Select(model => new ModelKey(model.Id.Category, model.Id.Entry)).ToHashSet(ModelKeyComparer.Instance);
         var removed = new List<ModelKey>();
         for (int i = 0; i < _draft.Slots.Length; i++)

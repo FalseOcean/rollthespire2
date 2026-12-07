@@ -224,7 +224,7 @@ internal sealed partial class InRunConsolePanel : Panel
         catch (Exception ex)
         {
             RuntimeLog.WarnException($"inRunConsoleCatalogFailed=true;tab={_tab}", ex);
-            _status.Text = F("console.could.not.read.objects", ex.Message);
+            _status.Text = T("console.could.not.read.objects");
         }
     }
 
@@ -329,13 +329,15 @@ internal sealed partial class InRunConsolePanel : Panel
         {
             var result = await action();
             if (!IsInstanceValid(this) || !IsInsideTree()) return;
-            _status.Text = F(result.Queued ? "console.queued" : result.Success ? "console.done" : "console.not.completed", result.Message);
+            _status.Text = result.Success
+                ? F(result.Queued ? "console.queued" : "console.done", result.Message)
+                : T("console.not.completed");
             if (closeForTransition && result.Success && !result.Queued) CloseRequested?.Invoke();
         }
         catch (Exception ex)
         {
             RuntimeLog.WarnException("inRunConsoleUiActionFailed=true", ex);
-            if (IsInstanceValid(this) && IsInsideTree()) _status.Text = F("console.action.failed", ex.Message);
+            if (IsInstanceValid(this) && IsInsideTree()) _status.Text = T("console.action.failed");
         }
         finally
         {

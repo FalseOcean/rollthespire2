@@ -45,6 +45,21 @@ internal sealed partial class InRunMapPredictionSession
 
     internal void ForgetRedrawUndo() => _redrawUndo = null;
 
+    internal void InvalidateLiveCapture()
+    {
+        ClearLiveCapture();
+        _redrawUndo = null;
+        Revision++;
+    }
+
+    private void ClearLiveCapture()
+    {
+        Snapshot = null;
+        Forecast = null;
+        Nodes = ImmutableDictionary<(int, MapPosition), PredictorRouteNodeKnowledge>.Empty;
+        TerminalBoundaries = ImmutableDictionary<(int, MapPosition), PredictorRouteTerminalBoundary>.Empty;
+    }
+
     internal void ClearPlans()
     {
         _plans = ImmutableDictionary<string, PredictorPlannedNode>.Empty;
@@ -76,12 +91,7 @@ internal sealed partial class InRunMapPredictionSession
             progress == LiveRoomProgress.Unobserved && canLeaveCurrentNode;
         bool lostEntry = Snapshot != null && (Snapshot.EntryPoint != null && entry == null ||
             progress is LiveRoomProgress.Resolving or LiveRoomProgress.Interrupted);
-        if (lostEntry)
-        {
-            Snapshot = null; Forecast = null;
-            Nodes = ImmutableDictionary<(int, MapPosition), PredictorRouteNodeKnowledge>.Empty;
-            TerminalBoundaries = ImmutableDictionary<(int, MapPosition), PredictorRouteTerminalBoundary>.Empty;
-        }
+        if (lostEntry) ClearLiveCapture();
         bool waiting = !couldCapture && entry == null;
         bool waitingForRoom = progress == LiveRoomProgress.Resolving;
         bool interrupted = progress == LiveRoomProgress.Interrupted;

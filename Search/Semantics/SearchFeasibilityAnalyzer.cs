@@ -23,17 +23,24 @@ internal static class SearchFeasibilityAnalyzer
     public static SearchFeasibilityResult Analyze(CompiledSearch compiled)
     {
         ArgumentNullException.ThrowIfNull(compiled);
+        if (CustomRunPredicates.Conflict(compiled) is { } conflict)
+            return SearchFeasibilityResult.Impossible(new(SearchImpossibilityReasonCode.IncludeExcludeConflict, Diagnostic: conflict));
 
         if (compiled.Status == QueryNormalizationStatus.Impossible)
         {
             return SearchFeasibilityResult.Impossible(NormalizationProof(compiled.Normalization.Diagnostics));
         }
 
+        if (DarvConflict(compiled) is { } darvProof)
+            return SearchFeasibilityResult.Impossible(darvProof);
+
+        if (CustomRunPredicates.RequiresCustomFilters(compiled.NormalizedQuery)) return SearchFeasibilityResult.Possible;
         if (CrystalRelicConflict(compiled) is { } crystalProof)
             return SearchFeasibilityResult.Impossible(crystalProof);
 
         var query = compiled.NormalizedQuery;
-        if (UnknownRoomPrefixRequirements.MonsterCount(query) > 0 && ExplicitOpeningRelicFacts.HasDeclaredJuzuForUnknownRooms(query))
+        if (!CustomWorldRules.MayOverrideUnknownRooms(compiled.Context) &&
+            UnknownRoomPrefixRequirements.MonsterCount(query) > 0 && ExplicitOpeningRelicFacts.HasDeclaredJuzuForUnknownRooms(query))
             return SearchFeasibilityResult.Impossible(new(SearchImpossibilityReasonCode.IncludeExcludeConflict,
                 Diagnostic: "FirstActUnknownMonsterPrefix.DeclaredJuzuBlocksMonster"));
         if (compiled.Context.Authority.PlayersCount == 1 && (!query.LegacyNeow.NeowRelics.IsEmpty || query.NeowOfferWhitelist is not null))
@@ -67,6 +74,48 @@ internal static class SearchFeasibilityAnalyzer
         return SearchFeasibilityResult.Possible;
     }
 
+    internal static SearchImpossibilityProof? DarvConflict(CompiledSearch compiled)
+    {
+        ModelKey darv = new(BaseGameModelKeys.Categories.Event, "DARV");
+        var query = compiled.NormalizedQuery;
+        bool RequiresDarv(int act)
+        {
+            var branches = query.AncientBranches.Where(row => row.Act == act).ToArray();
+            return branches.Length > 0 && branches.All(row => row.AncientKey == darv) ||
+                query.LegacyWorld.AncientIdentityFilters.Any(row => row.Act == act &&
+                    (row.Keys.All.Contains(darv) || row.Keys.Any.Count > 0 && row.Keys.Any.All(key => key == darv)));
+        }
+        if (!RequiresDarv(2) || !RequiresDarv(3)) return null;
+
+        var world = compiled.Context.Party?.World ?? compiled.Context.Authority.WorldAuthority;
+        if (world?.Beta109Generation is not { DirectSourceAudited: true, NoUnknownHooksOrModifiers: true,
+                WorldGenerationHooksExact: true, ActSelectionAuthorityExact: true, SharedAncientCatalogExact: true } generation ||
+            world.CapturedProfileId != compiled.Context.ProfileId || generation.Profile != compiled.Context.ProfileId ||
+            !SourceAuthorityRules.SupportsExactIdentity(world.SourceAuthority)) return null;
+
+        bool MayHaveLocalDarv(int act)
+        {
+            var groups = generation.ActSelectionGroups.Where(group => group.Act == act).ToArray();
+            if (groups.Length != 1 || !groups[0].EligibilityAndOrderExact || groups[0].EligibleActsInSourceOrder.Count == 0) return true;
+            foreach (var key in groups[0].EligibleActsInSourceOrder)
+            {
+                var variant = generation.OrderedActCatalog.FirstOrDefault(row => row.Act == act && row.ActKey == key);
+                if (variant is null || !(variant.UnlockedAncientOrderExact ?? variant.UnlockFilteringExact) ||
+                    variant.OrderedAncients.Contains(darv)) return true;
+            }
+            return false;
+        }
+
+        // Local membership can supply one draw in each Act. A shared reference can
+        // supply only one Act, even when the shuffled source contains it twice.
+        var entries = Enumerable.Range(0, generation.SharedAncients.Count).Where(i => generation.SharedAncients[i] == darv);
+        int shared = generation.HasUnambiguousSharedAncientAllocation && generation.SharedAncientReferenceIds is { } ids
+            ? entries.Select(i => ids[i]).Distinct().Count() : entries.Count();
+        int local = (MayHaveLocalDarv(2) ? 1 : 0) + (MayHaveLocalDarv(3) ? 1 : 0);
+        return local + shared < 2 ? new(SearchImpossibilityReasonCode.DarvActConflict,
+            Diagnostic: "DarvCannotBeRequiredAsBothAct2AndAct3Ancient") : null;
+    }
+
     internal static SearchImpossibilityProof? CrystalRelicConflict(CompiledSearch compiled)
     {
         const EventResultConditionKind kind = EventResultConditionKind.CrystalSphereRewards;
@@ -92,7 +141,6 @@ internal static class SearchFeasibilityAnalyzer
             "KaleidoscopeExactOrderRequiresTwoPositionalSlotsWithAtLeastOneTarget" => SearchImpossibilityReasonCode.KaleidoscopeOrderedSlotsInvalid,
             "CombatCardSequenceInvalid" => SearchImpossibilityReasonCode.CombatCardSequenceInvalid,
             "CombatPotionSequenceInvalid" => SearchImpossibilityReasonCode.CombatPotionSequenceInvalid,
-            "DarvCannotBeRequiredAsBothAct2AndAct3Ancient" => SearchImpossibilityReasonCode.DarvActConflict,
             "OpeningRouteRelicRequirementParentMismatch" => SearchImpossibilityReasonCode.OpeningRouteResultParentMismatch,
             _ when diagnostic.Contains("SeaGlassTargetWithoutSeaGlassOption", StringComparison.Ordinal) => SearchImpossibilityReasonCode.SeaGlassTargetWithoutOption,
             _ when diagnostic.Contains("ConflictsWithPrefix", StringComparison.Ordinal) => SearchImpossibilityReasonCode.SequencePositionPrefixConflict,

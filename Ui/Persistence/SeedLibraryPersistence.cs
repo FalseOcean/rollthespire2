@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using RolltheSpire2.Ui.Workspace;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -22,7 +23,8 @@ using RolltheSpire2.Presentation.Localization;
 namespace RolltheSpire2.Ui.Persistence;
 
 internal enum SeedLibrarySource { Developer, User }
-internal enum SeedQueryAssociationKind { UserAssigned, VerifiedFromSearch, LegacyUnspecified, UnverifiedFromSearch }
+internal enum SeedQueryAssociationKind { UserAssigned, VerifiedFromSearch, LegacyUnspecified, UnverifiedFromSearch, HistoricalFromSearch }
+internal enum FavoriteTrialEvidence { Unrecorded, Unaffected, ConflictingCase, SourceMatchOnly }
 internal sealed record SeedQueryAssociation(string QueryKey, SeedQueryAssociationKind Kind,
     string EnvironmentFingerprint = "", string SearchRecordId = "");
 
@@ -35,19 +37,33 @@ internal sealed record SeedLibraryPlayer(int Slot, ModelKey Character, Serializa
 // Reopening captures current runtime authority from this intent. No predicted
 // document, pool, worker/session, cursor or live RunState belongs in a library item.
 internal sealed record SeedLibraryContext(string GameVersion, RuntimeProfileId Profile, WorldGameMode Mode,
-    int Ascension, IReadOnlyList<SeedLibraryPlayer> Players, int SelectedSlot = 0);
+    int Ascension, IReadOnlyList<SeedLibraryPlayer> Players, int SelectedSlot = 0)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SeedSearchEnvironment? SearchEnvironment { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CustomRunSearchConfig? CustomRun { get; init; }
+}
 
 // A bookmark records the source attempt; reopening independently recomputes prediction.
 internal sealed record SeedLibraryResultProvenance(bool IsUnverified, bool IsUnfiltered,
     SearchDisposition ValidationDisposition, string ValidationIssue, RequestSupportAssessment? SupportScope,
     string SourceQueryKey, string SearchRecordId)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsHistoricalTrialMatch { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public FavoriteTrialEvidence TrialEvidence { get; init; }
     public SearchReplayEstimate? ReplayEstimate { get; init; }
     public string SourceEnvironmentFingerprint { get; init; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SearchEnvironmentSignature? RecordedEnvironment { get; init; }
     public string SourceSeed { get; init; } = "";
     public string SourceContextIdentity { get; init; } = "";
     public bool AppliesToCurrentContext { get; init; } = true;
     public MapSearchProvenance? MapSearch { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CustomOpeningAward[]? CustomOpening { get; init; }
     public IReadOnlyList<PersistedMapRouteWitness> MapRouteWitnesses { get; init; } = [];
     private IReadOnlyList<PersistedTreasureSource> _treasureSources = [];
     public IReadOnlyList<PersistedTreasureSource> TreasureSources
@@ -58,14 +74,21 @@ internal sealed record SeedLibraryResultProvenance(bool IsUnverified, bool IsUnf
     internal static SeedLibraryResultProvenance From(PersistedSearchResult result, SeedQueryAssociation? origin) => new(
         result.IsUnverified, result.IsUnfiltered, result.EffectiveValidationDisposition, result.ValidationIssue,
         result.SupportScope, origin?.QueryKey ?? result.QueryFingerprint, origin?.SearchRecordId ?? "")
-        { ReplayEstimate = result.ReplayEstimate, MapSearch = result.MapSearch, SourceSeed = result.Seed, SourceEnvironmentFingerprint = origin?.EnvironmentFingerprint ?? "",
+        { IsHistoricalTrialMatch = origin?.Kind == SeedQueryAssociationKind.HistoricalFromSearch,
+            TrialEvidence = result.EffectiveValidationDisposition == SearchDisposition.Match &&
+                PersistedSearchResult.HasUnrevisedTrialAggregate(result.QueryFingerprint) == false
+                ? FavoriteTrialEvidence.Unaffected : FavoriteTrialEvidence.Unrecorded,
+            ReplayEstimate = result.ReplayEstimate, MapSearch = result.MapSearch, SourceSeed = result.Seed, SourceEnvironmentFingerprint = origin?.EnvironmentFingerprint ?? "",
             SourceContextIdentity = result.Context is { } context ? SeedLibraryStore.ContextIdentity(result.Seed, context) : "",
-            TreasureSources = result.TreasureSources.ToArray(), MapRouteWitnesses = result.MapRouteWitnesses.ToArray() };
+            TreasureSources = result.TreasureSources.ToArray(), MapRouteWitnesses = result.MapRouteWitnesses.ToArray(),
+            CustomOpening = result.CustomOpening };
     internal static SeedLibraryResultProvenance From(SearchCandidate result, SeedQueryAssociation? origin) => new(
         result.IsUnverified, result.IsUnfiltered, result.ValidationDisposition, result.ValidationIssue,
         result.SupportScope, origin?.QueryKey ?? "", origin?.SearchRecordId ?? "")
-        { ReplayEstimate = result.Evaluation.ReplayEstimate, MapSearch = result.MapSearch, SourceSeed = result.Seed, SourceEnvironmentFingerprint = origin?.EnvironmentFingerprint ?? "",
-            TreasureSources = SearchResultProjection.TreasureSources(result), MapRouteWitnesses = MapRouteWitnessProjection.FromCandidate(result) };
+        { TrialEvidence = result.ValidationDisposition == SearchDisposition.Match ? FavoriteTrialEvidence.Unaffected : FavoriteTrialEvidence.Unrecorded,
+            ReplayEstimate = result.Evaluation.ReplayEstimate, MapSearch = result.MapSearch, SourceSeed = result.Seed, SourceEnvironmentFingerprint = origin?.EnvironmentFingerprint ?? "",
+            TreasureSources = SearchResultProjection.TreasureSources(result), MapRouteWitnesses = MapRouteWitnessProjection.FromCandidate(result),
+            CustomOpening = SearchResultProjection.CustomOpening(result) };
     internal SeedLibraryResultProvenance ForContext(string seed, SeedLibraryContext context) => this with
     {
         AppliesToCurrentContext = AppliesToCurrentContext &&
@@ -90,7 +113,9 @@ internal sealed record SeedLibraryEntry(string Id, SeedLibrarySource Source, str
     }
     public IReadOnlyList<string> QueryKeys { get; init; } = [];
     public IReadOnlyList<SeedQueryAssociation> QueryAssociations { get; init; } = [];
+    public IReadOnlyDictionary<string, JsonElement> SavedQueries { get; init; } = new Dictionary<string, JsonElement>();
     public SeedLibraryResultProvenance? ResultProvenance { get; init; }
+    public SearchEnvironmentSignature? ManualSaveEnvironment { get; init; }
     public string RawContextJson { get; init; } = string.Empty;
     public string Issue { get; init; } = string.Empty;
     public bool CanOpen => Context is not null && string.IsNullOrEmpty(Issue);
@@ -99,7 +124,7 @@ internal sealed record SeedLibraryEntry(string Id, SeedLibrarySource Source, str
 /// <summary>Player notes and developer recommendations share one context contract.</summary>
 internal sealed class SeedLibraryStore
 {
-    internal const int SchemaVersion = 2;
+    internal const int SchemaVersion = 3;
     private readonly string _directory;
     private readonly List<SeedLibraryEntry> _user = [];
     private readonly Dictionary<string, string> _paths = new(StringComparer.Ordinal);
@@ -132,7 +157,8 @@ internal sealed class SeedLibraryStore
     }
 
     public SeedLibraryEntry Save(string seed, SeedLibraryContext context, string note, string? queryKey = null, SeedQueryAssociation? association = null, string? title = null,
-        SeedLibraryResultProvenance? resultProvenance = null)
+        SeedLibraryResultProvenance? resultProvenance = null, WorkbenchSearchDraft? queryIntent = null,
+        SearchEnvironmentSignature? manualSaveEnvironment = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         SeedLibraryContext savedContext = CloneContext(context);
@@ -146,16 +172,24 @@ internal sealed class SeedLibraryStore
         }
         // A historical source remains visible, but cannot associate a different
         // seed/configuration with its original query as search evidence.
-        if (resultProvenance is { AppliesToCurrentContext: false }) association = null;
+        if (resultProvenance is { AppliesToCurrentContext: false }) { association = null; queryKey = null; queryIntent = null; }
         if (resultProvenance is { ValidationDisposition: not SearchDisposition.Match } && association is { Kind: SeedQueryAssociationKind.VerifiedFromSearch })
             association = association with { Kind = SeedQueryAssociationKind.UnverifiedFromSearch };
         string key = Identity(canonical, savedContext);
         int index = _user.FindIndex(e => e.Context is not null && Identity(e.Seed, e.Context) == key);
+        if (index >= 0 && resultProvenance is { SearchRecordId.Length: 0 } &&
+            _user[index].ResultProvenance is { SearchRecordId.Length: > 0 } original)
+            resultProvenance = original;
         string id = index >= 0 ? _user[index].Id : "user:" + Guid.NewGuid().ToString("N");
+        var queries = index >= 0 ? new Dictionary<string, JsonElement>(_user[index].SavedQueries) : new();
+        if ((association?.QueryKey ?? queryKey) is { Length: > 0 } keyForIntent && queryIntent is not null)
+            queries[keyForIntent] = JsonSerializer.SerializeToElement(queryIntent.WithoutEditorSnapshots().ToPresetIntent(), Json);
         var saved = new SeedLibraryEntry(id, SeedLibrarySource.User, canonical, (note ?? string.Empty).Trim(),
             savedContext, DateTimeOffset.UtcNow) { RawContextJson = JsonSerializer.Serialize(savedContext, Json),
                 Title = title?.Trim() ?? (index >= 0 ? _user[index].Title : ""),
-                ResultProvenance = resultProvenance ?? (index >= 0 ? _user[index].ResultProvenance : null),
+                ResultProvenance = resultProvenance ?? (index >= 0 ? _user[index].ResultProvenance : null), SavedQueries = queries,
+                ManualSaveEnvironment = resultProvenance?.AppliesToCurrentContext == true ? null :
+                    index >= 0 ? _user[index].ManualSaveEnvironment : manualSaveEnvironment?.Snapshot(),
                 QueryKeys = (index >= 0 ? _user[index].QueryKeys : []).Concat(string.IsNullOrEmpty(queryKey) ? [] : new[] { queryKey }).Distinct().ToArray(),
                 QueryAssociations = (index >= 0 ? _user[index].QueryAssociations : [])
                     .Concat(association is not null ? new[] { association } : !string.IsNullOrEmpty(queryKey)
@@ -204,7 +238,7 @@ internal sealed class SeedLibraryStore
         try { if (File.Exists(path)) File.Delete(path); }
         catch (Exception ex)
         {
-            RuntimeLog.Warn("seedLibraryDeleteFailed=true;issue=" + SearchPresetStore.Compact(ex.Message));
+            RuntimeLog.WarnException("seedLibraryDeleteFailed=true;path=" + path, ex);
             return false;
         }
         _user.RemoveAt(index);
@@ -225,7 +259,7 @@ internal sealed class SeedLibraryStore
         {
             string issue = "seed_library: " + SearchPresetStore.Compact(ex.Message);
             _issues.Add(issue);
-            RuntimeLog.Warn("seedLibraryDirectoryReadFailed=true;preservedOriginal=true;issue=" + issue);
+            RuntimeLog.WarnException("seedLibraryDirectoryReadFailed=true;preservedOriginal=true;path=" + _directory, ex);
             return;
         }
         foreach (string path in paths)
@@ -243,7 +277,7 @@ internal sealed class SeedLibraryStore
             {
                 string issue = Path.GetFileName(path) + ": " + SearchPresetStore.Compact(ex.Message);
                 _issues.Add(issue);
-                RuntimeLog.Warn("seedLibraryEntrySkipped=true;preservedOriginal=true;issue=" + issue);
+                RuntimeLog.WarnException("seedLibraryEntrySkipped=true;preservedOriginal=true;path=" + path, ex);
             }
         }
     }
@@ -260,11 +294,14 @@ internal sealed class SeedLibraryStore
     {
         string raw = !string.IsNullOrWhiteSpace(entry.RawContextJson) ? entry.RawContextJson : JsonSerializer.Serialize(entry.Context, Json);
         using JsonDocument context = JsonDocument.Parse(raw);
-        var document = new PersistedEntry(SchemaVersion, entry.Id, entry.Seed, entry.Note,
+        int schema = entry.SavedQueries.Count > 0 || entry.ResultProvenance?.RecordedEnvironment is not null ||
+            entry.ManualSaveEnvironment is not null ? SchemaVersion : 2;
+        var document = new PersistedEntry(schema, entry.Id, entry.Seed, entry.Note,
             context.RootElement.Clone(), entry.SavedAtUtc) { Title = entry.Title, QueryKeys = entry.QueryKeys, QueryAssociations = entry.QueryAssociations,
-                ResultProvenance = entry.ResultProvenance };
+                ResultProvenance = entry.ResultProvenance, ManualSaveEnvironment = entry.ManualSaveEnvironment,
+                SavedQueries = entry.SavedQueries.Count == 0 ? null : entry.SavedQueries };
         string path = PathFor(entry.Id);
-        SearchPersistenceFile.WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(document, Json));
+        AtomicFile.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(document, Json));
         _paths[entry.Id] = path;
     }
 
@@ -272,7 +309,7 @@ internal sealed class SeedLibraryStore
     {
         PersistedEntry document = JsonSerializer.Deserialize<PersistedEntry>(text, Json)
             ?? throw new InvalidDataException("SeedLibraryDocumentMissing");
-        if (document.SchemaVersion is not (1 or SchemaVersion))
+        if (document.SchemaVersion is not (1 or 2 or SchemaVersion))
             throw new InvalidDataException("SeedLibrarySchemaUnsupported:" + document.SchemaVersion);
         string id = developerId ?? document.Id;
         string prefix = source == SeedLibrarySource.User ? "user:" : "developer:";
@@ -307,9 +344,15 @@ internal sealed class SeedLibraryStore
             .Select(k => new SeedQueryAssociation(k, SeedQueryAssociationKind.LegacyUnspecified)));
         return new(id, source, seed, document.Note, context, document.SavedAtUtc)
         { Title = (document.Title ?? "").Trim(), RawContextJson = raw, Issue = issue, QueryKeys = keys, QueryAssociations = associations,
-            ResultProvenance = document.ResultProvenance,
+            ResultProvenance = document.ResultProvenance, ManualSaveEnvironment = document.ManualSaveEnvironment,
+            SavedQueries = document.SavedQueries ?? new Dictionary<string, JsonElement>(),
             DeveloperDetails = source == SeedLibrarySource.Developer ? document.DeveloperDetails : null };
     }
+
+    // Decode the optional conditions separately. An unreadable query must not cost
+    // the player the original seed, note, or the ability to retain their raw data.
+    internal static WorkbenchSearchDraft ReadSavedQuery(JsonElement query) =>
+        query.Deserialize<WorkbenchSearchDraft>(Json) ?? throw new JsonException("Saved query is empty");
 
     internal static SeedLibraryContext CloneContext(SeedLibraryContext context)
     {
@@ -347,6 +390,7 @@ internal sealed class SeedLibraryStore
             context.SelectedSlot < 0 || context.SelectedSlot >= context.Players.Count ||
             context.Ascension is < SeedPredictionInputLimits.MinimumAscension or > SeedPredictionInputLimits.MaximumAscension)
             throw new InvalidDataException("SeedLibraryContextInvalid");
+        context.CustomRun?.Validate();
         foreach (var (player, index) in context.Players.Select((p, i) => (p, i)))
         {
             if (player is null || player.Slot != index || !player.Character.IsValid || player.Unlocks is null ||
@@ -418,7 +462,11 @@ internal sealed class SeedLibraryStore
         public IReadOnlyList<string> QueryKeys { get; init; } = [];
         public IReadOnlyList<SeedQueryAssociation> QueryAssociations { get; init; } = [];
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyDictionary<string, JsonElement>? SavedQueries { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public SeedLibraryResultProvenance? ResultProvenance { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public SearchEnvironmentSignature? ManualSaveEnvironment { get; init; }
     }
 }
 
@@ -464,8 +512,7 @@ internal sealed class DeveloperSeedLibraryProvider
             catch (Exception ex)
             {
                 issues.Add(resource + ": " + SearchPresetStore.Compact(ex.Message));
-                RuntimeLog.Warn("developerSeedLibraryEntrySkipped=true;resource=" + resource +
-                    ";issue=" + SearchPresetStore.Compact(ex.Message));
+                RuntimeLog.WarnException("developerSeedLibraryEntrySkipped=true;resource=" + resource, ex);
             }
         }
         _entries = entries;

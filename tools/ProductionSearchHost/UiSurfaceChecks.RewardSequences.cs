@@ -27,6 +27,8 @@ using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Ui.InRunOperations;
+using RolltheSpire2.Ui.Settings;
+using RolltheSpire2.Ui.Workspace;
 
 internal static partial class UiSurfaceChecks
 {
@@ -141,15 +143,15 @@ internal static partial class UiSurfaceChecks
                 check(canonicalOrrery.IsAllowedInShops && canonicalOrrery.IsAllowed(run),
                     caseName + " Orrery is an available legal Shop-bag member");
                 shopBag.Remove(canonicalOrrery); shopBag.Add(canonicalOrrery);
-                merchant = new MerchantRoom(); run.PushRoom(merchant); set(merchant, "_runState", run);
+                merchant = new MerchantRoom(); run.PushRoom(merchant);
                 run.AppendToMapPointHistory(MapPointType.Shop, RoomType.Shop, null);
                 player.Gold = 999;
                 var merchantInventory = MerchantInventory.CreateForNormalMerchant(player);
-                merchant.Inventories.Add(merchantInventory);
+                using var mountedInventory = NativeGameFixture.UseRoomInventory(run, merchant, merchantInventory);
                 var entry = merchantInventory.RelicEntries[2];
                 check(entry.Model is Orrery, caseName + " original normal merchant supplies Orrery in the Shop slot");
                 long entryId = PredictorLiveRunCapture.Id(entry);
-                purchase = entry.OnTryPurchaseWrapper(merchantInventory);
+                purchase = NativeRunFixture.Purchase(entry, merchantInventory);
                 await Until(() => overlays.Peek() is NRewardsScreen || purchase.IsCompleted,
                     caseName + " original Orrery purchase opens its original five rewards");
                 if (purchase.IsFaulted) throw new InvalidOperationException(caseName + " Orrery purchase failed", purchase.Exception);
@@ -196,7 +198,37 @@ internal static partial class UiSurfaceChecks
                     hovered => sacrifice ? hovered.Notices.Contains("RewardSacrificeProgress:1") && SacrificeRelics(hovered).SequenceEqual(expectedRelics) :
                         RerollGroups(hovered).Length == 5 && RerollGroups(hovered).Zip(expectedGroups)
                             .All(pair => SameCards(pair.First.Cards, pair.Second.Cards)),
-                    InspectPlain, false);
+                    InspectPlain, sacrifice);
+                if (sacrifice)
+                {
+                    var preferences = new SearchWorkspace(OS.GetUserDataDir(), false);
+                    var saved = preferences.Preferences.OperationPredictionModes;
+                    var wing = player.Relics.OfType<PaelsWing>().Single();
+                    var controller = game.HoverTipsContainer!.GetNode<NeowOperationHoverController>(NeowOperationHoverController.NodeName);
+                    OperationPreview? VisiblePreview() => controller.GetNodeOrNull<NeowOperationOverlay>("Rt2NeowOperationOverlay")
+                        is { Visible: true, Modulate.A: > .99f } view
+                        ? PredictorOperationCapture.ReadNullable(view, "_preview") as OperationPreview : null;
+                    try
+                    {
+                        preferences.SetOperationPredictionMode("extra:sacrifice-sequence", OperationPredictionMode.Off);
+                        preferences.SetOperationPredictionMode("extra:conditional-restock", OperationPredictionMode.Off);
+                        preferences.SetOperationPredictionMode("extra:restock-whetstone", OperationPredictionMode.Off);
+                        await Until(() => VisiblePreview() is { } now && now.Notices.All(n => !n.StartsWith("RewardSacrificeProgress:")) &&
+                            SacrificeRelics(now).Length == 1 && now.Branches.SelectMany(b => b.Sections)
+                                .All(s => s.Rows.All(r => r.Action != OperationPreviewAction.Restock)), "policy refresh removes old progress and restock while preserving the direct gift");
+                        preferences.SetOperationPredictionMode("extra:sacrifice-sequence", OperationPredictionMode.On);
+                        wing.RewardsSacrificed = 0;
+                        await Until(() => VisiblePreview() is { } now && now.Notices.Contains("RewardSacrificeProgress:0") &&
+                            SacrificeRelics(now).Length == 2, "a stationary hover refreshes the counter and sequence from the new live input");
+                    }
+                    finally
+                    {
+                        wing.RewardsSacrificed = 1;
+                        foreach (string feature in new[] { "extra:sacrifice-sequence", "extra:conditional-restock", "extra:restock-whetstone" })
+                            preferences.SetOperationPredictionMode(feature, saved.Get(feature));
+                        NeowOperationHoverController.Leave(button);
+                    }
+                }
                 if (!sacrifice)
                 {
                     var viewport = (SubViewport)game.GetViewport();
@@ -478,6 +510,15 @@ internal static partial class UiSurfaceChecks
             check(preview.Faults.IsEmpty && preview.Notices.Contains("RewardSacrificeProgress:" + parity) &&
                 SacrificeRelics(preview).Length == (mixed.Length + parity) / 2,
                 "detached mixed Elite/Boss recipes share the sacrifice sequence at original parity " + parity);
+            var gift = new ModelKey("RELIC", "TEST_UNMODELED_WING_GIFT");
+            var stopped = snapshot with
+            {
+                Context = snapshot.Context with { Operation = snapshot.Context.Operation! with { EligibleRelics = [gift] } },
+                State = snapshot.State with { PersonalBag = PredictorRelicBag.Empty(false) with { MultiplayerFallback = [gift] } }
+            };
+            var partial = SurfaceOperationPreview.BuildRewardAlternative(stopped, currentId, "SACRIFICE", wingId);
+            check(!partial.Faults.IsEmpty && partial.Notices.Contains("RewardSacrificeProgress:" + parity) &&
+                SacrificeRelics(partial).SequenceEqual([gift]), "wing retains its public counter and drawn gift before a failed pickup at parity " + parity);
         }
         var longRows = rows.Add(first with { Id = original.State.NextInstanceId + 100, CardSelectionEntered = false })
             .Add(first with { Id = original.State.NextInstanceId + 101, CardSelectionEntered = false });

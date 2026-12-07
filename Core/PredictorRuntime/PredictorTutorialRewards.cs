@@ -17,14 +17,29 @@ internal sealed partial class PredictorRun
         ["BLOODLETTING", "WHIRLWIND", "TREMBLE"]
     ];
 
+    internal static bool IsTutorialIronclad(PredictorContext context) => context.NumberOfRuns == 0 &&
+        context.RevealedEpochs.IsEmpty && context.Character.Entry == "IRONCLAD";
+
+    internal static ImmutableArray<PredictorRewardPlan>? TutorialMonsterPlans(int number)
+    {
+        if (number < 1 || number > TutorialMonsterCards.Length) return null;
+        var plans = ImmutableArray.CreateBuilder<PredictorRewardPlan>();
+        plans.Add(new(PredictorRewardKind.Gold, 10, 20));
+        string? potion = number switch { 3 => "FIRE_POTION", 5 => "STRENGTH_POTION", 7 => "ENERGY_POTION", _ => null };
+        if (potion != null) plans.Add(new(PredictorRewardKind.Potion, PrefilledPotionKey: new("POTION", potion)));
+        plans.Add(new(PredictorRewardKind.Card, EncounterSource: true, NoCardPoolModifications: true,
+            PrefilledCardKeys: TutorialMonsterCards[number - 1].Select(n => new ModelKey("CARD", n)).ToImmutableArray(),
+            ManualRerollRecipe: new(PredictorRewardKind.Card, Odds: PredictorCardOdds.Regular, EncounterSource: true)));
+        return plans.ToImmutable();
+    }
+
     // Null means WithRewardsFromRoom continues to its ordinary room rewards.
     // These plans preserve the manually-set CardReward constructor and its
     // distinct ForRoom reroll recipe while using the ordinary set pipeline.
     internal ImmutableArray<PredictorRewardPlan>? TryTutorialRewardPlans(
         PredictorCombatKind kind, PredictorEncounterDefinition encounter)
     {
-        if (Context.NumberOfRuns != 0 || Context.RevealedEpochs.Length != 0 ||
-            Context.Character.Entry != "IRONCLAD") return null;
+        if (!IsTutorialIronclad(Context)) return null;
         if (kind == PredictorCombatKind.Boss && Working.Position.Act == 3) return null;
         var plans = ImmutableArray.CreateBuilder<PredictorRewardPlan>();
         var reroll = new PredictorRewardPlan(PredictorRewardKind.Card, Odds: kind switch
@@ -53,16 +68,7 @@ internal sealed partial class PredictorRun
             mapCount = Working.CombatCount;
         switch (kind)
         {
-            case PredictorCombatKind.Monster when mapCount is >= 1 and <= 7:
-                plans.Add(new(PredictorRewardKind.Gold, 10, 20));
-                string? potion = mapCount switch
-                {
-                    3 => "FIRE_POTION", 5 => "STRENGTH_POTION", 7 => "ENERGY_POTION", _ => null
-                };
-                if (potion != null) plans.Add(new(PredictorRewardKind.Potion,
-                    PrefilledPotionKey: new("POTION", potion)));
-                AddManualCards(TutorialMonsterCards[mapCount - 1]);
-                return plans.ToImmutable();
+            case PredictorCombatKind.Monster: return TutorialMonsterPlans(mapCount);
             case PredictorCombatKind.Elite when mapCount is 1 or 2:
                 plans.Add(new(PredictorRewardKind.Gold, encounter.MinimumGold, encounter.MaximumGold));
                 if (mapCount == 1) plans.Add(new(PredictorRewardKind.Potion,

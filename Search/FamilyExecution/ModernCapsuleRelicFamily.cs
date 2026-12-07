@@ -26,13 +26,25 @@ internal static partial class ModernCapsuleRelicFamily
         var profile = RuntimeProfileRegistry.Select(model.Detection);
         int workers = Math.Clamp(preferences.WorkerCount, 1, 32);
         int slot = model.Authority.PlayerSlotIndex;
+        // With fully modeled direct pickups, the existing conditional solver owns
+        // both the offer and its bag draws. Unknown pickups and Bones route unions
+        // can keep extra candidates and retain their separate survival status.
+        var projection = !plan.HasUnresolvedPickup && !route.Bones &&
+            !model.Evaluation.RelicSequenceConditions.Any(c => !c.IsEmpty) &&
+            !model.Evaluation.RelicShopSequenceConditions.Any(c => !c.IsEmpty)
+            ? FamilyAuxiliaryEvidence.Read<NeowFamilyProjections?>(RelicFamily.Id, "ModernCapsule.Survival",
+                () => new(model, route, true, plan.Pool), null, model.SnapshotFingerprint) : null;
+        var unknown = FamilySurvivalProjection.Unresolved(RelicFamily.Id, "ModernCapsuleSelectionProbabilityUnpriced");
         var preparation = new PreparedFilter(RelicFamily.Id)
         {
             Coverage = [Obligation],
             Obligations = [new(Obligation, slot)],
             Remainders = plan.HasUnresolvedPickup ? [Obligation + ":UnresolvedPickupContinuationRetainedForExact"] : [],
             AnalyticalCost = new(RelicFamily.Id, CpuFilterExecution.Capacity, [], "ModernCapsuleHeadWorkUnpriced"),
-            Survival = FamilySurvivalProjection.Unresolved(RelicFamily.Id, "ModernCapsuleSelectionProbabilityUnpriced")
+            Survival = projection is null ? unknown : FamilyAuxiliaryEvidence.Read(RelicFamily.Id, "ModernCapsule.OfferAndBag",
+                () => projection.Survival(new HashSet<string>()), unknown, model.SnapshotFingerprint),
+            HasConditionalProjections = projection is not null,
+            SurvivalResolver = projection is null ? null : projection.Survival
         };
         var capsule = new FilterBodyDescription(preparation, Revision, profile.ProfileId)
         {
@@ -41,7 +53,8 @@ internal static partial class ModernCapsuleRelicFamily
             CpuWorkers = workers,
             WindowCapacity = CpuFilterExecution.Capacity,
             CpuChunkCapacity = CpuFilterExecution.Capacity,
-            Cost = new() { PartyChild = new(AllowsHistoricalEnvelope: false) },
+            Cost = new() { PartyChild = new(AllowsHistoricalEnvelope: false),
+                Quote = (_, geometry, _) => plan.QuoteCpu(workers, geometry) },
             PerformanceProjection = compact => CpuFilterExecution.Describe(RelicFamily.Id, Revision,
                 workers, CpuFilterExecution.Capacity, true, false, compact),
             CreateExecution = (self, _) => new CpuFilterExecution(self, profile, plan.Matches, numericalRoots: true)
@@ -79,10 +92,10 @@ internal static partial class ModernCapsuleRelicFamily
                 PartyChild = new(AllowsHistoricalEnvelope: false),
                 PrivateOutputRevision = native ? RelicFamilyGpuExecutor.SmallHeaderRevision : "",
                 PrivateOutputPathSuffix = native ? ".PrivateSmallHeader8" : "",
-                Quote = (_, geometry, _) => RelicWorkEstimate.ModernShopFirstCapsule(sequence, gpu, geometry)
+                Quote = (_, geometry, _) => RelicWorkEstimate.ModernCapsule(sequence, gpu, geometry)
             },
             PerformanceProjection = compact => new(RelicFamily.Id, gpu.Revision(compact),
-                "ModernCapsule.EligibleLaneHeads", 1, "IndependentAbi1;PublicWorkUnpriced", true),
+                "ModernCapsule.EligibleLaneHeads", 1, "IndependentAbi1;EligibleLaneHeadWork", true),
             CreateExecution = (self, _) => new GpuFilterExecution<RelicFamilyGpuExecutor>(self,
                 device => RelicFamilyGpuExecutor.Create(device, identity, sequence, gpu),
                 (resource, input, token) =>
@@ -128,7 +141,8 @@ internal static partial class ModernCapsuleRelicFamily
             InputIdentity = capsule.InputIdentity,
             CpuAlternatives = ordinary.CpuAlternatives.Select(cpu => Compose(cpu, capsule)).ToArray(),
             PhysicalBodies = [ordinary, capsule],
-            Cost = capsule.Cost,
+            Cost = new() { PartyChild = new(AllowsHistoricalEnvelope: false),
+                Quote = (_, geometry, passed) => QuoteComposition(ordinary, capsule, geometry, passed) },
             PerformanceProjection = compact => new(RelicFamily.Id,
                 ordinary.ResolveConditionPerformance(compact).PhysicalImplementationRevision + "+" +
                 capsule.ResolveConditionPerformance(true).PhysicalImplementationRevision,
@@ -136,6 +150,34 @@ internal static partial class ModernCapsuleRelicFamily
                 ordinary.UsesGpu),
             CreateExecution = (self, services) => new Execution(self, ordinary, capsule, services)
         };
+    }
+
+    private static FamilyPhysicalQuote? QuoteComposition(FilterBodyDescription ordinary, FilterBodyDescription capsule,
+        FamilyPhysicalQuoteRequest geometry, IReadOnlySet<string> passed)
+    {
+        if (!FamilyPhysicalQuote.AdmittedRequest(geometry) || geometry.PrivateInput || geometry.PrivateOutput ||
+            geometry.MeanInputPopulation <= 0) return null;
+        double reach = ordinary.ResolveSurvival(passed).SurvivalProbability ?? 1;
+        double? Time(FilterBodyDescription child, FamilyPhysicalQuoteRequest input, double pass)
+        {
+            if (input.MeanInputPopulation == 0) return 0;
+            if (geometry.ComputationOnly)
+            {
+                var body = FamilyPhysicalQuote.Computation(child, input, input.CostSnapshot, passed);
+                return body is null ? null : FamilyCoarsePricing.ComputationMilliseconds(body, input);
+            }
+            var quote = child.QuotePhysicalWork(input, passed);
+            return quote is null ? null : FamilyCoarsePricing.PublicMilliseconds(quote, input, pass);
+        }
+        double? first = Time(ordinary, geometry, reach);
+        var survivors = geometry with { CompactInput = true, MeanInputPopulation = geometry.MeanInputPopulation * reach };
+        double? next = Time(capsule, survivors, capsule.ResolveSurvival(passed).SurvivalProbability ?? 1);
+        if (first is null || next is null) return null;
+        string transport = geometry.ComputationOnly ? ordinary.UsesGpu ? "DeviceFamilyWork" : "CpuOrderedAbi1" : "CompleteCanonicalAbi1";
+        return new(RelicFamily.Id, "R.ModernCapsuleWithOrdinary", (first.Value + next.Value) * 1e6 / geometry.MeanInputPopulation,
+            ordinary.WindowCapacity, null, FormattableString.Invariant($"PriceQuality=Estimate;SeparateBodies;OrdinaryOnce;CapsuleOnSurvivors={reach:G9};ComputationOnly={geometry.ComputationOnly}"),
+            OutputElementBytes: 8, OutputAlreadyOrdered: true, PublicTransportClass: transport)
+            { LocalCostSource = geometry.ComputationOnly ? "ComponentComposition" : "ReferenceEstimate" };
     }
 
     private sealed class Execution : IFilterExecution

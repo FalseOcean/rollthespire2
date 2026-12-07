@@ -59,7 +59,8 @@ public enum ResolvedCombatRewardRouteKind
 {
     NotApplicable,
     NeutralNonPerturbingContinuation,
-    PinnedOpeningRoute
+    PinnedOpeningRoute,
+    AnyRealOpeningRoute
 }
 
 public sealed record SemanticFactRef(
@@ -193,6 +194,12 @@ public sealed record SearchQuery(
     LegacyNeowSemanticConstraints LegacyNeow,
     LegacyWorldSemanticConstraints LegacyWorld)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CustomRunSearchConfig? CustomRun { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CombatRelicRewardSequence? CombatRelicRewards { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AllowAnyCombatRewardOpening { get; init; }
     public IReadOnlyList<EncounterQueueSearchCondition> EncounterQueues { get; init; } = [];
     public IReadOnlyList<PlayerOfferQuery> Players { get; init; } = Array.Empty<PlayerOfferQuery>();
     public static SearchQuery Empty { get; } = new(
@@ -207,6 +214,8 @@ public sealed record SearchQuery(
         LegacyNeowSemanticConstraints.Empty,
         LegacyWorldSemanticConstraints.Empty);
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CustomOpeningCardGoal[]? CustomOpeningCardGoals { get; init; }
     public TreasureRelicSearchCondition? TreasureRelics { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public NeowOfferWhitelistSearchCondition? NeowOfferWhitelist { get; init; }
@@ -264,6 +273,7 @@ public sealed record SearchContext(
     SearchEvaluationAssumptions EvaluationAssumptions)
 {
     public OrderedPartyAuthority? Party { get; init; }
+    internal CustomRunSearchConfig? AppliedCustomRun { get; init; }
     public string UnlockSnapshotFingerprint => Authority.UnlockSnapshotFingerprint;
     public string CatalogFingerprint => Authority.CatalogFingerprint;
     public string EffectSnapshotFingerprint => Authority.EffectSnapshotFingerprint;

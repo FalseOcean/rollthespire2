@@ -30,7 +30,7 @@ internal static class EwPhysicalExperiment
         var world = new WorldFamilyGpuPlan(replay);
         FilterBodyDescription[] ordered = mode.StartsWith("private-", StringComparison.Ordinal) || mode.StartsWith("verify-", StringComparison.Ordinal)
             ? ecw ? [EcwPrivateClosureProbe.Prepare(model, events.Plan, combat!.GpuPlan!, world, mode == "verify-ecw",
-                        combat.Body.Preparation.Remainders)]
+                        combat.Body.Preparation.QualifiedRemainders.ToArray())]
                   : [EwPrivateInvocation.Prepare(model, events.Plan, world, mode)]
             : ecw ? [eventBody, combatBody!, worldBody] : mode == "ordinary-ew" ? [eventBody, worldBody] : [worldBody, eventBody];
         var stages = ordered.Select((f, i) =>

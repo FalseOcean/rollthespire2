@@ -13,17 +13,18 @@ using RolltheSpire2.Ui.Pages.Search.Editors;
 using RolltheSpire2.Ui.Workspace;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Search.Semantics;
+using RolltheSpire2.Search.Contracts;
 
 namespace RolltheSpire2.Ui.Pages.Search;
 
 internal sealed partial class QueryWorkbenchFrame
 {
-    private EditorInputs _editorInputs = new();
+    private EditorInputs _editorInputs;
     private string? _boundEditorFreshness;
 
     // Main-thread transaction-local input sharing. There is only one retained solo
     // request and one table request, discarded when observed content/progress changes.
-    private sealed class EditorInputs
+    private sealed class EditorInputs(SearchWorkspace store)
     {
         private int _depth;
         private string _freshness = "", _soloKey = "", _partyKey = "";
@@ -32,6 +33,7 @@ internal sealed partial class QueryWorkbenchFrame
         private SerializableUnlockState _unlocks = null!;
         private IReadOnlyList<CharacterStartingDeckSnapshot>? _startingDecks;
         private PreparedInputs? _prepared;
+        private OrdinarySearchData? _ordinary;
         private sealed record PreparedInputs(EditorEnvironmentObservedInputs Input, string Freshness,
             RuntimeContextAuthoritySnapshot? Solo, ModelKey Character, int Ascension);
         internal string Freshness => _freshness;
@@ -49,8 +51,34 @@ internal sealed partial class QueryWorkbenchFrame
         internal IDisposable Observe(ModRuntimeSnapshot runtime)
         {
             RuntimeSnapshotThreadGuard.RequireMainThread();
-            if (_depth == 0)
+            if (_depth++ > 0) return new Observation(this);
+            try
             {
+                _ordinary = null;
+                if (store.SearchEnvironment == SeedSearchEnvironment.Ordinary &&
+                    !OrdinarySearchData.TryGet(runtime.Detection.NormalizedVersion, out _ordinary))
+                {
+                    _prepared = null; _solo = null; _party = null;
+                    _freshness = "ordinary/unavailable/" + runtime.Detection.NormalizedVersion;
+                    _startingDecks = null;
+                    return new Observation(this);
+                }
+                if (_ordinary is not null)
+                {
+                    _prepared = null;
+                    string ordinaryKey = "ordinary/" + runtime.Detection.NormalizedVersion;
+                    if (_freshness != ordinaryKey)
+                    {
+                        _unlocks = _ordinary.FullUnlocks();
+                        _startingDecks = _ordinary.StartingDecks;
+                        _freshness = ordinaryKey;
+                        _solo = null;
+                        _party = null;
+                        _soloKey = _partyKey = "";
+                    }
+                    Observations++;
+                    return new Observation(this);
+                }
                 // No runtime catalog mutation revision exists. The entry boundary
                 // refreshes global content; progress/account and every starting deck
                 // are observed here, never guessed from the selected character alone.
@@ -76,23 +104,26 @@ internal sealed partial class QueryWorkbenchFrame
                 }
                 Observations++;
             }
-            _depth++;
+            catch { _depth--; throw; }
             return new Observation(this);
         }
 
-        internal EditorRefreshContext Solo(ModRuntimeSnapshot runtime, ModelKey character, int ascension, bool fullUnlocks)
+        internal EditorRefreshContext Solo(ModRuntimeSnapshot runtime, ModelKey character, int ascension, bool fullUnlocks,
+            SerializableUnlockState? soloLobbyUnlocks = null)
         {
-            string key = $"{_freshness}/{character}/{ascension}/1/0" + (fullUnlocks ? "/full" : "");
+            string key = $"{_freshness}/{character}/{ascension}/1/0" + (soloLobbyUnlocks is not null
+                ? "/lobby/" + JsonSerializer.Serialize(soloLobbyUnlocks) : fullUnlocks ? "/full" : "");
             if (_solo is null || key != _soloKey)
             {
-                var authority = RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(runtime.Profile,
+                var unlocks = _ordinary is not null ? null : soloLobbyUnlocks is not null ? UnlockState.FromSerializable(soloLobbyUnlocks) :
+                    fullUnlocks ? UnlockState.all : null;
+                var authority = _ordinary?.Solo(character, ascension) ?? RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(runtime.Profile,
                     ProfileSeedGenerator.CreateProbeSeed(runtime.Profile), CharacterIdentity.FromKey(character),
                     ascension, runtime.Detection.DisplayVersion, predictionGameMode: WorldGameMode.Singleplayer,
-                    predictionGameModeAuthority: PredictionGameModeAuthority.ExplicitRequest, explicitUnlockState: fullUnlocks ? UnlockState.all : null);
-                // Keep production's CurrentAccount support-evidence provenance.
-                // Its own unlock read is required by that boundary; editors then
-                // share this authority instead of manufacturing ExplicitRequest evidence.
-                _solo = new(key, fullUnlocks ? UnlockState.all.ToSerializable() : _unlocks, authority); _soloKey = key; AuthorityCaptures++;
+                    predictionGameModeAuthority: PredictionGameModeAuthority.ExplicitRequest, explicitUnlockState: unlocks);
+                _solo = new(key, _ordinary is null ? soloLobbyUnlocks ?? unlocks?.ToSerializable() ?? _unlocks : _unlocks, authority)
+                    { OrdinaryData = _ordinary };
+                _soloKey = key; AuthorityCaptures++;
             }
             return _solo;
         }
@@ -107,7 +138,7 @@ internal sealed partial class QueryWorkbenchFrame
             string key = JsonSerializer.Serialize(new { Freshness = _freshness, characters, unlocks, ascension, sources });
             if (_party is null || key != _partyKey)
             {
-                _party = PartyRuntimeAuthorityCapture.Capture(runtime.Profile,
+                _party = _ordinary?.Party(characters, ascension) ?? PartyRuntimeAuthorityCapture.Capture(runtime.Profile,
                     ProfileSeedGenerator.CreateProbeSeed(runtime.Profile), characters, unlocks,
                     ascension, runtime.Detection.NormalizedVersion, sources);
                 _partyKey = key; AuthorityCaptures += characters.Count;
@@ -117,8 +148,10 @@ internal sealed partial class QueryWorkbenchFrame
 
         internal CompiledSearch Compile(WorkbenchSearchDraft draft, ModRuntimeSnapshot runtime)
         {
+            if (draft.Environment != store.SearchEnvironment) return draft.Compile(runtime, out _);
+            using var inputs = Observe(runtime);
             if (draft.Players.Count == 0)
-                return draft.Compile(runtime, out _, Solo(runtime, draft.Character, draft.Ascension, draft.UseFullUnlocks).Authority);
+                return draft.Compile(runtime, out _, Solo(runtime, draft.Character, draft.Ascension, draft.UseFullUnlocks, draft.SoloLobbyUnlocks).Authority);
             var party = Party(runtime, draft.Players.Select(p => p.Character).ToArray(),
                 draft.Players.Select(p => p.RequireUnlocks()).ToArray(), draft.Ascension,
                 draft.Players.Select(p => p.UnlockSource).ToArray());
@@ -135,10 +168,11 @@ internal sealed partial class QueryWorkbenchFrame
 
     private EditorRefreshContext? EditorContextForSeat(int seat)
     {
-        if (!_multiplayer) return _editorInputs.Solo(_runtime, _soloCharacter, _soloAscension, _useFullUnlocks);
+        if (!_multiplayer) return _editorInputs.Solo(_runtime, _soloCharacter, _soloAscension, _useFullUnlocks, _soloLobbyUnlocks);
         var party = EditorParty();
         return party is null ? null : new EditorRefreshContext(party.Fingerprint + "/" + seat,
-            _lobbyUnlocks[seat]!, party.Players[seat]);
+            _lobbyUnlocks[seat]!, party.Players[seat])
+            { OrdinaryData = SeedSearchEnvironmentInputs.Ordinary(_persistence.SearchEnvironment, _runtime) };
     }
 
     internal IDisposable ObserveEnvironmentInputs() => _editorInputs.Observe(_runtime);

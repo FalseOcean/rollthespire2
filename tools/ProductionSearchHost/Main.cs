@@ -57,6 +57,26 @@ public partial class Main : Node
             }
             if (args.Contains("--canonical-family", StringComparer.Ordinal) && !args.Contains("--neow-canonical-cost", StringComparer.Ordinal))
                 throw new ArgumentException("--canonical-family requires --neow-canonical-cost (the dedicated N/T collector)");
+            if (args.Contains("--seed-environment-records"))
+            {
+                string recordOutput = Path.GetFullPath(Arg("--output"));
+                await UiSurfaceChecks.InitializeNativeWorkspaceAsync(this, recordOutput);
+                await SeedEnvironmentRecordChecks.Run(this, recordOutput, Arg("--phase"), Arg("--workload", ""));
+                return;
+            }
+            if (args.Contains("--custom-opening-card-checks"))
+            {
+                string openingOutput = Path.GetFullPath(Arg("--output"));
+                System.Environment.SetEnvironmentVariable("RT2_NATIVE_GAME_PCK", Path.GetFullPath(Arg("--game-pck")));
+                await UiSurfaceChecks.InitializeNativeWorkspaceAsync(this, openingOutput);
+                CustomOpeningCardChecks.Run(openingOutput);
+                return;
+            }
+            if (args.Contains("--solo-search-lobby-ui"))
+            {
+                await UiSurfaceChecks.RunSoloSearchLobbyUiAsync(this, Path.GetFullPath(Arg("--output")), Arg("--game-pck"));
+                return;
+            }
             if (args.Contains("--panel-open-performance"))
             {
                 await UiSurfaceChecks.RunPanelOpenPerformanceAsync(this, Path.GetFullPath(Arg("--output")),
@@ -295,7 +315,7 @@ public partial class Main : Node
                         !args.Contains("--cpu-only"), !args.Contains("--compat-no-fp64"))
                     : args.Contains("--cpu-family-workers")
                     ? FamilyPhysicalMatrix.StartCpuWorkerSession(result.Plan, Arg("--cpu-family-workers"), args.Contains("--cpu-only"))
-                    : (args.Contains("--logging-exact-fault") || args.Contains("--cpu-fault")) ? OperationalLoggingChecks.CreateExactFaultSession(result.Plan,args.Contains("--cpu-fault")) : FamilyExecutionCoordinator.Start(result.Plan, failOnPhysicalRecovery: true, gpuAvailable: args.Contains("--cpu-only") ? false : null,
+                    : (args.Contains("--logging-exact-fault") || args.Contains("--cpu-fault")) ? OperationalLoggingChecks.CreateFaultSession(result.Plan, args.Contains("--cpu-fault"), args.Contains("--cpu-only")) : FamilyExecutionCoordinator.Start(result.Plan, failOnPhysicalRecovery: true, gpuAvailable: args.Contains("--cpu-only") ? false : null,
                         gpuFloat64Available: args.Contains("--compat-no-fp64") ? false : null);
                 _session = session;
                 double sessionConstructionMs = observationWatch.Elapsed.TotalMilliseconds;
@@ -328,7 +348,8 @@ public partial class Main : Node
                 double completionAndDrainMs = observationWatch.Elapsed.TotalMilliseconds;
                 var progress = session.GetProgress();
                 CompatibilityChecks.WriteInvocationReceipt(session, output, label, args.Contains("--compat-no-fp64"));
-                CompatibilityChecks.WriteEvidence(System.IO.Path.Combine(output, label + ".continuation.json"), session.CaptureContinuation());
+                var continuationPath = System.IO.Path.Combine(output, label + ".continuation.json");
+                CompatibilityChecks.WriteEvidence(continuationPath, session.CaptureContinuation());
                 File.WriteAllText(System.IO.Path.Combine(output, label + ".summary.json"), JsonSerializer.Serialize(new
                 { progress, families = session.FamilyIds, safeNextOrdinal = session.GetSafeNextOrdinal(), diagnostics = session.GetDiagnosticSummary(),
                     exactTrialMetrics = RolltheSpire2.Search.Runtime.ShionExactTrialMetrics.Snapshot(),
@@ -346,8 +367,9 @@ public partial class Main : Node
                         boundary = "SessionConstructionToDrain;ProcessPeakIncludesEarlierHostWork;AllocationIncludesAllManagedThreads" }
                 }, ProductionSearchReplay.JsonOptions));
                 Console.WriteLine($"standaloneCompleted={label};state={progress.State};scanned={progress.ScannedCount};matches={progress.MatchCount};cps={progress.SeedsPerSecond}");
-                if(args.Contains("--logging-exact-fault") || args.Contains("--cpu-fault"))
-                { if(progress.State!=SearchRunState.Faulted || !progress.FailureCode.Contains(args.Contains("--cpu-fault") ? "CpuSelectedFaultFixture" : "LoggingExactFaultFixture")) throw new InvalidOperationException("Expected logging fault fixture missing"); }
+                if (args.Contains("--logging-exact-fault") || args.Contains("--cpu-fault"))
+                    OperationalLoggingChecks.CheckRecoveredFault(result.Plan, progress,
+                        ProductionSearchReplay.Read<SearchContinuationSnapshot>(continuationPath), args.Contains("--cpu-fault"));
                 else if (progress.State == SearchRunState.Faulted) throw new InvalidOperationException(progress.FailureCode);
                 _session = null;
                 void ObserveCompletedScan(bool afterCompletion)

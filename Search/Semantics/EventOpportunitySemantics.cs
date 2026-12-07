@@ -96,7 +96,7 @@ internal static class EventOpportunitySemantics
     private static bool IsRolledRarity(EffectRelicRarity? rarity) => rarity is
         EffectRelicRarity.Common or EffectRelicRarity.Uncommon or EffectRelicRarity.Rare;
 
-    private static EventRelicRarityOpportunity? FindRarityOpportunity(EventResultSearchCondition condition)
+    internal static EventRelicRarityOpportunity? FindRarityOpportunity(EventResultSearchCondition condition)
     {
         if (condition.RelicRarityBranch is not { } branch) return null;
         foreach (var opportunity in EventOpportunityCatalog.RarityBranches)

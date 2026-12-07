@@ -167,7 +167,7 @@ internal static class NeowInternalFilterOrder
             plan.UsesChildShuffle ? "FixedNonCombatFinalCurseBeforePair" : "ExplicitTrial.FixedNicheFinalCurseBeforePair", plan.UsesChildShuffle);
     }
 
-    private static bool TryFootprint(NeowFamilyGpuPlan plan, uint source, out uint[] draws)
+    internal static bool TryFootprint(NeowFamilyGpuPlan plan, uint source, out uint[] draws)
     {
         draws = [];
         if (!plan.UsesChildShuffle)

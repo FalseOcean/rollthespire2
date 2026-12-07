@@ -13,6 +13,7 @@ using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Unlocks;
 using System.Collections.Immutable;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.PredictorRuntime;
 
@@ -27,7 +28,7 @@ internal static class PredictorObtainChecks
         var rewardStream = entry.Streams.Single(s => s.Stream == PredictorStream.Rewards);
         var nativeRewards = Native(rewardStream);
         var eligible = context.OpeningEligibleRelics.Where(k => k.Entry != "NEOWS_BONES").ToList();
-        eligible.UnstableShuffle(nativeRewards);
+        PredictorOperationSceneChecks.SourceLegacyUnstableShuffle(eligible, nativeRewards);
         var bones = PredictorObtainSources.Bones(context, entry, default);
         if (!bones.Rewards.Select(r => r.Key).SequenceEqual(eligible.Take(2)))
             throw new InvalidOperationException("Bones native Rewards shuffle mismatch");
@@ -146,12 +147,20 @@ internal static class PredictorObtainChecks
             .ThenBy(c => c.Key.Entry, StringComparer.Ordinal)
             .ThenBy(c => c.UpgradeLevel).ToList();
         var native = Native(captured.Working.Streams.Single(s => s.Stream == PredictorStream.Niche));
-        expected.UnstableShuffle(native);
+        PredictorOperationSceneChecks.SourceLegacyUnstableShuffle(expected, native);
         var actual = PredictorObtainSources.FragrantMushroom(captured.Context, captured.Working, 6);
         if (!actual.CardIds.SequenceEqual(expected.Take(6).Select(c => c.Id)))
             throw new InvalidOperationException("SandCastle stable upgrade order mismatch");
         Compare(actual.State.Streams.Single(s => s.Stream == PredictorStream.Niche), native,
             "SandCastle stable Niche continuation");
+        var all = expected.Take(3).Select(card => card.Id).ToImmutableArray();
+        var onlyThree = captured.Working with { Deck = all };
+        var opaque = onlyThree.WithCard(onlyThree.Card(all[0]) with { HasCustomStableComparison = true });
+        var known = PredictorCombatRelicUpgrade.WarHammerVictory(captured.Context, onlyThree);
+        var partialOrder = PredictorCombatRelicUpgrade.WarHammerVictory(captured.Context, opaque, allowUnordered: true);
+        if (!partialOrder.CardIds.ToHashSet().SetEquals(all) ||
+            !partialOrder.State.Streams.SequenceEqual(known.State.Streams))
+            throw new InvalidOperationException("Unobservable ordering changed War Hammer membership or RNG continuation");
     }
 
     private static void RoyalStampCandidateOrder(PredictorRun captured)
@@ -161,7 +170,7 @@ internal static class PredictorObtainChecks
             captured.Working.Card(id).Type is EffectCardType.Attack or EffectCardType.Skill).ToImmutableArray();
         var native = Native(captured.Working.Streams.Single(s => s.Stream == PredictorStream.Niche));
         var expected = eligible.ToList();
-        expected.UnstableShuffle(native);
+        PredictorOperationSceneChecks.SourceLegacyUnstableShuffle(expected, native);
         var actual = PredictorObtainSources.RoyalStampCandidates(captured.Context, captured.Working, eligible);
         if (!actual.Candidates.SequenceEqual(expected))
             throw new InvalidOperationException("RoyalStamp native Niche candidate order mismatch");
@@ -301,7 +310,17 @@ internal static class PredictorObtainChecks
             player.AddRelicInternal(nativeToy, silent: true);
             player.RelicGrabBag.Remove(nativeToy);
             native.SharedRelicGrabBag.Remove(nativeToy);
-            var actual = new PredictorRun(captured.Context, captured.Working);
+            // Test the five pulls from the same prepared bags and RNG. The
+            // installed engine and the legacy profile initialize bags using
+            // different shuffle policies.
+            var entry = captured.Working with
+            {
+                PersonalBag = PredictorLiveRunCapture.Bag(player.RelicGrabBag),
+                SharedBag = PredictorLiveRunCapture.Bag(native.SharedRelicGrabBag)
+            };
+            entry = entry.WithRng(PredictorStream.Rewards,
+                CrystalSphereLiveCapture.RngState(PredictorStream.Rewards, player.PlayerRng.Rewards).Restore());
+            var actual = new PredictorRun(captured.Context, entry);
             if (actual.BeginObtainRelic(new("RELIC", "TOY_BOX"), null, PredictorObtainReturn.Ancient, 910))
                 throw new InvalidOperationException("ToyBox did not suspend for five relic rewards");
             var expected = Enumerable.Range(0, 5).Select(_ => NativeGameFixture.PullRewardRelic(player).Id.Entry).ToArray();
@@ -358,7 +377,7 @@ internal static class PredictorObtainChecks
             int key = string.Compare(a.Key.Entry, b.Key.Entry, StringComparison.Ordinal);
             return key != 0 ? key : a.UpgradeLevel.CompareTo(b.UpgradeLevel);
         });
-        eligible.UnstableShuffle(nativeWar);
+        PredictorOperationSceneChecks.SourceLegacyUnstableShuffle(eligible, nativeWar);
         var war = PredictorCombatRelicUpgrade.WarHammerVictory(captured.Context, captured.Working);
         if (!war.CardIds.SequenceEqual(eligible.Take(4).Select(c => c.Id)))
             throw new InvalidOperationException("WarHammer native elite shuffle selection mismatch");
@@ -447,7 +466,7 @@ internal static class PredictorObtainChecks
         for (int n = 0; n < 2; n++)
         {
             var order = pools.ToList();
-            order.UnstableShuffle(native);
+            PredictorOperationSceneChecks.SourceLegacyUnstableShuffle(order, native);
             expected.AddRange(order.Take(3));
         }
         var actual = PredictorObtainSources.Kaleidoscope(captured.Context, captured.Working, default);

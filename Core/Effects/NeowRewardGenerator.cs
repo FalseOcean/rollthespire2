@@ -64,7 +64,7 @@ internal static class NeowRewardGenerator
             {
                 continue;
             }
-            if (seen.Add(relic.RelicKey))
+            if (semanticProfile == RngSemanticProfileId.Modern113 || seen.Add(relic.RelicKey))
             {
                 playerRelics.Add(relic);
             }
@@ -198,7 +198,27 @@ internal static class NeowRewardGenerator
                 bool? eligible = isEligible is null ? true : isEligible(result);
                 if (!eligible.HasValue) return null;
                 bag.RemoveAt(index);
-                if (eligible.Value) return result;
+                if (eligible.Value)
+                {
+                    if (isEligible is not null)
+                    {
+                        if (result.PendingDuplicateObtain) return null;
+                        // Obtain removes all remaining copies of a non-stackable model after the draw.
+                        bool? stackable = result.ModStackable;
+                        if (stackable is null && string.IsNullOrWhiteSpace(result.SourceModId) &&
+                            string.Equals(result.SourceAssembly, "sts2", StringComparison.OrdinalIgnoreCase) &&
+                            (result.RelicKey == BaseGameModelKeys.OrdinaryRelics.Whetstone ||
+                            result.RelicKey == BaseGameModelKeys.OrdinaryRelics.WarPaint)) stackable = false;
+                        if (stackable != true)
+                            for (int i = bag.Count - 1; i >= 0; i--)
+                            {
+                                if (bag[i].RelicKey != result.RelicKey) continue;
+                                if (stackable == false) bag.RemoveAt(i);
+                                else bag[i] = bag[i] with { PendingDuplicateObtain = true };
+                            }
+                    }
+                    return result;
+                }
                 index = bag.FindIndex(index, item => item.Rarity == candidate);
             }
         }

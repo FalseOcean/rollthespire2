@@ -11,7 +11,7 @@
 
     <!-- Pure profile/version selection dependencies. No Godot or game assemblies. -->
     <Compile Include="..\..\Compatibility\GameVersionIdentity.cs" Link="Compatibility\GameVersionIdentity.cs" />
-    <Compile Include="..\..\Compatibility\RuntimeProfilePolicies.cs" Link="Compatibility\RuntimeProfilePolicies.cs" />
+    <Compile Include="..\..\Compatibility\RuntimeProfilePolicies.Rng.cs" Link="Compatibility\RuntimeProfilePolicies.Rng.cs" />
     <Compile Include="..\..\Compatibility\RuntimeProfileId.cs" Link="Compatibility\RuntimeProfileId.cs" />
     <Compile Include="..\..\Compatibility\RuntimeCapability.cs" Link="Compatibility\RuntimeCapability.cs" />
     <Compile Include="..\..\Compatibility\IRuntimeProfile.cs" Link="Compatibility\IRuntimeProfile.cs" />

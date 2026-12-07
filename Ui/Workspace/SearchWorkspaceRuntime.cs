@@ -45,6 +45,21 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
     private SceneTree? _tree;
     private long _lastFrame;
     private bool _ticking;
+    private readonly SearchFrameRateLimit _frameRate = new();
+    private Control? _visibleMenuPanel;
+    internal bool SearchFrameRateLimited => _frameRate.Applied;
+    internal void SetFrameRatePanelVisible(Control panel, bool visible)
+    {
+        if (visible) _visibleMenuPanel = panel;
+        else if (ReferenceEquals(panel, _visibleMenuPanel)) _visibleMenuPanel = null;
+        else return;
+        RefreshSearchFrameRate();
+    }
+
+    internal void RefreshSearchFrameRate() => _frameRate.Update(_visibleMenuPanel is not null &&
+        store.Preferences.LowerSearchFrameRate &&
+        _execution?.Progress is { State: SearchRunState.Running, ActiveGpuRootBatchSize: > 0, CancellationRequested: false } &&
+        !MegaCrit.Sts2.Core.Runs.RunManager.Instance.IsInProgress);
     private long _runRevision, _receiptRevision;
     private SearchResultBatch? _lastBatch;
     private FamilySearchEtaProjectionV1? _eta;
@@ -81,6 +96,21 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
         int target, int workers, SceneTree? tree, long requestedAt = 0)
     {
         if (HasSearchInFlight) throw new InvalidOperationException("SearchAlreadyRunning");
+        var editable = draft;
+        draft = editable.ForNewSearch();
+        if (editable.Query.Players.Select(p => p.Conditions).Prepend(editable.Query)
+            .Any(q => q.CustomOpeningCardGoals?.Any(g => g.Source is null) == true) &&
+            SearchQueryProjection.CountConditions(draft.Query) == 0)
+            throw new InvalidOperationException("query.custom.legacy_combined_paused");
+        if (draft.Query.CustomRun?.PausesCombatRewardFilters == true && SearchQueryProjection.CountConditions(draft.Query) == 0 &&
+            SearchQueryProjection.CountConditions(editable.Query) > 0)
+            throw new InvalidOperationException("query.combat.paused_only");
+        if (SearchQueryProjection.CountConditions(draft.Query) == 0 && (SearchQueryProjection.CountConditions(editable.Query) > 0 ||
+            editable.Query.CustomRun?.ClearsStarterDeck == true &&
+            (editable.TransformationEditor?.TakenOver.Count > 0 ||
+             editable.TransformationEditor?.AdditionalGroups?.Any(g => g.TakenOver.Count > 0) == true ||
+             editable.AncientEditor?.Transformations?.Any(t => t.Cards.Count > 0) == true)))
+            throw new InvalidOperationException("query.custom.paused_only");
         var compiled = draft.Compile(runtime, out _);
         var feasibility = SearchFeasibilityAnalyzer.Analyze(compiled);
         if (feasibility.IsImpossible) return feasibility;
@@ -90,8 +120,8 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
                 ManualFamilyOrder: draft.ManualFamilyOrder, MapLossy: store.MapLossyPreferences,
                 GpuRootBatchSize: store.Preferences.GpuRootBatchSize), feasibility);
         if (!execution.Success || execution.Plan is null) throw new InvalidOperationException(execution.Issue);
-        Auxiliary(() => store.EnsureEnvironment(SearchEnvironmentSignatureBuilder.Capture(runtime)), "EnvironmentSave");
-        Auxiliary(() => store.SaveWorkbench(draft), "DraftSave");
+        Auxiliary(() => store.EnsureEnvironment(SearchEnvironmentSignatureBuilder.Capture(runtime, draft.Environment)), "EnvironmentSave");
+        Auxiliary(() => store.SaveWorkbench(editable), "DraftSave");
         SeedLibraryContext? context = null;
         Auxiliary(() => context = SeedLibraryContextCapture.ForSearch(draft, runtime), "ResultContext");
         var prepared = store.PrepareSearchStart(draft, execution.Plan, context);
@@ -119,14 +149,18 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
         _lastBatch = _execution.Batch;
         if (prepared is not null) Auxiliary(() => store.BindPreparedResultWorkspace(prepared), "StartReceiverInstall");
         if (_execution.Batch?.Start is { } source)
+        {
             Auxiliary(() =>
             {
                 var attempt = SearchFeedbackAttempt.Start(source, _execution.StartupSessionId);
                 store.InstallSearchFeedback(attempt);
                 _execution.Feedback = attempt;
             }, "SearchFeedbackStart");
+            Auxiliary(() => store.RecordSearchInputs(source, _execution.StartupSessionId), "SearchFeedbackInputs");
+        }
         if (session is ProductionSearchSession production) _eta = production.EtaProjection;
         Auxiliary(() => _execution.Progress = session.GetProgress(), "StartProgress");
+        RefreshSearchFrameRate();
         ObserveFirstScan(_execution);
         Auxiliary(() => Bind(tree), "StartFrameBinding");
     }
@@ -141,6 +175,7 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
     {
         if (_execution is not { } active) return;
         Auxiliary(active.Session.Cancel, "CancelRequest");
+        _frameRate.Release();
         Auxiliary(() => Checkpoint(active, complete: false), "ClosingCheckpoint");
         if (flush) Auxiliary(store.FlushAll, "ClosingSave");
     }
@@ -169,6 +204,7 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
         double delta = Math.Max(0, (now - _lastFrame) / (double)Stopwatch.Frequency);
         _lastFrame = now;
         Tick(delta, now);
+        RefreshSearchFrameRate();
     }
     internal void Tick(double delta = 0, long? now = null)
     {

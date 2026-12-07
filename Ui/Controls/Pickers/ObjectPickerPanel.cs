@@ -21,7 +21,7 @@ internal sealed partial class ObjectPickerPanel : Control
     public event Action<bool>? ModalChanged;
 
     public ObjectPickerPanel()
-    { Name = "WorkbenchObjectPicker"; Visible = false; Theme = MainPanelTheme.Create(); }
+    { Name = "WorkbenchObjectPicker"; ZIndex = UiZLayers.PickerModal; Visible = false; Theme = MainPanelTheme.Create(); }
 
     public void AttachOverlay(Control shell, Control tooltipScope)
     { Reparent(shell); SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); SearchTooltip.AttachScope(this, tooltipScope); }

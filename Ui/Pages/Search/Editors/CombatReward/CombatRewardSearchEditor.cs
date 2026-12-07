@@ -57,6 +57,9 @@ internal sealed partial class CombatRewardSearchEditor : Control
         public Dictionary<string, bool> SupportResults { get; } = new(StringComparer.Ordinal);
         public Dictionary<int, IReadOnlyList<ModelKey>> CandidateResults { get; } = [];
         public ModelKey?[] Slots { get; } = new ModelKey?[MaximumBattleRange];
+        public ModelKey?[] Relics { get; } = new ModelKey?[MaximumBattleRange];
+        public int RelicRange = DefaultBattleRange;
+        public bool RelicsUnordered = true;
         public int PotionRange = DefaultBattleRange;
         public int ExclusionBattleCount = DefaultBattleRange;
         public CombatCardCollectionMode CollectionMode;
@@ -84,6 +87,7 @@ internal sealed partial class CombatRewardSearchEditor : Control
         int players, int seat, SerializableUnlockState? unlocks = null, bool render = true, EditorRefreshContext? sharedContext = null)
     {
         _text = text;
+        _collectionContent = sharedContext?.OrdinaryData?.RuntimeAuthority;
         _names = RuntimeGameContentNameResolver.Create(language);
         _english = language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
         _players = players;
@@ -91,6 +95,12 @@ internal sealed partial class CombatRewardSearchEditor : Control
         foreach (int removedSeat in drafts.Keys.Where(index => index >= players).ToArray()) drafts.Remove(removedSeat);
         if (!drafts.TryGetValue(seat, out var draft)) drafts[seat] = draft = new SeatDraft();
         _draft = draft;
+        if (PlayConfig()?.PausesCombatRewardFilters == true)
+        {
+            if (render) Render();
+            return;
+        }
+        BindCustomPools(sharedContext);
 
         string unlockKey = sharedContext?.Key ?? (players == 1
             ? System.Text.Json.JsonSerializer.Serialize(SaveManager.Instance.GenerateUnlockStateFromProgress().ToSerializable())
@@ -139,6 +149,16 @@ internal sealed partial class CombatRewardSearchEditor : Control
         _presentation.Begin();
         Clear(_body);
         _body.Size = Size;
+        if (PlayConfig()?.PausesCombatRewardFilters == true)
+        {
+            Text(_body, _text.Get("query.domain.combat_rewards"), 0, 0, Size.X, 24);
+            var message = Text(_body, _text.Get("query.combat.paused_hunter"), 0, 44, Size.X - 16, 17, true);
+            message.Name = "CombatRewardsPaused";
+            message.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            message.ClipText = false;
+            _presentation.Finish();
+            return;
+        }
         var guide = FamilyGuide(_body, Size.X - 20);
         var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         void Layout()
@@ -163,24 +183,37 @@ internal sealed partial class CombatRewardSearchEditor : Control
 
     private VBoxContainer FamilyGuide(Control host, float width) => SearchEditorGuide.Build(
         host, _p, width, _text.Get("query.combat.guide.title"),
-        _text.Get("query.combat.guide.summary"),
-        [_text.Get("query.combat.guide.usage"), _text.Get("query.combat.guide.legality"),
-            _players == 1 ? _text.Get("query.combat.guide.opening") : string.Empty],
+        _text.Get(PlayConfig()?.Has("VINTAGE") == true ? "query.combat.guide.vintage_summary" : "query.combat.guide.summary"),
+        [_text.Get(PlayConfig()?.Has("VINTAGE") == true ? "query.combat.guide.vintage_usage" : "query.combat.guide.usage"),
+            _text.Get("query.combat.guide.legality"),
+            _players == 1 && PlayConfig()?.Modifiers.Length is not > 0 ? _text.Get("query.combat.guide.opening") : string.Empty],
         _guideExpanded, () => { _guideExpanded = !_guideExpanded; Render(); }, () => GuideRequested?.Invoke());
 
     private void RenderAuthoring(Control content, float width)
     {
-        Text(content, _text.Get("query.combat.cards.title"), 16, 0, width - 32, 20);
-        RenderRewardControls(content, width, 36, _draft.BattleRange, _draft.Unordered,
-            SetBattleRange, SetMode, "CombatCardSpecificMode");
-        RenderCards(content, width);
+        bool vintage = PlayConfig()?.Has("VINTAGE") == true;
+        if (vintage)
+            RenderRelicRewards(content, width);
+        else
+        {
+            Text(content, _text.Get("query.combat.cards.title"), 16, 0, width - 32, 20);
+            RenderRewardControls(content, width, 36, _draft.BattleRange, _draft.Unordered,
+                SetBattleRange, SetMode, "CombatCardSpecificMode");
+            RenderCards(content, width);
+            if (_draft.Relics.Any(k => k.HasValue))
+                AddConflict(content, width, _english ? "Relic targets require Vintage" : "已填的遗物目标需要上等好货",
+                    () => Array.Clear(_draft.Relics));
+        }
         float potionTop = content.CustomMinimumSize.Y;
         _presentation.Section(content, 0, potionTop);
         RenderPotions(content, width, potionTop);
         _presentation.Section(content, potionTop, content.CustomMinimumSize.Y);
         float exclusionTop = content.CustomMinimumSize.Y;
-        RenderCardExclusion(content, width, exclusionTop);
-        _presentation.Section(content, exclusionTop, content.CustomMinimumSize.Y);
+        if (!vintage || _draft.Exclusion != null)
+        {
+            RenderCardExclusion(content, width, exclusionTop);
+            _presentation.Section(content, exclusionTop, content.CustomMinimumSize.Y);
+        }
     }
 
     private void RenderRewardControls(Control content, float width, float top, int battleRange, bool unordered,

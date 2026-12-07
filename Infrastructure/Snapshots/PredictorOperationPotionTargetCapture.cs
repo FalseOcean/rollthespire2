@@ -24,24 +24,42 @@ namespace RolltheSpire2.Infrastructure.Snapshots;
 // Detached generation inputs only: no scene, combat serialization, use or hooks.
 internal static class PredictorOperationPotionTargetCapture
 {
+    [Flags]
+    private enum CardPools { None = 0, Character = 1, Colorless = 2, Melody = 4, All = Character | Colorless | Melody }
+
+    private static CardPools NeededPools(Player player, ModelKey potion, bool includeOrder)
+    {
+        if (potion.Entry == "ENTROPIC_BREW") return CardPools.None;
+        static CardPools Pool(ModelKey key) => key.Entry switch
+        {
+            "COLORLESS_POTION" or "COSMIC_CONCOCTION" => CardPools.Colorless,
+            "BOTTLED_SONG" => CardPools.Melody,
+            _ => CardPools.Character
+        };
+        var pools = Pool(potion);
+        if (includeOrder)
+            foreach (var bottle in player.PotionSlots)
+                if (bottle != null && PredictorOperationPotionQueries.Supports(Key(bottle))) pools |= Pool(Key(bottle));
+        return pools;
+    }
+
     internal static PredictorContext Capture(RunState run, ulong targetPlayerId, string version)
-        => CaptureContext(run, Target(run, targetPlayerId), version, null, melody: true);
+        => CaptureContext(run, Target(run, targetPlayerId), version, null, CardPools.All);
 
     internal static PredictorOperationPotionObservation CaptureLive(RunState run, ulong targetPlayerId, string version,
-        PredictorOperationPotionSource source, PredictorOperationPotionObservation? previous = null)
+        PredictorOperationPotionSource source, PredictorOperationPotionObservation? previous = null, bool includeOrder = true)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
         var target = Target(run, targetPlayerId);
         RequireSource(run, target, source);
-        bool cards = source.Potion.Key.Entry != "ENTROPIC_BREW";
-        bool melody = source.Potion.Key.Entry == "BOTTLED_SONG" || target.PotionSlots.Any(p => p?.Id.Entry == "BOTTLED_SONG");
-        string before = Stamp(run, target, cards, melody);
-        var context = CaptureContext(run, target, version, previous?.Context, cards, verify: false, melody: melody);
+        var pools = NeededPools(target, source.Potion.Key, includeOrder);
+        string before = Stamp(run, target, pools);
+        var context = CaptureContext(run, target, version, previous?.Context, pools, verify: false);
         var stream = context.NonCombatStream(PredictorStream.CombatPotionGeneration);
         var cursor = PotionGeneration(run, target, stream).ToSerializable();
         var inventory = target.PotionSlots.Select(p => p == null ? null : new PredictorPotion(Id(p), Key(p))).ToImmutableArray();
         bool blocked = AcquisitionBlocked(target);
-        if (Stamp(run, target, cards, melody) != before) throw new InvalidOperationException("OperationPotionTargetSnapshotChanged");
+        if (Stamp(run, target, pools) != before) throw new InvalidOperationException("OperationPotionTargetSnapshotChanged");
         RequireSource(run, target, source);
         return new(context, source, inventory,
             new(stream, cursor.state0, cursor.state1, cursor.state2, cursor.state3, cursor.counter),
@@ -49,12 +67,11 @@ internal static class PredictorOperationPotionTargetCapture
     }
 
     internal static string ObservationStamp(RunState run, ulong targetPlayerId) => Stamp(run, Target(run, targetPlayerId));
-    internal static string ObservationStamp(RunState run, ulong targetPlayerId, PredictorOperationPotionSource source)
+    internal static string ObservationStamp(RunState run, ulong targetPlayerId, PredictorOperationPotionSource source, bool includeOrder = true)
     {
         var target = Target(run, targetPlayerId);
         RequireSource(run, target, source);
-        return Stamp(run, target, source.Potion.Key.Entry != "ENTROPIC_BREW",
-            source.Potion.Key.Entry == "BOTTLED_SONG" || target.PotionSlots.Any(p => p?.Id.Entry == "BOTTLED_SONG"));
+        return Stamp(run, target, NeededPools(target, source.Potion.Key, includeOrder));
     }
     internal static string ObservationStamp(RunState run) => Stamp(run,
         LocalContext.GetMe(run) ?? throw new InvalidOperationException("OperationLocalPlayerMissing"));
@@ -109,18 +126,16 @@ internal static class PredictorOperationPotionTargetCapture
         card.Tags.Where(IsMelodyTag).Select(tag => tag.ToString()).Order(StringComparer.Ordinal).ToImmutableArray();
 
     private static PredictorContext CaptureContext(RunState run, Player target, string version, PredictorContext? previous,
-        bool cards = true, bool verify = true, bool melody = false)
+        CardPools pools, bool verify = true)
     {
         if (string.IsNullOrWhiteSpace(version)) throw new ArgumentException("OperationPotionVersionMissing", nameof(version));
-        string? before = verify ? Stamp(run, target, cards) : null;
+        bool cards = pools != CardPools.None;
+        string? before = verify ? Stamp(run, target, pools) : null;
         var unlocks = target.UnlockState.ToSerializable();
-        var own = cards ? CharacterCards(run, target) : [];
-        var colorless = cards ? ColorlessCards(run, target) : [];
         var levels = new CatalogLevels(previous);
-        var melodies = cards && melody ? MelodyCards(target, pool =>
-            pool.GetUnlockedCards(target.UnlockState, ((IRunState)run).CardMultiplayerConstraint)) : [];
-        var models = own.Concat(colorless).Concat(melodies).DistinctBy(c => c.Id).ToArray();
-        var definitions = models.Select(c =>
+        var definitions = new Dictionary<ModelKey, PredictorCardDefinition>();
+        var opaqueModels = new HashSet<ModelKey>();
+        PredictorCardDefinition Definition(CardModel c)
         {
             bool opaque = c.GetType().Assembly != typeof(CardModel).Assembly;
             var type = Enum.TryParse<EffectCardType>(c.Type.ToString(), out var t) ? t : EffectCardType.Other;
@@ -139,15 +154,42 @@ internal static class PredictorOperationPotionTargetCapture
                 HasLocalExhaust = c.GetKeywordsWithSources(KeywordSources.Local).Contains(CardKeyword.Exhaust),
                 CanonicalCost = c.EnergyCost.Canonical, Levels = capturedLevels
             };
-        }).ToImmutableArray();
-        var catalog = new PredictorCatalog([], []) { CardDefinitions = definitions };
-        ImmutableArray<PredictorOperationPotionCard> Copy(IEnumerable<CardModel> cards) => cards.Select(c =>
-            new PredictorOperationPotionCard(Card(c, catalog) with { Id = 0 }, c.Rarity.ToString(), c.CanBeGeneratedInCombat,
-                c.MultiplayerConstraint.ToString()) { MelodyTags = MelodyTags(c) }).ToImmutableArray();
+        }
+        ImmutableArray<PredictorOperationPotionCard> ReadPool(CardPools kind, Func<CardModel[]> read)
+        {
+            if (!pools.HasFlag(kind)) return default;
+            try
+            {
+                var models = read();
+                foreach (var model in models)
+                {
+                    var key = Key(model);
+                    if (!definitions.ContainsKey(key)) definitions.Add(key, Definition(model));
+                    if (model.GetType().Assembly != typeof(CardModel).Assembly) opaqueModels.Add(key);
+                }
+                var local = new PredictorCatalog([], []) { CardDefinitions = definitions.Values.ToImmutableArray() };
+                var result = ImmutableArray.CreateBuilder<PredictorOperationPotionCard>(models.Length);
+                foreach (var model in models)
+                {
+                    result.Add(new(Card(model, local) with { Id = 0 }, model.Rarity.ToString(),
+                        model.CanBeGeneratedInCombat, model.MultiplayerConstraint.ToString())
+                        { MelodyTags = MelodyTags(model) });
+                }
+                return result.ToImmutable();
+            }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                RolltheSpire2.Bootstrap.RuntimeLog.WarnException("operationPotionPool=" + kind + ";player=" + target.NetId, error);
+                return default;
+            }
+        }
+        var own = ReadPool(CardPools.Character, () => CharacterCards(run, target));
+        var colorless = ReadPool(CardPools.Colorless, () => ColorlessCards(run, target));
+        var melodies = ReadPool(CardPools.Melody, () => MelodyCards(target, pool =>
+            pool.GetUnlockedCards(target.UnlockState, ((IRunState)run).CardMultiplayerConstraint)));
+        var catalog = new PredictorCatalog([], []) { CardDefinitions = definitions.Values.ToImmutableArray() };
         var cursor = run.Rng.CombatCardGeneration.ToSerializable();
-        var opaqueModels = models.Where(c => c.GetType().Assembly != typeof(CardModel).Assembly).Select(Key)
-            .Concat(target.Character.GetType().Assembly != typeof(CardModel).Assembly ? [Key(target.Character)] : [])
-            .Distinct().ToImmutableArray();
+        if (target.Character.GetType().Assembly != typeof(CardModel).Assembly) opaqueModels.Add(Key(target.Character));
         var context = new PredictorContext(run.Rng.StringSeed, version, Key(target.Character), run.AscensionLevel,
             Hash(catalog), Hash(unlocks), unlocks.UnlockedEpochs.ToImmutableArray(),
             unlocks.EncountersSeen.Select(Key).ToImmutableArray(), run.Acts.Select(Key).ToImmutableArray(), unlocks.NumberOfRuns)
@@ -155,18 +197,18 @@ internal static class PredictorOperationPotionTargetCapture
             Catalog = cards ? catalog : null,
             PotionPool = cards ? [] : PotionFactory.GetPotionOptions(target).Select(p => new PredictorPotionOption(Key(p),
                 Enum.Parse<PredictorPotionRarity>(p.Rarity.ToString()), p.CanBeGeneratedInCombat)).ToImmutableArray(),
-            Operation = new(target.NetId, run.Players.ToList().IndexOf(target), run.Players.Count, opaqueModels)
+            Operation = new(target.NetId, run.Players.ToList().IndexOf(target), run.Players.Count, opaqueModels.ToImmutableArray())
             {
                 CombatCardRng = cards ? new(cursor.state0, cursor.state1, cursor.state2, cursor.state3, cursor.counter) : null,
-                CombatCardPools = cards ? new(Copy(own), Copy(colorless)) { MelodyCards = Copy(melodies) } : null
+                CombatCardPools = cards ? new(own, colorless) { MelodyCards = melodies } : null
             }
         };
-        if (verify && Stamp(run, target, cards) != before) throw new InvalidOperationException("OperationPotionTargetSnapshotChanged");
+        if (verify && Stamp(run, target, pools) != before) throw new InvalidOperationException("OperationPotionTargetSnapshotChanged");
         levels.Remember(context);
         return context;
     }
 
-    private static string Stamp(RunState run, Player target, bool cards = true, bool melody = false)
+    private static string Stamp(RunState run, Player target, CardPools pools = CardPools.Character | CardPools.Colorless)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
         // Observe current source order/metadata on every poll. Only immutable
@@ -180,6 +222,14 @@ internal static class PredictorOperationPotionTargetCapture
             // for mutable/mock pool entries too (local cost/enchantment, etc.).
             Card = Card(c, new PredictorCatalog([], [])) with { Id = 0 }
         }).ToArray();
+        bool cards = pools != CardPools.None;
+        object? PoolStamp(CardPools kind, Func<IEnumerable<CardModel>> read)
+        {
+            if (!pools.HasFlag(kind)) return null;
+            try { return Cards(read()); }
+            catch (Exception error) when (error is not OperationCanceledException)
+            { return new { Unavailable = kind }; }
+        }
         return Hash(new
         {
             Run = Id(run), run.Rng.StringSeed, run.AscensionLevel,
@@ -189,10 +239,10 @@ internal static class PredictorOperationPotionTargetCapture
             CardRng = cards ? run.Rng.CombatCardGeneration.ToSerializable() : null,
             PotionRng = !cards ? run.Rng.CombatPotionGeneration.ToSerializable() : null,
             NonCombatPotionRng = !cards ? PredictorOperationCapture.TryNonCombatGeneration(target)?.ToSerializable() : null,
-            CharacterCards = cards ? Cards(CharacterCards(run, target)) : null,
-            ColorlessCards = cards ? Cards(ColorlessCards(run, target)) : null,
-            MelodyCards = cards && melody ? Cards(MelodyCards(target, pool =>
-                pool.GetUnlockedCards(target.UnlockState, ((IRunState)run).CardMultiplayerConstraint))) : null,
+            CharacterCards = PoolStamp(CardPools.Character, () => CharacterCards(run, target)),
+            ColorlessCards = PoolStamp(CardPools.Colorless, () => ColorlessCards(run, target)),
+            MelodyCards = PoolStamp(CardPools.Melody, () => MelodyCards(target, pool =>
+                pool.GetUnlockedCards(target.UnlockState, ((IRunState)run).CardMultiplayerConstraint))),
             Potions = !cards ? PotionFactory.GetPotionOptions(target).Select(p => new
                 { Identity = Id(p), Key = Key(p), p.Rarity, p.CanBeGeneratedInCombat }).ToArray() : null,
             Inventory = target.PotionSlots.Select(p => p == null ? null : new PredictorPotion(Id(p), Key(p))).ToArray(),

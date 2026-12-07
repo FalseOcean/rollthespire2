@@ -1,4 +1,5 @@
 using Godot;
+using RolltheSpire2.Ui.Tooltips;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.Relics;
 using RolltheSpire2.Core.Identity;
@@ -69,16 +70,19 @@ internal sealed partial class AnalysisPage
         // complete group would exceed its existing full-width tab target.
         void FitCaption()
         {
-            if (!IsInstanceValid(caption) || !IsInstanceValid(row)) return;
+            if (!IsInstanceValid(button) || button.IsQueuedForDeletion() || !IsInstanceValid(caption) ||
+                !IsInstanceValid(row) || row.GetParent() != button) return;
             float textWidth = Mathf.Ceil(caption.GetThemeFont("font").GetStringSize(title,
                 fontSize: caption.GetThemeFontSize("font_size")).X);
             float previewWidth = (row.GetChildCount() - 1) * 25;
-            caption.CustomMinimumSize = new Vector2(Math.Min(textWidth, Math.Max(0, row.Size.X - previewWidth)), 0);
+            float available = Math.Max(0, row.Size.X - previewWidth);
+            caption.CustomMinimumSize = new Vector2(Math.Min(textWidth, available), 0);
+            SearchTooltip.Set(button, textWidth > available ? title : string.Empty);
         }
         row.Resized += FitCaption;
         caption.ThemeChanged += FitCaption;
         Callable.From(FitCaption).CallDeferred();
-        button.TooltipText = title;
+        button.AccessibilityName = title;
         void Icon(ModelKey key, GameContentKind kind, IconVariant variant)
         {
             row.AddChild(new TextureRect { Texture = _icons.Resolve(key, kind, variant).Texture,
@@ -93,9 +97,9 @@ internal sealed partial class AnalysisPage
                 Icon(entry.RelicDisplay.ModelKey, GameContentKind.Relic, IconVariant.Small);
             return;
         }
-        if (index == 0)
+        if (index == 0 && !HasCustomOpeningCards)
             foreach (var choice in _viewModel.NeowChoices.OrderBy(c => c.SlotIndex)) Icon(choice.RelicKey, GameContentKind.Relic, IconVariant.Small);
-        else
+        else if (index > 0)
         {
             var ancient = _viewModel.AncientDomain.Items.FirstOrDefault(a => a.Act == index + 1);
             if (ancient?.AncientDisplay.ModelKey is { IsValid: true } key) Icon(key, GameContentKind.Ancient, IconVariant.WorldCompendiumAncientIcon);
@@ -122,13 +126,10 @@ internal sealed partial class AnalysisPage
             Size = new Vector2(28, 20), MouseFilter = MouseFilterEnum.Ignore };
         number.AddThemeFontSizeOverride("font_size", 15);
         tile.AddChild(number);
-        if (elite)
-        {
-            tile.MouseEntered += () => _tooltipHost.ShowText(tile, $"{ordinal}. {name}");
-            tile.MouseExited += () => _tooltipHost.Dismiss(tile);
-            tile.TreeExiting += () => _tooltipHost.Dismiss(tile);
-        }
-        else tile.TooltipText = $"{ordinal}. {name}";
+        tile.AccessibilityName = $"{ordinal}. {name}";
+        tile.MouseEntered += () => _tooltipHost.ShowText(tile, tile.AccessibilityName);
+        tile.MouseExited += () => _tooltipHost.Dismiss(tile);
+        tile.TreeExiting += () => _tooltipHost.Dismiss(tile);
         tile.Ready += async () =>
         {
             var texture = await _encounterPortraits.Get(encounter);
@@ -137,7 +138,7 @@ internal sealed partial class AnalysisPage
         return tile;
     }
 
-    private Button WEventTile(EventPoolSequenceEntryViewModel entry, AnalysisActPredictionCard tooltipSource)
+    private Button WEventTile(EventPoolSequenceEntryViewModel entry)
     {
         var tile = _palette.Button("");
         tile.CustomMinimumSize = new Vector2(88, 110);
@@ -155,9 +156,9 @@ internal sealed partial class AnalysisPage
         var ordinal = new Label { Text = entry.Ordinal.ToString("D2"), HorizontalAlignment = HorizontalAlignment.Center,
             MouseFilter = MouseFilterEnum.Ignore };
         ordinal.AddThemeFontSizeOverride("font_size", 16); column.AddChild(ordinal);
-        tile.MouseEntered += () => tooltipSource.ShowEventTooltipFor(tile, entry);
-        tile.MouseExited += () => tooltipSource.DismissEventTooltipFor(tile);
-        tile.TreeExiting += () => tooltipSource.DismissEventTooltipFor(tile);
+        tile.MouseEntered += () => ShowEventTooltip(tile, entry);
+        tile.MouseExited += () => _tooltipHost.Dismiss(tile);
+        tile.TreeExiting += () => _tooltipHost.Dismiss(tile);
         return tile;
     }
 

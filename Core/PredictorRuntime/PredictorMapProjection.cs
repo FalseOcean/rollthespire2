@@ -19,11 +19,7 @@ internal static class PredictorMapProjection
         var map = spoilsMap ? Beta111StandardMapGenerator.GenerateSpoilsMap(seed, act, ascension, token,
             multiplayer: multiplayer, semantics: semantics) : standard;
         if (!bigGameHunter) return map;
-        var countedRooms = semantics == RngSemanticProfileId.Modern113 ? map.Points.Where(p => p.CanBeModified) : map.Points;
-        var counts = new MapPointTypeCounts(countedRooms.Count(p => p.Type == MapPointType.Unknown),
-            countedRooms.Count(p => p.Type == MapPointType.RestSite),
-            (int)Math.Round(map.Points.Count(p => p.Type == MapPointType.Elite) * 2.5f))
-        { PointTypesThatIgnoreRules = [MapPointType.Elite] };
+        var counts = Beta111StandardMapGenerator.BigGameCounts(map.Points.Select(p => (p.Type, p.CanBeModified)), semantics);
         return spoilsMap ? Beta111StandardMapGenerator.GenerateSpoilsMap(seed, act, ascension, token, counts, multiplayer, semantics)
             : Beta111StandardMapGenerator.GenerateBigGameStandardMap(seed, act, actIndex, ascension,
                 hasSecondBoss, counts, token, multiplayer, semantics);

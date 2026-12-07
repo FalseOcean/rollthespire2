@@ -18,13 +18,23 @@ internal static class PredictorOperationRewardRecipeCapture
     internal static PredictorRewardPlan? Capture(CardReward reward)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
+        try { return CaptureRecipe(reward); }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            RolltheSpire2.Bootstrap.RuntimeLog.WarnException("operationRerollRecipeUnavailable=true;reward=" + Id(reward), error);
+            return null;
+        }
+    }
+
+    private static PredictorRewardPlan? CaptureRecipe(CardReward reward)
+    {
         var options = Read<CardCreationOptions>(reward, "<RerollOptions>k__BackingField");
         // A missing recipe affects reroll only. Other actions keep their actual
         // generated content; no delegate is retained in the detached snapshot.
         bool personalRng = options.RngOverride == null || ReferenceEquals(options.RngOverride, reward.Player.PlayerRng.Rewards);
         bool eventRng = reward.Player.RunState.CurrentRoom is EventRoom eventRoom &&
             ReferenceEquals(options.RngOverride, eventRoom.LocalMutableEvent.Rng);
-        if (!personalRng && !eventRng || options.CardPools.Count == 0 ||
+        if (options.CardPools.Count == 0 ||
             (options.Flags & (CardCreationFlags.NoHookUpgrades | CardCreationFlags.NoModifyHooks | CardCreationFlags.NoCardModelModifications)) != 0)
             return null;
         RolltheSpire2.Core.Effects.Snapshots.EffectCardRarity? fixedRarity = null;
@@ -82,6 +92,15 @@ internal static class PredictorOperationRewardRecipeCapture
             _ => (PredictorCardOdds?)null
         };
         if (odds == null) return null;
+        PredictorRerollCursor? cursor = null;
+        if (!personalRng && !eventRng && options.RngOverride is { } custom)
+        {
+            var state = custom.ToSerializable();
+            PredictorStream? shared = null;
+            foreach (var stream in Enum.GetValues<PredictorStream>())
+                if (ReferenceEquals(custom, NativeStream(reward.Player.RunState, reward.Player, stream))) { shared = stream; break; }
+            cursor = new(Id(custom), new(state.state0, state.state1, state.state2, state.state3, state.counter), shared);
+        }
         return new(PredictorRewardKind.Card, CardCount: Read<int>(reward, "<OptionCount>k__BackingField"), Odds: odds.Value,
             Colorless: options.CardPools.All(pool => pool.IsColorless),
             EncounterSource: options.Source == CardCreationSource.Encounter,
@@ -90,7 +109,7 @@ internal static class PredictorOperationRewardRecipeCapture
             NoCardPoolModifications: options.Flags.HasFlag(CardCreationFlags.NoCardPoolModifications),
             ForceRarityOddsChange: options.Flags.HasFlag(CardCreationFlags.ForceRarityOddsChange),
             NoRarityModification: options.Flags.HasFlag(CardCreationFlags.NoRarityModification),
-            UseEventRng: eventRng, Rarity: fixedRarity) { UpgradeAfterGeneration = upgradeAfterGeneration };
+            UseEventRng: eventRng, Rarity: fixedRarity) { UpgradeAfterGeneration = upgradeAfterGeneration, RerollCursor = cursor };
     }
 
     private static bool DeclaredBy(Delegate callback, Type owner)

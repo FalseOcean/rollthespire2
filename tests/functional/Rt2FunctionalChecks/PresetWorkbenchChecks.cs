@@ -44,7 +44,7 @@ internal static class PresetWorkbenchChecks
 
     internal static int RunPartySearchContext()
     {
-        var runtime = NativeWorkbenchCheckEnvironment.Initialize("PartySearchContext");
+        var runtime = NativeWorkbenchCheckEnvironment.InitializeFromGamePack("PartySearchContext", "0.111.0");
         string directory = Path.Combine(Path.GetTempPath(), "RolltheSpire2-party-context", Guid.NewGuid().ToString("N"));
         _evidence = Directory.CreateDirectory(directory).FullName;
         PartySearchContextChecks.Check(runtime, directory, BuildDraft(runtime, 4), Check);
@@ -59,12 +59,26 @@ internal static class PresetWorkbenchChecks
         string directory = Path.Combine(Path.GetTempPath(), "RolltheSpire2-preset-checks", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         _evidence = directory;
-        var persistence = new SearchWorkspace(directory, false);
+        var persistence = CompatibleWorkspace(directory);
         var frame = new QueryWorkbenchFrame(runtime, persistence) { Size = new(1536, 772) };
         var store = new SearchPresetStore(directory);
 
         CheckLegacy(runtime, frame, store, directory);
         var solo = BuildDraft(runtime, 1);
+        var priorEnvironment = persistence.Environment.Snapshot();
+        persistence.EnsureEnvironment(new() { CaptureComplete = true, Fingerprint = "prior-menu-capture",
+            SemanticSchemaVersion = 1, SemanticDomains = new() { [RuntimeAuthorityDomains.Cards] = "old-menu-cards" },
+            RuntimeModuleDiagnostics = "module-diagnostic-only" });
+        var capture = frame.CapturePreset(solo);
+        var observed = RuntimeAuthorityEnvironment.Current.Authority.Fingerprint;
+        var markerDir = Path.Combine(directory, "creation-marker");
+        var created = new SearchPresetStore(markerDir).Save("capture time", "", [], capture);
+        var fresh = new SearchPresetStore(markerDir).GetPresets().Single(p => p.Id == created.Id);
+        Check(fresh.MarkedEnvironment is { Domains.Count: > 0 } captured &&
+            captured.Domains.All(pair => pair.Value == observed.GetDomainHash(pair.Key)) &&
+            captured.OverallHash == fresh.Provenance.SemanticFingerprint && fresh.EnvironmentFingerprint.Length == 0,
+            "Original preset marker reopens with its own authority observation and ignores a stale workspace signature");
+        persistence.EnsureEnvironment(priorEnvironment);
         CheckSharedEditorInputs(runtime, directory, solo);
         CheckRetainedShellHotOpen(runtime, directory);
         var soloPreset = RoundTrip(runtime, frame, store, directory, solo, "solo");
@@ -182,7 +196,8 @@ internal static class PresetWorkbenchChecks
 
     private static void CheckSharedEditorInputs(ModRuntimeSnapshot runtime, string directory, WorkbenchSearchDraft authored)
     {
-        var frame = new QueryWorkbenchFrame(runtime, new SearchWorkspace(Path.Combine(directory, "shared-inputs"), false));
+        var inputStore = CompatibleWorkspace(Path.Combine(directory, "shared-inputs"));
+        var frame = new QueryWorkbenchFrame(runtime, inputStore);
         var globalField = typeof(RuntimeAuthorityEnvironment).GetField("_current", BindingFlags.Static | BindingFlags.NonPublic)!;
         var originalGlobal = RuntimeAuthorityEnvironment.Current;
         var harmony = new Harmony("rt2.workbench.shared-inputs.deck");
@@ -197,7 +212,8 @@ internal static class PresetWorkbenchChecks
 
             var preset = SearchPresetStore.BuildFromCapture("user:shared-inputs", SearchPresetSource.User,
                 "shared inputs", "", [], Capture(authored), Json);
-            var fresh = new QueryWorkbenchFrame(runtime, new SearchWorkspace(Path.Combine(directory, "shared-use"), false));
+            var presetStore = CompatibleWorkspace(Path.Combine(directory, "shared-use"));
+            var fresh = new QueryWorkbenchFrame(runtime, presetStore);
             try
             {
                 fresh.ApplyPreset(preset, render: false);
@@ -310,7 +326,9 @@ internal static class PresetWorkbenchChecks
             epochs.Clear();
             epochs.AddRange(Vanilla111EpochBaseline.EpochIds.Select(id =>
                 new SerializableEpoch(id, id == epoch ? EpochState.Obtained : EpochState.Revealed)));
-            shell.InitializeWithPersistence(runtime, Path.Combine(directory, "retained-shell-hot-open"));
+            string shellPath = Path.Combine(directory, "retained-shell-hot-open");
+            SearchWorkspace.Open(shellPath).SetSearchEnvironment(SeedSearchEnvironment.Compatible);
+            shell.InitializeWithPersistence(runtime, shellPath);
             ((Godot.SceneTree)Godot.Engine.GetMainLoop()).CurrentScene.AddChild(host);
             host.AddChild(shell);
             var frame = (QueryWorkbenchFrame)typeof(WorkspaceShell).GetField("_references", flags)!.GetValue(shell)!;
@@ -599,7 +617,7 @@ internal static class PresetWorkbenchChecks
         AssertSameIntent(runtime, intended, frame.CaptureDraft(), title + " file export/import");
 
         var reopened = new SearchPresetStore(directory).GetPresets().Single(p => p.Id == saved.Id);
-        var fresh = new QueryWorkbenchFrame(runtime, new SearchWorkspace(Path.Combine(directory, title), false));
+        var fresh = new QueryWorkbenchFrame(runtime, CompatibleWorkspace(Path.Combine(directory, title)));
         fresh.ApplyPreset(reopened, render: false);
         AssertSameIntent(runtime, intended, fresh.CaptureDraft(), title + " save/reopen/fresh editors");
         fresh.Free();
@@ -670,7 +688,7 @@ internal static class PresetWorkbenchChecks
             };
             personalQueries.Add(new(slot, ModelKeySetFilter.Empty) { Conditions = local,
                 AncientPremises = AncientOptionConditionProfile.BroadDefault with
-                    { TezcataraHasBasicStrike = slot % 2 != 0, DarvAllowPandorasBoxRelicSet = slot == 0 } });
+                    { TezcataraHasBasicStrike = slot % 2 != 0 } });
             players.Add(new(slot, Characters[slot], unlocks[slot], "AssumedFullyUnlocked") { AncientEditor = state });
             if (slot == 0) soloEditor = state;
         }
@@ -777,7 +795,7 @@ internal static class PresetWorkbenchChecks
     private static void CheckUnvisitedPartyAncientSeat(ModRuntimeSnapshot runtime, string directory)
     {
         var path = Path.Combine(directory, "unvisited-ancient-seat");
-        var persistence = new SearchWorkspace(path, false);
+        var persistence = CompatibleWorkspace(path);
         var frame = new QueryWorkbenchFrame(runtime, persistence) { Size = new(1536, 772) };
         QueryWorkbenchFrame? reopened = null;
         QueryWorkbenchFrame? applied = null;
@@ -816,7 +834,7 @@ internal static class PresetWorkbenchChecks
             reopened.Refresh("en", RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13("en"));
             CheckSeats(reopened.CaptureDraft(), "Autosave/reopen");
             var preset = persistence.Presets.SaveUserPreset("unvisited P2", "", [], frame.CapturePreset());
-            applied = new QueryWorkbenchFrame(runtime, new SearchWorkspace(Path.Combine(path, "applied"), false));
+            applied = new QueryWorkbenchFrame(runtime, CompatibleWorkspace(Path.Combine(path, "applied")));
             applied.ApplyPreset(preset, render: false);
             CheckSeats(applied.CaptureDraft(), "Save/apply preset");
 
@@ -824,7 +842,7 @@ internal static class PresetWorkbenchChecks
             var legacyBad = original with { Players = original.Players.Select(player => player.Slot == 1
                 ? player with { AncientEditor = original.Players[0].AncientEditor } : player).ToArray() };
             var badPath = Path.Combine(path, "legacy-sidecar-conflict");
-            var badPersistence = new SearchWorkspace(badPath, false);
+            var badPersistence = CompatibleWorkspace(badPath);
             badPersistence.SaveWorkbench(legacyBad); badPersistence.FlushAll();
             var savedBefore = JsonSerializer.Serialize(badPersistence.LoadWorkbench(), Json);
             inconsistent = new QueryWorkbenchFrame(runtime, badPersistence) { Size = new(1536, 772) };
@@ -856,7 +874,7 @@ internal static class PresetWorkbenchChecks
                 persistence.FlushAll();
                 var validNeow = new QueryWorkbenchFrame(runtime, new SearchWorkspace(path, false)) { Size = new(1536, 772) };
                 var conflictingNeowPath = Path.Combine(path, "legacy-neow-sidecar-conflict-" + mode);
-                var conflictingNeowStore = new SearchWorkspace(conflictingNeowPath, false);
+                var conflictingNeowStore = CompatibleWorkspace(conflictingNeowPath);
                 var conflictingNeow = new QueryWorkbenchFrame(runtime, conflictingNeowStore) { Size = new(1536, 772) };
                 try
                 {
@@ -939,7 +957,7 @@ internal static class PresetWorkbenchChecks
 
     private static void CheckUnreadLobbyDraft(ModRuntimeSnapshot runtime, string directory, WorkbenchSearchDraft party)
     {
-        var store = new SearchWorkspace(Path.Combine(directory, "unread-lobby"), false);
+        var store = CompatibleWorkspace(Path.Combine(directory, "unread-lobby"));
         var frame = new QueryWorkbenchFrame(runtime, store) { Size = new(1536, 772) };
         var tree = (Godot.SceneTree)Godot.Engine.GetMainLoop();
         tree.CurrentScene.AddChild(frame);
@@ -948,7 +966,18 @@ internal static class PresetWorkbenchChecks
             frame.RestoreDraft(party, render: false);
             string original = JsonSerializer.Serialize(frame.CaptureDraft().Query);
             // 1.4.8 could save a complete editable request after a failed lobby read.
-            var legacy = party with { RequiresLobbyRead = true, Players = party.Players
+            var oldPremise = party with
+            {
+                AncientPremises = party.AncientPremises with { DarvAllowPandorasBoxRelicSet = false },
+                Query = party.Query with
+                {
+                    Players = party.Query.Players.Select(p => p.Slot == 0 ? p : p with
+                    {
+                        AncientPremises = p.AncientPremises with { DarvAllowPandorasBoxRelicSet = false }
+                    }).ToArray()
+                }
+            };
+            var legacy = oldPremise with { RequiresLobbyRead = true, Players = party.Players
                 .Select(p => p with { Unlocks = null, UnlockSource = "CapturedLobbySlot" }).ToArray() };
             store.SaveWorkbench(legacy);
             var loaded = store.LoadWorkbench()!;
@@ -963,6 +992,20 @@ internal static class PresetWorkbenchChecks
             frame.CloseSearch();
             Check(store.LoadWorkbench()!.Compile(runtime, out _).SemanticFingerprint == ready.Compile(runtime, out _).SemanticFingerprint,
                 "reopened 1.4.8 editable draft can be compiled after saving and reloading");
+            var archivedPreset = SearchPresetStore.BuildFromCapture("user:retired-pandora", SearchPresetSource.User,
+                "Retired Pandora", "", [], Capture(oldPremise), Json);
+            string archived = JsonSerializer.Serialize(archivedPreset.Workbench, Json);
+            frame.ApplyPreset(archivedPreset, render: false);
+            var fromPreset = frame.CaptureDraft();
+            Check(JsonSerializer.Serialize(fromPreset.Query) == original &&
+                fromPreset.Query.Players.All(p => p.AncientPremises.DarvAllowPandorasBoxRelicSet) &&
+                fromPreset.Query.Players[0].AncientPremises.TezcataraHasBasicStrike !=
+                    fromPreset.Query.Players[1].AncientPremises.TezcataraHasBasicStrike,
+                "opening an old preset migrates only the retired Pandora premise and keeps other seat conditions");
+            Check(JsonSerializer.Serialize(archivedPreset.Workbench, Json) == archived &&
+                archivedPreset.Workbench?.Query.Players[1].AncientPremises.DarvAllowPandorasBoxRelicSet == false &&
+                loaded.Query.Players[1].AncientPremises.DarvAllowPandorasBoxRelicSet == false,
+                "legacy preset and originally loaded query stay unchanged after editor migration");
         }
         finally { frame.Free(); }
     }
@@ -1033,7 +1076,7 @@ internal static class PresetWorkbenchChecks
     private static void CheckAutomaticRestorePreservesSource(ModRuntimeSnapshot runtime, string directory, WorkbenchSearchDraft solo)
     {
         var path = Path.Combine(directory, "restore-source-preservation");
-        var store = new SearchWorkspace(path, false);
+        var store = CompatibleWorkspace(path);
         // Duplicate equivalent OR terms have a different representation, not a new
         // impossibility or a reason to change the seed set or block the UI.
         var source = solo with { Query = solo.Query with { VariantBossBranches = solo.Query.VariantBossBranches.Concat(solo.Query.VariantBossBranches).ToArray() } };
@@ -1099,6 +1142,13 @@ internal static class PresetWorkbenchChecks
             expected.Context.ProfileId == actual.Context.ProfileId && expected.Context.UnlockSnapshotFingerprint == actual.Context.UnlockSnapshotFingerprint &&
             expected.Context.EvaluationAssumptions == actual.Context.EvaluationAssumptions && expected.Context.Party?.Fingerprint == actual.Context.Party?.Fingerprint,
             name + ": compiled context");
+    }
+
+    private static SearchWorkspace CompatibleWorkspace(string directory)
+    {
+        var store = new SearchWorkspace(directory, false);
+        store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
+        return store;
     }
 
     private static void Check(bool condition, string name)

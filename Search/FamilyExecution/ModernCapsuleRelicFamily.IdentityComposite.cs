@@ -44,13 +44,18 @@ internal static partial class ModernCapsuleRelicFamily
         if ((n.BonesAll & ~required) != 0 || n.RequireBones && !r.Bones) return false;
         // A source-bound Small→Rare predicate passing the actual R draw implies
         // the optional N rarity gate: that gate already proves lower lanes nonempty.
+        static FamilySurvivalProjection SamePredicate(FamilySurvivalProjection original) =>
+            original.SurvivalProbability is { } pass ? FamilySurvivalProjection.Resolved(Neow, pass, original.Evidence) :
+                FamilySurvivalProjection.Unresolved(Neow, original.Evidence);
         var preparation = relic.Preparation with
         {
             FamilyId = Neow,
             Coverage = [Neow, ..relic.Coverage],
             Obligations = [..neow.Preparation.EffectiveObligations, ..relic.Preparation.EffectiveObligations],
             AnalyticalCost = new(Neow, relic.WindowCapacity, [], "ModernCapsuleIdentityCompositeWorkUnpriced"),
-            Survival = FamilySurvivalProjection.Unresolved(Neow, "ModernCapsuleIdentityCompositeProbabilityUnpriced")
+            // The same shader and predicate establish the additional N identity.
+            Survival = SamePredicate(relic.Survival),
+            SurvivalResolver = passed => SamePredicate(relic.ResolveSurvival(passed))
         };
         composite = relic with
         {

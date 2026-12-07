@@ -226,6 +226,7 @@ void process_candidate_with_root(uint logical, uint64_t root) {
 #endif
 
         if (lane == 3u) {
+#ifndef RT2_R_ONLY_RANKS
 #ifdef RT2_R_SHOP_FIRST_TAIL
             // A single ordered Shop row has a fixed first target. Its first
             // shuffled tail still points directly into the captured raw pool.
@@ -274,7 +275,9 @@ void process_candidate_with_root(uint logical, uint64_t root) {
 #ifndef RT2_R_CHILD_SHUFFLE
             if (bucket_index < plan_meta.values[1u]) consume_shuffle(remaining);
 #endif
+#endif
         } else {
+#ifndef RT2_R_ONLY_SHOP
             uint tracked_offset = plan_meta.values[16u + lane];
             uint tracked_count = plan_meta.values[20u + lane];
             for (uint index = 0u; index < tracked_count; ++index)
@@ -300,6 +303,7 @@ void process_candidate_with_root(uint logical, uint64_t root) {
                 }
             }
             if (!evaluate_tracked_lane(lane, state)) return;
+#endif
         }
 #ifdef RT2_R_CHILD_SHUFFLE
         s0=parent.x; s1=parent.y; s2=parent.z; s3=parent.w;
@@ -311,15 +315,14 @@ void process_candidate_with_root(uint logical, uint64_t root) {
     append_output(logical);
 }
 
-void process_candidate(uint invocation) {
-    uint input_count = batch_meta.values[3u];
-    if (invocation >= input_count) return;
+void read_compact_ordinal(uint invocation, out uint admitted) {
+    // Out-of-range sentinel also covers a proven-impossible plan.
+    admitted = batch_meta.values[2u];
     if (plan_meta.values[2u] != 0u) return;
 
     uint logical = batch_meta.values[4u] == 0u ? invocation : input_ordinals.values[invocation];
     if (logical >= batch_meta.values[2u]) return;
-    uint64_t global_ordinal = make_u64(batch_meta.values[0u], batch_meta.values[1u]) + uint64_t(logical);
-    process_candidate_with_root(logical, root_hash_for_ordinal(global_ordinal));
+    admitted = logical;
 }
 
 void record_processed_workgroup() {
@@ -335,23 +338,26 @@ void main() {
     record_processed_workgroup();
     uint first_input = gl_GlobalInvocationID.x * SEEDS_PER_INVOCATION;
     if (first_input >= batch_meta.values[3u]) return;
-    if (batch_meta.values[4u] == 0u) {
+    bool dense = batch_meta.values[4u] == 0u;
+    uint64_t start = make_u64(batch_meta.values[0u], batch_meta.values[1u]);
+    uint64_t seed_first8;
+    uint seed_tail4;
+    if (dense) {
         if (plan_meta.values[2u] != 0u) return;
-        uint64_t global_ordinal = make_u64(batch_meta.values[0u], batch_meta.values[1u]) + uint64_t(first_input);
-        uint64_t seed_first8;
-        uint seed_tail4;
-        encode_seed12_packed(global_ordinal, seed_first8, seed_tail4);
-        for (uint offset = 0u; offset < SEEDS_PER_INVOCATION; ++offset) {
-            uint input_index = first_input + offset;
-            if (input_index >= batch_meta.values[3u] || input_index >= batch_meta.values[2u]) break;
-            process_candidate_with_root(input_index, root_hash_for_seed12_packed(seed_first8, seed_tail4));
-            if (offset + 1u < SEEDS_PER_INVOCATION) advance_seed12_packed(seed_first8, seed_tail4);
-        }
-        return;
+        encode_seed12_packed(start + uint64_t(first_input), seed_first8, seed_tail4);
     }
     for (uint offset = 0u; offset < SEEDS_PER_INVOCATION; ++offset) {
         uint input_index = first_input + offset;
         if (input_index >= batch_meta.values[3u]) break;
-        process_candidate(input_index);
+        uint logical = input_index;
+        if (dense) {
+            if (logical >= batch_meta.values[2u]) break;
+        } else {
+            read_compact_ordinal(input_index, logical);
+            if (logical == batch_meta.values[2u]) continue;
+            encode_seed12_packed(start + uint64_t(logical), seed_first8, seed_tail4);
+        }
+        process_candidate_with_root(logical, root_hash_for_seed12_packed(seed_first8, seed_tail4));
+        if (dense && offset + 1u < SEEDS_PER_INVOCATION) advance_seed12_packed(seed_first8, seed_tail4);
     }
 }

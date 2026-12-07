@@ -19,6 +19,31 @@ internal sealed record ProductionExactSearchResult(
     string FailureCode)
 {
     public bool IsMatch => Evaluation.Disposition == SearchDisposition.Match;
+
+    internal SearchCandidate ToCandidate(PreparedSearch plan, string seed, IReadOnlyList<string>? executionWarnings = null,
+        MapSearchProvenance? mapSearch = null)
+    {
+        string fingerprint = IsMatch ? string.Join("|", new[] { plan.SnapshotFingerprint,
+            Authority.EffectSnapshotFingerprint, Authority.WorldSnapshotFingerprint }
+            .Where(value => !string.IsNullOrWhiteSpace(value))) : plan.SnapshotFingerprint;
+        return new(seed, plan.Model.ProfileId, plan.Model.CharacterKey, plan.Model.Ascension, fingerprint, Authority, Evaluation)
+        {
+            Facts = Facts, ValidationIssue = IsMatch ? "" : DescribeFailure(),
+            ExecutionWarnings = executionWarnings ?? [], MapSearch = mapSearch
+        };
+    }
+
+    private string DescribeFailure()
+    {
+        string issue = string.IsNullOrWhiteSpace(Evaluation.FailureCode) ? FailureCode : Evaluation.FailureCode;
+        if (string.IsNullOrWhiteSpace(issue)) issue = "Validation." + Evaluation.Disposition;
+        if (Evaluation.RouteRejections.Count > 0)
+            issue += "\n" + string.Join("\n", Evaluation.RouteRejections.Select(route =>
+                $"route={route.RouteId};disposition={route.Disposition};reason={route.Reason}"));
+        foreach (var scope in Evaluation.Evidence.Where(e => e.Code == "Party.ChildEvaluationScope").Take(4))
+            issue += $"\nsource=P{scope.Ordinal};character={scope.RelatedKey}";
+        return issue;
+    }
 }
 
 /// <summary>
@@ -26,7 +51,7 @@ internal sealed record ProductionExactSearchResult(
 /// domains and validate its result against Query. Filter predicates cannot emit
 /// a final Match; SearchQueryEvaluation carries the validated route evidence.
 /// </summary>
-internal static class ProductionExactSearchEvaluator
+internal static partial class ProductionExactSearchEvaluator
 {
     internal static ProductionExactSearchResult EvaluateCandidate(SearchModel plan, TrustedRootHashInput input,
         CancellationToken cancellationToken = default)
@@ -75,6 +100,8 @@ internal static class ProductionExactSearchEvaluator
         TrustedRootHashInput input, CancellationToken cancellationToken,
         Lazy<IReadOnlyList<NeowEffectRelicSnapshot>>? preparedRelicBag, ShionExactTrialOptions options = default)
     {
+        if (Semantics.CustomRunPredicates.Active(plan.CompiledSearch.NormalizedQuery))
+            return EvaluateCustomRun(plan, input, cancellationToken);
         if (plan.Authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113)
         {
             var projection = Compilation.SearchRuleRemainders.For(plan.CompiledSearch);
@@ -96,9 +123,15 @@ internal static class ProductionExactSearchEvaluator
             // observations; the caller keeps the original request and sources.
             var domains = initialRooms ? PartyInitialRooms.IndependentDomains(plan) : plan;
             var partyResult = EvaluatePartyInitial(domains, input, cancellationToken);
-            if (!initialRooms) return partyResult;
-            var partyEvaluation = CombineIndependentEvaluations(partyResult.Evaluation,
-                PartyInitialRooms.Evaluate(plan, input.RootHash));
+            var partyEvaluation = initialRooms ? CombineIndependentEvaluations(partyResult.Evaluation,
+                PartyInitialRooms.Evaluate(plan, input.RootHash)) : partyResult.Evaluation;
+            if (partyEvaluation.Disposition is SearchDisposition.Unknown or SearchDisposition.Unsupported &&
+                plan.CompiledSearch.NormalizedQuery.StandardMapRoutes.Count > 0 &&
+                !partyEvaluation.Evidence.Any(e => e.Code == StandardMapExactEvaluator.RouteEvidenceCode))
+            {
+                partyEvaluation = CombineIndependentEvaluations(partyEvaluation,
+                    StandardMapExactEvaluator.Evaluate(plan, input.SeedIdentity, cancellationToken));
+            }
             return partyResult with { Authority = plan.Authority,
                 Evaluation = partyEvaluation, FailureCode = partyEvaluation.FailureCode };
         }
@@ -160,7 +193,9 @@ internal static class ProductionExactSearchEvaluator
                     SearchDisposition.NotEvaluatedByPolicy => SearchQueryEvaluation.Unknown(projectionIssue),
                     _ => SearchQueryEvaluation.Unknown(projectionIssue)
                 };
-                return new ProductionExactSearchResult(null, null, plan.Authority, projectionFailure, projectionIssue);
+                var independent = CombineIndependentEvaluations(projectionFailure,
+                    StandardMapExactEvaluator.Evaluate(plan, input.SeedIdentity, cancellationToken));
+                return new ProductionExactSearchResult(null, null, plan.Authority, independent, independent.FailureCode);
             }
         }
         else
@@ -239,7 +274,7 @@ internal static class ProductionExactSearchEvaluator
                 null,
                 null,
                 authority,
-                SearchQueryEvaluation.Unknown(failure),
+                CombineIndependentEvaluations(SearchQueryEvaluation.Unknown(failure), canonicalEvaluation),
                 failure);
         }
 
@@ -316,7 +351,7 @@ internal static class ProductionExactSearchEvaluator
                 cheapRequest,
                 cheapFacts,
                 authority,
-                SearchQueryEvaluation.Unknown(failure),
+                CombineIndependentEvaluations(SearchQueryEvaluation.Unknown(failure), canonicalEvaluation),
                 failure);
         }
 
@@ -363,7 +398,14 @@ internal static class ProductionExactSearchEvaluator
         SearchQueryEvaluation? mismatch = evaluations.FirstOrDefault(e => e.Disposition == SearchDisposition.NoMatch);
         if (mismatch is not null) return mismatch;
         SearchQueryEvaluation? unresolved = evaluations.FirstOrDefault(e => e.Disposition != SearchDisposition.Match);
-        if (unresolved is not null) return unresolved;
+        if (unresolved is not null)
+        {
+            // An independent map path stays valid even when another obligation
+            // is unresolved. Opening witnesses still belong to the whole query.
+            var paths = evaluations.SelectMany(e => e.Evidence)
+                .Where(e => e.Code == StandardMapExactEvaluator.RouteEvidenceCode);
+            return unresolved with { Evidence = unresolved.Evidence.Concat(paths).Distinct().ToArray() };
+        }
         return evaluations[0] with { Evidence = evaluations.SelectMany(e => e.Evidence).Distinct().ToArray() };
     }
 
@@ -553,9 +595,7 @@ internal static class ProductionExactSearchEvaluator
             var preparedBag = BagForSlot(slot);
             var choices = PartyNeowProjection.ProjectChoices(request!, input.RootHash, niche, potions, sharedRngKnown,
                 Semantics.PartyInitialQuery.CapsuleEffectPremise(compiled.Query), preparedBag);
-            // Unselected N keeps the established neutral C policy. Do not pin an
-            // arbitrary perturbing offer merely because that route can satisfy C.
-            // Selected openings still share one concrete whole-table witness.
+            // Each candidate uses one actual acquisition route. Only the neutral policy preserves shared cursors.
             var selected = compiled.Query.OpeningRoute?.RouteRelicKey;
             foreach (var choice in choices.Where(c => selected is null || c.RelicKey == selected).SelectMany(PartyNeowProjection.ConcreteRoutes))
             {
@@ -570,7 +610,8 @@ internal static class ProductionExactSearchEvaluator
                     continue;
                 }
                 var continuation = choice.OpeningRewardContinuations?.Routes.SingleOrDefault();
-                bool neutralPredecessor = selected is null;
+                bool neutralPredecessor = selected is null &&
+                    compiled.ResolvedRouteSemantics.CombatReward.Kind != Semantics.ResolvedCombatRewardRouteKind.AnyRealOpeningRoute;
                 bool nextSharedKnown = sharedRngKnown && (neutralPredecessor || continuation?.NicheState is not null && continuation.CombatPotionGenerationState is not null);
                 int before = evidence.Count;
                 evidence.AddRange(result.Evaluation.Evidence.Select(e => e with { Code = $"P{slot + 1}." + e.Code }));
@@ -673,11 +714,9 @@ internal static class ProductionExactSearchEvaluator
                 new NormalCombatRewardProjectionRequest(
                     NormalCombatRewardProjectionScope.SearchExact,
                     NormalCombatRewardRouteSelectionMode.ProvablyNeutralRealRoutes),
-            // SearchExact + AllRealRoutes is deliberately rejected by the
-            // predictor in P10-RP1, so a missing/unknown policy fails closed.
-            _ => new NormalCombatRewardProjectionRequest(
-                NormalCombatRewardProjectionScope.SearchExact,
-                NormalCombatRewardRouteSelectionMode.AllRealRoutes)
+            CombatRewardExactRoutePolicy.UnpinnedVerifyAnyRealRoute => new NormalCombatRewardProjectionRequest(
+                NormalCombatRewardProjectionScope.SearchExact, NormalCombatRewardRouteSelectionMode.AllRealRoutes),
+            _ => throw new InvalidOperationException("MissingCombatRewardOpeningPolicy")
         };
 
     private static SearchQueryEvaluation AttachCanonicalGlobalWitness(
@@ -776,15 +815,12 @@ internal static class ProductionExactSearchEvaluator
         return SearchQueryEvaluation.Match(evidence, factsEvaluation.MatchedRouteIds, witnesses) with { RouteRejections = pending };
     }
 
+    // T observes the ordered pickups. Any facts-side player-choice branch
+    // within that same order shares its authored transformation opportunities.
     private static bool IsSameAggregateOpeningRoute(SearchMatchWitness witness, SearchRouteRejection rejection) =>
-        witness.AcquisitionOrder.SequenceEqual(rejection.AcquisitionOrder) &&
-        witness.OpeningRouteId.EndsWith("." + rejection.RouteId, StringComparison.Ordinal);
+        witness.OpeningRouteId.Length > 0 && witness.AcquisitionOrder.SequenceEqual(rejection.AcquisitionOrder);
 
     private static bool IsSameAggregateOpeningRoute(SearchMatchWitness witness, SearchMatchEvidence evidence) =>
         evidence.AcquisitionOrder is { Count: > 0 } order &&
-        witness.OpeningRouteId.Length > 0 && witness.AcquisitionOrder.SequenceEqual(order) &&
-        // A direct pickup is uniquely identified by its one selected relic. A
-        // Bones order also identifies one original route of the actual offer.
-        (order.Count == 1 || evidence.RouteId is { } route &&
-            witness.OpeningRouteId.EndsWith("." + route["transformation-aggregate:".Length..], StringComparison.Ordinal));
+        witness.OpeningRouteId.Length > 0 && witness.AcquisitionOrder.SequenceEqual(order);
 }

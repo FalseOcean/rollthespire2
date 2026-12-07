@@ -116,6 +116,62 @@ internal static class ShionNeowOptimizationChecks
             }
         }
         Require(NeowPrefixHashCache.BuildTable(NeowPrefixHashCache.SpaceSize, 0).Length == 4, "EmptyAtEnd");
+        var products = NeowPrefixHashCache.SuffixProducts.Words;
+        ulong Product(uint pair)
+        {
+            int at = NeowPrefixHashCache.SuffixProducts.Offset + (int)pair * 2;
+            return products[at] | ((ulong)products[at + 1] << 32);
+        }
+        // Includes the ASCII gaps, high-half carry, and each 34² crossing.
+        for (uint suffix = 0; suffix < NeowPrefixHashCache.BlockSize; suffix++)
+        {
+            ulong actual = unchecked(Product(suffix / 1156) + (Product(suffix % 1156) << 16));
+            ulong expected = unchecked(NeowPrefixHashCache.EncodeTail4(suffix) * 11400714785074694791UL);
+            Require(actual == expected, "DenseSuffixProduct");
+        }
+
+
+        // Different invocations cover adjacent roots, then advance 64 at a time.
+        // Exercise incomplete workgroups and both the two- and four-byte carries.
+        foreach ((ulong start, int count) in new (ulong, int)[] {
+            (0, 1), (1156 - 33, 65), (NeowPrefixHashCache.BlockSize - 63, 509),
+            (NeowPrefixHashCache.SpaceSize - 1025, 1025) })
+        {
+            var prefixRows = NeowPrefixHashCache.BuildTable(start, count);
+            var visited = new bool[count];
+            int groups = (count + 511) / 512;
+            for (int invocation = 0; invocation < groups * 64; invocation++)
+            {
+                int first = invocation / 64 * 512 + invocation % 64;
+                if (first >= count) continue;
+                uint position = prefixRows[0] + (uint)first;
+                uint row = position / NeowPrefixHashCache.BlockSize;
+                uint suffix = position % NeowPrefixHashCache.BlockSize;
+                uint highPair = suffix / 1156, lowPair = suffix % 1156;
+                for (int lane = 0; lane < 8 && first + lane * 64 < count; lane++)
+                {
+                    int ordinal = first + lane * 64;
+                    Require(!visited[ordinal], "DenseHashOrdinalsUnique");
+                    visited[ordinal] = true;
+                    int at = 4 + (int)row * 4;
+                    ulong prefix = prefixRows[at] | ((ulong)prefixRows[at + 1] << 32);
+                    ulong hash = prefix ^ unchecked(Product(highPair) + (Product(lowPair) << 16));
+                    hash = unchecked(System.Numerics.BitOperations.RotateLeft(hash, 23) * 14029467366897019727UL + 1609587929392839161UL);
+                    hash ^= hash >> 33; hash = unchecked(hash * 14029467366897019727UL);
+                    hash ^= hash >> 29; hash = unchecked(hash * 1609587929392839161UL);
+                    Require((hash ^ (hash >> 32)) == XxHash64.HashUtf8(VisibleSeed(start + (uint)ordinal), 0), "DenseHashOrdinalParity");
+                    lowPair += 64;
+                    if (lowPair >= 1156)
+                    {
+                        lowPair -= 1156;
+                        if (++highPair == 1156) { highPair = 0; row++; }
+                    }
+                }
+            }
+            Require(visited.All(v => v), "DenseHashOrdinalsComplete");
+        }
+        Require(NeowPrefixHashCache.SuffixProducts.Offset >= NeowPrefixHashCache.TableWordsFor(GpuRootWindow.Maximum),
+            "LargestBatchPrefixLeavesSuffixProductsIntact");
         var meta = new uint[90];
         meta[6] = 1; meta[8] = 2; meta[12] = meta[13] = 255; meta[25] = 0; meta[26] = 1;
         meta[27] = Beta110FastRelicCatalog.NewLeaf; meta[28] = Beta110FastRelicCatalog.LeafyPoultice;

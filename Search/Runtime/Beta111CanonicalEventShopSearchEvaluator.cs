@@ -36,7 +36,10 @@ internal static class Beta111CanonicalEventShopSearchEvaluator
             return eventResult;
         evidence.AddRange(eventResult.Evidence);
 
-        SearchQueryEvaluation merchant = MerchantShopColorlessQueryEvaluator.Evaluate(plan.Evaluation, rootHash, authority);
+        SearchQueryEvaluation merchant = plan.Evaluation.RequiresMerchantColorlessDomain &&
+            !CustomWorldRules.PreservesColorlessShelf(plan.CompiledSearch.Context, authority)
+            ? SearchQueryEvaluation.Unknown("CustomRun.MerchantCharacterPoolOverlapUnresolved")
+            : MerchantShopColorlessQueryEvaluator.Evaluate(plan.Evaluation, rootHash, authority);
         if (merchant.Disposition == SearchDisposition.NoMatch)
             return merchant;
         evidence.AddRange(merchant.Evidence);
@@ -68,11 +71,13 @@ internal static class Beta111CanonicalEventShopSearchEvaluator
                  plan.Evaluation.EventResultConditions.Select((condition, index) => (condition, index)))
         {
             if (condition.Kind == EventResultConditionKind.CrystalSphereRewards) continue;
+            if (CustomWorldRules.ClearsDeck(plan.CompiledSearch.Context.AppliedCustomRun) &&
+                EventResultTransformSemantics.IsTransform(condition.Kind))
+                return SearchQueryEvaluation.NoMatch("CustomRun.EventInitialBasicsRemoved");
             if (EventResultTransformSemantics.IsTransform(condition.Kind) && condition.IsValid &&
                 EventResultTransformSemantics.IsIncompleteCapture(condition.MorphicGroveScenario, EventResultTransformSemantics.DrawCount(condition.Kind)))
             {
-                if (condition.Kind == EventResultConditionKind.TrialNondescriptInitialBasicsContains &&
-                    Beta111TrialTinkerProjector.TrialCase(rootHash, authority.PlayerSlotIndex) != (int)TrialCaseTarget.Nondescript)
+                if (EventResultTransformSemantics.RejectsTrialCase(rootHash, condition.Kind, authority.PlayerSlotIndex))
                     return SearchQueryEvaluation.NoMatch("EventResult.TrialCaseNotNondescript");
                 unresolved ??= SearchQueryEvaluation.Unknown(condition.MorphicGroveScenario!.Premises.InitialBasicCaptureIssue!);
                 continue;

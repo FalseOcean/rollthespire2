@@ -165,15 +165,20 @@ uint c_observed_non_capsule(uint relic,uint64_t root,bool unlisted,bool niche_kn
         if(uint(pool_meta.values.length())<=40u)return C_OPENING_FAULT;
         uint count=pool_meta.values[40];
         if(count<3u)return unlisted?C_OPENING_UNKNOWN:C_OPENING_FAULT;
-        if(plan_meta.values[49]!=0u){
+#ifndef RT2_C_OPENING_DRAW_COUNTS
+        if(plan_meta.values[49]!=0u)
+#endif
+        {
             for(uint group=0u;group<2u;++group){
                 if(niche_known)cr_consume_shuffle(count,state.niche);
                 for(uint draw=0u;draw<9u;++draw)cr_next_double(state.rewards);
             }
             return C_OPENING_EXACT;
         }
+#ifndef RT2_C_OPENING_DRAW_COUNTS
         if(!niche_known||count>15u)return C_OPENING_UNKNOWN;
         for(uint i=0u;i<count;++i){status=c_observed_pool(48u+i*6u,3u,unlisted);if(status!=C_OPENING_EXACT)return status;}
+#endif
     }else
 #endif
 #if !defined(RT2_C_OPENING_REPLAY_CROP) || defined(RT2_C_OPENING_MULTIPLAYER_SCROLL)
@@ -206,15 +211,39 @@ uint c_observed_non_capsule(uint relic,uint64_t root,bool unlisted,bool niche_kn
 #endif
     {}
     if(status!=C_OPENING_EXACT)return status;
+#ifdef RT2_C_OPENING_DRAW_COUNTS
+    uint draws=0u;
+    switch(relic){
+        case 2u: draws=3u; break;  // Hefty Tablet: three rare picks.
+        case 10u: draws=1u; break; // Arcane Scroll: one rare pick.
+        case 15u: draws=6u; break; // Lead Paperweight: two cards, three rolls each.
+        case 16u: draws=11u; break; // Lost Coffer: three cards, one potion.
+        case 22u:
+            for(uint bundle=0u;bundle<2u;++bundle){
+                if((plan_meta.values[6u]&4u)!=0u && cr_next_int(state.rewards,100u)<1u)continue;
+                for(uint slot=0u;slot<3u;++slot)cr_next_u64(state.rewards);
+            }
+            break;
+    }
+    for(uint draw=0u;draw<draws;++draw)cr_next_u64(state.rewards);
+#else
     if(!cr_replay_query_literal_relic_consumption(relic,root,state))return C_OPENING_FAULT;
+#endif
 #if !RT2_C_MODERN113
     if(relic==19u&&niche_known)cr_next_double(state.niche);
 #endif
     return C_OPENING_EXACT;
 }
 
-bool c_observed_route(uint64_t root,uint route,uvec2 bones_pair,out uint keep_reason){
+bool c_observed_route(uint64_t root,uint route,uvec2 bones_pair,out uint keep_reason
+#if defined(RT2_C_OPENING_DRAW_COUNTS) && RT2_C_SHARED_BONES_PAIR
+    ,out bool equivalent_reverse
+#endif
+){
     keep_reason=0u;
+#if defined(RT2_C_OPENING_DRAW_COUNTS) && RT2_C_SHARED_BONES_PAIR
+    equivalent_reverse=false;
+#endif
 #if !RT2_C_SHARED_BONES_PAIR
     if(!c_observed_metadata_valid())return cr_family_numeric_failure();
 #endif
@@ -309,6 +338,12 @@ bool c_observed_route(uint64_t root,uint route,uvec2 bones_pair,out uint keep_re
     if(plan_meta.values[40]!=0u&&niche_known)cr_next_double(state.niche);
 #endif
     if(!state.continuation_exact||!state.influence_exact){keep_reason=1u;return true;}
+#if defined(RT2_C_OPENING_DRAW_COUNTS) && RT2_C_SHARED_BONES_PAIR
+    // Both grants completed. Capabilities are additive and both stream offsets
+    // are fixed, except for a Capsule pickup or the Defect's Scroll Boxes roll.
+    bool defect_boxes=(plan_meta.values[6u]&4u)!=0u&&(first==22u||second==22u);
+    equivalent_reverse=seen_count==2u&&!cr_is_capsule(first)&&!cr_is_capsule(second)&&!defect_boxes;
+#endif
 #if RT2_C_OBSERVED_HOT == 1
     // Static admission proves the existing hot suffix's pools and predicates.
     // Only this actual prefix can prove its unchanged three-card/potion shape.

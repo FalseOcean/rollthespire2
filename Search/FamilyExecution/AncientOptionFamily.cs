@@ -36,6 +36,7 @@ internal static partial class AncientOptionFamily
             RuntimeLog.TryBackgroundWarning("ancientOptionFamilyUnavailable=true;phase=CpuCompilation;replacement=None;remainingQueryOwner=ProductionExact;replacementCompleteness=NotClaimed;exceptionJson=" + RuntimeLog.SafeJson(error.ToString()));
             return false;
         }
+        if (!plan.HasUsableAct) return false;
         var profile = RuntimeProfileRegistry.Select(model.Detection);
         var pricing = AncientOptionPricingInput.From(model);
         string identity = model.SnapshotFingerprint;
@@ -58,7 +59,7 @@ internal static partial class AncientOptionFamily
                 FamilyCanonicalMeasuredCost.TryDenseQuote(selected, geometry) ?? AncientOptionPhysicalPricing.Quote(pricing, plan, geometry))
         };
         var body = new FilterBodyDescription(preparation, "A.AncientOption.Gpu.EventLocal" + plan.RuleRevision, model.ProfileId) {
-            SmallTailCpuMatcher = plan.HasOnlyNumericalRows ? CreateMatcher(plan) : null,
+            SmallTailCpuMatcher = cpu.SmallTailCpuMatcher,
             UsesGpu = true, InputIdentity = identity, PlayersCount = model.Authority.PlayersCount,
             CpuWorkers = preferences.WorkerCount, WindowCapacity = plan.Capacity,
             NumericRequirements = plan.GpuNumericRequirements, Cost = cost, CpuAlternatives = [cpu],

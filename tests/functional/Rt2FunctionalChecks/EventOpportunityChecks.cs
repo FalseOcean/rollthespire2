@@ -149,8 +149,8 @@ internal static class EventOpportunityChecks
         {
             var request = Prepare(Version, row);
             var filter = new EventResultFamilyPlan(request.Model, prepareGpu: true);
-            check(filter.Conditions.SequenceEqual([row]) && !filter.GpuSupported,
-                "New CPU rarity predicate retained and excluded from unsupported GPU packing");
+            check(filter.Conditions.SequenceEqual([row]) && filter.GpuSupported,
+                "Event rarity predicate retains its branch and admits GPU packing");
             foreach (ulong root in Roots)
             {
                 var draws = NativeRarityDraws(root, 0, opportunity);

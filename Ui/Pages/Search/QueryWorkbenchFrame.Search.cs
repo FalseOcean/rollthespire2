@@ -49,9 +49,25 @@ internal sealed partial class QueryWorkbenchFrame
     private int _target = 30;
     private double _saveTick;
 
+    // Restored queries carry the scope that produced their results, independently of today's default.
+    private readonly Dictionary<int, bool> _savedRewardOpeningBySeat = new();
+
+    internal void ApplyRewardOpeningPreference()
+    {
+        _savedRewardOpeningBySeat.Clear();
+        SyncSearchPreferences();
+    }
+
+    private SearchQuery WithRewardOpeningPreference(SearchQuery query, int seat) => query with
+    {
+        AllowAnyCombatRewardOpening = query.OpeningRoute is null && query.HasCombatRewardConstraints &&
+            _savedRewardOpeningBySeat.GetValueOrDefault(seat, _persistence.Preferences.AllowAnyCombatRewardOpening)
+    };
+
     internal WorkbenchSearchDraft CaptureDraft()
     {
-        if (_multiplayer) return CapturePartyDraft() with { ManualFamilyOrder = _manualFamilyOrder?.ToArray() };
+        if (_multiplayer) return CapturePartyDraft() with
+        { Environment = _persistence.SearchEnvironment, ManualFamilyOrder = _manualFamilyOrder?.ToArray() };
         SearchQuery q = _neowEditor.ExportQuery();
         q = q with { RelicSequenceConstraints = _relicEditor.BuildConditions(), TreasureRelics = _relicEditor.BuildTreasureCondition(), CombatCardRewards = _combatEditor.ExportCondition(), CombatPotionRewards = _combatEditor.ExportPotionCondition(), CombatCardExclusion = _combatEditor.ExportExclusionCondition() };
         q = _ancientEditor.ExportQuery(q);
@@ -60,12 +76,17 @@ internal sealed partial class QueryWorkbenchFrame
         q = _shopEditor.ExportQuery(q);
         q = q with
         {
+            CustomOpeningCardGoals = ExportGoals(-1), CombatRelicRewards = _combatEditor.ExportRelicCondition(),
             TransformationAggregate = _transformationEditor.ExportCondition(q, _ancientEditor.ExportTransformationResults()),
+            CustomRun = CurrentCustomRun,
             FishingRodDrawResearch = _fishingRodDrawResearch,
             FishingRodDrawRequirements = _fishingRodDrawRequirements
         };
-        return new(_soloCharacter, _soloAscension, q, _ancientEditor.OptionConditions)
-        { UseFullUnlocks = _useFullUnlocks, ManualFamilyOrder = _manualFamilyOrder?.ToArray(), AncientEditor = _ancientEditor.ExportEditorState(), NeowEditor = _neowEditor.ExportEditorState(),
+        return new(_soloCharacter, _soloAscension, WithRewardOpeningPreference(q, -1), _ancientEditor.OptionConditions)
+        { Environment = _persistence.SearchEnvironment, UseFullUnlocks = _persistence.SearchEnvironment == SeedSearchEnvironment.Ordinary ||
+              (_soloLobbyUnlocks is null && _useFullUnlocks),
+            SoloLobbyUnlocks = _soloLobbyUnlocks is null ? null : LobbyUnlockReadout.Copy(_soloLobbyUnlocks),
+            ManualFamilyOrder = _manualFamilyOrder?.ToArray(), AncientEditor = _ancientEditor.ExportEditorState(), NeowEditor = _neowEditor.ExportEditorState(),
             EventEditor = _eventEditor.ExportEditorState(), TransformationEditor = _transformationEditor.ExportEditorState(),
             CombatRewardEditor = _combatEditor.ExportEditorState(), MapEditor = _actInformationEditor.ExportMapState() };
     }
@@ -74,11 +95,28 @@ internal sealed partial class QueryWorkbenchFrame
     {
         using var observation = _editorInputs.Observe(_runtime);
         if (draft.Version is not (1 or 2 or 3 or 4)) throw new InvalidOperationException("integration.load_version");
+        draft = NormalizeEditableAncientPremises(draft);
+        if (draft.Players.Count == 0) _openingGoals[-1] = draft.Query.CustomOpeningCardGoals ?? [];
+        else
+        {
+            foreach (var slot in _openingGoals.Keys.Where(s => s >= 0).ToArray()) _openingGoals.Remove(slot);
+            foreach (var p in draft.Query.Players) _openingGoals[p.Slot] = p.Conditions.CustomOpeningCardGoals ?? [];
+        }
+        _savedRewardOpeningBySeat.Clear();
+        if (draft.Query.OpeningRoute is null && draft.Query.HasCombatRewardConstraints)
+            _savedRewardOpeningBySeat[-1] = draft.Query.AllowAnyCombatRewardOpening;
+        foreach (var player in draft.Query.Players)
+            if (player.Conditions.OpeningRoute is null && player.Conditions.HasCombatRewardConstraints)
+                _savedRewardOpeningBySeat[player.Slot] = player.Conditions.AllowAnyCombatRewardOpening;
         _useFullUnlocks = draft.UseFullUnlocks;
         _manualFamilyOrder = draft.ManualFamilyOrder?.ToArray();
         if (draft.Players.Count > 0) { RestorePartyDraft(draft, render); return; }
         if (draft.RequiresLobbyRead) throw new InvalidOperationException("Party.DraftModeMismatch");
         ValidateRepresentable(draft.Query);
+        draft.Query.CustomRun?.Validate();
+        MarkSearchContextManual();
+        StoreCustomRun(draft.Query.CustomRun, multiplayer: false);
+        _soloLobbyUnlocks = draft.SoloLobbyUnlocks is null ? null : LobbyUnlockReadout.Copy(draft.SoloLobbyUnlocks);
         _multiplayer = false; _seat = 0; _soloCharacter = draft.Character; _soloAscension = draft.Ascension;
         _fishingRodDrawResearch = draft.Query.FishingRodDrawResearch;
         _fishingRodDrawRequirements = draft.Query.FishingRodDrawRequirements?.ToArray();
@@ -246,6 +284,11 @@ internal sealed partial class QueryWorkbenchFrame
 
     private string Explain(Exception ex, string stage = "QueryAdmission")
     {
+        if (ex.Message.StartsWith("query.environment.", StringComparison.Ordinal)) return _text.Get(ex.Message);
+        if (ex.Message is "query.custom.paused_only" or "query.combat.paused_only" or "query.custom.legacy_combined_paused") return _text.Get(ex.Message);
+        if (ex.Message.StartsWith("CustomRun.UnsupportedMode:", StringComparison.Ordinal) ||
+            ex.Message.StartsWith("CustomRun.UnsupportedModifier:", StringComparison.Ordinal))
+            return _text.Get("query.context.custom_unsupported");
         // An unfinished local transformation condition is actionable editor
         // state. It must still block export, but is not a system/save failure.
         if (!IsUnfinishedTransformation(ex)) _persistence.RecordPresentationFailure(ex, stage);
@@ -256,6 +299,8 @@ internal sealed partial class QueryWorkbenchFrame
         if (ex.Message.StartsWith(RolltheSpire2.Compatibility.ProfileSeedGenerator.UnavailableCode, StringComparison.Ordinal))
             return SeedProfileUnavailableMessage();
         if (TransformationContinuationIssueKey(ex.Message) is { } continuationKey) return _text.Get(continuationKey);
+        if (ex.Message.StartsWith("ui1.preset.intent_unresolved\n", StringComparison.Ordinal))
+            return _text.Get("ui1.preset.intent_unresolved");
         if (ex.Message == MerchantRelicCondition.UnsupportedCode)
             return _text.Get("query.shop.ordinary.version");
         if (ex.Message == FishingRodDrawResearch.UnsupportedCode)
@@ -269,7 +314,12 @@ internal sealed partial class QueryWorkbenchFrame
                 ex.Message == "FamilyGpuInitializationBusy" ? "ui1.devices.creating" : "ui1.devices.creation_failed_help");
         return ex.Message.StartsWith("integration.",StringComparison.Ordinal) || ex.Message is
             "query.transform.ancient.exclusive" or "query.transform.pandora.automatic_unavailable"
-            ? _text.Get(ex.Message) : _text.Get("integration.rejected")+"\n"+ex.Message;
+            ? _text.Get(ex.Message) : _text.Get(stage switch
+            {
+                "DraftCapture" => "issues.draft_save_failed",
+                "Preset" => "issues.library_failed.detail",
+                _ => "integration.rejected"
+            });
     }
     private static bool IsUnfinishedTransformation(Exception exception) =>
         exception is InvalidOperationException { Message: "integration.transform.capacity" or "query.transform.pandora.automatic_unavailable" };
@@ -278,7 +328,7 @@ internal sealed partial class QueryWorkbenchFrame
         detail.TrimEnd().Split('\n').Last().Contains(
             " at RolltheSpire2.Ui.Pages.Search.QueryWorkbenchFrame." + outerOperation + "()", StringComparison.Ordinal);
     private string SeedProfileUnavailableMessage() => _runtime.Detection.IsExact
-        ? _text.Format("integration.seed_profile_unavailable", _runtime.Detection.DisplayVersion, _runtime.Profile.ProfileId)
+        ? _text.Format("integration.seed_profile_unavailable", _runtime.Detection.DisplayVersion)
         : _text.Get("integration.game_version_unavailable");
     internal static string? TransformationContinuationIssueKey(string issue) =>
         issue.Contains("NeowDependentRelicContinuationNotSupported", StringComparison.Ordinal) ? "integration.transform.relic_continuation_conflict" :
@@ -286,7 +336,7 @@ internal sealed partial class QueryWorkbenchFrame
         issue.Contains("NeowDependentRewardRelicContinuationNotSupportedInV1", StringComparison.Ordinal) ? "integration.transform.continuation_conflict" : null;
     private void SaveDraft()
     {
-        if (_loadFailed) return;
+        if (_loadFailed || OrdinarySearchUnavailable) return;
         string stage = "DraftCapture";
         try
         {
@@ -323,6 +373,12 @@ internal sealed partial class QueryWorkbenchFrame
     private void UpdateDraftStatus()
     {
         if (!IsVisibleInTree() || _persistence.Runtime.Receiving) return;
+        if (OrdinarySearchUnavailable)
+        {
+            if (_start is not null) _start.Disabled = true;
+            if (_status is not null) _status.Text = _text.Get("query.environment.ordinary_data_unavailable");
+            return;
+        }
         WorkbenchSearchDraft draft;
         try
         {
@@ -352,7 +408,7 @@ internal sealed partial class QueryWorkbenchFrame
         TryAuxiliary(() =>
         {
             string serialized = JsonSerializer.Serialize(draft);
-            UpdateProbabilityPanel(draft, serialized);
+            UpdateProbabilityPanel(draft.ForNewSearch(), serialized);
             if (serialized != _lastSaved && !_loadFailed && serialized != _restoredCaptureStamp)
             {
                 _restoredCaptureStamp = null;
@@ -368,19 +424,15 @@ internal sealed partial class QueryWorkbenchFrame
 
     private void StartSearch()
     {
-        if (_presetBlocked.Count > 0 || _persistence.Runtime.HasSearchInFlight) return;
+        if (OrdinarySearchUnavailable || _presetBlocked.Count > 0 || _persistence.Runtime.HasSearchInFlight) return;
         long requestedAt = Stopwatch.GetTimestamp();
         using var startupLog = RuntimeLog.SearchScope(Guid.NewGuid().ToString("N"));
         try
         {
             if (_loadFailed) throw new InvalidOperationException(_restoreFailure.Length == 0 ? "integration.load_shape" : _restoreFailure);
+            if (_followLobby) SyncSearchLobby();
             if (_editorContextIssue.Length > 0) throw new InvalidOperationException(_editorContextIssue);
-            if (_multiplayer && DropExpiredLobby())
-            {
-                UpdateSeatReadLabels();
-                RefreshEditorContexts();
-            }
-            var feasibility = _persistence.Runtime.Start(CaptureDraft(), _runtime, _target, SearchWorkers,
+            var feasibility = _persistence.Runtime.Start(CaptureDraft(), _runtime, _target, _persistence.SearchWorkers,
                 IsInsideTree() ? GetTree() : null, requestedAt);
             if (feasibility.IsImpossible)
             {
@@ -398,6 +450,7 @@ internal sealed partial class QueryWorkbenchFrame
         _probabilityPreview.Invalidate(); _probabilityPending = false;
         _observedResultBatchId = _persistence.Workspace.ResultBatchId;
         _observedResultsRevision = _persistence.ResultsRevision;
+        _resultPage = 0;
         _showResults = true;
         TryAuxiliary(() => ObserveWorkspaceRuntime(_persistence.Runtime.Snapshot), "StartProgress");
         TryAuxiliary(() => LockForRun(true), "StartControls");
@@ -406,7 +459,13 @@ internal sealed partial class QueryWorkbenchFrame
 
     private void LockForRun(bool running)
     {
+        if (running && _showRunConfiguration)
+        {
+            _showRunConfiguration = false;
+            RefreshRunConfiguration();
+        }
         if (running && _sidebarSettingsEntry is { ButtonPressed: true }) _sidebarSettingsEntry.ButtonPressed = false;
+        if (_idleSearchSettings is not null) _idleSearchSettings.Visible = !running;
         if (_currentDomain is not null) _currentDomain.Visible = !_showResults;
         if (!running)
         {
@@ -416,7 +475,9 @@ internal sealed partial class QueryWorkbenchFrame
         else
         {
             foreach(var child in FindChildren("*", "BaseButton", true, false))
-                if(child is BaseButton button && button != _start && button != _savedResultsEntry && !(_runtimeSurface?.IsAncestorOf(button) ?? false) && !(_familyRows?.IsAncestorOf(button) ?? false))
+                if(child is BaseButton button && button != _start && button != _savedResultsEntry &&
+                    button != _sidebarSettingsEntry && button != _searchFrameRateToggle &&
+                    !(_runtimeSurface?.IsAncestorOf(button) ?? false) && !(_familyRows?.IsAncestorOf(button) ?? false))
                 { _runBlocked.TryAdd(button,button.Disabled); button.Disabled=true; }
         }
         if(_targetCount is not null) _targetCount.Editable=!running;
@@ -433,10 +494,10 @@ internal sealed partial class QueryWorkbenchFrame
         UpdateConditionActions();
         if (_savedResultsEntry is not null && GodotObject.IsInstanceValid(_savedResultsEntry))
         {
-            int count = ResultCount;
+            int count = _showResults ? _visibleResultCount : ResultCount;
             if (!_showResults && !_persistence.Runtime.Receiving)
             {
-                try { count = _persistence.ResultCountForQuery(CaptureDraft()); }
+                try { count = ResultGroups(CaptureDraft().ForNewSearch()).Sum(group => group.Rows.Count); }
                 catch { count = 0; }
             }
             _savedResultsEntry.Text = _text.Format("workflow.results.view_last", count);
@@ -452,8 +513,8 @@ internal sealed partial class QueryWorkbenchFrame
         {
             try
             {
-                _persistence.EnsureEnvironment(SearchEnvironmentSignatureBuilder.Capture(_runtime));
-                _persistence.ActivateQueryResults(CaptureDraft());
+                _persistence.EnsureEnvironment(SearchEnvironmentSignatureBuilder.Capture(_runtime, _persistence.SearchEnvironment));
+                _persistence.ActivateQueryResults(CaptureDraft().ForNewSearch());
             }
             catch (Exception ex) { ReceiptText(Explain(ex)); return; }
         }
@@ -463,6 +524,7 @@ internal sealed partial class QueryWorkbenchFrame
     internal void ShowCurrentSessionResults()
     {
         SyncSavedResults();
+        _resultPage = 0;
         _showResults = true;
         _expectationContext = "";
         RenderResults();
@@ -471,15 +533,28 @@ internal sealed partial class QueryWorkbenchFrame
     private void RenderResults()
     {
         if(_resultRows is null) return;
-        if (_start is not null && !_persistence.Runtime.Receiving) _start.Disabled = _persistence.Runtime.HasManualCandidateValidation;
-        foreach(var child in _resultRows.GetChildren()) { _resultRows.RemoveChild(child); child.QueueFree(); }
+        if (_start is not null && !_persistence.Runtime.Receiving)
+            _start.Disabled = OrdinarySearchUnavailable || _presetBlocked.Count > 0 || _persistence.Runtime.HasManualCandidateValidation;
+        foreach (var child in _resultRows.GetChildren())
+        {
+            if (child == _displayRangeControl) continue;
+            _resultRows.RemoveChild(child); child.QueueFree();
+        }
         var header = new HBoxContainer();
         header.AddThemeConstantOverride("separation", 12);
-        bool unverifiedMode = _persistence.Workspace.ResultsSkipExactValidation || _persistence.DisplayResults.Any(r => r.IsUnverified);
-        int unverifiedCount = _persistence.DisplayResults.Count(r => r.IsUnverified);
-        var title = _p.Label(unverifiedMode
-            ? _text.Format("workflow.mixed_results_count", ResultCount - unverifiedCount, unverifiedCount)
-            : _text.Format("workflow.results_count", ResultCount), 22);
+        var groups = ResultGroups();
+        _visibleResultCount = groups.Sum(group => group.Rows.Count);
+        var activeRows = groups.FirstOrDefault(group => group.Active)?.Rows ?? [];
+        bool unverifiedMode = _persistence.Workspace.ResultsSkipExactValidation || activeRows.Any(row => row.IsUnverified);
+        int unverifiedCount = activeRows.Count(row => row.IsUnverified);
+        int historicalCount = activeRows.Count(row => _persistence.IsHistoricalTrialMatch(row));
+        var title = _p.Label(groups.Any(group => !group.Active)
+            ? (_language == "zh" ? $"显示的结果记录 · {_visibleResultCount}" : $"Result records shown · {_visibleResultCount}")
+            : historicalCount > 0
+            ? _text.Format("workflow.trial_history_results_count", activeRows.Count - unverifiedCount - historicalCount, unverifiedCount, historicalCount)
+            : unverifiedMode
+            ? _text.Format("workflow.mixed_results_count", activeRows.Count - unverifiedCount, unverifiedCount)
+            : _text.Format("workflow.results_count", activeRows.Count), 22);
         title.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         header.AddChild(title);
         if(!_persistence.Runtime.Receiving)
@@ -491,9 +566,11 @@ internal sealed partial class QueryWorkbenchFrame
             header.AddChild(back);
         }
         _resultRows.AddChild(header);
+        ShowResultRangeControl();
         if (!_persistence.Runtime.Receiving)
         {
-            var retained = _p.Label(_text.Get("workflow.results.retained"), 15, true);
+            var retained = _p.Label(_language == "zh" ? "每条搜索记录最近的 30 个不同结果会保留到下次启动。" :
+                "The latest 30 distinct results from each search record are kept after restarting.", 15, true);
             retained.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             _resultRows.AddChild(retained);
         }
@@ -502,75 +579,23 @@ internal sealed partial class QueryWorkbenchFrame
             var warning = _p.Label(_text.Get(key), 16, true);
             warning.AutowrapMode = TextServer.AutowrapMode.WordSmart; _resultRows.AddChild(warning);
         }
-        if (_persistence.DisplayResults.Any(result => result.ReplayEstimate?.Disposition == SearchDisposition.NoMatch))
+        if (activeRows.Any(result => result.ReplayEstimate?.Disposition == SearchDisposition.NoMatch))
             AddWarning("workflow.replay_non_hit_sample");
         if (_persistence.DisplaysPreviousRngRules) AddWarning("workflow.rng_history_warning");
         else if (_persistence.DisplaysPreviousTreasureRules) AddWarning("workflow.treasure_history_warning");
-        if (_persistence.DisplayResults.Any(r => r.IsUnfiltered)) AddWarning("workflow.unfiltered_warning");
-        if (_persistence.DisplayResults.Any(r => r.HasIncompleteValidation)) AddWarning("workflow.incomplete_warning");
-        if (unverifiedMode && !_persistence.DisplayResults.Any(r => r.IsUnfiltered || r.HasIncompleteValidation))
+        if (historicalCount > 0) AddWarning("workflow.trial_history_warning");
+        if (activeRows.Any(r => r.IsUnfiltered)) AddWarning("workflow.unfiltered_warning");
+        if (activeRows.Any(r => r.HasIncompleteValidation)) AddWarning("workflow.incomplete_warning");
+        if (unverifiedMode && !activeRows.Any(r => r.IsUnfiltered || r.HasIncompleteValidation))
             AddWarning("workflow.candidates_warning");
         RenderPendingCandidates(_resultRows);
-        if (ResultCount == 0)
+        if (_visibleResultCount == 0 || _persistence.Runtime.Receiving && activeRows.Count == 0)
         {
-            var empty = _p.Label(_text.Get(!_persistence.Runtime.Receiving ? "workflow.results.empty" : "workflow.results.waiting"), 17, true);
+            var empty = _p.Label(_persistence.Runtime.Receiving ? _text.Get("workflow.results.waiting") :
+                _language == "zh" ? "当前显示范围内没有这组条件的结果。" : "No results for these conditions in the selected range.", 17, true);
             empty.AutowrapMode = TextServer.AutowrapMode.WordSmart; _resultRows.AddChild(empty);
         }
-        foreach(var saved in _persistence.DisplayResults)
-        {
-            var action = _persistence.ResultAction(saved);
-            string seed=saved.Seed;
-            var panel = new PanelContainer { CustomMinimumSize = new Vector2(0, 42) };
-            var panelStyle = _p.ContentBox(0);
-            panelStyle.ContentMarginLeft = panelStyle.ContentMarginRight = 12;
-            panelStyle.ContentMarginTop = panelStyle.ContentMarginBottom = 3;
-            panel.AddThemeStyleboxOverride("panel", panelStyle);
-            var row = new HBoxContainer();
-            row.AddThemeConstantOverride("separation", 8);
-            var seedLabel = _p.Label(seed + (unverifiedMode ? " · " + _text.Get(
-                RolltheSpire2.Ui.Components.SearchResultValidationDisplay.StatusKey(saved)) : ""), 17);
-            seedLabel.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-            seedLabel.VerticalAlignment = VerticalAlignment.Center;
-            row.AddChild(seedLabel);
-            var copy = _p.Button(_text.Get("integration.copy"));
-            copy.CustomMinimumSize = new Vector2(72, 32);
-            copy.AddThemeFontSizeOverride("font_size", 14);
-            copy.Pressed += () => { DisplayServer.ClipboardSet(seed); if(_status is not null) _status.Text=_text.Get("integration.copied"); };
-            row.AddChild(copy);
-            row.AddChild(FavoriteResultButton(action));
-            var analyze = _p.Button(_text.Get("integration.analyze"));
-            analyze.CustomMinimumSize = new Vector2(72, 32);
-            analyze.AddThemeFontSizeOverride("font_size", 14);
-            analyze.Disabled = action.Live is null && action.Context is null;
-            if (analyze.Disabled) SearchTooltip.Set(analyze, _text.Get("workflow.results.missing_context"));
-            analyze.Pressed += () => OpenResultRequested?.Invoke(action);
-            row.AddChild(analyze);
-            if (saved.IsUnverified)
-            {
-                var validate = _p.Button(_text.Get("workflow.validate"));
-                validate.CustomMinimumSize = new(72, 32); validate.AddThemeFontSizeOverride("font_size", 14);
-                validate.Disabled = _persistence.Runtime.Receiving || _persistence.Runtime.HasManualCandidateValidation ||
-                    _persistence.Runtime.HasSearchInFlight || _persistence.Runtime.HasManualCandidateDelivery(seed) ||
-                    action.Live is null && (action.Draft is null || action.Context is null);
-                if (action.Live is null && validate.Disabled) SearchTooltip.Set(validate, _text.Get("workflow.results.validation_unavailable"));
-                validate.Pressed += () => ValidateCandidate(action); row.AddChild(validate);
-            }
-            var resultColumn = new VBoxContainer(); resultColumn.AddChild(row);
-            foreach (var source in saved.TreasureSources)
-            {
-                if (!ModelKey.TryParseExact(source.RelicKey, out ModelKey relic) || !source.ObtainedAtOpening && source.EncounterOrdinal is null) continue;
-                string name = RolltheSpire2.Infrastructure.ContentNames.RuntimeGameContentNameResolver.Create(_language)
-                    .Resolve(relic, RolltheSpire2.Presentation.ContentNames.GameContentKind.Relic);
-                string origin = source.ObtainedAtOpening ? _text.Get("query.treasure.source.opening") :
-                    _text.Format("query.treasure.encounter", source.EncounterOrdinal);
-                resultColumn.AddChild(_p.Label(_text.Format("query.treasure.source.result", source.TargetSlot, name, origin), 14, true));
-            }
-            RolltheSpire2.Ui.Components.SearchResultValidationDisplay.AddReason(resultColumn, saved, _p, _text);
-            if (saved.ExecutionWarnings.Count > 0)
-                AddFailureDetails(resultColumn, _text.Get("workflow.execution_warning"), string.Join("\n", saved.ExecutionWarnings));
-            panel.AddChild(resultColumn);
-            _resultRows.AddChild(panel);
-        }
+        RenderResultGroups(groups);
         if(_runtimeSurface is not null) _runtimeSurface.Visible=_showResults;
         UpdateRuntimeStats();
         UpdateResultNavigation();

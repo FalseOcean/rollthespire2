@@ -146,6 +146,7 @@ internal static class TransformationAncientPrefilterChecks
                     FamilySurvivalProjection.Unresolved(prefixId, "fixture")
             }, "Fixture", RuntimeProfileId.Beta111)
             {
+                WindowCapacity = 65536,
                 Cost = new() { Quote = (_, _, _) => new(prefixId, "Fixture", .1, 65536, null, "fixture",
                     PublicTransportClass: "CpuOrderedAbi1") }
             };
@@ -207,12 +208,30 @@ internal static class TransformationAncientPrefilterChecks
         Check(unresolved.All(model => TransformationAncientNumericalPlan.TryCreate(model) is null),
             "shared Niche, missing authority, over-budget queries and inconsistent rarity stay with semantic evaluation");
         var request = Model(box);
-        var withOpening = request with
+        // The source identity and declared materials determine T. Each upstream
+        // replacement consumes one word even when this row only observes Astrolabe.
+        var emptyDeck = effects with { OrderedDeck = [] };
+        var bare = Model(astro with { ResultRequirements = [new([astrolabe], Predicate.ContainsMultiset, 0, [banshee])] },
+            authorityEffects: emptyDeck);
+        var expectedPool = TransformationRelicProjector.Capture(emptyDeck)!;
+        var leafy = BaseGameModelKeys.Relics.LeafyPoultice;
+        var newLeaf = BaseGameModelKeys.Relics.NewLeaf;
+        var scissors = BaseGameModelKeys.Relics.PreciseScissors;
+        var shears = BaseGameModelKeys.Relics.PrecariousShears;
+        foreach (var (pickups, offset) in new (ModelKey[], int)[]
+            { ([], 0), ([scissors, shears], 0), ([scissors, newLeaf], 1), ([leafy, shears], 2), ([leafy, newLeaf], 3) })
         {
-            Evaluation = request.Evaluation with { NeowRoute = new(BaseGameModelKeys.Relics.LeafyPoultice) }
-        };
-        Check(TransformationAncientNumericalPlan.TryCreate(withOpening) is null,
-            "an unowned but selected Leafy Poultice still changes the Ancient cursor");
+            var boundPair = bare with { Evaluation = bare.Evaluation with
+                { NeowRoute = new(BaseGameModelKeys.Relics.NeowsBones), RequiredBonesCombination = pickups } };
+            var body = TransformationAncientNumericalPlan.TryCreate(boundPair)
+                ?? throw new InvalidDataException("Ancient T must bind without opening materials");
+            for (ulong seed = 0; seed < 256; seed++)
+            {
+                var cards = expectedPool.Project(Beta111Profile.Instance, seed, 0, RngSemanticProfileId.Modern113,
+                    offset, TransformationRelicProjector.AstrolabeTargetCount, true);
+                Check(body.Matches(seed) == cards.Any(card => card.CardKey == banshee), $"Bones cursor {offset}, root {seed}");
+            }
+        }
 
         var capsule = BaseGameModelKeys.Relics.LargeCapsule;
         var nativeEffects = effects with

@@ -10,7 +10,7 @@ internal sealed record NeowEventFirstDrawGate(FamilyFirstDraw Event, FamilyFirst
     internal const string CompactSuffix = ".CompactAbi1.20261120.v1";
     internal const string VariantSuffix = ".VFirstDraw.20261120.v1";
     private const string TrackedPositiveSuffix = ".TrackedPositive.20261120.v1";
-    internal sealed record OrderedFusion(FilterBodyDescription Body, string EventGroup, string RevisionSuffix, int FamilyCount);
+    internal sealed record OrderedFusion(FilterBodyDescription Body, string EventGroup, string RevisionSuffix, int FamilyCount, NeowFamilyGpuPlan NumericalPlan, bool TracksPositive);
     internal static string Revision(string eventGroup) => $".SharedRoot{eventGroup}FirstDraw.20261119.v1";
     internal static bool AutoPriceEnabled =>
         !string.Equals(Environment.GetEnvironmentVariable("RT2_NE_AUTO_PRICE"), "off", StringComparison.OrdinalIgnoreCase);
@@ -22,14 +22,22 @@ internal sealed record NeowEventFirstDrawGate(FamilyFirstDraw Event, FamilyFirst
     }
 
     internal static OrderedFusion? TryFuseOrdered(SearchModel model, FilterBodyDescription[] families,
-        OrderedFusion? preparedPair, bool compactInput)
+        OrderedFusion? preparedPair, bool compactInput, OrderedFusion? preparedVariant = null)
     {
         if (!HasEventPair(model, families)) return null;
         var n = families[0]; var e = families[1];
         if (compactInput)
             return FamilyAuxiliaryEvidence.Read<OrderedFusion?>(nameof(NeowEventFirstDrawGate), "OptionalCompactSharedRootPreparation",
-                () => Prepare(model, n, e, families.Length > 2, true), null, model.SnapshotFingerprint);
+                () => Prepare(model, n, e, families.Length > 2, true, numericalPlan: preparedPair?.NumericalPlan), null, model.SnapshotFingerprint);
 
+        return TryPrepareVariant(model, families, true, preparedPair, preparedVariant) ?? preparedPair ?? PrepareDensePair(model, families);
+    }
+
+    internal static OrderedFusion? TryPrepareVariant(SearchModel model, FilterBodyDescription[] families,
+        bool compareStandalone, OrderedFusion? preparedPair, OrderedFusion? preparedVariant = null)
+    {
+        if (!HasEventPair(model, families)) return null;
+        var n = families[0]; var e = families[1];
         if (families.Length > 2 && families[2] is { FamilyId: VariantOpeningFamily.Id,
             Coverage: [VariantOpeningFamily.Id], FirstDraw: not null, UsesGpu: true, CanBindPrivateSerial: true,
             RequiredPassedCoverage: null } variant &&
@@ -37,13 +45,12 @@ internal sealed record NeowEventFirstDrawGate(FamilyFirstDraw Event, FamilyFirst
             variant.Preparation.EffectiveObligations.ToArray() is [{ Domain: VariantOpeningFamily.Id, PlayerSlot: null, ThroughOrdinal: null }] &&
             EventPairSurvival(n, e) is double pass)
         {
-            var combined = FamilyAuxiliaryEvidence.Read<OrderedFusion?>(nameof(NeowEventFirstDrawGate), "OptionalVariantFirstDrawPreparation",
-                () => VariantPaysForFirstDraw(n, e, variant, pass, families.Length > 3)
-                    ? Prepare(model, n, e, families.Length > 3, false, variant) : null,
+            return FamilyAuxiliaryEvidence.Read<OrderedFusion?>(nameof(NeowEventFirstDrawGate), "OptionalVariantFirstDrawPreparation",
+                () => !compareStandalone || VariantPaysForFirstDraw(n, e, variant, pass, families.Length > 3)
+                    ? preparedVariant ?? Prepare(model, n, e, families.Length > 3, false, variant, preparedPair?.NumericalPlan) : null,
                 null, model.SnapshotFingerprint);
-            if (combined is not null) return combined;
         }
-        return preparedPair ?? PrepareDensePair(model, families);
+        return null;
     }
 
     private static OrderedFusion? PrepareDensePair(SearchModel model, FilterBodyDescription[] families) =>
@@ -80,11 +87,15 @@ internal sealed record NeowEventFirstDrawGate(FamilyFirstDraw Event, FamilyFirst
     }
 
     private static OrderedFusion? Prepare(SearchModel model, FilterBodyDescription n, FilterBodyDescription e,
-        bool hasFollowingStage, bool compactInput, FilterBodyDescription? variant = null)
+        bool hasFollowingStage, bool compactInput, FilterBodyDescription? variant = null, NeowFamilyGpuPlan? numericalPlan = null)
     {
-        var replay = NeowReplayPlan.Compile(model, false);
-        if (!replay.AuditedModern113IdentityReplay || replay.FilterRemainders.Length != 0 ||
-            !NeowSingleplayerGpuPlan.TryCreate(replay, out var gpu, out _) || gpu is null) return null;
+        var gpu = numericalPlan;
+        if (gpu is null)
+        {
+            var replay = NeowReplayPlan.Compile(model, false);
+            if (!replay.AuditedModern113IdentityReplay || replay.FilterRemainders.Length != 0 ||
+                !NeowSingleplayerGpuPlan.TryCreate(replay, out gpu, out _) || gpu is null) return null;
+        }
         bool trackedPositive = !gpu.TryCompileTerminalCurseGate(out _);
         if (trackedPositive && (n.Preparation.HasConditionalProjections ||
             n.RequiredPassedCoverage is not null || e.RequiredPassedCoverage is not null ||
@@ -102,7 +113,7 @@ internal sealed record NeowEventFirstDrawGate(FamilyFirstDraw Event, FamilyFirst
         {
             Coverage = coverage,
             Obligations = obligations.ToArray(),
-            Remainders = [..n.Preparation.Remainders, ..e.Preparation.Remainders],
+            Remainders = [..n.Preparation.QualifiedRemainders, ..e.Preparation.QualifiedRemainders],
             Survival = pass is double rate
                 ? FamilySurvivalProjection.Resolved(familyId, rate, variant is null ? "ExistingIndependentEventStreamEstimate" : "EventAndConditionalVariantEstimate")
                 : FamilySurvivalProjection.Unresolved(familyId, "MissingComponentSurvival")
@@ -131,7 +142,7 @@ internal sealed record NeowEventFirstDrawGate(FamilyFirstDraw Event, FamilyFirst
                 (rd, input, output, scratch) => NeowPrivateGpuBinding.Bind(combined, options, rd, input, output, scratch),
             SupportsDenseBatchGrouping = !compactInput && hasFollowingStage && n.SupportsDenseBatchGrouping
         };
-        return new(body, draw.Group, revisionSuffix, variant is null ? 2 : 3);
+        return new(body, draw.Group, revisionSuffix, variant is null ? 2 : 3, gpu, trackedPositive);
     }
 
     private static double Active32(double pass) => 1 - Math.Pow(1 - pass, 32);

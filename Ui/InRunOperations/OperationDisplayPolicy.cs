@@ -54,6 +54,8 @@ internal static class OperationDisplayPolicy
     {
         if (group.IconPaths.IsDefaultOrEmpty) return false;
         if (!IsRewardReroll(preview, section)) return true;
+        if (group.SequenceOrdinal > 1 && preview.Branches.Any(branch =>
+                !branch.FullyEnumerated && branch.Sections.Contains(section))) return true;
         return group.SequenceOrdinal.HasValue && section.CardGroups.Any(other =>
             other.SequenceOrdinal == group.SequenceOrdinal && !other.Cards.IsDefaultOrEmpty &&
             (other.Cards.Length != group.Cards.Length || other.Cards.Zip(group.Cards).Any(pair =>

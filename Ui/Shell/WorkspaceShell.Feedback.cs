@@ -22,13 +22,13 @@ internal sealed partial class WorkspaceShell
     private readonly List<(Button Button, string Key)> _feedbackButtons = [];
     private Task<FeedbackBundleResult>? _feedbackTask;
     private FeedbackBundleResult? _feedbackResult;
-    private string _feedbackMessage = "", _feedbackError = "";
+    private string _feedbackMessage = "";
     private string _feedbackAfterExport = "";
 
     private void StartFeedbackExport()
     {
         if (_feedbackTask is not null) return;
-        _feedbackMessage = _feedbackError = "";
+        _feedbackMessage = "";
         try
         {
             FeedbackBundleRequest request = CaptureFeedbackRequest();
@@ -123,7 +123,9 @@ internal sealed partial class WorkspaceShell
         paths[userData] = "<GAME_USER_DATA>";
         return new(Path.Combine(userData, "RolltheSpire2", "feedback"), RuntimeLog.LogDirectory,
             RuntimeLog.CurrentLogPath, godotLog, JsonSerializer.Serialize(environment, new JsonSerializerOptions { WriteIndented = true }),
-            editor, paths, warnings) { SearchEvidenceJson = search, AnalysisEvidenceJson = analysis, PlayEvidenceJson = play };
+            editor, paths, warnings) { SearchEvidenceJson = search, AnalysisEvidenceJson = analysis, PlayEvidenceJson = play,
+                PredictionInputs = _persistence is null ? [] : [_persistence.SearchInputsForExport(),
+                    _persistence.AnalysisInputs.ForExport(_predictorController?.LastAttemptedRequestId ?? _predictor?.LastRequest?.RequestId.Serialized)] };
     }
 
     // Polling keeps every Godot operation on the main thread, including after a tab switch.
@@ -143,7 +145,7 @@ internal sealed partial class WorkspaceShell
 
     private void RecordFeedbackFailure(Exception ex)
     {
-        _feedbackMessage = "feedback.failed"; _feedbackError = ex.Message;
+        _feedbackMessage = "feedback.failed";
         RuntimeIssueLedger.Current.Record(ex, "FeedbackExportFailed", "WorkspaceShell.Feedback", "CompletionOrStart",
             "runtime.issue.feedback_export_failed");
     }
@@ -155,7 +157,7 @@ internal sealed partial class WorkspaceShell
     }
     private void OpenFeedbackUrl(string url)
     {
-        _feedbackMessage = TryOpenExternalUrl(url) ? "" : "feedback.open_failed";
+        _feedbackMessage = TryOpenExternalUrl(url, "FeedbackFolder") ? "" : "feedback.open_failed";
         RefreshFeedback();
     }
 
@@ -187,7 +189,6 @@ internal sealed partial class WorkspaceShell
         }
         // The result owns both languages from the exported snapshot. Never recapture the editor here.
         FeedbackIssueText issue = _languageCode == "zh" ? result.ChineseIssue : result.EnglishIssue;
-        _feedbackError = "";
         if (action == "copy")
         {
             DisplayServer.ClipboardSet(issue.Body);

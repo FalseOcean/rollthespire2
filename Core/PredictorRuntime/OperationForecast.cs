@@ -81,7 +81,7 @@ internal sealed class OperationForecastExecution(PredictorOperationSnapshot snap
     internal PredictorOperationResult Evaluate(PredictorOperationSnapshot source, ImmutableArray<PredictorInput> inputs,
         CancellationToken token, string? additionalPremise = null)
     {
-        var result = PredictorOperation.Preview(source, inputs, token);
+        var result = PredictorOperation.Preview(source, inputs, token, keepKnown: true);
         _evaluations.Add(new(inputs, result.Disposition, result.Waiting.Phase, result.Effects,
             result.RandomUpgrades, result.Rewards) { Fingerprint=source.Fingerprint, AdditionalPremise=additionalPremise });
         return result;

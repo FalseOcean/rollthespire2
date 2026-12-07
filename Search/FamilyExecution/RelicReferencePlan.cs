@@ -65,9 +65,12 @@ internal sealed class RelicReferencePlan(ExactSearchEvaluationProjection evaluat
         var shop = prediction.GetPlayerLane(RelicSequenceKind.Shop);
         foreach (var condition in evaluation.RelicShopSequenceConditions.Where(c => !c.IsEmpty))
         {
-            if (shop?.Precision != PredictionPrecision.Exact) { result = null; continue; }
-            var actual = shop.Entries.Where(item => item.Position <= condition.Count).OrderBy(item => item.Position).Select(item => item.RelicKey).ToArray();
-            if (actual.Length < condition.Count || !ShopSequenceSemantics.Matches(actual, condition.Count, condition.OrderMode, condition.Slots)) return false;
+            var actual = (shop?.Entries ?? []).TakeWhile(e => e.Precision == PredictionPrecision.Exact)
+                .Take(condition.Count).Select(e => e.RelicKey).ToArray();
+            bool complete = shop?.Precision == PredictionPrecision.Exact && actual.Length >= Math.Min(condition.Count, shop.TotalCount);
+            var match = ShopSequenceSemantics.MatchPrefix(actual, condition.Count, condition.OrderMode, condition.Slots, complete);
+            if (match == false) return false;
+            if (match is null) result = null;
         }
         return result;
     }

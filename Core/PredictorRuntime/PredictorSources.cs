@@ -261,18 +261,7 @@ internal sealed partial class PredictorRun
             if (kind != PredictorCombatKind.Monster || goldProportion > 0)
                 plans.Add(new(PredictorRewardKind.Gold, (int)Math.Round(definition.MinimumGold * (kind == PredictorCombatKind.Monster ? goldProportion : 1f)),
                     (int)Math.Round(definition.MaximumGold * (kind == PredictorCombatKind.Monster ? goldProportion : 1f))));
-            bool potion = PredictorSettlementEffects.Has(state, "WHITE_BEAST_STATUE");
-            if (!potion)
-            {
-                var rng = state.Streams.Single(s => s.Stream == PredictorStream.Rewards).Restore();
-                potion = rng.NextFloat() < state.Odds.PotionDropChance + (kind == PredictorCombatKind.Elite ? .125f : 0);
-                state = state.WithRng(PredictorStream.Rewards, rng) with { Odds = state.Odds with
-                { PotionDropChance = state.Odds.PotionDropChance + (potion ? -.1f : .1f) } };
-            }
-            if (potion) plans.Add(new(PredictorRewardKind.Potion));
-            plans.Add(new(PredictorRewardKind.Card, Odds: kind switch { PredictorCombatKind.Elite => PredictorCardOdds.Elite,
-                PredictorCombatKind.Boss => PredictorCardOdds.Boss, _ => PredictorCardOdds.Regular }, EncounterSource: true, IsFromCombat: true));
-            if (kind == PredictorCombatKind.Elite) plans.Add(new(PredictorRewardKind.Relic));
+            PredictorRewardGeneration.AddEncounterDrops(ref state, plans, kind);
         }
         if (!(kind == PredictorCombatKind.Boss && act == 3))
         {

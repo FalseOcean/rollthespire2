@@ -9,6 +9,10 @@ internal static class SearchImpossibilityPresentation
     {
         ArgumentNullException.ThrowIfNull(text);
         if (proof is null) return text.Get(Ui1TextKey.SearchProbabilityImpossible);
+        if (proof.Diagnostic is "CustomRun.OpeningSourceUnavailable" or "CustomRun.CombatRelicsRequireVintage" or
+            "CustomRun.VintageReplacesCards" or "CustomRun.OrdinaryOpeningUnavailable" or
+            "CustomRun.DarvPandoraUnavailable" or "CustomRun.RemovedBagRelic")
+            return text.Get("ui1.search.impossible." + proof.Diagnostic);
 
         return proof.ReasonCode switch
         {

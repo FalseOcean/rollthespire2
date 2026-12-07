@@ -70,6 +70,9 @@ public static class SearchPreparationCompiler
 
         string? contextIssue = ValidateContext(compiled);
         if (contextIssue is not null) return Reject(SearchDisposition.Unknown, contextIssue);
+        if (CustomRunPredicates.Unsupported(compiled.NormalizedQuery.CustomRun) is { } unsupported)
+            return Reject(SearchDisposition.Unsupported, unsupported);
+        if (CustomRunPredicates.Conflict(compiled) is { } conflict) return Reject(SearchDisposition.NoMatch, conflict);
 
         if (context.Party is not null)
         {
@@ -79,6 +82,8 @@ public static class SearchPreparationCompiler
                 return Reject(SearchDisposition.Unsupported, "Party.CompiledPredicateMismatch");
             if (compiled.Status == QueryNormalizationStatus.Impossible)
                 return Reject(SearchDisposition.NoMatch, "Party.InitialConjunctionImpossible");
+            if (SearchFeasibilityAnalyzer.DarvConflict(verified) is { } darvProof)
+                return Reject(SearchDisposition.NoMatch, "SearchImpossible:" + darvProof.ReasonCode + ":" + darvProof.Diagnostic);
             if (SearchFeasibilityAnalyzer.CrystalRelicConflict(verified) is { } crystalProof)
                 return Reject(SearchDisposition.NoMatch, "SearchImpossible:" + crystalProof.ReasonCode + ":" + crystalProof.Diagnostic);
         }
@@ -209,6 +214,9 @@ public static class SearchPreparationCompiler
             ResolvedCombatRewardRouteKind.NeutralNonPerturbingContinuation => new(
                 CombatRewardFastRoutePolicy.UnpinnedAssumeUnperturbed,
                 CombatRewardExactRoutePolicy.UnpinnedVerifyNeutralRealRoute),
+            ResolvedCombatRewardRouteKind.AnyRealOpeningRoute => new(
+                CombatRewardFastRoutePolicy.DeferRealRoutesToExact,
+                CombatRewardExactRoutePolicy.UnpinnedVerifyAnyRealRoute),
             _ => CombatRewardRoutePolicyContract.None
         };
 

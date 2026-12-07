@@ -56,6 +56,8 @@ internal static class PredictorCardChanges
             int nextDeckIndex = state.Deck.Length;
             state = AddReplacement(context, state, item.OriginalId, item.Replacement);
             changes.Add(new(item.OriginalId, state.Deck[nextDeckIndex]));
+            if (context.Operation?.KnownResults is { } known)
+                known.Transformations[item.OriginalId] = state.Card(state.Deck[nextDeckIndex]);
         }
         state.Validate();
         return (state, changes.ToImmutable());
@@ -81,6 +83,7 @@ internal static class PredictorCardChanges
             int insertion = state.Deck.Length;
             state = AddReplacement(context, state, id, replacement);
             changes.Add(new(id, state.Deck[insertion]));
+            if (context.Operation?.KnownResults is { } known) known.Transformations[id] = state.Card(state.Deck[insertion]);
         }
         state.Validate();
         return (state, changes.MoveToImmutable(), rng);

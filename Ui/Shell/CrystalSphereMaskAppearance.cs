@@ -1,6 +1,7 @@
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere;
+using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Ui.Settings;
 
 namespace RolltheSpire2.Ui.Shell;
@@ -39,8 +40,8 @@ internal static class CrystalSphereMaskAppearance
         }
     }
 
-    internal static void Install(Harmony harmony) => harmony.Patch(
-        AccessTools.Method(typeof(NCrystalSphereMask), nameof(NCrystalSphereMask._Ready)),
+    internal static void Install(StartupPatchInstallation group) => group.Patch(
+        StartupPatchInstallation.RequiredMethod(typeof(NCrystalSphereMask), nameof(NCrystalSphereMask._Ready)),
         postfix: new HarmonyMethod(typeof(CrystalSphereMaskAppearance), nameof(ReadyPostfix)) { priority = Priority.Last });
 
     private static void ReadyPostfix(NCrystalSphereMask __instance)

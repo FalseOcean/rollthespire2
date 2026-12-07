@@ -169,7 +169,7 @@ internal sealed partial class EventSearchEditor : Control
             try
             {
                 CaptureResultPools(character, ascension, players, seat, partyAuthority,
-                    seatUnlocks is null ? null : UnlockState.FromSerializable(seatUnlocks));
+                    seatUnlocks is null ? null : UnlockState.FromSerializable(seatUnlocks), sharedContext?.OrdinaryData);
             }
             catch (Exception exception)
             {
@@ -278,8 +278,15 @@ internal sealed partial class EventSearchEditor : Control
         return y + 108;
     }
 
+    internal Func<bool>? StarterDeckReplaced { get; set; }
+
     private float RenderTransformEditor(Control content, float x, float y, int slots)
     {
+        if (StarterDeckReplaced?.Invoke() == true)
+        {
+            Text(content, _text.Get("query.custom.starter_targets_paused"), x, y, 480, 16, true);
+            return y + 48;
+        }
         Text(content, _text.Get("query.event.results.transform_targets"), x, y, 220, 16, true);
         if (_draft.SelectedEvent is { } selected &&
             TransformTakenOver?.Invoke(_activeSeat, "E." + selected.Entry) == true)
@@ -348,7 +355,7 @@ internal sealed partial class EventSearchEditor : Control
 
     private float RenderTrialEditor(Control content, float x, float y)
     {
-        if (TransformTakenOver?.Invoke(_activeSeat, "E.TRIAL") == true)
+        if (StarterDeckReplaced?.Invoke() != true && TransformTakenOver?.Invoke(_activeSeat, "E.TRIAL") == true)
         {
             Text(content, _text.Get("query.transform.managed") + " · " + _text.Get("query.event.results.case_3"), x, y, 440, 16, true);
             return y + 82;
@@ -362,7 +369,7 @@ internal sealed partial class EventSearchEditor : Control
             Button(content, _text.Get($"query.event.results.case_{index + 1}"), caseLeft, y + 30, caseWidths[index], () =>
             {
                 _draft.TrialCase = _draft.TrialCase == captured ? -1 : captured;
-                if (_draft.TrialCase != 2)
+                if (_draft.TrialCase != 2 && StarterDeckReplaced?.Invoke() != true)
                 {
                     _draft.Results.Remove(EventResultConditionKind.TrialNondescriptInitialBasicsContains);
                 }
@@ -372,6 +379,11 @@ internal sealed partial class EventSearchEditor : Control
         }
         if (_draft.TrialCase != 2) return y + 76;
         float transformTop = y + 86;
+        if (StarterDeckReplaced?.Invoke() == true)
+        {
+            Text(content, _text.Get("query.custom.starter_targets_paused"), x, transformTop, 480, 16, true);
+            return transformTop + 48;
+        }
         Text(content, _text.Get("query.event.results.transform_targets"), x, transformTop, 180, 16, true);
         TransformPremise(content, "TRIAL", x, transformTop + 26);
         ResultTile(content, x, transformTop + 96, EventResultConditionKind.TrialNondescriptInitialBasicsContains);

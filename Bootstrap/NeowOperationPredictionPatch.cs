@@ -1,3 +1,4 @@
+using System.Reflection;
 using Godot;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards;
@@ -18,8 +19,12 @@ namespace RolltheSpire2.Bootstrap;
 // prefix changes only NTransformPreview's display argument, never its caller.
 internal static class NeowOperationPredictionPatch
 {
-    internal static void Install(Harmony harmony)
+    internal static void Install(StartupPatchInstallation group, Func<Type, string, MethodInfo?>? targetResolver = null)
     {
+        targetResolver ??= (type, name) => AccessTools.Method(type, name);
+        MethodInfo Target(Type type, string name) => targetResolver(type, name)
+            ?? throw new MissingMethodException(type.FullName, name);
+
         foreach (var type in new[] { typeof(NEventOptionButton), typeof(NMerchantSlot), typeof(NRestSiteButton),
             typeof(NRewardButton), typeof(NCardRewardAlternativeButton), typeof(NPotionHolder), typeof(NCardHolder),
             typeof(NRelicInventoryHolder) })
@@ -35,8 +40,7 @@ internal static class NeowOperationPredictionPatch
         // another OnFocus. Retire the old query before purchase starts, then
         // follow that native restoration for the replacement offer. A release
         // postfix could clear it again when settlement completes synchronously.
-        harmony.Patch(AccessTools.Method(typeof(NMerchantSlot), "OnSelected")
-            ?? throw new MissingMethodException(typeof(NMerchantSlot).FullName, "OnSelected"),
+        group.Patch(Target(typeof(NMerchantSlot), "OnSelected"),
             prefix: new HarmonyMethod(typeof(NeowOperationPredictionPatch), nameof(Left)));
         foreach (var type in new[] { typeof(NMerchantCard), typeof(NMerchantPotion), typeof(NMerchantRelic) })
             Observe(type, "CreateHoverTip", nameof(Focused));
@@ -49,38 +53,45 @@ internal static class NeowOperationPredictionPatch
         foreach (var type in new[] { typeof(NEventOptionButton), typeof(NRestSiteButton), typeof(NMerchantSlot), typeof(NPotionHolder),
             typeof(NGridCardHolder), typeof(NRelicInventoryHolder) })
             Observe(type, "_ExitTree", nameof(Left));
-        harmony.Patch(AccessTools.Method(typeof(NTransformPreview), nameof(NTransformPreview.Initialize))
-            ?? throw new MissingMethodException(typeof(NTransformPreview).FullName, nameof(NTransformPreview.Initialize)),
+        group.Patch(Target(typeof(NTransformPreview), nameof(NTransformPreview.Initialize)),
             prefix: new HarmonyMethod(typeof(NeowOperationPredictionPatch), nameof(TransformConfirmation)),
             postfix: new HarmonyMethod(typeof(NeowOperationPredictionPatch), nameof(TransformConfirmationFinished)));
-        void Observe(Type type, string native, string observer) => harmony.Patch(
-            AccessTools.Method(type, native) ?? throw new MissingMethodException(type.FullName, native),
+        void Observe(Type type, string native, string observer) => group.Patch(
+            Target(type, native),
             postfix: new HarmonyMethod(typeof(NeowOperationPredictionPatch), observer));
     }
 
+    private sealed record TransformDisplay(System.Collections.Immutable.ImmutableDictionary<int, string>? Labels);
     private static void TransformConfirmation(NTransformPreview __instance, ref IEnumerable<CardTransformation> cardTransformations,
-        out Exception? __state)
+        out TransformDisplay? __state)
     {
         __state = null;
         try
         {
             if (TransformConfirmationPreview.PredictionEnabled && TransformConfirmationPreview.IsSupported(__instance))
-                TransformConfirmationPreview.Prepare(__instance, ref cardTransformations);
+            {
+                var labels = TransformConfirmationPreview.Prepare(__instance, ref cardTransformations);
+                if (!labels.IsEmpty) __state = new(labels);
+            }
         }
         catch (Exception error)
         {
             // Only a confirmed unsupported source keeps the native display.
             // Discovery failure must not enumerate its lazy demo delegate.
-            __state = error;
+            __state = new(null);
             cardTransformations = [];
             RuntimeLog.Fault("operationUiFailed=true;stage=transformConfirmation;owner=NTransformPreview", error);
         }
     }
 
-    private static void TransformConfirmationFinished(NTransformPreview __instance, Exception? __state)
+    private static void TransformConfirmationFinished(NTransformPreview __instance, TransformDisplay? __state)
     {
         if (__state == null) return;
-        try { TransformConfirmationPreview.ShowUnavailable(__instance); }
+        try
+        {
+            if (__state.Labels is { } labels) TransformConfirmationPreview.ShowSlotLabels(__instance, labels);
+            else TransformConfirmationPreview.ShowUnavailable(__instance);
+        }
         catch (Exception error) { RuntimeLog.Fault("operationUiFailed=true;stage=transformConfirmationNotice;owner=NTransformPreview", error); }
     }
 

@@ -1,6 +1,8 @@
 using RolltheSpire2.Ui.Workspace;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Core.Authority;
+using RolltheSpire2.Core.Authority.Runtime;
+using RolltheSpire2.Infrastructure.Diagnostics;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Prediction;
@@ -17,7 +19,6 @@ using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Pages.Analysis;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Shell;
-using RolltheSpire2.Ui.Settings;
 
 namespace RolltheSpire2.Ui.Controllers;
 
@@ -26,21 +27,43 @@ internal sealed partial class AnalysisPageController
     private readonly AnalysisPage _page;
     private readonly ModRuntimeSnapshot _runtime;
     private readonly Action<GlobalStatusKind, string, string> _setGlobalStatus;
-    private readonly RuntimePredictionSettings _predictionSettings;
     private readonly IRuntimePredictionDiagnosticSink _diagnosticSink;
     private readonly SearchWorkspace _persistence;
+    private FeedbackPredictionInputs? _lastFeedbackInputs;
+    private object? _feedbackPartySelections;
+    internal string? LastAttemptedRequestId { get; private set; }
+
+    private void RecordInputs(SeedPredictionRequest request, OrderedPartyAuthority? party = null,
+        object? partySelections = null, RuntimeAuthoritySnapshot? environment = null)
+    {
+        string id = request.RequestId.Serialized;
+        LastAttemptedRequestId = id;
+        try
+        {
+            var parameters = new { RequestId = id, Seed = request.OriginalSeed, request.Character,
+                request.Ascension, request.PlayerSlotIndex, request.PlayersCount, request.AncientOptionConditions,
+                request.Domains, request.RelicSequencePreviewCount, request.IncludeDiagnostics,
+                request.EnableComplexBonesDeckInteractions, request.CombatRewardProjectionRequest,
+                request.TrustedRootHashInput, request.NeowEffectRoots,
+                request.PartyOpeningChoices, PartySelections = partySelections, CustomRun = _page.OpeningConfiguration };
+            var input = new FeedbackPredictionInputs("SeedAnalysis", id, parameters,
+                request.Authority, party, environment ?? RuntimeAuthorityEnvironment.Current.Authority);
+            _persistence.AnalysisInputs.Record(id, input.Encode);
+            _lastFeedbackInputs = input;
+            _feedbackPartySelections = partySelections;
+        }
+        catch (Exception ex) { ReportAuxiliaryFailure(ex, "FeedbackPredictionInputs", request.OriginalSeed); }
+    }
 
     public AnalysisPageController(
         AnalysisPage page,
         ModRuntimeSnapshot runtime,
-        RuntimePredictionSettings predictionSettings,
         IRuntimePredictionDiagnosticSink diagnosticSink,
         SearchWorkspace persistence,
         Action<GlobalStatusKind, string, string> setGlobalStatus)
     {
         _page = page;
         _runtime = runtime;
-        _predictionSettings = predictionSettings;
         _diagnosticSink = diagnosticSink ?? throw new ArgumentNullException(nameof(diagnosticSink));
         _persistence = persistence ?? throw new ArgumentNullException(nameof(persistence));
         _setGlobalStatus = setGlobalStatus;
@@ -60,7 +83,6 @@ internal sealed partial class AnalysisPageController
                 _librarySoloPremise = Search.Semantics.SearchQuery.Empty;
                 _searchOpeningQuery = Search.Semantics.SearchQuery.Empty;
                 _searchOpeningPending = false;
-                _searchOpeningUnavailable = false;
             }
         };
     }
@@ -81,6 +103,9 @@ internal sealed partial class AnalysisPageController
         int? preferredOpeningChoiceSlotIndex,
         string preferredRewardRouteGroupId)
     {
+        if (_page.LastRequest is { } revised && _lastFeedbackInputs is { } prior &&
+            revised.RequestId.Serialized != prior.CorrelationId && ReferenceEquals(revised.Authority, prior.Authority))
+            RecordInputs(revised, prior.Party, _feedbackPartySelections, prior.Environment);
         if (_partyDraft is not null && !_bindingPartyDocument)
         {
             _partySelections[draft.PlayerSlotIndex] = (preferredOpeningChoiceSlotIndex, preferredOpeningRouteId);
@@ -92,7 +117,7 @@ internal sealed partial class AnalysisPageController
                     ? p with { AncientPremises = draft.AncientOptionConditions } : p).ToArray()
             } };
         }
-        if (_capturedRunInformation is not null)
+        if (_capturedRunInformation is not null || _usingCustomLobby)
         {
             RefreshResultOrigin();
             return;
@@ -118,6 +143,7 @@ internal sealed partial class AnalysisPageController
     {
         _libraryPredictionIssue = "";
         DetachLiveRunPredictionWhenInputsChange(draft);
+        _page.SetSearchRunConfiguration(_partyDraft is null ? _librarySoloCustomRun : _partyDraft.Query.CustomRun);
         PreparePartySelection(draft);
         PersistPredictorContext(
             draft,
@@ -141,6 +167,7 @@ internal sealed partial class AnalysisPageController
                 predictionGameMode: draft.PlayersCount > 1 ? WorldGameMode.Multiplayer : WorldGameMode.Singleplayer,
                 predictionGameModeAuthority: PredictionGameModeAuthority.ExplicitRequest,
                 explicitUnlockState: CapturePredictionUnlocks());
+            authority = BindOpeningCardPools(authority, _lastPredictionUnlocks!);
 
             if (!SeedPredictionRequest.TryCreate(
                     draft.RawSeed,
@@ -180,8 +207,9 @@ internal sealed partial class AnalysisPageController
                 return;
             }
 
-            request = request!.WithComplexBonesDeckInteractions(_predictionSettings.EnableComplexBonesDeckInteractions ||
+            request = request!.WithComplexBonesDeckInteractions(
                 _searchOpeningSeed == draft.RawSeed && _searchOpeningQuery.StructuredOpeningEffects.Count > 0);
+            RecordInputs(request);
             SeedPredictionFacts facts = RuntimeProfileRegistry.Observe(_runtime.Detection, request!);
             SeedPredictionDocument document = SeedPredictionDocument.FromFacts(facts);
             ApplySearchOpening(request, facts);

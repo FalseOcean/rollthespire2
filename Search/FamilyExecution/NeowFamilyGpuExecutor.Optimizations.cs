@@ -61,6 +61,15 @@ internal sealed partial class NeowFamilyGpuExecutor
                 $"#define N_LOCAL_OBSERVATIONS {_plan.Meta[NeowLocalObservationPacking.UniquePools]}"), StringComparison.Ordinal);
         if (_optimizations.GpuPrefix && stage == 0)
             source = source.Replace("#define RT2_PREFIX_HASH_CACHE 0", "#define RT2_PREFIX_HASH_CACHE 1", StringComparison.Ordinal);
+        if (_optimizations.SuffixProducts && stage == 0)
+        {
+            const string entry = "#else\nvoid main() {\n    uint first=gl_GlobalInvocationID.x*8u;";
+            source = source.Replace("\r\n", "\n", StringComparison.Ordinal);
+            if (!source.Contains(entry, StringComparison.Ordinal)) throw new InvalidOperationException("N.DenseSuffixProductsEntryMissing");
+            string body = FamilyGpuComputeUtility.LoadEmbeddedShader("NeowDenseSuffixProducts.glsl")
+                .Replace("__RT2_SUFFIX_TABLE_OFFSET__", NeowPrefixHashCache.SuffixProducts.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+            source = source.Replace(entry, "#elif N_STAGE == 0\n" + body + "\n" + entry, StringComparison.Ordinal);
+        }
         if (CurseFirstEnabled)
             source = source.Replace("#define N_INTERNAL_ORDER 0", "#define N_INTERNAL_ORDER 1", StringComparison.Ordinal);
         source = source.Replace("/*__RT2_N_INTERNAL_FILTER_ORDER__*/", _curseFirstPlan.Source, StringComparison.Ordinal);

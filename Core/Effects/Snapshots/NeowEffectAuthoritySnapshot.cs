@@ -117,7 +117,16 @@ public sealed record NeowEffectRelicSnapshot(
     bool IsMultiplayerOnly = false,
     string RarityCode = "",
     bool IsAllowedInShops = false,
-    bool ShopEligibilityExact = false);
+    bool ShopEligibilityExact = false)
+{
+    // Older mod captures do not record whether a custom drop predicate ran.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? UsesDefaultDropEligibility { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? ModStackable { get; init; }
+    // Per-root working bag only: a previous pickup may have removed this duplicate.
+    internal bool PendingDuplicateObtain { get; init; }
+}
 
 public sealed record CharacterCardPoolSnapshot(
     ModelKey CharacterKey,
@@ -197,6 +206,10 @@ public sealed record NeowEffectAuthoritySnapshot(
     // The relic shuffles the source pools even when a card filter substitutes their contents.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<CharacterCardPoolSnapshot>? KaleidoscopePools { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ModelKey>? StartingRelics { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<CharacterCardPoolSnapshot>? CustomCharacterCardPools { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? KaleidoscopePoolIssue { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]

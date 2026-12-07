@@ -72,6 +72,10 @@ public sealed record RuntimeVersionResolution(
 
     public bool AllowsProductionSearch => IsUsable && !IsGloballyIncompatible;
 
+    // The supported 0.111 party opening uses shared Niche and potion streams.
+    internal bool UsesLegacyPartyPickupOrder => ProfileId == RuntimeProfileId.Beta111 &&
+        SemanticProfileId == RngSemanticProfileId.Modern110;
+
     public bool Blocks(CompatibilityDomainMask requiredDomains) =>
         (BlockedDomains & requiredDomains) != CompatibilityDomainMask.None;
 

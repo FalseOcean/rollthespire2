@@ -70,6 +70,14 @@ internal static class PredictorOperationSceneChecks
         Check(!row.Cards.Any(c => c.Key == card.Key) && snapshot.State == state,
             "Courier hover repeated the public purchased card or changed captured state");
 
+        var failedRefill = snapshot with { Scene = new PredictorOperationShopScene([entry with
+        { Kind = PredictorShopEntryKind.Relic, Key = Relic("WHETSTONE"), Card = null, RefillIssue = "injected-refill-failure" }], true) };
+        var keptPurchase = SurfaceOperationForecast.BuildShop(failedRefill, entry.Id);
+        Check(keptPurchase.Faults.Length == 1 && keptPurchase.Branches.SelectMany(b => b.Sections).Any(section =>
+            section.Source == Relic("WHETSTONE") && section.Rows.Any(r => r.Action == OperationOutcomeAction.UpgradeCard && !r.Cards.IsEmpty)) &&
+            !keptPurchase.Branches.SelectMany(b => b.Sections).Any(section => section.Source == Relic("THE_COURIER")),
+            "an unavailable replacement must not hide the completed purchase's upgraded cards or invent another offer");
+
         var astrolabe = entry with { Kind = PredictorShopEntryKind.Relic, Key = Relic("ASTROLABE"), Card = null, OperationRefill = null };
         foreach (string item in new[] { "DOLLYS_MIRROR", "GNARLED_HAMMER", "KIFUDA", "PUNCH_DAGGER", "ROYAL_STAMP" })
         {
@@ -155,6 +163,29 @@ internal static class PredictorOperationSceneChecks
                 { Text: OperationTextMode.None, Cards: OperationCardLayout.Groups }),
             "Shop Astrolabe must retain its source D3 layout");
 
+        // A depleted bag gives Circlet before the separate price lookup.
+        // Remove its catalog entry to fail only that second step.
+        foreach (string item in new[] { "ORRERY", "CAULDRON", "DOLLYS_MIRROR", "GNARLED_HAMMER" })
+        {
+            var missingQuote = snapshot with
+            {
+                Scene = new PredictorOperationShopScene([astrolabe with { Key = Relic(item) }], true),
+                Context = context with { Catalog = context.Catalog! with { ShopRelics = [] } },
+                State = state with { PersonalBag = new(false, [], [], []),
+                    Relics = state.Relics.Add(new(state.NextInstanceId, Relic("DRIFTWOOD"), 1)),
+                    NextInstanceId = state.NextInstanceId + 1 }
+            };
+            var partial = SurfaceOperationForecast.BuildShop(missingQuote, entry.Id);
+            var recorded = partial.Branches.Single().Sections.Single(section => section.Source == Relic("THE_COURIER"));
+            var stock = recorded.Rows.Single();
+            Check(partial.Faults.Length == 1 && partial.PurchasedEntryKind == PredictorShopEntryKind.Relic &&
+                recorded.Kind == (item == "ORRERY" ? "OrreryPurchaseRestockNoReroll" : null) &&
+                stock.Models.SequenceEqual([Relic("CIRCLET")]) && stock.Price == null &&
+                partial.Branches.Single().Sections.Any(section => section.Source == Relic(item)) ==
+                    (item is "ORRERY" or "CAULDRON"),
+                item + " must retain the already drawn replacement and the purchased rewards with their original premise");
+        }
+
         var pricedEntry = astrolabe with { Key = Relic("ORRERY"), BaseCost = 100 };
         var priced = snapshot with
         {
@@ -195,6 +226,12 @@ internal static class PredictorOperationSceneChecks
             sections.Single(s => s.Source.Entry == "TINY_MAILBOX").Style?.Text == OperationTextMode.GroupRows &&
             healingPreview.Source == Relic("TINY_MAILBOX"),
             "Heal hover lost actual ordered cards/potions or independent D1/A1 display styles");
+        var missingBottles = rest with { Context = rest.Context with { PotionPool = [] } };
+        var keptDream = SurfaceOperationForecast.BuildRest(missingBottles, PredictorRestAction.Heal);
+        Check(keptDream.Faults.Length == 1 && keptDream.Branches.SelectMany(b => b.Sections)
+            .Single(section => section.Source == Relic("DREAM_CATCHER")).CardGroups.Single().Cards
+            .Select(c => c.Key).SequenceEqual(healed.Rewards.Single(r => r.Kind == PredictorRewardKind.Card).Cards.Select(c => c.Key)),
+            "a later Tiny Mailbox failure discarded the already populated Dream Catcher cards");
         var dreamOnly = SurfaceOperationPreview.BuildRest(rest with { State = restState with { Relics = [restState.Relics[0]] } },
             PredictorRestAction.Heal);
         Check(dreamOnly.Style?.Text == OperationTextMode.None && dreamOnly.Branches.Single().Sections.Length == 1,
@@ -216,6 +253,16 @@ internal static class PredictorOperationSceneChecks
         var secondSacrifice = SurfaceOperationPreview.BuildRewardAlternative(evenSnapshot, rewardId, "SACRIFICE", first);
         Check(secondSacrifice.Branches.SelectMany(b => b.Sections).SelectMany(s => s.Rows).Any(r => r.Models.Contains(Relic("CIRCLET"))),
             "Even sacrifice hover lost the actual generated relic");
+        var drawn = Relic("TEST_UNMODELED_WING_GIFT");
+        var stopped = evenSnapshot with
+        {
+            Context = context with { Operation = context.Operation! with { EligibleRelics = [drawn] } },
+            State = evenSnapshot.State with { PersonalBag = PredictorRelicBag.Empty(false) with { MultiplayerFallback = [drawn] } }
+        };
+        var partialWing = SurfaceOperationForecast.BuildRewardAlternative(stopped, rewardId, "SACRIFICE", first);
+        Check(partialWing.Faults.Length == 1 && partialWing.Notices.Contains("RewardSacrificeProgress:1") &&
+            partialWing.Branches.SelectMany(branch => branch.Sections).Single().Rows.Single().Models.SequenceEqual([drawn]),
+            "Wing progress and the drawn identity survive a failing pickup");
         // Reroll and Wing simultaneously exceed the native two-alternative
         // limit; use the actual single-feature premise for the reroll fixture.
         var rerollSnapshot = rewardSnapshot with { State = sacrificeState with { Relics = [] } };
@@ -224,6 +271,28 @@ internal static class PredictorOperationSceneChecks
         Check(rerollPreview.Branches.Single().Sections.Single().CardGroups.Single().Cards
             .SequenceEqual(rerolled.Rewards.Single(r => r.Id == rewardId).Cards) && rerollPreview.Style?.Text == OperationTextMode.None,
             "Reroll hover must use new exact candidate attributes and D1");
+        var shared = sacrificeState.Streams.Single(stream => stream.Stream == PredictorStream.Niche);
+        var cursor = new PredictorRerollCursor(77, new(shared.S0, shared.S1, shared.S2, shared.S3, shared.Calls), null);
+        var customReward = reward with { RerollRecipe = reward.RerollRecipe! with { RerollCursor = cursor } };
+        var secondReward = customReward with { Id = shownId + 1, CardSelectionEntered = false,
+            Cards = [shown with { Id = shownId + 2 }] };
+        var customScene = new PredictorOperationRewardsScene([customReward, secondReward], rewardId);
+        var customSnapshot = rerollSnapshot with { State = rerollSnapshot.State with { NextInstanceId = shownId + 3 },
+            Scene = customScene };
+        var eventSnapshot = customSnapshot with { Scene = customScene with { EventRng = cursor.Initial,
+            Rewards = customScene.Rewards.Select(row => row with { RerollRecipe = row.RerollRecipe! with
+                { RerollCursor = null, UseEventRng = true } }).ToImmutableArray() } };
+        ImmutableArray<PredictorInput> path = [new RerollCardReward(rewardId), new ExitCardSelection(),
+            new EnterCardSelection(secondReward.Id), new RerollCardReward(secondReward.Id)];
+        var both = PredictorOperation.Preview(customSnapshot, path);
+        var eventReference = PredictorOperation.Preview(eventSnapshot, path);
+        Check(both.Disposition == PredictorInputResult.Accepted && eventReference.Disposition == PredictorInputResult.Accepted &&
+            both.Rewards.Zip(eventReference.Rewards).All(pair => pair.First.Cards.SequenceEqual(pair.Second.Cards)),
+            "Independent reward cursors shared by two rows advance exactly like one native event cursor");
+        var lostSiblingStream = customSnapshot with { Scene = customScene with { Rewards = [customReward,
+            secondReward with { RerollRecipe = secondReward.RerollRecipe! with { RerollCursor = null, UseEventRng = true } }] } };
+        Check(PredictorOperation.Preview(lostSiblingStream, new RerollCardReward(rewardId)).Rewards[0].Cards.SequenceEqual(both.Rewards[0].Cards),
+            "A sibling's missing event cursor leaves an independent direct reroll available");
         Check(baseline.Working == original && rewardSnapshot.State == sacrificeState,
             "Surface projection mutated original snapshots");
         Console.WriteLine("OPERATION_SURFACES Courier replacement/pending payment; heal mixed styles; sacrifice parity/reroll identities PASS");
@@ -300,7 +369,7 @@ internal static class PredictorOperationSceneChecks
         SourceLegacyUnstableShuffle(values, parent);
     }
 
-    private static void SourceLegacyUnstableShuffle<T>(List<T> values, Rng parent)
+    internal static void SourceLegacyUnstableShuffle<T>(List<T> values, Rng parent)
     {
         for (int remaining = values.Count; remaining > 1;)
         {

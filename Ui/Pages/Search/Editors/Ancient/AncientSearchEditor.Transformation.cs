@@ -14,6 +14,7 @@ internal sealed partial class AncientSearchEditor
         public int? PandoraCountOverride;
     }
 
+    internal Func<bool>? StarterDeckReplaced { get; set; }
     internal event Action? TransformationContextChanged;
     internal event Action<string>? TransformationRequested;
     internal Func<int, string, bool>? TransformTakenOver { get; set; }
@@ -132,6 +133,12 @@ internal sealed partial class AncientSearchEditor
         {
             var source = DescribeTransformation(act, selection.Option);
             var name = _names.Resolve(source.Identity, GameContentKind.Relic);
+            if (StarterDeckReplaced?.Invoke() == true)
+            {
+                Text(content, _text.Get("query.custom.starter_targets_paused"), x, y + 8, width, 15, true);
+                y += 48;
+                continue;
+            }
             bool managed = TransformTakenOver?.Invoke(_seat, source.Id) == true;
             bool conflicting = DeclaredTransformationSelections().Any(selection =>
                 TransformationSearchSource.AncientSourceId(selection.Option) is { } other && other != source.Id &&

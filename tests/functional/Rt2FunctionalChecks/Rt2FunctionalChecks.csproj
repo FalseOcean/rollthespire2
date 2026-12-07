@@ -16,6 +16,7 @@
     <CompilerVisibleProperty Include="GodotProjectDir" />
     <Compile Include="Program.cs" />
     <Compile Include="NativeGameFixture.cs" />
+    <Compile Include="HextechRuneAvailabilityChecks.cs" />
     <Compile Include="EncyclopediaEditionChecks.cs" />
     <Compile Include="LiveRunSeedPremisesChecks.cs" />
     <Compile Include="AncientTransformationLocalEditorChecks.cs" />
@@ -25,6 +26,7 @@
     <Compile Include="PredictorCrystalContextChecks.cs" />
     <Compile Include="EventOpportunityPersistenceChecks.cs" />
     <Compile Include="EventOpportunityChecks.cs" />
+    <Compile Include="EventOpportunityGpuChecks.cs" />
     <Compile Include="EventEligibilityCatalogChecks.cs" />
     <Compile Include="EventEligibilityEditorChecks.cs" />
     <Compile Include="CrystalSeedCardChecks.cs" />
@@ -72,15 +74,19 @@
     <Compile Include="FamilyPrivateCompleteCallCostChecks.cs" />
     <Compile Include="InitialRoomNumericalChecks.cs" />
     <Compile Include="FeedbackBundleChecks.cs" />
+    <Compile Include="FeedbackInputUiChecks.cs" />
     <Compile Include="SearchFeedbackChecks.cs" />
     <Compile Include="CombinationRegressionChecks.cs" />
     <Compile Include="CombinationRegressionChecks.Party.cs" />
+    <Compile Include="CombinationRegressionChecks.CapsuleResume.cs" />
     <Compile Include="PersistenceChecks.cs" />
     <Compile Include="DeveloperNotesArchiveChecks.cs" />
     <Compile Include="PresetShareChecks.cs" />
     <Compile Include="PresetWorkbenchChecks.cs" />
     <Compile Include="PartySearchContextChecks.cs" />
     <Compile Include="NativeWorkbenchCheckEnvironment.cs" />
+    <Compile Include="CustomRunSearchChecks.cs" />
+    <Compile Include="CustomRunWorkbenchChecks.cs" />
     <Compile Include="PersistentSearchUiChecks.cs" />
     <Compile Include="ResultMapLayoutChecks.cs" />
     <Compile Include="SaveStatusVersionChecks.cs" />

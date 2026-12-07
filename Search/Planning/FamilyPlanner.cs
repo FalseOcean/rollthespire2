@@ -234,7 +234,7 @@ internal static class FamilyPlanner
                     if (!candidate.Family.UsesGpu || candidate.Family.Cost.ComposedPopulationReference)
                     {
                         var performance = ReadReference(costSnapshot, candidate.Family,
-                            candidate.Family.ResolveConditionPerformance(compact), compact, passed, inputFraction);
+                            candidate.Family.ResolveConditionPerformance(compact), compact, passed, inputFraction, compact ? ordered[0].Family.WindowCapacity : null);
                         double? perInputMs = FamilyPerformanceProjectionMath.PerInputMilliseconds(performance);
                         candidate = compact
                             ? candidate with { CompactPerformance = performance, CompactPerInputMs = perInputMs }
@@ -357,7 +357,7 @@ internal static class FamilyPlanner
                 // Conditional CPU and party prices belong to the actual
                 // prefix/input role; an absent quote remains unknown.
                 if (!candidate.Family.UsesGpu || candidate.Family.Cost.ComposedPopulationReference)
-                    performance = ReadReference(costs, candidate.Family, condition, compact, passedCoverage, inputFraction);
+                    performance = ReadReference(costs, candidate.Family, condition, compact, passedCoverage, inputFraction, ordered[0].Family.WindowCapacity);
                 perInputMs = FamilyPerformanceProjectionMath.PerInputMilliseconds(performance);
             }
             double? expectedWork = compact ? candidate.CompactWorkPerInput : candidate.DenseWorkPerInput;
@@ -401,10 +401,10 @@ internal static class FamilyPlanner
 
     private static FamilyPerformanceReference ReadReference(GpuCostSnapshot? costs, FilterBodyDescription family,
         FamilyConditionPerformanceProjection condition, bool compact, IReadOnlySet<string>? passed = null,
-        double inputFraction = double.NaN)
+        double inputFraction = double.NaN, int? entryWindow = null)
     {
         int? boundedRoots = compact && !family.UsesGpu && family.Cost.UsesBoundedPrefixPopulation &&
-            inputFraction is >= 0 and <= 1 ? family.MaximumRootWindowSize : null;
+            inputFraction is >= 0 and <= 1 ? entryWindow : null;
         return FamilyAuxiliaryEvidence.Read(family.FamilyId, "Planner.PhysicalQuote",
             () => GpuCostSnapshot.ComputationReference(costs, family, condition, compact, passed,
                 referenceRootWindow: passed is not null && !family.UsesGpu

@@ -114,14 +114,14 @@ internal sealed partial class CombatRewardSearchEditor
         var notes = new List<string>();
         if (_draft.Exclusion is not null) notes.Add(_text.Get("query.combat.exclusion.scope"));
         if (_collections is null || snapshots.Length == 0) notes.Add(_text.Get("query.combat.exclusion.no_collections"));
-        if (_collections?.LoadIssues.Count > 0) notes.Add(_text.Get("query.combat.exclusion.load_issues") + " " + string.Join("; ", _collections.LoadIssues));
+        if (_collections?.LoadIssues.Count > 0) notes.Add(_text.Get("query.combat.exclusion.load_issues"));
         if (selected is not null && !currentAvailable) notes.Add(_text.Get("query.combat.exclusion.source_missing"));
         if (snapshots.Any(c => c.Cards.Count == 0)) notes.Add(_text.Get("query.combat.exclusion.empty"));
         if (_draft.Exclusion is { } condition)
         {
             var missing = MissingCollectionCards(condition.CardKeys);
             if (missing is null) notes.Add(_text.Get("query.combat.exclusion.catalog_unknown"));
-            else if (missing.Count > 0) notes.Add(_text.Get("query.combat.exclusion.members_missing") + " " + string.Join(", ", missing.Select(k => k.Serialized)));
+            else if (missing.Count > 0) notes.Add(_text.Get("query.combat.exclusion.members_missing"));
         }
         if (notes.Count == 0)
         {
@@ -137,9 +137,11 @@ internal sealed partial class CombatRewardSearchEditor
         content.CustomMinimumSize = new(width, top + 184 + height + 16);
     }
 
-    private static IReadOnlyList<ModelKey>? MissingCollectionCards(IReadOnlyList<ModelKey> keys)
+    private RuntimeAuthoritySnapshot? _collectionContent;
+    private IReadOnlyList<ModelKey>? MissingCollectionCards(IReadOnlyList<ModelKey> keys)
     {
-        var domain = RuntimeAuthorityEnvironment.Current.Authority.SemanticUniverse.FirstOrDefault(d => d.Domain == RuntimeAuthorityDomains.Cards);
+        var domain = (_collectionContent ?? RuntimeAuthorityEnvironment.Current.Authority).SemanticUniverse
+            .FirstOrDefault(d => d.Domain == RuntimeAuthorityDomains.Cards);
         if (domain?.AuthorityComplete != true) return null;
         var known = domain.Items.Select(i => i.StableIdentity).ToHashSet(StringComparer.Ordinal);
         return keys.Where(k => !known.Contains(k.Serialized)).ToArray();

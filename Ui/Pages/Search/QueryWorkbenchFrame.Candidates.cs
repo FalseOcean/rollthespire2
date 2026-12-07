@@ -19,9 +19,7 @@ internal sealed partial class QueryWorkbenchFrame
         catch (Exception exception)
         {
             _persistence.RecordPresentationFailure(exception, "ManualValidationSetup", action.Result.Seed);
-            ReceiptText(_text.Get("workflow.validation_failed") + (_language == "zh"
-                ? " 原结果与待办已保留；仅能在原查询和兼容环境下检查。\n"
-                : " Original results and pending work are retained; validation requires the original query and a compatible environment.\n") + exception.Message);
+            ReceiptText(_text.Get("issues.manual_validation_setup_failed"));
         }
         TryAuxiliary(RenderResults, "ManualValidationPresentation");
     }
@@ -34,9 +32,9 @@ internal sealed partial class QueryWorkbenchFrame
             ReceiptText(receipt.Accepted ? (_language == "zh" ? "已保存原校验结果；未重复校验。" : "The original validation result was saved without rechecking.")
                 : _text.Get("workflow.unsaved_search"));
         else if (!receipt.ObservationReceived) ReceiptText(_text.Get("workflow.unsaved_search"));
-        else if (receipt.FailureMessage.Length > 0) ReceiptText(_text.Get("workflow.validation_failed") + " " + receipt.FailureMessage);
+        else if (receipt.FailureMessage.Length > 0) ReceiptText(_text.Get("workflow.validation_failed"));
         else ReceiptText(receipt.IsMatch ? _text.Get("workflow.validation_passed") :
-            _text.Get(SearchResultValidationDisplay.StatusKey(receipt.Disposition ?? SearchDisposition.NotEvaluatedByPolicy)) + "\n" + receipt.FailureCode);
+            _text.Get(SearchResultValidationDisplay.StatusKey(receipt.Disposition ?? SearchDisposition.NotEvaluatedByPolicy)));
         if (!receipt.Accepted && receipt.ObservationReceived && !receipt.SaveOnly)
             ReceiptText((_status?.Text ?? "") + "\n" + _text.Get("workflow.unsaved_search"));
         TryAuxiliary(RenderResults, "ManualValidationPresentation");

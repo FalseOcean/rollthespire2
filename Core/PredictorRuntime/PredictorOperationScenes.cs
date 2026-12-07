@@ -35,6 +35,7 @@ internal sealed record PredictorOperationPaidRelic(long EntryId, int BeforeGold,
 internal sealed record PredictorOperationShopScene(ImmutableArray<PredictorShopEntry> Entries,
     bool InventoryOpen, int Revision = 0, PredictorOperationPaidRelic? PendingRelic = null) : PredictorOperationScene
 {
+    internal long? HoveredEntryId { get; init; }
     internal PredictorOperationPaidPurchase? PendingPurchase { get; init; }
     internal PredictorOperationShopRemoval? PendingRemoval { get; init; }
     internal bool IsMerchantRoom { get; init; } = true;
@@ -88,13 +89,11 @@ internal sealed partial class PredictorRun
             scene.Rewards.Select(r => r.Id).Distinct().Count() != scene.Rewards.Length ||
             scene.SelectedRewardId is { } selected && !scene.Rewards.Any(r => r.Id == selected &&
                 r.Kind == PredictorRewardKind.Card && r.Status == PredictorRewardStatus.Open && r.CardSelectionEntered) ||
-            scene.Rewards.Any(r => r.CardSelectionEntered && r.Id != scene.SelectedRewardId) ||
-            scene.EventRng is { } rng && (rng.Calls < 0 || (rng.S0 | rng.S1 | rng.S2 | rng.S3) == 0) ||
-            scene.Rewards.Any(r => r.CanReroll && r.RerollRecipe?.UseEventRng == true) && scene.EventRng == null)
+            scene.Rewards.Any(r => r.CardSelectionEntered && r.Id != scene.SelectedRewardId))
             throw new InvalidDataException("PredictorOperationRewardsInvalid");
         Rewards = scene.Rewards;
         _cardSelection = scene.SelectedRewardId;
-        if (scene.EventRng is { } eventRng)
+        if (scene.EventRng is { Calls: >= 0 } eventRng && (eventRng.S0 | eventRng.S1 | eventRng.S2 | eventRng.S3) != 0)
             _eventRng = Xoshiro256StarStar.FromState(eventRng.S0, eventRng.S1, eventRng.S2, eventRng.S3, eventRng.Calls);
         Phase = PredictorPhase.Rewards;
         if (scene.PendingRemoval is { } removal)
@@ -119,7 +118,7 @@ internal sealed partial class PredictorRun
             e.Revision > scene.Revision || !Enum.IsDefined(e.Kind) ||
             e.Stocked && e.Kind != PredictorShopEntryKind.CardRemoval && (e.Key == null || !e.Key.Value.IsValid) ||
             e.Stocked && (e.Kind is PredictorShopEntryKind.CharacterCard or PredictorShopEntryKind.ColorlessCard) &&
-                (e.Card == null || e.Card.Key != e.Key)) ||
+                (e.Card == null ? !e.IdentityOnly : e.Card.Key != e.Key)) ||
             scene.Entries.Select(e => e.Id).Distinct().Count() != scene.Entries.Length)
             throw new InvalidDataException("PredictorOperationShopInvalid");
         if (scene.PendingPurchase is { } purchase &&

@@ -187,9 +187,13 @@ internal static partial class PredictorLiveRunCapture
                 PredictorCombatDomain.RemoveCardRewards) { NodeId = node });
         // Absence of an implemented hook is an observation dependency, not a
         // blanket admission rule based on game mode or a vanilla character ID.
-        var activeUnmodeled = unmodeled.Where(k => k == Key(player.Character) ||
-            run.Modifiers.Any(m => Key(m) == k) || player.Relics.Any(r => !r.IsMelted && Key(r) == k) ||
-            player.Deck.Cards.Any(c => Key(c) == k || c.Enchantment != null && Key(c.Enchantment) == k));
+        var activeModels = new AbstractModel[] { player.Character }.Concat(run.Modifiers)
+            .Concat(player.Relics.Where(relic => !relic.IsMelted))
+            .Concat(player.Deck.Cards)
+            .Concat(player.Deck.Cards.Select(card => card.Enchantment).OfType<EnchantmentModel>()).ToArray();
+        var activeKeys = activeModels.Select(Key).ToHashSet();
+        var externalKeys = activeModels.Where(Modded).Select(Key).ToHashSet();
+        var activeUnmodeled = unmodeled.Where(activeKeys.Contains);
         foreach (var key in activeUnmodeled)
             pending.Add(new("LiveSourceHooksPending:" + key.Serialized, "Detached hooks are unavailable for " + key.Serialized,
                 PredictorCombatDomain.Deck | PredictorCombatDomain.Relics | PredictorCombatDomain.Gold |
@@ -201,7 +205,12 @@ internal static partial class PredictorLiveRunCapture
                 PredictorCombatDomain.PotionRewards | PredictorCombatDomain.RelicRewards |
                 PredictorCombatDomain.InstanceIds | PredictorCombatDomain.ReturnedCards |
                 PredictorCombatDomain.ExtraCardRewards | PredictorCombatDomain.ExtraGoldRewards |
-                PredictorCombatDomain.RemoveCardRewards) { NodeId = node, UnmodeledRelic = key.Category == "RELIC" ? key : null });
+                PredictorCombatDomain.RemoveCardRewards)
+            {
+                NodeId = node,
+                UnmodeledRelic = key.Category == "RELIC" ? key : null,
+                UnmodeledExternalHookSource = externalKeys.Contains(key) ? key : null
+            });
         context = context with { Live = new(act, canLeaveCurrentNode,
             PredictorRouteCauseEvidence.Normalize(pending)) { PreviousVisits = previousVisits } };
         var detachedRewards = CardRewardSubscriptions(player).Select(reward => new PredictorReward(Id(reward),
@@ -459,6 +468,27 @@ internal static partial class PredictorLiveRunCapture
             Field<Dictionary<RelicRarity, List<RelicModel>>>(bag, "_deques").Select(d =>
                 new PredictorBagBucket(d.Key.ToString(), d.Value.Select(Key).ToImmutableArray())).ToImmutableArray(),
             Field<List<RelicModel>>(bag, "_mpFallbackDequeue").Select(Key).ToImmutableArray()) { HasOriginalCatalog = original != null };
+    }
+
+    internal static bool MatchesPersonalBag(RelicGrabBag native, PredictorRelicBag snapshot)
+    {
+        // Polled only while the shop overview is visible. Compare the live lists without copying the catalog.
+        var lanes = Field<Dictionary<RelicRarity, List<RelicModel>>>(native, "_deques");
+        if (lanes.Count != snapshot.Buckets.Length) return false;
+        foreach (var bucket in snapshot.Buckets)
+        {
+            if (!Enum.TryParse<RelicRarity>(bucket.Rarity, out var rarity) ||
+                !lanes.TryGetValue(rarity, out var entries) || !Matches(entries, bucket.Entries)) return false;
+        }
+        return Matches(Field<List<RelicModel>>(native, "_mpFallbackDequeue"), snapshot.MultiplayerFallback);
+
+        static bool Matches(List<RelicModel> entries, ImmutableArray<ModelKey> keys)
+        {
+            if (entries.Count != keys.Length) return false;
+            for (int i = 0; i < entries.Count; i++)
+                if (Key(entries[i]) != keys[i]) return false;
+            return true;
+        }
     }
 
     internal static PredictorCatalog CompleteCatalog(PredictorCatalog catalog, RunState run, Player player,

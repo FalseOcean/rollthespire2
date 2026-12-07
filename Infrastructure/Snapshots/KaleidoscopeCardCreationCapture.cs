@@ -147,6 +147,10 @@ internal static class KaleidoscopeCardCreationCapture
         var detached = RunState.FromSerializable(copy);
         detached.ActFloor = run.ActFloor;
         if (copy.Acts.ElementAtOrDefault(copy.CurrentActIndex)?.SavedMap is { } map) detached.Map = new SavedActMap(map);
+        // RunManager normally binds this reference when it invokes each modifier's
+        // load hooks. Only the owner reference is needed for a detached pool query.
+        foreach (var modifier in detached.Modifiers)
+            AccessTools.Field(typeof(ModifierModel), "_runState").SetValue(modifier, detached);
         var player = detached.Players.Single(p => p.NetId == live.NetId);
         AddKaleidoscope(player, run.TotalFloor);
         return player;
@@ -203,28 +207,6 @@ internal static class KaleidoscopeCardCreationCapture
             foreach (var potion in player.Potions) yield return potion;
         }
     }
-
-    // An interceptor here receives the already rolled cards. Its replacements are
-    // invisible even when the candidate list and its order were captured perfectly.
-    internal static void CheckRewardResultHooks(Player player)
-    {
-        var stage = AccessTools.Method(typeof(Hook), nameof(Hook.TryModifyCardRewardOptions));
-        if (Harmony.GetPatchInfo(stage)?.Owners is { Count: > 0 } owners)
-            throw new NotSupportedException($"KaleidoscopeRewardResultPatched:{string.Join(",", owners)}");
-
-        foreach (var listenerType in player.RunState.IterateHookListeners(null).Select(model => model.GetType()).Distinct())
-        {
-            foreach (var name in RewardResultMethods)
-            {
-                var implementation = listenerType.GetMethod(name);
-                if (implementation?.DeclaringType is { } type && type.Assembly != typeof(AbstractModel).Assembly)
-                    throw new NotSupportedException($"KaleidoscopeRewardResultListener:{type.FullName}.{name}");
-            }
-        }
-    }
-
-    private static readonly string[] RewardResultMethods =
-        [nameof(AbstractModel.TryModifyCardRewardOptions), nameof(AbstractModel.TryModifyCardRewardOptionsLate)];
 
     internal static IReadOnlyList<CardModel> GetPossibleCards(Player player, CardPoolModel pool)
     {

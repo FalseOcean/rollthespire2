@@ -440,14 +440,16 @@ public enum CombatRewardFastRoutePolicy
 {
     NotApplicable,
     PinnedRealRoute,
-    UnpinnedAssumeUnperturbed
+    UnpinnedAssumeUnperturbed,
+    DeferRealRoutesToExact
 }
 
 public enum CombatRewardExactRoutePolicy
 {
     NotApplicable,
     PinnedRealRoute,
-    UnpinnedVerifyNeutralRealRoute
+    UnpinnedVerifyNeutralRealRoute,
+    UnpinnedVerifyAnyRealRoute
 }
 
 public sealed record CombatRewardRoutePolicyContract(
@@ -732,8 +734,8 @@ public sealed record ExactSearchEvaluationProjection(
         AncientSeaGlassTargetFilters.Any(filter => !filter.IsEmpty) ||
         EventSequenceConditions.Any(condition => !condition.IsEmpty);
     public IReadOnlyList<ModelKey> DeclaredCapsuleContents { get; init; } = [];
-    public bool RequiresRelicSequenceDomain =>
-        TreasureRelics is { IsEmpty: false } ||
+    public bool RequiresRelicSequenceDomain => TreasureRelics is { IsEmpty: false } || HasInitialBagConditions;
+    internal bool HasInitialBagConditions =>
         RelicSequenceConditions.Any(condition => !condition.IsEmpty) || RelicShopSequenceConditions.Any(condition => !condition.IsEmpty);
     public bool RequiresEventSequenceDomain => EventSequenceConditions.Any(condition => !condition.IsEmpty);
     public bool RequiresEventResultDomain => EventResultConditions.Any(condition => condition.IsValid);

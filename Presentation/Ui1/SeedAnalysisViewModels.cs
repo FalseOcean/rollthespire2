@@ -381,18 +381,20 @@ public sealed record NormalCombatRewardBattleViewModel(
     float PotionOddsBefore,
     float PotionOddsAfter,
     float CardRarityOffsetBefore,
-    float CardRarityOffsetAfter,
+    float? CardRarityOffsetAfter,
     PredictionPrecision Precision,
     string PrecisionLabel,
     SourceAuthority Authority,
     SnapshotCompleteness Completeness,
     string RngStream,
     int RngCallCountBefore,
-    int RngCallCountAfter,
+    int? RngCallCountAfter,
     string ReasonCode,
     IReadOnlyList<NormalCombatRewardConditionalAssumption> ConditionalAssumptions,
     string EvidenceCode)
 {
+    public bool CardRewardsComplete { get; init; } = true;
+
     public IReadOnlyList<NormalCombatRewardCardRewardViewModel> CardRewards { get; init; } =
         Array.Empty<NormalCombatRewardCardRewardViewModel>();
 

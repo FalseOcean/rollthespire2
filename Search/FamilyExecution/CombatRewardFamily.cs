@@ -2,6 +2,7 @@ using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Search.Semantics;
 
 namespace RolltheSpire2.Search.FamilyExecution;
 
@@ -26,7 +27,7 @@ internal static partial class CombatRewardFamily
         GpuNumericalVariant numericalVariant = GpuNumericalVariant.NativeFloat64)
     {
         prepared = null;
-        if (model.Authority.PlayersCount != 1 || !HasPredicates(model)) return false;
+        if (model.Authority.PlayersCount != 1 || !AllowsModel(model)) return false;
         if (!TryCreateReplay(model, preferences, 0, out var replay)) return false;
         prepared = Prepare(model, preferences, replay!, preferGpu, numericalVariant);
         return true;
@@ -45,12 +46,7 @@ internal static partial class CombatRewardFamily
         GpuNumericalVariant numericalVariant = GpuNumericalVariant.NativeFloat64)
     {
         prepared = null;
-        if (model.ProfileId != RuntimeProfileId.Beta111 || !model.Authority.CanUseCurrentModel ||
-            model.Authority.PlayersCount is < 2 or > 4 || model.Authority.PlayerSlotIndex < 0 ||
-            model.Authority.PlayerSlotIndex >= model.Authority.PlayersCount ||
-            !HasPredicates(model)) return false;
-        if (model.CompiledSearch.NormalizedQuery.OpeningRoute is { } route &&
-            (!route.IsValid || !Beta110FastRelicCatalog.TryGetId(route.RouteRelicKey, out _))) return false;
+        if (model.Authority.PlayersCount < 2 || !AllowsModel(model)) return false;
         // Combat potions use personal Rewards. The shared opening-potion arrival
         // is deliberately not substituted for this independent stream.
         if (!TryCreateReplay(model, preferences, precedingNicheDraws, out var replay)) return false;
@@ -59,6 +55,19 @@ internal static partial class CombatRewardFamily
     }
     private static bool HasPredicates(SearchModel model) =>
         model.Evaluation.NormalCombatRewardConditions.Any(c => !c.IsEmpty) || model.Evaluation.CombatCardExclusion is { IsEmpty: false };
+
+    internal static bool AllowsModel(SearchModel model)
+    {
+        if (model.CombatRewardRoutePolicy.FastPolicy == CombatRewardFastRoutePolicy.DeferRealRoutesToExact ||
+            !HasPredicates(model)) return false;
+        var query = model.CompiledSearch.NormalizedQuery;
+        if (model.Authority.PlayersCount == 1)
+            return !TransformationAggregateCondition.HasUnresolvedRewardContinuation(query);
+        if (model.ProfileId != RuntimeProfileId.Beta111 || !model.Authority.CanUseCurrentModel ||
+            model.Authority.PlayersCount is < 2 or > 4 || model.Authority.PlayerSlotIndex < 0 ||
+            model.Authority.PlayerSlotIndex >= model.Authority.PlayersCount) return false;
+        return query.OpeningRoute is not { } route || route.IsValid && Beta110FastRelicCatalog.TryGetId(route.RouteRelicKey, out _);
+    }
 
     private static bool TryCreateReplay(SearchModel model, FilterExecutionPreferences preferences,
         int? precedingNicheDraws, out CombatRewardReplay? replay)
@@ -138,11 +147,14 @@ internal static partial class CombatRewardFamily
         var body = new FilterBodyDescription(gpuPreparation, gpu.Revision(false), profile.ProfileId) {
             UsesGpu = true, NumericRequirements = gpu.NumericRequirements,
             InputIdentity = identity, PlayersCount = model.Authority.PlayersCount, CpuWorkers = preferences.WorkerCount,
+            SmallTailCpuMatcher = gpuPlan.UsesObservedOpeningHotLoop ? replay.MatchesObservedHotReference : cpu.SmallTailCpuMatcher,
             WindowCapacity = CombatRewardGpuExecutor.Capacity,
             CpuAlternatives = replay.CanUsePotionPrefix ? [cpu, ordinary] : [ordinary],
             PerformanceProjection = compact => new(Id, gpuPlan.Revision(compact), "C.Neutral.20260907.v1", 1,
                 "NoAcceptedWithinPathCurve;CanonicalAbi1Ready", true),
             Cost = new() {
+                ObservationRevision = geometry => geometry.PrivateInput && !geometry.PrivateOutput
+                    ? ".CompactFinalHeaderPrefix.20261206.v1" : "",
                 PartyChild = new(AllowsHistoricalEnvelope: !replay.UsesChildShuffle && gpuPlan.NumericalVariant != GpuNumericalVariant.IntegerRne && !replay.Plan.NeedsCompleteMatchingReference && !replay.UsesQueryLiteralPartyOpening && !replay.UsesObservedOpening && !replay.UsesNeutralWitness, NumericalRevision: gpuPlan.NumericalVariant == GpuNumericalVariant.IntegerRne ? ".IntegerRne.20261025.v1" : "", CapacityRevision: gpuPlan.BagCapacityRevision, CompleteCombatMatching: replay.Plan.NeedsCompleteMatchingReference, QueryLiteralCombatOpening: replay.UsesQueryLiteralPartyOpening),
                 MinimumComparableInput = _ => 1,
                 CanonicalScope = pricing.Authority.PlayersCount == 1 && !replay.UsesChildShuffle,

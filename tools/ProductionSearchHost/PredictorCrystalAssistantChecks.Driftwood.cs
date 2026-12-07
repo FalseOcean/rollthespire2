@@ -183,7 +183,7 @@ internal static partial class PredictorCrystalAssistantChecks
         {
             var player=Player.CreateForNewRun<Ironclad>(UnlockState.all,1);player.Gold=200;
             var native=RunState.CreateForTest([player],seed:seed,ascensionLevel:ascension);native.CurrentActIndex=EnchantmentChecksEnabled?2:1;
-            stateProperty.SetValue(manager,native);ascensionProperty.SetValue(manager,new MegaCrit.Sts2.Core.Entities.Ascension.AscensionManager(ascension));
+            stateProperty.SetValue(manager,native);ascensionProperty.SetValue(manager,NativeGameFixture.StandardAscension(ascension));
             LocalContext.NetId=player.NetId;
             native.AppendToMapPointHistory(MapPointType.Unknown,RoomType.Event,ModelDb.Event<CrystalSphere>().Id);
             player.AddRelicInternal(ModelDb.GetById<RelicModel>(new ModelId("RELIC","DRIFTWOOD")).ToMutable(),silent:true);
@@ -280,7 +280,7 @@ internal static partial class PredictorCrystalAssistantChecks
                 if(take)
                 {
                     var queue=new Queue<RewardOp>(episode.Skip(1));
-                    using(var selector=CardSelectCmd.UseSelector(new RewardScript(queue))) reward.SelectUnsynchronized().GetAwaiter().GetResult();
+                    using(var selector=NativeGameFixture.UseSelector(new RewardScript(queue))) reward.SelectUnsynchronized().GetAwaiter().GetResult();
                     Check(queue.Count==0,"Native selector consumed exactly the planned episode");
                 }
                 else foreach(var op in episode) if(op.Action=="Reroll") reward.Reroll();

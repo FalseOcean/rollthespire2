@@ -1,5 +1,6 @@
 using RolltheSpire2.Search.Selectivity;
 using RolltheSpire2.Core.Effects.Snapshots;
+using RolltheSpire2.Core.Events;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Authority;
@@ -15,10 +16,13 @@ using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Tests.FastSearch;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Search.Compilation;
+using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Presentation.Ui1;
+using RolltheSpire2.Ui.Persistence;
+using RolltheSpire2.Ui.Workspace;
 
 internal static class FamilyCombatRewardChecks
 {
@@ -29,14 +33,8 @@ internal static class FamilyCombatRewardChecks
         public string Resolve(ModelKey key, GameContentKind kind) => key.Serialized;
     }
 
-    private delegate ushort UnusedPicker(ReadOnlySpan<ushort> source, ReadOnlySpan<ushort> used,
-        ref Beta110FastRng rewards);
-
     private static void CheckOpeningSelection()
     {
-        var select = typeof(CombatRewardOpeningReplay).GetMethod("SelectUnused",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
-            .CreateDelegate<UnusedPicker>();
         ushort[][] sources = [[], [5], [5, 5, 3, 5, 7, 3],
             Enumerable.Range(0, 64).Select(i => (ushort)i).ToArray()];
         ushort[][] exclusions = [[], [5], [5, 5, 3], [99],
@@ -53,7 +51,7 @@ internal static class FamilyCombatRewardChecks
                 var actual = new Beta110FastRng(root);
                 ushort value = eligible.Length == 0 ? Beta110FastDenseId.Invalid :
                     eligible[expected.NextInt(eligible.Length)];
-                Check(select(source, used, ref actual) == value, "Opening selection occurrence rank");
+                Check(OpeningRewardDraws.SelectUnused(source, used, ref actual) == value, "Opening selection occurrence rank");
                 Check(actual.CaptureCheckpoint() == expected.CaptureCheckpoint(), "Opening selection RNG checkpoint");
                 Check(actual.NextInt(1009) == expected.NextInt(1009) &&
                     actual.NextFloat() == expected.NextFloat(), "Opening selection RNG continuation");
@@ -85,6 +83,20 @@ internal static class FamilyCombatRewardChecks
             "Both original orders retain the order of the added curses");
         Check(additive.OutcomeGroups.Count == 1 && additive.OverallImpact == AcquisitionOrderImpact.ProvenIndependent,
             "Different insertion order alone does not change the Bones result");
+        var recorded = additive.OriginalRoutes[0];
+        var legacy = recorded with
+        {
+            RouteProjectionStatus = RouteProjectionStatus.Unknown,
+            ProductRelevantProjectionStatus = ProductRelevantProjectionStatus.Evaluated,
+            ProductRelevantProjectionPrecision = PredictionPrecision.Exact,
+            SharedContinuation = recorded.SharedContinuation with { FinalCursePrecision = PredictionPrecision.Unknown }
+        };
+        Check(legacy.EffectiveRouteStatus == RouteProjectionStatus.Partial &&
+              (legacy with { SharedContinuation = legacy.SharedContinuation with { FinalCursePrecision = PredictionPrecision.Exact } })
+                  .EffectiveRouteStatus == RouteProjectionStatus.Exact,
+            "A legacy route needs both exact product effects and an exact final curse");
+        Check((legacy with { RouteProjectionStatus = RouteProjectionStatus.Unsupported }).EffectiveRouteStatus ==
+              RouteProjectionStatus.Unsupported, "An explicit route decision survives replay");
         var withoutCurse = captured.WithEffectAuthority(captured.EffectAuthority! with
         {
             BonesEligibleRelics = [tress, BaseGameModelKeys.Relics.HeftyTablet],
@@ -209,6 +221,7 @@ internal static class FamilyCombatRewardChecks
             return 0;
         }
         var terminalCardFixtures = CheckTerminalCardGate(Query);
+        CheckCapturedPoolAdmission().GetAwaiter().GetResult();
         var empty = ModelKeySetFilter.Empty;
         var gold = new NormalCombatRewardSearchCondition(3, empty, NormalCombatPotionRequirement.Any, empty, 12, null);
         var basis = NeowSearchFilter.Empty with { NormalCombatRewardConditions = [gold] };
@@ -640,6 +653,358 @@ internal static class FamilyCombatRewardChecks
         return 0;
     }
 
+    private static async Task CheckCapturedPoolAdmission()
+    {
+        const string seed = "000000000000";
+        const int scans = 64;
+        var context = ProductionSearchReplay.Read<ProductionSearchReplayContext>(
+            "tools/ProductionSearchHost/Corpus/v1/context.json").Context;
+        var source = context.Authority.EffectAuthority!;
+        var input = TrustedRootHashInput.FromCanonicalSeed(RuntimeProfileRegistry.Select(context.Detection), seed);
+        var query = SearchQuery.Empty with
+        {
+            OpeningRoute = new(BaseGameModelKeys.Relics.LargeCapsule),
+            CombatPotionRewards = new(1, CombatRewardSequenceOrderMode.Ordered,
+                [new(CombatPotionSlotRequirement.DropSpecific, new("POTION", "ENTROPIC_BREW"))])
+        };
+        PreparedSearch Compile(NeowEffectAuthoritySnapshot effects, SearchQuery? authored = null, string start = seed)
+        {
+            var scoped = context with { Authority = context.Authority.WithEffectAuthority(effects) };
+            return SearchPreparationCompiler.Compile(SearchCompiler.Compile(authored ?? query, scoped),
+                new(start, scans, scans + 1, 1, ManualFamilyOrder: [CombatRewardFamily.Id])).Plan
+                ?? throw new InvalidOperationException("Combat captured-pool request must compile");
+        }
+        CombatRewardPreparation? Prepare(PreparedSearch request, bool gpu) =>
+            CombatRewardFamily.TryPrepare(request.Model, FilterExecutionPreferences.From(request.RunOptions),
+                out var prepared, preferGpu: gpu) ? prepared : null;
+
+        var complete = Compile(source);
+        Check(ProductionExactSearchEvaluator.Evaluate(complete.Model, input).IsMatch &&
+            Prepare(complete, false)?.Replay.Matches(input.RootHash) == true,
+            "Captured reference finds the first-battle Entropic Brew");
+        var unverifiedBehavior = Compile(source with { CharacterRewardIdentityPoolExact = true,
+            CharacterRewardPoolExact = false, CharacterRewardHooksNoOpExact = false, PotionProcurementHooksNoOpExact = false });
+        var available = Prepare(unverifiedBehavior, true);
+        Check(available is { GpuPlan: not null } && !available.Replay.Plan.CardPoolAuthorityExact &&
+            available.Replay.Matches(input.RootHash), "Complete ordered inputs still prepare both realizations without behavior verification");
+
+        var removed = new ModelKey("POTION", "SOLDIERS_STEW");
+        var remainder = source.PotionPool!.Where(potion => potion.PotionKey != removed).ToArray();
+        Check(remainder.Length + 1 == source.PotionPool!.Count, "Captured source contains one Soldier's Stew");
+        var partialEffects = source with { PotionPoolExact = false, PotionPool = remainder };
+        var partialPotion = Compile(partialEffects);
+        Check(!CombatRewardReplay.TryCompile(partialPotion.Model, out var catalog, out var invalid, out string issue) &&
+            !invalid.Enabled && issue == "CombatRewardPotionPoolCaptureIncomplete" && catalog.CombatRewardPotionPool.HasAtLeastPerRarity(1),
+            "All rarity buckets can be populated while the ordered combat potion source is incomplete");
+        var partialCard = Compile(source with { CharacterRewardPoolExact = false, CharacterRewardIdentityPoolExact = false });
+        Check(!CombatRewardReplay.TryCompile(partialCard.Model, out var cards, out _, out issue) &&
+            issue == "CombatRewardCardPoolCaptureIncomplete" && cards.CombatRewardCardPool.TotalCount >= 3,
+            "Unverified card membership/order differs from unverified card behavior");
+        Check(ProductionExactSearchEvaluator.Evaluate(partialPotion.Model, input).Evaluation.Disposition == SearchDisposition.Unknown &&
+            Prepare(partialPotion, false) == null && Prepare(partialPotion, true) == null,
+            "Incomplete ordered potion input leaves the specific potion for Exact on both realizations");
+
+        string PreviousIdentity(PreparedSearch request) =>
+            SearchContinuationIdentity.For(request.Model.CompiledSearch, request.Model.CombatRewardRoutePolicy);
+        Check(new[] { complete, unverifiedBehavior, Compile(partialEffects, SearchQuery.Empty),
+                Compile(partialEffects with { PotionPool = null }) }.All(request =>
+                SearchContinuationIdentity.For(request) == PreviousIdentity(request)),
+            "Complete inputs, unrelated queries and previously unavailable filters keep their old continuation identities");
+        var old = new SearchContinuationSnapshot(partialPotion.Model.CompiledSearch.SemanticFingerprint,
+            partialPotion.SnapshotFingerprint, scans, [], [2UL]) { ContinuationFingerprint = PreviousIdentity(partialPotion) };
+        string fingerprint = SearchContinuationIdentity.For(partialPotion);
+        Check(fingerprint != old.ContinuationFingerprint && !SearchContinuationIdentity.Matches(old, partialPotion, fingerprint) &&
+            SearchContinuationIdentity.UsesPreviousScanRules(old, partialPotion) &&
+            SearchContinuationIdentity.UsesPreviousScanRules(old with { ContinuationFingerprint = "" }, partialPotion),
+            "Only the old affected frontier requires the ordered pool revision, including the legacy identity form");
+
+        PreparedSearch CheckReopen(SearchQuery authored, PreparedSearch original, SearchContinuationSnapshot frontier,
+            bool recordCoverage = true, bool requiresRestart = true)
+        {
+            var folder = Directory.CreateTempSubdirectory("rt2-combat-pool-revision-");
+            try
+            {
+                var store = new SearchWorkspace(folder.FullName, false);
+                var draft = new WorkbenchSearchDraft(original.Model.CharacterKey, original.Model.Ascension,
+                    authored, context.EvaluationAssumptions.AncientEligibilityAssumptions);
+                store.EnsureEnvironment(new SearchEnvironmentSignature { CaptureComplete = true,
+                    Fingerprint = "combat-pool-revision-fixture", GameVersionIdentity = context.Detection.NormalizedVersion });
+                if (frontier.MapSearch is { } oldMap)
+                {
+                    // These attempts share an authored request and environment,
+                    // but the earlier range was scanned under another map policy.
+                    Check(store.TrySetPersistentOrigin(seed, out _, out _), "Choose the alternate map entrance");
+                    var alternate = SearchPreparationCompiler.Compile(original.Model.CompiledSearch,
+                        original.RunOptions with { StartSeed = seed,
+                            MapLossy = original.MapLossy.Enabled ? MapLossyOptions.Default : new(true, 8192) }).Plan!;
+                    var alternateRun = store.PrepareSearchStart(draft, alternate, null);
+                    store.BindPreparedResultWorkspace(alternateRun);
+                    var earlierMap = new MapSearchProvenance(alternate.MapLossy, alternate.MapLossy.Enabled,
+                        alternate.MapLossy.Enabled ? "GPU" : "FullFinal",
+                        alternate.MapLossy.Enabled ? MapLossyOptions.CurrentStrategy : "FullFinal", "", "", [], 0, 8, "alternate-map-attempt");
+                    string earlierFingerprint = PreviousIdentity(alternate) +
+                        (alternate.MapLossy.Enabled ? ":MapLossy:" + alternate.MapLossy.Identity : "");
+                    var earlierFrontier = new SearchContinuationSnapshot(alternate.Model.CompiledSearch.SemanticFingerprint,
+                        alternate.SnapshotFingerprint, 8, [], []) { ContinuationFingerprint = earlierFingerprint, MapSearch = earlierMap };
+                    store.SaveCheckpoint(new(SearchRunState.Completed, 8, 0, 8, 9, 0, 0, SearchDisposition.Unknown, "", false),
+                        earlierFrontier, 8, targetHistory: alternateRun.History, targetBatch: alternateRun.Batch);
+
+                    if (original.MapLossy.Enabled)
+                    {
+                        string retiredStart = Beta110SeedCodec.FormatOrdinal(10);
+                        Check(store.TrySetPersistentOrigin(retiredStart, out _, out _), "Select the retired map-strategy entrance");
+                        var retired = SearchPreparationCompiler.Compile(original.Model.CompiledSearch,
+                            original.RunOptions with { StartSeed = retiredStart }).Plan!;
+                        var retiredRun = store.PrepareSearchStart(draft, retired, null);
+                        store.BindPreparedResultWorkspace(retiredRun);
+                        var retiredMap = oldMap with
+                            { Strategy = "AssignmentPrevious", StartOrdinal = 10, EndOrdinalExclusive = 14, AttemptFingerprint = "retired-map-attempt" };
+                        store.SaveCheckpoint(new(SearchRunState.Completed, 4, 0, 4, 5, 0, 0, SearchDisposition.Unknown, "", false),
+                            frontier with { NextOrdinal = 14, MapSearch = retiredMap,
+                                ContinuationFingerprint = PreviousIdentity(retired) + ":MapLossy:AssignmentPrevious:batch=8192" },
+                            14, targetHistory: retiredRun.History, targetBatch: retiredRun.Batch);
+                    }
+                }
+                string origin = original.CanonicalStartSeed;
+                Check(store.TrySetPersistentOrigin(origin, out _, out _), "Set up previous scan's origin");
+                var previous = store.PrepareSearchStart(draft, original, null);
+                store.BindPreparedResultWorkspace(previous);
+                const ulong published = 18;
+                string savedSeed = Beta110SeedCodec.FormatOrdinal(published);
+                store.AppendResult(new(savedSeed, original.Model.ProfileId, original.Model.CharacterKey,
+                    original.Model.Ascension, original.SnapshotFingerprint, original.Model.Authority,
+                    SearchQueryEvaluation.Unknown("PreviousUnverifiedCombatRow")), original.Model.CompiledSearch.SemanticFingerprint);
+                var pending = new SearchPendingCandidate(17, Beta110SeedCodec.FormatOrdinal(17), "Exact", "FixtureFailure",
+                    "original failure", frontier.SemanticFingerprint, frontier.SnapshotFingerprint, DateTimeOffset.UtcNow);
+                frontier = frontier with { PendingCandidates = [pending], PublishedOrdinals = [published], UnreceivedOrdinals = [19] };
+                int count = checked((int)frontier.NextOrdinal);
+                var progress = new SearchProgressSnapshot(SearchRunState.Completed, count, 0, count, count + 1,
+                    0, 0, SearchDisposition.Unknown, "", false);
+                if (recordCoverage)
+                    store.SaveCheckpoint(progress, frontier, frontier.NextOrdinal, targetHistory: previous.History, targetBatch: previous.Batch);
+                else
+                    store.SaveCheckpoint(progress, frontier, frontier.NextOrdinal);
+                store.FlushAll();
+
+                PreparedSearch AtCursor() => SearchPreparationCompiler.Compile(original.Model.CompiledSearch,
+                    original.RunOptions with { StartSeed = store.CurrentNextCursorSeed }).Plan!;
+                store = new(folder.FullName, false);
+                Check(AtCursor().CanonicalStartSeed == Beta110SeedCodec.FormatOrdinal(frontier.NextOrdinal),
+                    "Old search really persisted past the witness");
+                Check(!recordCoverage || store.RecentQueries.Single().SeedCoverage?.Ranges.Contains(
+                    new SeedScanRange(previous.Batch.Start!.ScanStartOrdinal!.Value, frontier.NextOrdinal)) == true,
+                    "Recorded old range comes from the actual search start and checkpoint");
+
+                var other = query with { CombatPotionRewards = new(1, CombatRewardSequenceOrderMode.Ordered,
+                    [new(CombatPotionSlotRequirement.DropSpecific, new("POTION", "FIRE_POTION"))]) };
+                string changedOrigin = Beta110SeedCodec.FormatOrdinal(1024);
+                Check(store.TrySetPersistentOrigin(changedOrigin, out _, out _), "Change the global origin for a separate query");
+                var explicitlyChanged = store.ResolveSearchStart(draft, AtCursor());
+                Check(explicitlyChanged.ExplicitOriginChangeId.Length != 0 && explicitlyChanged.Plan.CanonicalStartSeed == changedOrigin &&
+                    explicitlyChanged.InitialContinuation?.NextOrdinal == 1024,
+                    "A pending explicit origin outranks the old range when reopening the affected query");
+                var unrelated = Compile(partialEffects, other, store.CurrentNextCursorSeed);
+                var unrelatedRun = store.PrepareSearchStart(draft with { Query = other }, unrelated, null);
+                Check(unrelatedRun.Batch.Start!.Plan.CanonicalStartSeed == changedOrigin, "The separate query starts at its selected entrance");
+                store.BindPreparedResultWorkspace(unrelatedRun);
+                store.SaveCheckpoint(progress, unrelatedRun.Batch.Start.Resolution.InitialContinuation! with { NextOrdinal = 1032 },
+                    1032, targetHistory: unrelatedRun.History, targetBatch: unrelatedRun.Batch);
+                store.FlushAll();
+                store = new(folder.FullName, false);
+                Check(string.IsNullOrEmpty(store.Cursor.PendingOriginChangeId) && store.CurrentNextCursorOrdinal == 1032,
+                    "The unrelated scan durably consumes the explicit change and advances its own window");
+
+                var nextRequest = AtCursor();
+                var start = store.PrepareSearchStart(draft, nextRequest, null);
+                var redo = start.Batch.Start!.Resolution;
+                if (!requiresRestart)
+                {
+                    Check(redo.InitialContinuation is null && redo.Plan.CanonicalStartSeed == nextRequest.CanonicalStartSeed,
+                        "A Trial-only historical revision does not rewind a combat search it could never run");
+                    return redo.Plan;
+                }
+                ulong expectedOrdinal = recordCoverage ? previous.Batch.Start!.ScanStartOrdinal!.Value : 1024UL;
+                string expected = Beta110SeedCodec.FormatOrdinal(expectedOrdinal);
+                Check(redo is { Continuation: null, InitialContinuation: { } initial } &&
+                    redo.Plan.CanonicalStartSeed == expected && initial.NextOrdinal == expectedOrdinal &&
+                    initial.PendingCandidates.Count == 0 && initial.PublishedOrdinals.Count == 0 && start.Batch.Results.Any(row => row.Seed == savedSeed),
+                    "Reopened workspace replays the archived range (or the saved origin if absent), retaining the old row");
+                store.BindPreparedResultWorkspace(start);
+                store.FlushAll();
+                store = new(folder.FullName, false);
+                var restored = store.ResolveSearchStart(draft, nextRequest);
+                var retained = store.RecentQueries.Single(record => record.Id == start.History!.Id).RetainedContinuations.Single();
+                Check(restored.Continuation?.ContinuationFingerprint == SearchContinuationIdentity.For(original) &&
+                    restored.Continuation.NextOrdinal == expectedOrdinal && restored.Plan.CanonicalStartSeed == expected &&
+                    retained.NextOrdinal == frontier.NextOrdinal && retained.PendingCandidates.Single().ExceptionText == pending.ExceptionText &&
+                    retained.PublishedOrdinals.SequenceEqual(frontier.PublishedOrdinals) &&
+                    retained.UnreceivedOrdinals!.SequenceEqual(frontier.UnreceivedOrdinals!) &&
+                    store.DisplayResults.Any(row => row.Seed == savedSeed),
+                    "New frontier and archived row, pending cause, acknowledgements and deliveries survive another reopen");
+                return restored.Plan;
+            }
+            finally { folder.Delete(recursive: true); }
+        }
+
+        var recovery = CheckReopen(query, partialPotion, old);
+        CheckReopen(query, partialPotion, old with { ContinuationFingerprint = "" });
+        CheckReopen(query, partialPotion, old, recordCoverage: false);
+
+        var withMap = query with { StandardMaps = [new(1, StandardMapMetric.GuaranteedElite, StandardMapComparison.AtLeast, 1)] };
+        var lossy = SearchPreparationCompiler.Compile(SearchCompiler.Compile(withMap, partialPotion.Model.CompiledSearch.Context),
+            partialPotion.RunOptions with { StartSeed = Beta110SeedCodec.FormatOrdinal(16), MapLossy = new(true, 8192) }).Plan!;
+        var oldLossy = new SearchContinuationSnapshot(lossy.Model.CompiledSearch.SemanticFingerprint,
+            lossy.SnapshotFingerprint, scans, [], [])
+        {
+            ContinuationFingerprint = PreviousIdentity(lossy) + ":MapLossy:" + lossy.MapLossy.Identity,
+            MapSearch = new(lossy.MapLossy, true, "GPU", MapLossyOptions.CurrentStrategy, "", "", [], 16, (ulong)scans, "lossy-map-attempt")
+        };
+        var legacyLossy = oldLossy with { ContinuationFingerprint = "" };
+        Check(SearchContinuationIdentity.UsesPreviousScanRules(legacyLossy, lossy) &&
+            !SearchContinuationIdentity.UsesPreviousScanRules(legacyLossy with
+                { MapSearch = legacyLossy.MapSearch! with { Strategy = "AssignmentPrevious" } }, lossy),
+            "A fingerprint-less map frontier with a different physical proposal strategy is in another scope");
+        CheckReopen(withMap, lossy, oldLossy);
+        var fullWithMap = SearchPreparationCompiler.Compile(lossy.Model.CompiledSearch,
+            lossy.RunOptions with { MapLossy = MapLossyOptions.Default }).Plan!;
+        var oldFullWithMap = oldLossy with
+        {
+            ContinuationFingerprint = PreviousIdentity(fullWithMap), SnapshotFingerprint = fullWithMap.SnapshotFingerprint,
+            MapSearch = oldLossy.MapSearch! with
+                { RequestedOptions = fullWithMap.MapLossy, Applied = false, Backend = "FullFinal", Strategy = "FullFinal" }
+        };
+        CheckReopen(withMap, fullWithMap, oldFullWithMap);
+
+        // Frozen 04af0aa1 ran these exact inputs to ordinal 256 with zero
+        // deliveries. A full rescan now delivers the uncertain seed ...03W.
+        var scoped = context with { Authority = context.Authority.WithEffectAuthority(partialEffects) };
+        var basic = new MorphicGroveCard(new("CARD", "STRIKE_IRONCLAD"), "IRONCLAD_CARD_POOL", "Attack",
+            "Basic", 0, 1, true, true, null);
+        var reward = basic with { CardKey = new("CARD", "PERFECTED_STRIKE"), Rarity = "Common" };
+        var combined = query with { TransformationAggregate = new(TransformationOpening.None, TransformationPickupOrder.Any,
+            false, false, false, TransformationAggregatePredicate.ContainsMultiset, 0, [])
+        {
+            Symbiote = true, TrialNondescript = true,
+            EventScenario = new(scoped.Authority, new("InitialBasics", true, true, null),
+                [new("basic:0", basic, [reward]), new("basic:1", basic, null)]),
+            ResultRequirements = [new(["E.SYMBIOTE"], TransformationAggregatePredicate.ContainsMultiset, 0, [reward.CardKey])]
+        } };
+        var combinedPlan = SearchPreparationCompiler.Compile(SearchCompiler.Compile(combined, scoped),
+            new(seed, 256, 257, 1, ManualFamilyOrder: [CombatRewardFamily.Id])).Plan!;
+        const string preTrial = "v1:3A8F79AA0B5CD1BFB52E8EE6F94C4E8710360B1BEA6C34CB2F7D664FA5F960B7";
+        const string oldAttempt = "b9eafd346531a8ed4aa3e463873748326d9955b3d6dff40fccf8a70582953e8b";
+        var oldCombined = new SearchContinuationSnapshot(combinedPlan.Model.CompiledSearch.SemanticFingerprint
+            [..^("|" + TransformationAggregateCondition.IndependentTrialCaseRevision).Length], oldAttempt, 256, [], [])
+            { ContinuationFingerprint = preTrial };
+        var recoveredCombined = CheckReopen(combined, combinedPlan, oldCombined);
+        var trialOnly = SearchQuery.Empty with { TransformationAggregate = combined.TransformationAggregate };
+        var trialPlan = Compile(partialEffects, trialOnly);
+        var oldTrial = new SearchContinuationSnapshot(trialPlan.Model.CompiledSearch.SemanticFingerprint
+            [..^("|" + TransformationAggregateCondition.IndependentTrialCaseRevision).Length], "legacy-trial-attempt", 64, [], []);
+        CheckReopen(trialOnly, trialPlan, oldTrial, requiresRestart: false);
+        Check(!SearchContinuationIdentity.UsesPreviousScanRules(oldCombined, partialPotion) &&
+            !SearchContinuationIdentity.UsesPreviousScanRules(oldCombined, complete) &&
+            !SearchContinuationIdentity.UsesPreviousScanRules(oldCombined with {
+                ContinuationFingerprint = preTrial + ":MapLossy:other" }, combinedPlan),
+            "A different query, pool capture or lossy scope cannot restart this scan");
+
+        var world = context.Authority.WorldAuthority!;
+        var generation = world.Beta109Generation!;
+        var partialGeneration = generation with
+        {
+            SharedAncients = [], SharedAncientReferenceIds = [], SharedAncientCatalogExact = false,
+            AncientEventContexts = generation.AncientEventContexts.Where(ancient => ancient.AncientKey.Entry != "DARV").ToArray()
+        };
+        var ancientOnly = SearchQuery.Empty with
+        {
+            LegacyWorld = SearchQuery.Empty.LegacyWorld with
+                { AncientOptionFilters = [new(2, new([new ModelKey("RELIC", "ASTROLABE")], [], []))] }
+        };
+        var triple = combined with { LegacyWorld = ancientOnly.LegacyWorld };
+        PreparedSearch CompileAncient(SearchQuery authored, bool missingCombat, bool missingAncient)
+        {
+            var captured = context with
+            {
+                Authority = context.Authority.WithEffectAuthority(missingCombat ? partialEffects : source)
+                    .WithWorldAuthority(world with { Beta109Generation = missingAncient ? partialGeneration : generation })
+            };
+            return SearchPreparationCompiler.Compile(SearchCompiler.Compile(authored, captured),
+                new(seed, 256, 257, 1, ManualFamilyOrder: [CombatRewardFamily.Id, "A.AncientOption"])).Plan!;
+        }
+
+        // These fingerprints were captured from the original and pre-Ancient-pool
+        // binaries using the same authored query and frozen input documents.
+        var pastAncient = CompileAncient(ancientOnly, false, true);
+        var oldAncient = new SearchContinuationSnapshot(pastAncient.Model.CompiledSearch.SemanticFingerprint,
+            "a497ccddaac42c69819b5a8d83fc1ba71f237ca8733a17301bc20d60542a088a", 256, [], [])
+            { ContinuationFingerprint = "v1:32C40D87724E8BECA35C47E36D9B553792DE793BA409BBE5584B6724C40A758E" };
+        var recoveredAncient = CheckReopen(ancientOnly, pastAncient, oldAncient);
+
+        var allAffected = CompileAncient(triple, true, true);
+        var originally = new SearchContinuationSnapshot(allAffected.Model.CompiledSearch.SemanticFingerprint
+            [..^("|" + TransformationAggregateCondition.IndependentTrialCaseRevision).Length],
+            "da22ffc62ec3868a6845cc53a56b79741a6e5138d53f622d79a4779da88de9b9", 256, [], [])
+            { ContinuationFingerprint = "v1:B9F8D479D76ACE247AFB6219CB14540AC94D31D1F4585957AD6D4FE7D552BECC" };
+        const string afterTrial = "v1:721C5BDDC58E312F7D98CA065E0C904170383D59FBE4995F1B2781CA1FC60FAB";
+        const string afterCombat = afterTrial + ":CombatRewardOrderedPools.v1";
+        CheckReopen(triple, allAffected, originally);
+        CheckReopen(triple, allAffected, originally with { ContinuationFingerprint = afterTrial });
+        CheckReopen(triple, allAffected, originally with { ContinuationFingerprint = afterCombat });
+        Check(!SearchContinuationIdentity.UsesPreviousScanRules(originally with
+            { ContinuationFingerprint = afterTrial + ":AncientOptionCompleteSharedPool.v1" }, allAffected),
+            "The triple request cannot have been saved with Ancient-only revision and no combat correction");
+
+        foreach (var (missingCombat, missingAncient, prior, rewinds) in new[]
+        {
+            (false, false, "v1:8CCE5802F5FC6BC95FD3ED0071E4990285B972282B92E56494BBE99797DA00A9", false),
+            (true, false, "v1:4DD877B4C7B48063B3C78582CE602B3F8933EFDA94620A8A873BD91203E5F163:CombatRewardOrderedPools.v1", false),
+            (false, true, "v1:DC6CA7B75E5F0D35EECB4FA9C07E6E64A4640479982AE4EDD16E4A91F8BD621F", true)
+        })
+        {
+            var oneScope = CompileAncient(triple, missingCombat, missingAncient);
+            Check(SearchContinuationIdentity.UsesPreviousScanRules(originally with { ContinuationFingerprint = prior }, oneScope) == rewinds &&
+                (SearchContinuationIdentity.For(oneScope) == prior) == !rewinds,
+                "The combined request revises only the capture that remains incomplete");
+        }
+        await using (var ancientRun = FamilyExecutionCoordinator.Start(recoveredAncient, queueCapacity: 512, gpuAvailable: false))
+        {
+            await ancientRun.Completion.WaitAsync(TimeSpan.FromSeconds(30));
+            bool recovered = false;
+            while (ancientRun.TryReadCandidate(out var row))
+            {
+                recovered |= row!.Seed == seed && row.IsUnverified;
+                ancientRun.AcknowledgeCandidate(row.Seed);
+            }
+            Check(recovered && ancientRun.CaptureContinuation()?.NextOrdinal == 256,
+                "The Ancient rescan delivers the uncertain seed inside its previously rejected window");
+        }
+
+        await using (var combinedRun = FamilyExecutionCoordinator.Start(recoveredCombined, queueCapacity: 512, gpuAvailable: false))
+        {
+            await combinedRun.Completion.WaitAsync(TimeSpan.FromSeconds(30));
+            bool recovered = false;
+            while (combinedRun.TryReadCandidate(out var row))
+            {
+                recovered |= row!.Seed == "00000000003W" && row.IsUnverified;
+                combinedRun.AcknowledgeCandidate(row.Seed);
+            }
+            Check(recovered && combinedRun.CaptureContinuation()?.NextOrdinal == 256,
+                "The combined rescan recovers the uncertain root inside the pre-Trial combat frontier");
+        }
+
+        await using var session = FamilyExecutionCoordinator.Start(recovery, queueCapacity: scans * 2, gpuAvailable: false);
+        await session.Completion.WaitAsync(TimeSpan.FromSeconds(20));
+        bool found = false;
+        while (session.TryReadCandidate(out var candidate))
+        {
+            if (candidate!.Seed == seed) found = candidate.IsUnverified;
+            session.AcknowledgeCandidate(candidate.Seed);
+        }
+        Check(found && session.GetProgress().ScannedCount == scans && session.CaptureContinuation()?.NextOrdinal == scans,
+            "The normal scheduled search retains the uncertain seed and advances after delivery");
+        Console.WriteLine("C_CAPTURED_POOL_ADMISSION seed=" + seed + ";completeMatch=True;partialUnverifiedDelivery=True;next=" + scans);
+    }
+
     private static void CheckPreparedCardSelection()
     {
         // Independent expected results: filter the original ordered entries,
@@ -769,11 +1134,39 @@ internal static class FamilyCombatRewardChecks
             Context = request.Model.CompiledSearch.Context with { Authority = authority } } } };
     }
 
+    private static void CheckAnyOpeningScope(PreparedSearch source)
+    {
+        var context = source.Model.CompiledSearch.Context;
+        var query = source.Model.CompiledSearch.Query;
+        var broad = query with { AllowAnyCombatRewardOpening = true };
+        var options = ProductionSearchReplay.JsonOptions;
+        var oldJson = System.Text.Json.JsonSerializer.Serialize(query, options);
+        var newJson = System.Text.Json.JsonSerializer.Serialize(broad, options);
+        Check(!oldJson.Contains(nameof(SearchQuery.AllowAnyCombatRewardOpening)) &&
+            System.Text.Json.JsonSerializer.Deserialize<SearchQuery>(oldJson, options)!.AllowAnyCombatRewardOpening == false &&
+            System.Text.Json.JsonSerializer.Deserialize<SearchQuery>(newJson, options)!.AllowAnyCombatRewardOpening,
+            "original search scope round-trips; existing neutral records keep their serialized identity");
+        var neutral = SearchCompiler.Compile(query, context);
+        var any = SearchCompiler.Compile(broad, context);
+        Check(SearchContinuationIdentity.For(neutral) != SearchContinuationIdentity.For(any),
+            "different unpinned reward scopes cannot resume each other's scanned prefix");
+        var prepared = SearchPreparationCompiler.Compile(any, source.RunOptions).Plan!;
+        Check(!CombatRewardFamily.AllowsModel(prepared.Model) &&
+            !CombatRewardReplay.TryCompile(prepared.Model, out _, out _, out _) &&
+            prepared.Model.CombatRewardRoutePolicy.ExactPolicy == CombatRewardExactRoutePolicy.UnpinnedVerifyAnyRealRoute,
+            "the neutral C baseline cannot reject any actual reward opening");
+        var pinned = query with { OpeningRoute = new(BaseGameModelKeys.Relics.SilkenTress) };
+        Check(SearchContinuationIdentity.For(SearchCompiler.Compile(pinned, context)) ==
+            SearchContinuationIdentity.For(SearchCompiler.Compile(pinned with { AllowAnyCombatRewardOpening = true }, context)),
+            "an explicitly pinned opening retains its original scan identity in either setting");
+    }
+
     private static void CheckRealNeutralWitness(Func<NeowSearchFilter, PreparedSearch> query)
     {
         var impossible = NeowSearchFilter.Empty with { NormalCombatRewardConditions =
             [new(1, ModelKeySetFilter.Empty, NormalCombatPotionRequirement.Any, ModelKeySetFilter.Empty, null, 0)] };
         var source = query(impossible);
+        CheckAnyOpeningScope(source);
         ModelKey[] actualWhitelist = [BaseGameModelKeys.Relics.CursedPearl, BaseGameModelKeys.Relics.DowsingRod,
             BaseGameModelKeys.Relics.FishingRod, BaseGameModelKeys.Relics.GoldenPearl,
             BaseGameModelKeys.Relics.LavaRock, BaseGameModelKeys.Relics.PreciseScissors,

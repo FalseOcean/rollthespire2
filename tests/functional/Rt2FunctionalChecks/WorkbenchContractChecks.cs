@@ -420,7 +420,8 @@ internal static class WorkbenchContractChecks
                 GameVersion = runtime.Detection.NormalizedVersion, Profile = runtime.Profile.ProfileId,
                 NeowEditor = null, EventEditor = null, TransformationEditor = null,
                 Players = Enumerable.Range(0, 2).Select(slot => new WorkbenchPlayerDraft(slot, captured.Character,
-                    MegaCrit.Sts2.Core.Unlocks.UnlockState.all.ToSerializable(), "AssumedFullyUnlocked") {
+                    SeedSearchEnvironmentInputs.Ordinary(captured.Environment, runtime)?.FullUnlocks()
+                        ?? MegaCrit.Sts2.Core.Unlocks.UnlockState.all.ToSerializable(), "AssumedFullyUnlocked") {
                     NeowEditor = authored.NeowEditor! with { TransformTargets = slot == 0 ? [card, null, null] : [null, card, null] },
                     EventEditor = authored.EventEditor! with { InactiveResultEvents = slot == 0 ? ["MORPHIC_GROVE"] : ["MORPHIC_GROVE", "TRIAL"] }
                 }).ToArray(),
@@ -431,6 +432,7 @@ internal static class WorkbenchContractChecks
                 draft.Players.Select(p => new { p.Slot, p.NeowEditor, p.EventEditor }), json);
             string partyDirectory = Path.Combine(directory, "editor-state-party", Guid.NewGuid().ToString("N"));
             var partyStore = new SearchWorkspace(partyDirectory, false);
+            partyStore.SetSearchEnvironment(store.SearchEnvironment);
             var partyFrame = new QueryWorkbenchFrame(runtime, partyStore);
             try
             {
@@ -449,7 +451,8 @@ internal static class WorkbenchContractChecks
                 partyHistory.RunCount = 1; historyStore.FlushAll();
                 var partyHistoryDraft = new SearchWorkspace(historyDirectory, false)
                     .RecentQueries.Single(record => record.Draft.Players.Count == 2).Draft;
-                partyFrame.RestoreDraft(partyHistoryDraft.BindPresetIntent(runtime, _ => throw new InvalidOperationException("UnexpectedCurrentContextFixture")), false);
+                partyFrame.RestoreDraft(partyHistoryDraft.BindPresetIntent(runtime, slot =>
+                    (party.Players[slot].RequireUnlocks(), party.Players[slot].UnlockSource)), false);
                 check(PartyState(partyFrame.CaptureDraft()) == PartyState(party), "Frozen party history retains per-slot editor declarations");
             }
             finally { partyFrame.Free(); }
@@ -563,7 +566,7 @@ internal static class WorkbenchContractChecks
         var store = new SearchWorkspace(directory, false);
         store.EnsureEnvironment(SearchEnvironmentSignatureBuilder.Capture(runtime));
         var draft = new WorkbenchSearchDraft(BaseGameModelKeys.Characters.Ironclad, 10, SearchQuery.Empty,
-            AncientOptionConditionProfile.BroadDefault);
+            AncientOptionConditionProfile.BroadDefault) { Environment = store.SearchEnvironment, UseFullUnlocks = true };
         store.SaveWorkbench(draft);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var frame = new QueryWorkbenchFrame(runtime, store);
@@ -592,15 +595,31 @@ internal static class WorkbenchContractChecks
             scene.AddChild(frame);
             try
             {
-                const string writeFailure = "Workspace checkpoint write failed";
-                store.RecordPresentationFailure(new IOException(writeFailure), "PersistenceWrite:search_workspace.json");
-                Call("UpdateDraftStatus");
+                string checkpointPath = Path.Combine(directory, "RolltheSpire2", "state", "search_workspace.json");
+                string originalPath = checkpointPath + ".fixture";
+                bool existed = File.Exists(checkpointPath);
+                if (existed) File.Move(checkpointPath, originalPath);
                 var status = (Godot.Label)Field("_status");
-                Check(status.Text.Contains(writeFailure, StringComparison.Ordinal),
-                    "The idle editor displays the outstanding workspace write failure");
+                string unsaved = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13("zh")
+                    .Get("issues.progress_save_failed");
+                Directory.CreateDirectory(checkpointPath);
+                try
+                {
+                    typeof(SearchWorkspace).GetMethod("MarkWorkspaceDirty", flags)!.Invoke(store, null);
+                    store.FlushWorkspace();
+                    Call("UpdateDraftStatus");
+                    Check(store.HasUnsavedSearchState && status.Text.Contains(unsaved, StringComparison.Ordinal)
+                        && !status.Text.Contains(checkpointPath, StringComparison.Ordinal),
+                        "The idle editor explains the outstanding write failure in the player's language");
+                }
+                finally
+                {
+                    Directory.Delete(checkpointPath);
+                    if (existed) File.Move(originalPath, checkpointPath);
+                }
                 store.FlushWorkspace();
                 Call("UpdateDraftStatus");
-                Check(!status.Text.Contains(writeFailure, StringComparison.Ordinal),
+                Check(!status.Text.Contains(unsaved, StringComparison.Ordinal) && !store.HasUnsavedSearchState,
                     "The idle editor withdraws the recovered write failure without starting a search or changing pages");
             }
             finally { scene.RemoveChild(frame); }
@@ -690,6 +709,7 @@ internal static class WorkbenchContractChecks
                 ResultsButton().GetParent().Name == "SearchInformationRail", "Saved results have a full-size action in the Search sidebar even when empty");
             ResultsButton().EmitSignal(Godot.BaseButton.SignalName.Pressed);
             Check(((Godot.Control)Field("_runtimeSurface")).Visible, "Empty saved-results view opens");
+            draft = frame.CaptureDraft();
             var authority = Beta110FastSearchFixtureAuthority.CreateBeta111(draft.Character, 10, 0, 1);
             Check(SeedPredictionRequest.TryCreate("000000000001", authority.Character, 10, 1, 0, authority, false,
                 out var request, out _), "Retained candidate request");
@@ -783,8 +803,11 @@ internal static class WorkbenchContractChecks
                     "A fresh store and frame recover matching query results");
                 var rows = (Godot.VBoxContainer)typeof(QueryWorkbenchFrame).GetField("_resultRows", flags)!.GetValue(reopened)!;
                 var resultRow = rows.GetChildren().OfType<Godot.PanelContainer>().Single().GetChild<Godot.VBoxContainer>(0).GetChild<Godot.HBoxContainer>(0);
-                Check(resultRow.GetChild<Godot.Label>(0).Text == candidate.Seed &&
-                    resultRow.GetChildren().OfType<Godot.Button>().All(b => !b.Disabled), "Reloaded row retains copy, favorite and analysis actions");
+                var recordedVerdict = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13("zh").Get("workflow.verified");
+                var actions = resultRow.GetChildren().OfType<Godot.Button>().ToArray();
+                Check(resultRow.GetChild<Godot.Label>(0).Text == candidate.Seed + " · " + recordedVerdict &&
+                    actions.Length == 3 && actions.All(button => !button.Disabled),
+                    "Reloaded row retains its seed, saved verdict, copy, favorite and analysis actions");
                 Check(!reopenedStore.Runtime.Receiving &&
                     reopenedStore.ResultBatch?.Start is null, "Reload never restarts a search or reconstructs authority");
             }
@@ -794,7 +817,7 @@ internal static class WorkbenchContractChecks
             var eventA = new ModelKey("EVENT", "AROMA_OF_CHAOS");
             var eventB = new ModelKey("EVENT", "WHISPERING_HOLLOW");
             var eventCondition = new EventSequenceSearchCondition(1, null, SearchSequenceRangeMode.FirstN, 3, new([eventA], [], []));
-            var unlocks = MegaCrit.Sts2.Core.Unlocks.UnlockState.all.ToSerializable();
+            var unlocks = SeedSearchEnvironmentInputs.Ordinary(draft.Environment, runtime)!.FullUnlocks();
             var personal0 = SearchQuery.Empty with { EventSequenceConstraints = [eventCondition],
                 EventResultConditions = [new(EventResultConditionKind.TrashHeapDiveRelic, Beta111EventResultCatalog.TrashHeapDiveRelics[0])] };
             var personal1 = SearchQuery.Empty with { EventSequenceConstraints = [eventCondition,
@@ -888,34 +911,44 @@ internal static class WorkbenchContractChecks
                     ApplyLibraryPresentation();
                     Check(canvas.FindChildren("*", "PanelContainer", true, false).Count > 0, "History tab renders saved query rows");
                     canvas.ShowPresetResults(savedPreset);
+                    var historyRange = (Godot.OptionButton)canvas.FindChild("RecordDisplayRange", true, false);
+                    int allRecords = historyRange.GetItemIndex((int)RecordDisplayRange.All);
+                    historyRange.Select(allRecords);
+                    historyRange.EmitSignal(Godot.OptionButton.SignalName.ItemSelected, (long)allRecords);
                     ApplyLibraryPresentation();
                     Godot.Button[] ListRows() => canvas.FindChildren("*", "Button", true, false).OfType<Godot.Button>()
                         .Where(b => b.HasMeta("entry_id")).ToArray();
                     var listRows = ListRows();
                     Check(listRows.Length > 0 && (long)typeof(SeedLibraryCanvas).GetField("_historyRevision", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(canvas)! == store.ResultsRevision,
                         "History entry rendering synchronizes its observed revision immediately");
-                    var conditionButton = canvas.FindChildren("*", "Button", true, false).OfType<Godot.Button>()
-                        .Single(b => b.Text == (language == "zh" ? "查看条件" : "Conditions"));
-                    conditionButton.EmitSignal(Godot.BaseButton.SignalName.Pressed);
-                    ApplyLibraryPresentation();
-                    Check(canvas.FindChild("LibraryConditionSummary", true, false) is not null,
-                        "History conditions render inline in the common detail pane");
-                    Check(ListRows().Select(b => b.GetInstanceId()).SequenceEqual(listRows.Select(b => b.GetInstanceId())),
-                        "Changing history detail tabs retains every list node");
                     var summary = canvas.FindChild("LibraryConditionSummary", true, false);
+                    Check(summary is not null && canvas.FindChild("HistoryResultRow" + history.Results.Single().Seed, true, false) is not null &&
+                        canvas.FindChild("HistoryConditions", true, false) is null && canvas.FindChild("HistoryResults", true, false) is null &&
+                        canvas.FindChild("HistorySeedCoverage", true, false) is null,
+                        "History opens with its conditions and seeds together, with coverage behind the original record");
                     ListRows().Single(b => b.GetMeta("selected").AsBool()).EmitSignal(Godot.BaseButton.SignalName.Pressed);
-                    ((Godot.Button)canvas.FindChild("HistoryConditions", true, false)).EmitSignal(Godot.BaseButton.SignalName.Pressed);
                     ApplyLibraryPresentation();
                     Check(ReferenceEquals(summary, canvas.FindChild("LibraryConditionSummary", true, false)) &&
                         ListRows().Select(b => b.GetInstanceId()).SequenceEqual(listRows.Select(b => b.GetInstanceId())),
-                        "Repeated selection of the same history row or detail tab does not rebuild details or list");
+                        "Repeated selection of the same history row does not rebuild details or list");
+                    ((Godot.Button)canvas.FindChild("LibraryOriginalRecord", true, false)).EmitSignal(Godot.BaseButton.SignalName.Pressed);
+                    ApplyLibraryPresentation();
+                    Check(canvas.FindChild("HistorySeedCoverage", true, false) is not null &&
+                        ListRows().Select(b => b.GetInstanceId()).SequenceEqual(listRows.Select(b => b.GetInstanceId())),
+                        "Opening history evidence reveals coverage and retains every list node");
                     ((Godot.Button)canvas.FindChild("ReloadHistory", true, false)).EmitSignal(Godot.BaseButton.SignalName.Pressed);
                     Check(reloadedHistory?.Id == history.Id, "History reload keeps the original query identity");
-                    var marked = store.Presets.UpdateUserEnvironment(savedPreset.Id, store.CurrentEnvironmentFingerprint);
+                    var marked = store.Presets.UpdateUserEnvironment(savedPreset.Id, store.Environment);
                     canvas.ShowSection(SeedLibraryCanvas.LibrarySection.Presets);
                     ApplyLibraryPresentation();
                     var presetRow = ListRows().Single(b => b.GetMeta("entry_id").AsString() == marked.Id);
                     presetRow.EmitSignal(Godot.BaseButton.SignalName.Pressed);
+                    ApplyLibraryPresentation();
+                    Check(canvas.FindChild("LibraryConditionSummary", true, false) is not null &&
+                        canvas.FindChild("LibraryEnvironmentNotice", true, false) is null &&
+                        canvas.FindChild("UpdatePresetEnvironment", true, false) is null,
+                        "Preset conditions are visible by default and environment management is folded");
+                    ((Godot.Button)canvas.FindChild("LibraryOriginalRecord", true, false)).EmitSignal(Godot.BaseButton.SignalName.Pressed);
                     ApplyLibraryPresentation();
                     var notice = (Godot.Label)canvas.FindChild("LibraryEnvironmentNotice", true, false);
                     Check(notice.Text == RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13(language)
@@ -928,6 +961,25 @@ internal static class WorkbenchContractChecks
                     Check(ReferenceEquals(notice, canvas.FindChild("LibraryEnvironmentNotice", true, false)) &&
                         ListRows().Select(b => b.GetInstanceId()).SequenceEqual(presetRows),
                         "Repeated preset/section selection retains the rendered list and detail");
+
+                    var original = store.Environment.Snapshot();
+                    var oldCards = original.Snapshot();
+                    oldCards.SemanticSchemaVersion = 1;
+                    oldCards.SemanticDomains = new() { ["Cards"] = new string('a', 64) };
+                    store.Presets.UpdateUserEnvironment(marked.Id, oldCards);
+                    var newCards = oldCards.Snapshot();
+                    newCards.Fingerprint = "new-catalog";
+                    newCards.SemanticDomains["Cards"] = new string('b', 64);
+                    store.EnsureEnvironment(newCards);
+                    canvas.ShowSection(SeedLibraryCanvas.LibrarySection.History);
+                    canvas.ShowSection(SeedLibraryCanvas.LibrarySection.Presets);
+                    ApplyLibraryPresentation();
+                    ListRows().Single(b => b.GetMeta("entry_id").AsString() == marked.Id).EmitSignal(Godot.BaseButton.SignalName.Pressed);
+                    ApplyLibraryPresentation();
+                    var changedNotice = (Godot.Label)canvas.FindChild("LibraryEnvironmentNotice", true, false);
+                    Check(changedNotice.Text.Contains(language == "zh" ? "内容变化 · 卡牌" : "Content changed · Cards", StringComparison.Ordinal),
+                        "A partial card-domain witness reaches the selected preset detail in both languages");
+                    store.EnsureEnvironment(original);
                 }
             }
             finally { canvas.GetParent()?.RemoveChild(canvas); canvas.Free(); }
@@ -950,6 +1002,7 @@ internal static class WorkbenchContractChecks
             string label = (random ? "Random" : "Apply") + (reopen ? "/reopened" : "/live");
             string path = Path.Combine(directory, "settings-start", label.Replace('/', '-'));
             var store = new SearchWorkspace(path, false);
+            store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
             store.SetWorkbenchSearchMode("CPU"); store.Preferences.SearchWorkerBudget = 1;
             store.SetSkipExactValidation(true);
             store.EnsureEnvironment(SearchEnvironmentSignatureBuilder.Capture(runtime));
@@ -1058,6 +1111,7 @@ internal static class WorkbenchContractChecks
         CheckUiTextCatalogReuse(Check);
         string directory=Path.Combine(Environment.CurrentDirectory,".build-evidence","workbench-contract",Guid.NewGuid().ToString("N"));
         var store=new SearchWorkspace(directory,false);
+        store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
         var frame=new QueryWorkbenchFrame(runtime,store) { Size=new(1536,772) };
         var character=BaseGameModelKeys.Characters.Ironclad;
         var empty=new WorkbenchSearchDraft(character,10,SearchQuery.Empty,AncientOptionConditionProfile.BroadDefault);

@@ -18,7 +18,7 @@ uint prefix_hash_cache_value(uint index) { return prefix_table.v[index]; }
 
 #ifdef SCOPED_JOINT
 bool matches(uint64_t root) {
-    uint seen[COUNTER_COUNT];
+    uint seen[COUNTER_COUNT > 0 ? COUNTER_COUNT : 1];
     for (uint c = 0u; c < COUNTER_COUNT; c++) seen[c] = 0u;
     uint missing = plan.v[2], cursor = 3u + 2u * COUNTER_COUNT;
     for (uint stream = 0u; stream < plan.v[1]; stream++) {
@@ -103,6 +103,7 @@ bool matches(uint64_t root) {
     uint draws = plan.v[2];
     if (draws == 0u) return false;
     rng_initialize(root + make_u64(plan.v[0], plan.v[1]));
+    for (uint i = 0u; i < plan.v[8u + 2u * COUNTER_COUNT]; i++) next_u64();
     uint missing = plan.v[4];
     int rare = int(plan.v[5]);
 #if COUNTER_COUNT > 0

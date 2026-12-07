@@ -8,6 +8,7 @@ using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Rewards;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Core.World.Snapshots;
+using RolltheSpire2.Search.Compilation;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Runtime;
@@ -15,6 +16,30 @@ using RolltheSpire2.Search.Semantics;
 
 internal static partial class CombinationRegressionChecks
 {
+    private static void CheckPartyCombatPoolContinuation(SearchContext captured)
+    {
+        var context = PartyContext(captured, 2);
+        var party = context.Party!;
+        var players = party.Players.ToArray();
+        var effects = players[1].EffectAuthority!;
+        players[1] = players[1].WithEffectAuthority(effects with { PotionPoolExact = false,
+            PotionPool = effects.PotionPool!.Where(p => p.PotionKey != new ModelKey("POTION", "SOLDIERS_STEW")).ToArray() });
+        context = context with { Party = new(players, party.UnlockProvenance, party.World, party.UnlockSources) };
+        var combat = SearchQuery.Empty with { OpeningRoute = new(Large),
+            CombatPotionRewards = new(1, CombatRewardSequenceOrderMode.Ordered,
+                [new(CombatPotionSlotRequirement.DropSpecific, new("POTION", "ENTROPIC_BREW"))]) };
+        foreach (int slot in new[] { 0, 1 })
+        {
+            var plan = Compile(context, Table(2, (slot, combat)), "000000000000");
+            var old = new SearchContinuationSnapshot(plan.Model.CompiledSearch.SemanticFingerprint,
+                plan.SnapshotFingerprint, 64, [], []) { ContinuationFingerprint =
+                    SearchContinuationIdentity.For(plan.Model.CompiledSearch, plan.Model.CombatRewardRoutePolicy) };
+            Check(SearchContinuationIdentity.UsesPreviousScanRules(old, plan) == (slot == 1) &&
+                SearchContinuationIdentity.Matches(old, plan, SearchContinuationIdentity.For(plan)) == (slot == 0),
+                "Only a combat request on the seat with incomplete pools restarts its scan");
+        }
+    }
+
     private static void CheckPartyModIdentity(SearchContext captured)
     {
         CheckPartyWorldAlternativeFixture(captured);

@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using RolltheSpire2.Bootstrap;
+using RolltheSpire2.Infrastructure.Diagnostics;
 using RolltheSpire2.Core.Effects;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Neow;
@@ -18,7 +20,7 @@ internal sealed class SearchFeedbackAttempt
     internal static readonly JsonSerializerOptions Json = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        Converters = { new SearchWorkspace.ModelKeyJsonConverter(), new JsonStringEnumConverter() }
+        Converters = { Persistence.UserDocumentJson.ModelKeys, new JsonStringEnumConverter() }
     };
 
     public string BatchId { get; init; } = "";
@@ -161,7 +163,7 @@ internal sealed class SearchFeedbackAttempt
             bones.OfferedRelics, bones.OrderComparisonStatus,
             Routes = Sample(bones.OriginalRoutes, route => new
             {
-                route.RouteId, route.AcquisitionOrder, route.Precision, route.RouteProjectionStatus,
+                route.RouteId, route.AcquisitionOrder, route.Precision, route.RouteProjectionStatus, route.EffectiveRouteStatus,
                 route.PlayerChoiceSelections,
                 Relics = Sample(route.RelicScopedResults, result => new
                 {
@@ -174,6 +176,27 @@ internal sealed class SearchFeedbackAttempt
 
 internal sealed partial class SearchWorkspace
 {
+    internal FeedbackInputFile SearchInputs { get; }
+    internal FeedbackInputFile AnalysisInputs { get; }
+    internal FeedbackInputAttachment SearchInputsForExport() => SearchInputs.ForExport(_workspace.LatestSearchFeedback?.BatchId);
+
+    internal void RecordSearchInputs(SearchStartContext start, string sessionId)
+    {
+        var plan = start.Plan;
+        var compiled = plan.Model.CompiledSearch;
+        var request = new { start.BatchId, LogSessionId = sessionId, start.HistoryId, start.QueryKey,
+            start.EnvironmentFingerprint, start.StartedAtUtc, start.ScanStartOrdinal, plan.CanonicalStartSeed,
+            plan.SnapshotFingerprint, compiled.SemanticFingerprint, AuthoredQuery = start.Draft.Query,
+            EffectiveQuery = compiled.Query, compiled.NormalizedQuery, compiled.Context.EvaluationAssumptions,
+            plan.Model.Detection, plan.Model.ProfileId, plan.Model.Evaluation, plan.Model.CombatRewardRoutePolicy, plan.Model.ExactOptions,
+            plan.RunOptions, plan.ResolvedScanCount, start.Resolution.Continuation,
+            start.Draft.AncientPremises, start.Draft.UseFullUnlocks, start.Draft.ObservationVersion,
+            SearchMode = Preferences.SearchMode };
+        var input = new FeedbackPredictionInputs("Search", start.BatchId, request, compiled.Context.Authority,
+            compiled.Context.Party, RuntimeAuthorityEnvironment.Current.Authority);
+        SearchInputs.Record(start.BatchId, input.Encode);
+    }
+
     internal void InstallSearchFeedback(SearchFeedbackAttempt attempt)
     {
         _workspace.LatestSearchFeedback = attempt;

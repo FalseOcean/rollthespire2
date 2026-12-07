@@ -92,6 +92,8 @@ internal sealed partial class QueryWorkbenchFrame
             if (progress?.ActiveGpuRootBatchSize is int size && size > 0)
                 batchLabel.Text = _text.Format("workflow.active_gpu_root_batch",
                     size.ToString("N0", System.Globalization.CultureInfo.InvariantCulture));
+            if (batchLabel.Visible && _persistence.Runtime.SearchFrameRateLimited)
+                batchLabel.Text += " · " + _text.Get("workflow.search_fps.active");
         }
         if(_showResults) {
             PresentExpectations(_displayedRunEta?.FirstResultMeanMs,_runEta?.AcceptedResultProbability,EtaRate(_runEta));

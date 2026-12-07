@@ -8,6 +8,7 @@ namespace RolltheSpire2.Ui.Workspace;
 internal static class SearchQueryProjection
 {
     internal static int CountConditions(SearchQuery q) =>
+        (q.CustomOpeningCardGoals?.Length ?? 0) + (q.CombatRelicRewards is null ? 0 : 1) +
         (q.OpeningRoute is null ? 0 : 1) + (q.OpeningRouteRelicRequirement is null ? 0 : 1) + q.StructuredOpeningEffects.Count +
         q.RelicSequenceConstraints.Count + (q.TreasureRelics is { } treasure ? treasure.Slots.Take(treasure.Count).Count(k => k.HasValue) : 0) +
         (q.FirstActUnknownEventPrefixCount > 0 ? 1 : 0) + (q.FirstActUnknownMonsterPrefixCount > 0 ? 1 : 0) +
@@ -40,7 +41,7 @@ internal static class SearchQueryProjection
             Id = QueryHistoryIdentity.AvailableRecordId(key, environment, records), QueryKey = key, IdentityVersion = 2,
             EnvironmentKnown = known, EnvironmentFingerprint = environment,
             RuntimeEnvironmentFingerprint = known ? signature.Fingerprint : "",
-            EnvironmentSignature = known ? signature.Snapshot() : null, Draft = draft.ToPresetIntent(), Context = context
+            EnvironmentSignature = signature.Snapshot(), Draft = draft.ToPresetIntent(), Context = context
         };
     }
 }

@@ -106,7 +106,7 @@ internal sealed partial class EventSearchEditor
         bool retainedRolls = OpportunitiesFor(eventKey).Any();
         if (!SupportsOpportunity(EventResultConditionKind.EventRelicRarityRoll))
             return retainedRolls ? RenderRetainedOpportunities(host, eventKey, x, bottom, width) : bottom;
-        if (!retainedRolls && (_draft.TrialCase is 1 or 2 || TransformTakenOver?.Invoke(_activeSeat, "E.TRIAL") == true))
+        if (!retainedRolls && (_draft.TrialCase is 1 or 2 || StarterDeckReplaced?.Invoke() != true && TransformTakenOver?.Invoke(_activeSeat, "E.TRIAL") == true))
             return bottom;
         return RenderRarityResults(host, eventKey, x, bottom + 8, width);
     }

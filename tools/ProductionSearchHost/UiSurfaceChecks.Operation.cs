@@ -41,6 +41,9 @@ internal static partial class UiSurfaceChecks
 {
     private static readonly List<(Type Type, object Pool)> _operationFixturePools = [];
 
+    private static string? OperationSequenceCheck() => OS.GetCmdlineUserArgs().FirstOrDefault(arg =>
+        arg is "--reward-sequence-ui" or "--philosopher-reroll-ui" or "--combat-reroll-ui" or "--potion-sequence-ui");
+
     private static void CleanupOperationFixturePools()
     {
         var pools = (IDictionary)typeof(NodePool).GetField("_pools", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
@@ -74,7 +77,8 @@ internal static partial class UiSurfaceChecks
         File.WriteAllText(receipt, "{\"passed\":false,\"state\":\"running\"}");
         void Check(bool condition, string reason)
         { checks++; if (!condition) throw new InvalidOperationException("OperationSurfaceUi: " + reason); }
-        if (!OS.GetCmdlineUserArgs().Contains("--operation-rf-coexistence"))
+        if (OperationSequenceCheck() == null && !OS.GetCmdlineUserArgs().Contains("--operation-rf-coexistence") &&
+            !OS.GetCmdlineUserArgs().Contains("--transform-console-freshness"))
             await RunOperationPreferenceChecks(root, output, runtime, Check);
         // Low options with no native explanation must remain the spatial
         // owner of a text-only prediction; no card-height slot is reserved.
@@ -151,7 +155,8 @@ internal static partial class UiSurfaceChecks
             Check(PredictorOperationCapture.Read<NeowOperationHoverController.HoverTiming>(controller, "_timing").PollCount == 0,
                 name + " publication does not immediately poll the same inputs again");
             controller.SetProcess(true);
-            await Until(() => View() is { Visible: true }, name + " publishes actual native-hover renderer");
+            await Until(() => View() is { Visible: true, Modulate.A: > .99f } shown && shown.VisibleRegions.Any(),
+                name + " publishes the laid-out native-hover renderer");
             await Frames(4);
             var view = View()!;
             Check(ReferenceEquals(Field(view, "_preview"), preview), name + " renderer uses exact completed worker projection");
@@ -191,6 +196,22 @@ internal static partial class UiSurfaceChecks
             Check(View() == null && Field(controller, "_owner") == null, name + " original native unfocus clears immediately");
             await Frames();
         }
+        NOverlayStack MountRewardStack()
+        {
+            while (run.CurrentRoom != null) run.PopCurrentRoom();
+            run.AppendToMapPointHistory(MegaCrit.Sts2.Core.Map.MapPointType.Monster, RoomType.Monster, null);
+            var overlays = new NOverlayStack();
+            _neowStaticSceneNodes.Add(overlays);
+            fixture.Patch(AccessTools.Method(typeof(NOverlayStack), "_Ready"),
+                prefix: new HarmonyMethod(typeof(UiSurfaceChecks), nameof(NeowSkipStaticSceneStartup)));
+            var backstop = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
+            overlays.AddChild(backstop); set(overlays, "_backstop", backstop);
+            set(global, nameof(NGlobalUi.Overlays), overlays); game.AddChild(overlays);
+            overlays.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+            backstop.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+            SaveManager.Instance.MarkFtueAsComplete("obtain_relic_ftue");
+            return overlays;
+        }
         void Bypass(MethodInfo method) => fixture.Patch(method,
             prefix: new HarmonyMethod(typeof(UiSurfaceChecks), nameof(InRunMapSkipUnrelatedUiSetup)));
         // Full-screen navigation/audio/shake are unrelated to these mounted
@@ -202,6 +223,59 @@ internal static partial class UiSurfaceChecks
         _operationFixturePools.Add((typeof(NCard), NodePool.Init<NCard>("res://scenes/cards/card.tscn", 0)));
         _operationFixturePools.Add((typeof(NGridCardHolder), NodePool.Init<NGridCardHolder>("res://scenes/cards/holders/grid_card_holder.tscn", 0)));
         foreach (var oldLayout in game.GetChildren().OfType<NEventLayout>()) oldLayout.Hide();
+        if (OS.GetCmdlineUserArgs().Contains("--transform-console-freshness"))
+        {
+            var nativeStack = MountRewardStack();
+            var consoleMap = new MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen();
+            var consoleCapstone = new MegaCrit.Sts2.Core.Nodes.Screens.Capstones.NCapstoneContainer();
+            set(global, nameof(NGlobalUi.MapScreen), consoleMap);
+            set(global, nameof(NGlobalUi.CapstoneContainer), consoleCapstone);
+            var relics = new NRelicInventory();
+            var removedCardPreview = new Control();
+            var removalVisuals = new Control();
+            game.AddChild(removedCardPreview); game.AddChild(removalVisuals);
+            set(global, nameof(NGlobalUi.CardPreviewContainer), removedCardPreview);
+            set(global, nameof(NGlobalUi.AboveTopBarVfxContainer), removalVisuals);
+            set(global, nameof(NGlobalUi.RelicInventory), relics);
+            Bypass(AccessTools.Method(typeof(NRelicInventory), nameof(NRelicInventory.AnimateRelic)));
+            try { await RunTransformConsoleFreshness(root, output, runtime, run, player, nativeStack); }
+            finally
+            {
+                removedCardPreview.QueueFree(); set(global, nameof(NGlobalUi.CardPreviewContainer), null);
+                removalVisuals.QueueFree(); set(global, nameof(NGlobalUi.AboveTopBarVfxContainer), null);
+                relics.Free(); set(global, nameof(NGlobalUi.RelicInventory), null);
+                consoleMap.Free(); set(global, nameof(NGlobalUi.MapScreen), null);
+                consoleCapstone.Free(); set(global, nameof(NGlobalUi.CapstoneContainer), null);
+            }
+            return;
+        }
+        if (OperationSequenceCheck() is { } sequence)
+        {
+            var stack = MountRewardStack();
+            if (sequence == "--potion-sequence-ui")
+            {
+                set(topBar, nameof(NTopBar.PotionContainer), topBar.GetNode<NPotionContainer>("%PotionContainer"));
+                await RunPotionSequenceChecks(root, output, runtime, game, viewport, hoverRoot, run, player,
+                    global, stack, Signature, Check, Exercise, set);
+            }
+            else
+            {
+                player.AddRelicInternal(ModelDb.Relic<Driftwood>().ToMutable(), silent: true);
+                player.AddRelicInternal(ModelDb.Relic<TheCourier>().ToMutable(), silent: true);
+                player.Gold = 999;
+                if (sequence == "--reward-sequence-ui")
+                    await RunRewardSequenceChecks(root, output, runtime, game, run, player, global, stack,
+                        Signature, Check, Exercise, set);
+                else if (sequence == "--philosopher-reroll-ui")
+                    await RunPhilosopherRerollRecipeChecks(root, output, runtime, game, run, player, eventNode, stack,
+                        Signature, Check, Exercise, set);
+                else
+                    await RunCombatRerollPathChecks(root, output, runtime, game, viewport, run, player, stack,
+                        Signature, Check, Exercise, set);
+            }
+            File.WriteAllText(receipt, JsonSerializer.Serialize(new { passed = true, sequence, checks }));
+            return;
+        }
         // Ordinary event: actual canonical option generation, original
         // default layout and original Ransack native option callback.
         run.PushRoom(new EventRoom(ModelDb.Event<PotionCourier>()));
@@ -400,8 +474,9 @@ internal static partial class UiSurfaceChecks
         player.AddRelicInternal(ModelDb.Relic<TheCourier>().ToMutable(), silent: true);
         player.Gold = 999;
         var merchant = new MerchantRoom(); run.PushRoom(merchant);
-        set(merchant, "_runState", run);
-        var inventory = MerchantInventory.CreateForNormalMerchant(player); merchant.Inventories.Add(inventory);
+
+        var inventory = MerchantInventory.CreateForNormalMerchant(player);
+        using var mountedInventory = NativeGameFixture.UseRoomInventory(run, merchant, inventory);
         // The full merchant rug imports a game-only Spine hand, unavailable in
         // the stock Godot host. Mount its original card-slot scene under the
         // native inventory owner; preserve actual inventory/slot membership and
@@ -499,18 +574,7 @@ internal static partial class UiSurfaceChecks
         // Rewards use the actual synchronizer-owned set and native overlay
         // list. Only the overlay's unrelated map-navigation startup is
         // bypassed; original reward and alternative controls stay live.
-        while (run.CurrentRoom != null) run.PopCurrentRoom();
-        run.AppendToMapPointHistory(MegaCrit.Sts2.Core.Map.MapPointType.Monster, RoomType.Monster, null);
-        var overlays = new NOverlayStack();
-        _neowStaticSceneNodes.Add(overlays);
-        fixture.Patch(AccessTools.Method(typeof(NOverlayStack), "_Ready"),
-            prefix: new HarmonyMethod(typeof(UiSurfaceChecks), nameof(NeowSkipStaticSceneStartup)));
-        var backstop = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
-        overlays.AddChild(backstop); set(overlays, "_backstop", backstop);
-        set(global, nameof(NGlobalUi.Overlays), overlays); game.AddChild(overlays);
-        overlays.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        backstop.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-        SaveManager.Instance.MarkFtueAsComplete("obtain_relic_ftue");
+        var overlays = MountRewardStack();
         var reward = new RelicReward(ModelDb.Relic<LeadPaperweight>().ToMutable(), player);
         var rewards = new RewardsSet(player).WithCustomRewards([reward]); await rewards.GenerateWithoutOffering();
         _ = RunManager.Instance.RewardsSetSynchronizer.BeginRewardsSet(rewards);

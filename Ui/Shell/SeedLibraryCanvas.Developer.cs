@@ -18,7 +18,7 @@ internal sealed partial class SeedLibraryCanvas
             OpenSave(entry.Seed, entry.Context!, entry.FavoriteNote(_language), initialTitle: title));
         favorite.Name = "FavoriteDeveloperSeed"; favorite.Disabled = !entry.CanOpen;
         if (!entry.CanOpen)
-            _detail.AddChild(Text(T("当前无法按此配置预测，仍可复制种子。", "This configuration cannot be predicted; you can still copy the seed.") + "\n" + entry.Issue, 16, true));
+            _detail.AddChild(Text(IssueText("issues.saved_seed_context_unavailable"), 16, true));
         if (!string.IsNullOrWhiteSpace(entry.NoteFor(_language))) _detail.AddChild(Text(entry.NoteFor(_language), 20));
         string instructions = entry.DeveloperDetails?.Instructions.Resolve(_language) ?? "";
         if (instructions.Length > 0)
@@ -26,7 +26,5 @@ internal sealed partial class SeedLibraryCanvas
             _detail.AddChild(Text(T("游玩说明", "How to play"), 18, true));
             _detail.AddChild(Text(instructions, 19));
         }
-        _detail.AddChild(Text(T("按上方角色、进阶和版本使用；具体选择见游玩说明。预测会按当前游戏环境重新计算。",
-            "Use the characters, ascension and game version shown above; follow any choices in the instructions. Predictions are recalculated in the current game environment."), 16, true));
     }
 }

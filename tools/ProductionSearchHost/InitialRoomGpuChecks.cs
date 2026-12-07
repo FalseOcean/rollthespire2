@@ -115,7 +115,7 @@ internal static class InitialRoomGpuChecks
             Check((actualPlan.ActualRevision != plan.ActualRevision) == (variant == GpuNumericalVariant.IntegerRne), "distinct variant revision:" + fixture.Name);
             await execution.ExecuteGpuAsync(rd =>
             {
-                using var gpu = new InitialRoomsGpuExecutor(rd, actualPlan);
+                using var gpu = actualPlan.CreateGpu(rd);
                 foreach (int count in new[] { 0, 1, 63, 64, 65, 32771 })
                 foreach (bool compact in new[] { false, true })
                 {
@@ -357,7 +357,7 @@ internal static class InitialRoomGpuChecks
             ExportPlanSource(actualPlan, "PartyUnknown" + count, output, receipts, check);
             await execution.ExecuteGpuAsync(rd =>
             {
-                using var gpu = new InitialRoomsGpuExecutor(rd, actualPlan);
+                using var gpu = actualPlan.CreateGpu(rd);
                 foreach (bool compact in new[] { false, true })
                 {
                     var batch = new SearchBatch(0, 32771);
@@ -501,11 +501,11 @@ internal static class InitialRoomGpuChecks
         List<object> receipts, Action<bool, string> check)
     {
         string source = plan.ShaderSource();
-        string donor = FamilyGpuComputeUtility.LoadEmbeddedShader("Beta111GpuEventResult.comp.glsl");
-        string numerical = donor[donor.IndexOf("uint64_t s0;", StringComparison.Ordinal)..donor.IndexOf("bool evaluate_event_results", StringComparison.Ordinal)];
-        string priorNative = FamilyGpuComputeUtility.LoadEmbeddedShader("InitialRoomsFamily.comp.glsl").Replace("/*__RNG_HASH__*/", numerical, StringComparison.Ordinal);
+        // Native source emitted at 92a739a3, normalized for platform line endings.
+        const string priorNativeHash = "77F00D4DFD7FD67F7082E120684CC9C94F8BC73A6189E5B2FAF9B2D5E5804948";
+        string sourceHash = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(source.ReplaceLineEndings("\n"))));
         bool native = plan.NumericalVariant == GpuNumericalVariant.NativeFloat64;
-        check(native ? source == priorNative : plan.NumericRequirements == GpuNumericRequirements.Int64,
+        check(native ? sourceHash == priorNativeHash : plan.NumericRequirements == GpuNumericRequirements.Int64,
             label + ":native byte source identity or actual compatible requirements");
         if (!native) GpuIntegerNumerics.RequireNoFloat64(source, "InitialRooms.Check");
         string file = label + "." + plan.NumericalVariant + ".glsl";
@@ -513,9 +513,9 @@ internal static class InitialRoomGpuChecks
         receipts.Add(new { Name = "InitialRoomsActualSource", Label = label, Variant = plan.NumericalVariant.ToString(),
             plan.ActualRevision, Requirements = plan.NumericRequirements.ToString(), SourceFile = file,
             SourceSha256 = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(source))),
-            PriorNativeSha256 = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(priorNative))),
-            NativeMatchesCapturedMainAssembler = native ? (bool?)(source == priorNative) : null,
-            PriorAssemblerScope = "main41e952cb-plus-WIP captured InitialRooms assembler expression; same production resources",
+            PriorNativeSha256 = priorNativeHash,
+            NativeMatchesCapturedMainAssembler = native ? (bool?)(sourceHash == priorNativeHash) : null,
+            PriorAssemblerScope = "92a739a3 native shader, LF-normalized SHA-256",
             PricingBodyRevision = plan.DescribePricingShape().BodyRevision });
     }
 
@@ -559,7 +559,7 @@ internal static class InitialRoomGpuChecks
                     ?? throw new InvalidDataException("InitialRooms.K2VariantAdmission:" + variant);
                 await execution.ExecuteGpuAsync(rd =>
                 {
-                    using var gpu = new InitialRoomsGpuExecutor(rd, plan);
+                    using var gpu = plan.CreateGpu(rd);
                     var actual = gpu.Execute(input, default, out var metrics);
                     ulong[] ordinals = actual.EnumerateLogicalOrdinals().ToArray();
                     check(actual.Batch == batch && ordinals.SequenceEqual(expected),
@@ -621,7 +621,7 @@ internal static class InitialRoomGpuChecks
                 ?? throw new InvalidDataException("InitialRooms.WideVariantAdmission");
             await execution.ExecuteGpuAsync(rd =>
             {
-                using var gpu = new InitialRoomsGpuExecutor(rd, actualPlan);
+                using var gpu = actualPlan.CreateGpu(rd);
                 var actual = gpu.Execute(input, default, out var publicMetrics);
                 string publicDigest = Digest(actual);
                 check(actual.EnumerateLogicalOrdinals().SequenceEqual(expected.EnumerateLogicalOrdinals()) &&

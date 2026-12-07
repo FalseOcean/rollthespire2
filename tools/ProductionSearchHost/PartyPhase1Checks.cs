@@ -144,7 +144,7 @@ internal static partial class PartyPhase1Checks
             TestMode.IsOn = true;
             var players = characters.Select((key, slot) => Player.CreateForNewRun(ModelDb.AllCharacters.Single(c => c.Id.Entry == key.Entry), runtimeUnlocks[slot], (ulong)(1000 + slot * 17))).ToArray();
             var acts = ActModel.GetRandomList(new Rng(StringHelper.GetDeterministicHashCode(seed), "act_selection"), union, true).Select(a => a.ToMutable()).ToArray();
-            var run = RunState.CreateForNewRun(players, acts, [], GameMode.Standard, 10, seed);
+            var run = NativeRunFixture.StandardRun(players, acts, 10, seed);
             RunManager.Instance.SetUpTest(run, new NetSingleplayerGameService(), shouldSave: false);
             try
             {
@@ -288,7 +288,10 @@ internal static partial class PartyPhase1Checks
             frame.RestoreDraft(uiStore.LoadWorkbench()!);
             Check(frame.CaptureDraft().Compile(runtimeUi, out _).SemanticFingerprint == defaultCompiled.SemanticFingerprint, "offline default persisted premise roundtrip");
         }
-        ((Button)frame.FindChild("PartyReadLobby", owned: false)).EmitSignal(Button.SignalName.Pressed);
+        ((Button)frame.FindChild("SearchRunConfigurationEntry", owned: false)).EmitSignal(Button.SignalName.Pressed);
+        Check(frame.FindChild("SearchRunConfiguration", owned: false) is Control && frame.FindChild("PartyReadLobby", owned: false) is null,
+            "offline party opens manual configuration with no duplicate read action");
+        ((Button)frame.FindChild("CloseSearchRunConfiguration", owned: false)).EmitSignal(Button.SignalName.Pressed);
         Check(frame.CaptureDraft().Compile(runtimeUi, out _).SemanticFingerprint == defaultCompiled.SemanticFingerprint,
             "unavailable lobby keeps the editable offline party and unlock premises");
         uiDraft = uiDraft! with { Players = uiDraft.Players.Select(p => p with { UnlockSource = "AssumedFullyUnlocked" }).ToArray() };

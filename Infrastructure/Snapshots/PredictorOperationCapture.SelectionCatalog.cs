@@ -42,8 +42,7 @@ internal static partial class PredictorOperationCapture
         // A loaded mod may patch a property on an existing canonical object.
         // Rebuild its detached projection and compare the values instead of
         // relying on that object's unchanged identity.
-        if (ModManager.State != ModManagerState.Initialized || ModManager.Mods.Any(mod => mod.state == ModLoadState.Loaded &&
-            !string.Equals(mod.manifest?.id, ModEntry.ModId, StringComparison.OrdinalIgnoreCase)))
+        if (!OnlyNativeOperationModels())
             return CrystalSphereCatalogCapture.Capture(run, player, pools, levels.Capture).Catalog;
 
         var inputs = CrystalSphereCatalogCapture.ReadCardInputs(player, pools);
@@ -64,6 +63,10 @@ internal static partial class PredictorOperationCapture
         observed = reusable ? new(inputs, current, catalog) : null;
         return catalog;
     }
+
+    private static bool OnlyNativeOperationModels() =>
+        ModManager.State == ModManagerState.Initialized && !ModManager.Mods.Any(mod => mod.state == ModLoadState.Loaded &&
+            !string.Equals(mod.manifest?.id, ModEntry.ModId, StringComparison.OrdinalIgnoreCase));
 
     private static bool IsNativeCanonical(AbstractModel model) =>
         model.IsCanonical && !model.IsMock && model.GetType().Assembly == typeof(CardModel).Assembly;

@@ -10,6 +10,17 @@ internal sealed record PredictorObservedCardSort(int UpgradeLevel, int? Permanen
 
 internal static class PredictorCardStableOrder
 {
+    // When every candidate is taken, a custom comparer cannot change membership.
+    // Shuffle an independent list to advance the native stream by exactly the same draws.
+    internal static PredictorState ShuffleUpgradeTargets(PredictorState state, PredictorContext? context,
+        List<PredictorCard> candidates, int count, bool allowUnordered = false)
+    {
+        if ((allowUnordered || context?.Operation != null) && candidates.Count <= count && candidates.Any(card => card.HasCustomStableComparison))
+            return state.Shuffle(context, PredictorStream.Niche, candidates.ToArray());
+        Sort(candidates, context);
+        return state.Shuffle(context, PredictorStream.Niche, candidates);
+    }
+
     // The native StableShuffle sorts with List<T>.Sort before consuming RNG.
     internal static void Sort(List<PredictorCard> cards, PredictorContext? context)
     {

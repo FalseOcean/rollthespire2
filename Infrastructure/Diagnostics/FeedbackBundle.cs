@@ -13,6 +13,7 @@ internal sealed record FeedbackBundleRequest(string OutputDirectory, string Rt2D
     internal string? SearchEvidenceJson { get; init; }
     internal string? AnalysisEvidenceJson { get; init; }
     internal string? PlayEvidenceJson { get; init; }
+    internal IReadOnlyList<FeedbackInputAttachment> PredictionInputs { get; init; } = [];
 }
 internal sealed record FeedbackBundleResult(string Path, long Bytes, int Logs, int Warnings, bool Oversized,
     FeedbackIssueText ChineseIssue, FeedbackIssueText EnglishIssue);
@@ -48,27 +49,46 @@ internal static class FeedbackBundle
             .SelectMany(p => new[] { p, new KeyValuePair<string, string>(p.Key.Replace('\\', '/'), p.Value),
                 new KeyValuePair<string, string>(JsonSerializer.Serialize(p.Key)[1..^1], p.Value) })
             .OrderByDescending(p => p.Key.Length).ToArray();
-        string Redact(string value)
+        string RedactPaths(string value)
         {
             foreach (var p in substitutions) value = value.Replace(p.Key, p.Value, StringComparison.OrdinalIgnoreCase);
-            // Keep numeric JSON fields valid. This is diagnostic evidence, not a replay authority snapshot.
-            return SteamAccount.Replace(value, "0");
+            return value;
         }
+        string Redact(string value) => SteamAccount.Replace(RedactPaths(value), "0");
         try
         {
             using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             using (var zip = new ZipArchive(output, ZipArchiveMode.Create))
             {
-                void Write(string name, string text)
+                void Write(string name, string text, bool predictionInput = false)
                 {
                     using var writer = new StreamWriter(zip.CreateEntry(name, CompressionLevel.Optimal).Open(), new UTF8Encoding(false));
-                    writer.Write(Redact(text));
+                    // The structured inputs carry model keys, seeds and RNG values. They
+                    // contain no account IDs; matching those values as log text changes the request.
+                    writer.Write(predictionInput ? RedactPaths(text) : Redact(text));
                 }
                 Write("environment.json", request.EnvironmentJson);
                 if (request.EditorJson is not null) Write("current-editor.json", request.EditorJson);
                 if (request.SearchEvidenceJson is not null) Write("search-evidence.json", request.SearchEvidenceJson);
                 if (request.AnalysisEvidenceJson is not null) Write("analysis-evidence.json", request.AnalysisEvidenceJson);
                 if (request.PlayEvidenceJson is not null) Write("play-evidence.json", request.PlayEvidenceJson);
+                var inputReceipts = new Dictionary<string, object>();
+                foreach (FeedbackInputAttachment attachment in request.PredictionInputs)
+                {
+                    FeedbackInputRead input;
+                    try { input = attachment.Read(); }
+                    catch (Exception ex)
+                    {
+                        RuntimeIssueLedger.Current.Record(ex, "FeedbackInputReadFailed", nameof(FeedbackBundle),
+                            attachment.Entry, "runtime.issue.feedback_metadata_failed", RuntimeIssueSeverity.Warning);
+                        input = new("capture-failed", attachment.ExpectedId, null, ex.ToString());
+                    }
+                    if (input.Json is not null) Write(attachment.Entry, input.Json, predictionInput: true);
+                    if (input.Status == "capture-failed" || input.Json is not null && input.Reason is not null)
+                        warnings.Add(attachment.Entry + ": " + input.Reason);
+                    inputReceipts[attachment.Entry] = new { input.Status, input.CorrelationId, input.Reason,
+                        Selection = attachment.ExpectedId is null ? "last-recorded" : "matching-request" };
+                }
                 foreach (LogSource source in sources)
                 {
                     string entryName = source.Kind + "/" + Path.GetFileName(source.Path);
@@ -147,6 +167,9 @@ internal static class FeedbackBundle
                     environment.json: environment at export time; RT2 hash captured when the mod loaded.
                     search-evidence.json: bounded search results actually received by RT2, with their query and session.
                     analysis-evidence.json: the seed, route selection and model outputs in the analysis view.
+                    prediction-inputs/search.json and analysis.json contain the archived inputs for the indicated batch or prediction request.
+                    Match CorrelationId to BatchId or RequestId. Each seat keeps its observed and derived data, including ordered pools.
+                    筛种按批次、分析按预测请求关联实际输入。各席的原始卡池保留顺序和重复项，缺失原因见 Missing 和原始捕获状态。
                     play-evidence.json: available observations from gameplay. Compare matching seed, act and player seat.
                     可用时分别保存搜索实收候选、种子分析的预测、游戏里观察到的选项与奖励；请按种子、幕和座位对照。
                     未观察到的现场不会补算。相应文件的收集状态见 manifest.json。
@@ -177,7 +200,7 @@ internal static class FeedbackBundle
                         ["play-evidence.json"] = Availability("PlayEvidence", request.PlayEvidenceJson)
                     },
                     Selection = "Current log first, then newest; at most 5 RT2 + 5 Godot logs",
-                    Logs = receipts, Warnings = warnings }, Json));
+                    PredictionInputs = inputReceipts, Logs = receipts, Warnings = warnings }, Json));
             }
             File.Move(pending, path);
             long size = new FileInfo(path).Length;

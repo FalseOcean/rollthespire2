@@ -19,7 +19,7 @@ internal static partial class PredictorCrystalAssistantChecks
         var stateProperty=manager.GetType().GetProperty("State",flags)!;
         var ascensionProperty=manager.GetType().GetProperty("AscensionManager",flags)!;
         var previous=stateProperty.GetValue(manager);var previousAscension=ascensionProperty.GetValue(manager);
-        stateProperty.SetValue(manager,native);ascensionProperty.SetValue(manager,new MegaCrit.Sts2.Core.Entities.Ascension.AscensionManager(native.AscensionLevel));
+        stateProperty.SetValue(manager,native);ascensionProperty.SetValue(manager,NativeGameFixture.StandardAscension(native.AscensionLevel));
         try
         {
             var player=native.Players[0];var ev=(CrystalSphere)ModelDb.Event<CrystalSphere>().ToMutable();

@@ -18,28 +18,12 @@ public enum LastingCandyCounterPolicy
 }
 
 /// <summary>
-/// RNG semantic implementation identity. This is deliberately not the game-version
-/// identity. Multiple audited Beta patches may map to the same semantic implementation.
-/// </summary>
-public enum RngSemanticProfileId
-{
-    Unsupported = 0,
-    Stable107Legacy = 1,
-    Modern109 = 2,
-    Modern110 = 3,
-    Modern113 = 4
-}
-
-/// <summary>
 /// Central profile policy. Production code must select semantic differences here
 /// instead of scattering raw game-version string checks through predictors.
 /// Beta109 remains an internal historical donor only.
 /// </summary>
-public static class RuntimeProfilePolicies
+public static partial class RuntimeProfilePolicies
 {
-    public static bool UsesChildStreamShuffle(RngSemanticProfileId semanticProfile) =>
-        semanticProfile == RngSemanticProfileId.Modern113;
-
     // A solo relic claim shuffles the empty unclaimed list. Skips and chests
     // without a generated relic do not reach allocation.
     internal static int SingleplayerTreasureAwardShuffleCalls(RngSemanticProfileId semanticProfile) =>

@@ -8,6 +8,7 @@ using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Search.Compilation;
 using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Search.Semantics;
@@ -97,6 +98,8 @@ internal static class FamilyAEChecks
    if(allAcrossParents.NormalizedQuery.AncientBranches.Count!=2 || allAcrossParents.NormalizedQuery.LegacyWorld.AncientOptionFilters.Single().Keys.All.Count!=1)
     throw new Exception("Multi-parent All intent was lost");
   }
+  CheckSharedAncientEntries(context, world, g);
+  CheckDarvInBothActs(context, world, g);
   // Mixture equals the weighted sum of two independently evaluated variant pools.
   var group2=g.ActSelectionGroups.Single(x=>x.Act==2);
   var baseAct=g.OrderedActCatalog.First(x=>x.ActKey==group2.EligibleActsInSourceOrder[0]);
@@ -116,6 +119,22 @@ internal static class FamilyAEChecks
   if(Math.Abs(Price(mixedGeneration)-(Price(probabilityLeft)+Price(probabilityRight))/2)>1e-12)throw new Exception("Ancient variant mixture");
   var mixtureAuthority=authority.WithWorldAuthority(world with {Beta109Generation=mixedGeneration});
   var mixtureContext=context with {Authority=mixtureAuthority};
+  var identityOnly = SearchQuery.Empty with { LegacyWorld = LegacyWorldSemanticConstraints.Empty with
+   { AncientIdentityFilters = [new(2, new([baseAct.OrderedAncients[0]], [], []))] } };
+  double? LegacyPrice(Beta109WorldGenerationSnapshot generation) {
+   var compiled = SearchCompiler.Compile(identityOnly, context with
+    { Authority = authority.WithWorldAuthority(world with { Beta109Generation = generation }) });
+   return AncientProbabilityEstimator.Estimate(SearchSelectivityInput.From(compiled))!.Probability;
+  }
+  if (LegacyPrice(mixedGeneration) is not double legacyMixture ||
+      Math.Abs(legacyMixture - (Price(probabilityLeft) + Price(probabilityRight)) / 2) > 1e-12)
+   throw new Exception("The same Act 2 identity needs the same weighted variant mixture in a legacy filter and a parent branch");
+  if (LegacyPrice(mixedGeneration with { OrderedActCatalog = g.OrderedActCatalog }) is not null)
+   throw new Exception("A missing eligible Act 2 variant must not disappear from the denominator");
+  var firstOnly = mixedGeneration with { ActSelectionGroups = mixedGeneration.ActSelectionGroups.Select(x => x.Act == 2
+   ? x with { SelectionMode = Beta109ActSelectionMode.DeterministicFirst } : x).ToArray() };
+  if (LegacyPrice(firstOnly) is not double deterministic || Math.Abs(deterministic - Price(probabilityLeft)) > 1e-12)
+   throw new Exception("Deterministic Act selection uses the first eligible variant's Ancient pool");
   var variantQuery=SearchQuery.Empty with {VariantBossBranches=[new(2,baseAct.ActKey,ModelKeySetFilter.Empty,ModelKeySetFilter.Empty,false)]};
   double VariantP(SearchQuery query) => JointSelectivityEstimator.EstimateQuery(SearchSelectivityInput.From(SearchCompiler.Compile(query,mixtureContext))).Probability!.Value;
   if(Math.Abs(VariantP(variantQuery)-.5)>1e-12)throw new Exception("Variant-only query prior");
@@ -311,6 +330,15 @@ internal static class FamilyAEChecks
    if(compiledColor is not null)checks+=RelicCpuChecks.CheckEnvelope(request,compiledColor.Matches,e!.Reference);
    bool gpu=a?.GpuSupported??e!.GpuSupported;
    if(family=="A" && name.Contains("All") && !gpu)throw new Exception("A All GPU not admitted: "+name);
+   Func<ulong,bool>? tail = null;
+   if (name == "TwoActs")
+   {
+    AncientOptionFamily.TryCreate(request.Model, FilterExecutionPreferences.From(request.RunOptions), out var body);
+    tail = body?.SmallTailCpuMatcher;
+    if (tail is null || body is not { UsesGpu: true } ||
+        body.CpuAlternatives.Any(child => !ReferenceEquals(child.SmallTailCpuMatcher, tail)))
+     throw new Exception("A numerical sparse tail missing on selected CPU or GPU body");
+   }
    Console.WriteLine($"AE_CASE name={name};gpu={gpu}");
    var registration=FamilyExecutionCoordinator.Plan(request);
    // Private transport can expose only its first body's FamilyId while retaining
@@ -326,6 +354,7 @@ internal static class FamilyAEChecks
      if(cpuOnly is not null && cpuOnly.Matches(root)!=truth)throw new Exception("CPU-only E Reference parity "+name);
      if(cpuOnlyColor is not null && cpuOnlyColor.Matches(root)!=truth)throw new Exception("CPU-only compiled E Reference parity "+name);
      if(compiledColor is not null && compiledColor.Matches(root)!=truth)throw new Exception("Compiled color parity "+name);
+     if(tail is not null && tail(root)!=truth)throw new Exception($"A sparse CPU/reference parity {name} {start+i}");
      if(truth!=actual)throw new Exception($"Canonical parity {name} {start+i} truth={truth} actual={actual}");
      if(e is not null && (Beta111CanonicalEventShopSearchEvaluator.Evaluate(request.Model,root,authority).Disposition==SearchDisposition.Match)!=actual)throw new Exception("E Exact parity "+name);
      if(actual)expected.Add(i);checks++;
@@ -443,6 +472,8 @@ internal static class FamilyAEChecks
   if(!AncientOptionFamily.TryCreate(unknownSeaRequest.Model,FilterExecutionPreferences.From(unknownSeaRequest.RunOptions),
       out var unknownSeaCpu,preferGpu:false) || unknownSeaCpu is null || unknownSeaCpu.UsesGpu)
    throw new Exception("Unresolved A CPU realization unavailable");
+  if (unknownSeaCpu.SmallTailCpuMatcher is not null)
+   throw new Exception("A unresolved Sea Glass target bound an incomplete sparse matcher");
   var seaExecutionContext=new FilterRuntimeServices(false);
   var seaExecution=unknownSeaCpu.CreateExecution!(unknownSeaCpu,seaExecutionContext);
   try {
@@ -1146,5 +1177,142 @@ internal static class FamilyAEChecks
    Survival = FamilySurvivalProjection.Unresolved(inner.FamilyId,"ExplicitUnknownTerminalFixture"),
    HasConditionalProjections = false, SurvivalResolver = null } };
   public static implicit operator FilterBodyDescription(UnknownSurvivalProbe probe) => probe.Body;
+ }
+ private static void CheckDarvInBothActs(SearchContext context, WorldAuthoritySnapshot world, Beta109WorldGenerationSnapshot generation)
+ {
+  var darv = new ModelKey("EVENT", "DARV");
+  var query = SearchQuery.Empty with { AncientBranches = [new(2, darv, [], []), new(3, darv, [], [])] };
+  void Check(string name, ModelKey[] shared, int[]? ids, bool local, bool localKnown, bool impossible, bool witness)
+  {
+   var g = generation with {
+    SharedAncients = shared, SharedAncientReferenceIds = ids,
+    OrderedActCatalog = generation.OrderedActCatalog.Select(a => a.Act == 2 ? a with {
+     UnlockedAncientOrderExact = localKnown, OrderedAncients = local ? [darv] : a.OrderedAncients } : a).ToArray()
+   };
+   var c = context with { Authority = context.Authority.WithWorldAuthority(world with { Beta109Generation = g }) };
+   var compiled = SearchCompiler.Compile(query, c);
+   var proof = SearchFeasibilityAnalyzer.Analyze(compiled);
+   var preparation = SearchPreparationCompiler.Compile(compiled, new("000000000000",128,1,1));
+   if (compiled.Status == QueryNormalizationStatus.Impossible || proof.IsImpossible != impossible || (preparation.Plan is null) != impossible)
+    throw new Exception($"Darv {name} preflight normalization={compiled.Status}, proof={proof}, preparation={preparation}");
+   if (!witness) return;
+
+   var model = preparation.Plan!.Model;
+   var numeric = WorldFamilyReplay.Compile(model);
+   WorldFamilyReplay? replay = null;
+   if (ids is not null && ids.Distinct().Count() < ids.Length)
+   {
+    if (numeric.Enabled || numeric.DisableReason != "SharedAncientRepeatedReferences")
+     throw new Exception($"Darv {name} needs Exact reference subtraction");
+   }
+   else
+   {
+    if (!numeric.Enabled || numeric.SharedAncients.Length != shared.Length || numeric.SharedAncients.Distinct().Count() != 1)
+     throw new Exception($"Darv {name} did not retain native entry count in W: {numeric.DisableReason}");
+    replay = new WorldFamilyReplay(model, numeric);
+    if (!WorldFamilyGpuPlan.Supports(replay) || new WorldFamilyGpuPlan(replay).UsesSharedAncientCountOnly)
+     throw new Exception($"Darv {name} lost its identity predicate at device packing");
+   }
+   var matches = new List<string>();
+   int rejects = 0;
+   for (ulong i = 0; i < 128; i++)
+   {
+    string seed = Beta110SeedCodec.FormatOrdinal(i);
+    ulong root = Beta111Profile.Instance.ComputeRootSeed(seed);
+    if (!TrustedRootHashInput.TryBindCanonicalSeed(Beta111Profile.Instance, root, seed, out var bound, out _)) throw new Exception(seed);
+    var exact = ProductionExactSearchEvaluator.Evaluate(model, bound);
+    if (exact.IsMatch) matches.Add(seed);
+    else if (exact.Evaluation.Disposition == SearchDisposition.NoMatch) rejects++;
+    else throw new Exception($"Darv {name} exact {seed}: {exact.FailureCode}, {exact.Evaluation.Disposition}");
+    if (replay is not null && exact.IsMatch != replay.Matches(root)) throw new Exception($"Darv {name} W/Exact {seed}");
+   }
+   if (matches.Count == 0 || rejects == 0) throw new Exception($"Darv {name} has no positive or negative witness");
+   Console.WriteLine($"DARV_CATALOG_WITNESS {name} exact={matches.Count}/128 first={matches[0]}");
+  }
+  Check("vanilla", [darv], [7], false, true, true, false);
+  Check("same-reference", [darv,darv], [7,7], false, true, true, false);
+  Check("distinct-objects", [darv,darv], [7,8], false, true, false, true);
+  Check("same-reference-plus-local", [darv,darv], [7,7], true, true, false, true);
+  Check("local-plus-shared", [darv], [7], true, true, false, true);
+  CombinationRegressionChecks.CheckDarvTable(context, world, generation);
+  Check("ambiguous-reference", [darv,darv], null, false, true, false, false);
+  Check("unread-local", [darv], [7], false, false, false, false);
+ }
+ private static void CheckSharedAncientEntries(SearchContext context, WorldAuthoritySnapshot world, Beta109WorldGenerationSnapshot generation)
+ {
+  var tanx = generation.AncientEventContexts.Single(row => row.AncientKey.Entry == "TANX");
+  var local = new ModelKey("EVENT", "LOCAL_ONLY");
+  var other = new ModelKey("EVENT", "OTHER_SHARED");
+  var catalog = generation.OrderedActCatalog.Select(act => act with { OrderedAncients = [local] }).ToArray();
+  var option = tanx.Catalog!.Pool("tanx.pool.base")[0];
+  var optionCount = tanx.Catalog.Pool("tanx.pool.base").Count + tanx.Catalog.Pool("tanx.pool.instinct").Count;
+  double menuGivenTanx = 3d / optionCount;
+
+  void Check(int act, ModelKey[] shared, int[]? ids, double? expected, bool menu = false, ModelKey? target = null, bool both = false)
+  {
+   var observed = generation with { OrderedActCatalog = catalog, SharedAncients = shared, SharedAncientReferenceIds = ids };
+   var c = context with { Authority = context.Authority.WithWorldAuthority(world with { Beta109Generation = observed }) };
+   var key = target ?? tanx.AncientKey;
+   int[] acts = both ? [2, 3] : [act];
+   var branch = SearchQuery.Empty with { AncientBranches = acts.Select(a =>
+     new AncientSearchBranchCondition(a, key, menu ? [option] : [], [])).ToArray() };
+   var legacy = SearchQuery.Empty with { LegacyWorld = LegacyWorldSemanticConstraints.Empty with {
+     AncientIdentityFilters = acts.Select(a => new ActModelKeySetFilter(a, new([key], [], []))).ToArray() } };
+   foreach (var query in menu ? new[] { branch } : new[] { branch, legacy })
+   {
+    var result = AncientProbabilityEstimator.Estimate(SearchSelectivityInput.From(SearchCompiler.Compile(query, c)))!;
+    double? actual = result.Probability;
+    if (actual.HasValue != expected.HasValue || expected is double p && Math.Abs(actual!.Value - p) > 1e-12)
+     throw new Exception($"Shared Ancient act={act}, ids={string.Join(",", ids ?? [])}, menu={menu}, both={both}: {actual} vs {expected} ({result.EvidenceCode})");
+   }
+  }
+
+  ModelKey s = tanx.AncientKey;
+  Check(2, [s], null, 1d/4);
+  Check(2, [s,s], [9,10], 7d/18);
+  Check(2, [s,s], [9,9], 7d/18);
+  Check(2, [s,s], null, 7d/18);
+  Check(3, [s,s], [9,10], 23d/108);
+  Check(3, [s,s], [9,9], 1d/12); // Only an empty Act 2 prefix leaves this object. Except keeps it once.
+  Check(3, [s,s], null, null);
+  Check(3, [s,s], null, 0d, target: other);
+  Check(3, [s,s], null, 0d, menu: true, target: other);
+  Check(3, [s,s], [9,10], 1d/24, both: true);
+  Check(3, [s,s], [9,9], 0d, both: true);
+  Check(3, [s,s], [9,10], 23d/108 * menuGivenTanx, menu: true);
+  Check(3, [s,s], [9,9], 1d/12 * menuGivenTanx, menu: true);
+  // After Except, surviving refs are in order of their first occurrence in the
+  // shuffle; A from [A,A,B] is first with probability 2/3 when Act 2 takes none.
+  double byShuffle = 0;
+  foreach (int[] shuffled in new[] { new[]{1,1,2}, new[]{1,2,1}, new[]{2,1,1} })
+   for (int take = 0; take <= shuffled.Length; take++)
+   {
+    int[] rest = shuffled.Except(shuffled.Take(take)).ToArray();
+    for (int next = 0; next <= rest.Length; next++)
+     byShuffle += rest.Take(next).Count(id => id == 1) / (next + 1d) / (rest.Length + 1) / 4 / 3;
+   }
+  Check(3, [s,s,other], [1,1,2], byShuffle);
+  Check(3, [s,s,other], [1,1,2], byShuffle * menuGivenTanx, menu: true);
+ }
+}
+
+internal static partial class CombinationRegressionChecks
+{
+ internal static void CheckDarvTable(SearchContext context, WorldAuthoritySnapshot world, Beta109WorldGenerationSnapshot generation)
+ {
+  var darv = new ModelKey("EVENT", "DARV");
+  var q = Table(2, (0, SearchQuery.Empty with { AncientBranches = [new(2, darv, [], [])] }),
+    (1, SearchQuery.Empty with { AncientBranches = [new(3, darv, [], [])] }));
+  foreach (var ids in new[] { new[]{7}, new[]{7,7}, new[]{7,8} })
+  {
+   var g = generation with { SharedAncients = ids.Select(_ => darv).ToArray(), SharedAncientReferenceIds = ids };
+   var table = PartyContext(context with {Authority = context.Authority.WithWorldAuthority(world with {Beta109Generation = g})}, 2);
+   var compiled = SearchCompiler.Compile(q, table);
+   var feasibility = SearchFeasibilityAnalyzer.Analyze(compiled);
+   var attempt = SearchPreparationCompiler.Compile(compiled, new("000000000000",128,1,1));
+   bool impossible = ids.Distinct().Count() == 1;
+   if (feasibility.IsImpossible != impossible || (attempt.Plan is null) != impossible)
+    throw new Exception($"Darv table {string.Join(",",ids)} feasibility={feasibility}, attempt={attempt}");
+  }
  }
 }

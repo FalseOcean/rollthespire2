@@ -23,10 +23,21 @@ internal static class Beta111EventTransformProjector
         if (slot < 0) throw new ArgumentOutOfRangeException(nameof(slot));
         if (pool.Count == 0) throw new ArgumentException("EventTransform.EmptySourcePool", nameof(pool));
         if (count == 1) return [DrawSingle(root, slot, entry, pool)];
+        return ProjectPair(root, slot, entry, pool, pool)!;
+    }
+
+    internal static IReadOnlyList<MorphicGroveCard?> ProjectPair(ulong root, int slot, string entry,
+        IReadOnlyList<MorphicGroveCard>? first, IReadOnlyList<MorphicGroveCard>? second)
+    {
         var rng = Beta109WorldRng.CreateEventLocal(root, slot, entry == "MORPHIC_GROVE", entry);
         if (entry == "TRIAL" && rng.NextInt(3, "Accept:case") != 2) return [];
-        var first = pool[rng.NextInt(pool.Count, "transform:0")];
-        return [first, pool[rng.NextInt(pool.Count, "transform:1")]];
+        MorphicGroveCard? Draw(IReadOnlyList<MorphicGroveCard>? pool, string label)
+        {
+            if (pool is { Count: > 0 }) return pool[rng.NextInt(pool.Count, label)];
+            rng.NextDouble(label);
+            return null;
+        }
+        return [Draw(first, "transform:0"), Draw(second, "transform:1")];
     }
 
     // Single-draw entries only; callers retain their own target/pool admission and precision.

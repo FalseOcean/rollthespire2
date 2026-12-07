@@ -19,6 +19,7 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
 {
     private const int CharacterOverflowThreshold = 7;
     private readonly IRuntimeProfile _seedProfile;
+    private readonly bool _showPartyPickupOrder;
     private readonly Label _seedLabel;
     private readonly LineEdit _seedInput;
     private readonly Button _copySeed;
@@ -121,6 +122,7 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
         void Move(Control c, Node target) { c.GetParent().RemoveChild(c); target.AddChild(c); c.SizeFlagsHorizontal = SizeFlags.ExpandFill; }
         Move(_seedLabel, column); Move(_seedInput, column);
         _seedInput.CustomMinimumSize = new Vector2(0, 40); _seedInput.ExpandToTextLength = false;
+        column.AddChild(BuildResultNavigation(palette));
         var actions = new HBoxContainer(); column.AddChild(actions);
         actions.AddThemeConstantOverride("separation", 8);
         Move(_copySeed, actions); Move(_randomSeed, actions);
@@ -152,9 +154,11 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
         string initialSeed,
         IRuntimeProfile seedProfile,
         ICharacterPoolIconProvider characterPoolIcons,
-        IReadOnlyList<ModelKey> characterKeys)
+        IReadOnlyList<ModelKey> characterKeys,
+        bool showPartyPickupOrder)
     {
         _seedProfile = seedProfile ?? throw new ArgumentNullException(nameof(seedProfile));
+        _showPartyPickupOrder = showPartyPickupOrder;
         _characterIcons = characterPoolIcons;
         _committedSeed = initialSeed.Trim();
         SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
@@ -267,6 +271,8 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
         _seedInput.PlaceholderText = uiText.Get(UiTextKey.SeedPlaceholder);
         _copySeed.Text = uiText.Get(Ui1TextKey.CopySeed);
         _randomSeed.Text = uiText.Get(Ui1TextKey.RandomSeed);
+        _previousSearchSeed.AccessibilityName = uiText.Get("predictor.search_seed.previous");
+        _nextSearchSeed.AccessibilityName = uiText.Get("predictor.search_seed.next");
         _characterLabel.Text = uiText.Get(Ui1TextKey.Character);
         _ascensionLabel.Text = uiText.Get(Ui1TextKey.Ascension);
         _unlockLabel.Text = uiText.Get(Ui1TextKey.UnlockContext);
@@ -355,6 +361,7 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
         _copySeed.Disabled = string.IsNullOrWhiteSpace(_seedInput.Text);
         _randomSeed.Disabled = busy || _capturedRunPlayerCount > 0;
         _seedInput.Editable = !busy && _capturedRunPlayerCount == 0;
+        RefreshResultNavigation();
     }
 
     private void HandleSeedTextChanged(string text)
@@ -437,8 +444,9 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
         _partySummary.Visible = true;
         _partySummary.Text = _uiText is null
             ? $"P{_playerSlotIndex + 1}/{_playersCount}"
-            : _uiText.Format(Ui1TextKey.AnalysisPlayerContext, _playerSlotIndex + 1, _playersCount)
-                + "\n" + _uiText.Format("predictor.party.order", _playersCount);
+            : _uiText.Format(Ui1TextKey.AnalysisPlayerContext, _playerSlotIndex + 1, _playersCount);
+        if (_showPartyPickupOrder && _uiText is not null)
+            _partySummary.Text += "\n" + _uiText.Format("predictor.party.order", _playersCount);
     }
 
     private static Control NewGroupGap() => new()

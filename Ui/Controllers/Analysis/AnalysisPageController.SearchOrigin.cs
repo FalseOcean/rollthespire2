@@ -14,10 +14,13 @@ internal sealed partial class AnalysisPageController
     private string _searchOpeningSeed = "";
     private SeedLibraryResultProvenance? _resultOrigin;
     private SeedQueryAssociation? _resultAssociation;
+    private SeedLibraryEntry? _recheckedFavorite;
 
     internal void ImportSearchOpening(SearchCandidate candidate, WorkbenchSearchDraft? draft, SeedLibraryContext? context,
         SeedQueryAssociation? association = null)
     {
+        if (candidate.Authority.PlayersCount == 1)
+            _librarySoloCustomRun = context?.CustomRun ?? draft?.Query.CustomRun;
         _searchOpeningSeed = candidate.Seed;
         _searchOpeningQuery = draft?.Query ?? SearchQuery.Empty;
         _searchOpeningPending = candidate.IsUnverified;
@@ -29,19 +32,32 @@ internal sealed partial class AnalysisPageController
             _soloExplicitOpening = !candidate.IsUnverified && SeedLibraryContextCapture.WithWitness(context, candidate).Players[0].Selection?.Explicit == true;
         }
         else if (draft is { Mode: Core.World.Snapshots.WorldGameMode.Singleplayer })
+        {
             _librarySoloPremise = SeedLibraryContextCapture.OpeningPremise(draft.Query);
+            if (draft.SoloLobbyUnlocks is { } lobby)
+            {
+                _librarySoloUnlocks = LobbyUnlockReadout.Copy(lobby);
+                _librarySoloUnlockSource = "CapturedLobbySlot";
+            }
+            else if (draft.UseFullUnlocks)
+            {
+                _librarySoloUnlocks = MegaCrit.Sts2.Core.Unlocks.UnlockState.all.ToSerializable();
+                _librarySoloUnlockSource = "AssumedFullyUnlocked";
+            }
+        }
         var sourceContext = context is not null && !candidate.IsUnverified
             ? SeedLibraryContextCapture.WithWitness(context, candidate) : context;
         if (sourceContext is { Mode: Core.World.Snapshots.WorldGameMode.Multiplayer })
             foreach (var player in sourceContext.Players)
                 if (player.Selection?.Explicit == true) _partyExplicitSelections.Add(player.Slot);
-        _searchOpeningUnavailable = candidate.IsUnverified && draft is null;
         InstallResultOrigin(SeedLibraryResultProvenance.From(candidate, association), association, candidate.Seed, sourceContext);
     }
 
     private void InstallResultOrigin(SeedLibraryResultProvenance? provenance, SeedQueryAssociation? association,
         string seed, SeedLibraryContext? context)
     {
+        _sourceEnvironmentSeed = seed;
+        _sourceSearchEnvironment = context?.SearchEnvironment;
         _resultAssociation = association;
         _resultOrigin = provenance is not null && provenance.SourceContextIdentity.Length == 0
             ? context is not null
@@ -52,7 +68,17 @@ internal sealed partial class AnalysisPageController
 
     internal (SeedQueryAssociation? Association, SeedLibraryResultProvenance? Provenance) CaptureResultOrigin(SeedLibraryContext context)
     {
-        var origin = _resultOrigin?.ForContext(_page.LastFacts!.CanonicalSeed, context);
+        string seed = _page.LastFacts!.CanonicalSeed;
+        if (_recheckedFavorite is { } reopened && !string.Equals(reopened.Seed, seed, StringComparison.OrdinalIgnoreCase))
+            return (null, null);
+        if (_recheckedFavorite is { ResultProvenance: { } history } favorite)
+        {
+            if (history.SourceContextIdentity.Length == 0 && favorite.Context is { } recorded)
+                history = history with { SourceSeed = favorite.Seed, SourceContextIdentity = SeedLibraryStore.ContextIdentity(favorite.Seed, recorded) };
+            var historicalOrigin = history.ForContext(seed, context);
+            return (historicalOrigin.AppliesToCurrentContext ? FavoriteSourceAssociation(favorite) : null, historicalOrigin);
+        }
+        var origin = _resultOrigin?.ForContext(seed, context);
         return (origin?.AppliesToCurrentContext == true ? _resultAssociation : null, origin);
     }
 
@@ -72,17 +98,38 @@ internal sealed partial class AnalysisPageController
             }
             catch (InvalidOperationException) { provenance = provenance with { AppliesToCurrentContext = false }; }
         }
-        _page.SetSearchSource(provenance, _searchOpeningUnavailable, pickups);
+        _page.SetSearchSource(provenance, pickups);
     }
 
-    internal void OpenSavedSearchResult(PersistedSearchResult result)
+    internal void OpenSavedSearchResult(PersistedSearchResult result, SeedLibraryEntry? favorite = null)
     {
         if (result.Context is not { } context) throw new InvalidOperationException("SeedLibrary.ContextMissing");
         OpenPredictionContext(result.Seed, context);
         InstallResultOrigin(SeedLibraryResultProvenance.From(result, result.SourceAssociation), result.SourceAssociation, result.Seed, context);
+        // The fresh match drives the prediction. The original receipt belongs to the bookmark.
+        _recheckedFavorite = favorite;
     }
 
-    private bool _searchOpeningUnavailable;
+    internal void AnalyzeAdjacentSeed(string seed)
+    {
+        _sourceSearchEnvironment = null; _sourceEnvironmentSeed = null;
+        // Only the first click imports evidence from Search. Subsequent predictions
+        // use the configuration currently on screen, including per-seat unlocks.
+        _resultOrigin = null;
+        _resultAssociation = null;
+        _recheckedFavorite = null;
+        _strictLibrarySeed = "";
+        _searchOpeningPending = false;
+        _searchOpeningSeed = "";
+        _searchOpeningQuery = SearchQuery.Empty;
+        _librarySoloSelection = null;
+        _page.SetSearchSource(null, []);
+        _page.WithAdjacentSeed(seed, () =>
+        {
+            if (_partyDraft is not null) _partySelectionSeed = _page.CurrentDraft.RawSeed;
+            AnalyzeCurrentDraft();
+        });
+    }
 
     private void ApplySearchOpening(SeedPredictionRequest request, SeedPredictionFacts facts)
     {
@@ -91,10 +138,7 @@ internal sealed partial class AnalysisPageController
         _searchOpeningSeed = facts.CanonicalSeed;
         if (_searchOpeningQuery.OpeningRoute is null) return;
         var selected = ResolveSearchOpening(facts, _searchOpeningQuery);
-        // This selects a real predicted opening, not a witness that the Query matched.
-        // If the requested opening is absent, retain the ordinary view with an explicit notice.
-        _searchOpeningUnavailable = !selected.Available;
-        RefreshResultOrigin();
+        // The selection belongs to this prediction. The search keeps its recorded verdict.
         if (selected.Available)
             _page.SetPredictorContext(request.Character.CharacterKey, request.Ascension, 1, 0,
                 request.AncientOptionConditions, selected.Route, selected.ChoiceSlot, "", notify: false);

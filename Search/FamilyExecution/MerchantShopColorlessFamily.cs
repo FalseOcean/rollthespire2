@@ -63,7 +63,7 @@ internal static partial class MerchantShopColorlessFamily
                 CanonicalScope = authority.PlayersCount == 1 && !authority.UsesModern113,
                 CanonicalWorkShape = _ => FamilyCanonicalCostShape.DescribeShop(inputs.Evaluation, authority),
                 PrivatePhysicalRevision = privateInput => (privateInput
-                    ? FamilyPhysicalImplementationRevisions.MerchantShopColorlessCompactPerformance
+                    ? FamilyPhysicalImplementationRevisions.MerchantShopColorlessPrivateCompactPerformance
                     : FamilyPhysicalImplementationRevisions.MerchantShopColorlessAtomicDensePerformance) + suffix,
                 PrivateTransportPath = "AtomicAppendHostSort",
                 PrivateBodyRevision = FamilyPhysicalImplementationRevisions.MerchantShopColorlessAtomicAppendHostSort + suffix,

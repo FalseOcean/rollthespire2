@@ -1,0 +1,31 @@
+namespace RolltheSpire2.Infrastructure.Persistence;
+
+internal static class AtomicFile
+{
+    // Readers only open the destination. Each writer stages its complete payload
+    // beside that file, even when two game processes share a data directory.
+    internal static void WriteAllBytes(string path, byte[] payload, bool flushToDisk = true)
+    {
+        string destination = Path.GetFullPath(path);
+        string directory = Path.GetDirectoryName(destination)!;
+        Directory.CreateDirectory(directory);
+        string temp = Path.Combine(directory, ".rt2.tmp-" + Guid.NewGuid().ToString("N"));
+        var options = flushToDisk ? FileOptions.WriteThrough : FileOptions.None;
+        var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, options);
+        try
+        {
+            using (stream)
+            {
+                stream.Write(payload);
+                if (flushToDisk) stream.Flush(flushToDisk: true);
+            }
+            File.Move(temp, destination, overwrite: true);
+        }
+        catch
+        {
+            // Only this writer's staging file is ours. Preserve the write failure.
+            try { File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            throw;
+        }
+    }
+}

@@ -46,7 +46,7 @@ internal static class RelicOperationForecast
         PredictorOperationResult initial;
         try { initial = execution.Evaluate(rootInputs, token); }
         catch (Exception ex) when (ex is not OperationCanceledException)
-        { return new(source, [], [], false, [], []) { Faults = [new("ChooseAncientOffer", rootInputs, ex)] }; }
+        { return OperationKnownResults.Failure(source, rootInputs, ex, "Obtain"); }
         if (initial.Disposition != PredictorInputResult.Accepted)
             return new(source, [], [], false, [], ["OfferSelection:" + initial.Disposition]);
 
@@ -115,7 +115,11 @@ internal static class RelicOperationForecast
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
                         faults.Add(new("Continue:" + result.Waiting.Phase, nextInputs, ex));
-                        leaves.Add(new(seen, alternatives, true)); continue;
+                        var retained = ex is OperationForecastInterrupted interruption
+                            ? interruption.Sections.SelectMany(section => section.Rows.Select(row => new Observation(section.Source, row))
+                                .Concat(section.CardGroups.Select(group => new Observation(section.Source, Group: group))))
+                            : [];
+                        leaves.Add(new(seen.AddRange(retained), alternatives, true)); continue;
                     }
                     if (next.Disposition != PredictorInputResult.Accepted)
                     { leaves.Add(new(seen, alternatives.Add("ContinuationInput:" + result.Waiting.Phase + ":" + next.Disposition))); continue; }
@@ -171,7 +175,7 @@ internal static class RelicOperationForecast
     {
         var execution = new OperationForecastExecution(snapshot);
         var present = execution.Evaluate(ImmutableArray<PredictorInput>.Empty, token);
-        if (source.Entry is not ("NEW_LEAF" or "ASTROLABE") || orderedPrefix.IsDefaultOrEmpty ||
+        if (!TransformSelectionForecast.SupportsRelicPicker(source.Entry) || orderedPrefix.IsDefaultOrEmpty ||
             orderedPrefix.Distinct().Count() != orderedPrefix.Length ||
             orderedPrefix.Any(id => !present.Waiting.Selection.CandidateCardIds.Contains(id)) ||
             source.Entry == "NEW_LEAF" && (present.Waiting.Phase != PredictorPhase.TransformCards || orderedPrefix.Length != 1) ||
@@ -190,9 +194,18 @@ internal static class RelicOperationForecast
         PredictorOperationResult initial, CancellationToken token, OperationForecastExecution execution, ImmutableArray<long> orderedPrefix = default)
     {
         if (snapshot.Scene is PredictorOperationAncientScene && rootInputs is [ChooseAncientOffer] &&
-            (source.Entry, initial.Waiting.Phase) is ("ASTROLABE", PredictorPhase.ObtainDeckCards) or ("NEW_LEAF", PredictorPhase.TransformCards) &&
-            ForecastDirectTransform(snapshot.Context, source, initial, token) is { } independent)
-            return independent;
+            (source.Entry, initial.Waiting.Phase) is ("ASTROLABE", PredictorPhase.ObtainDeckCards) or ("NEW_LEAF", PredictorPhase.TransformCards))
+        {
+            try
+            {
+                if (ForecastDirectTransform(snapshot.Context, source, initial, token) is { } independent) return independent;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Retry actual choices independently below. A fast-path failure
+                // alone is not evidence that any legal outcome is unavailable.
+            }
+        }
 
         var faults = ImmutableArray.CreateBuilder<OperationForecastFault>();
         var pending = ImmutableArray.CreateBuilder<string>();
@@ -231,23 +244,38 @@ internal static class RelicOperationForecast
                         orderedPrefix.IsDefault ? [] : orderedPrefix, token, equivalentTarget))
                         yield return rootInputs.Add(new ChooseObtainDeckCards(ids));
         }
+        void AddOutcome(int ordinal, long originalId, PredictorCard card)
+        {
+            if (!outcomes.TryGetValue(ordinal, out var cards)) outcomes.Add(ordinal, cards = []);
+            int rank = equivalentTarget == null ? initial.State.Deck.IndexOf(originalId) :
+                initial.State.Deck.FindIndex(id => equivalentTarget(id) == equivalentTarget(originalId));
+            cards.Add((card, rank));
+        }
+
         foreach (var inputs in Inputs())
         {
             token.ThrowIfCancellationRequested();
             examined++;
-            PredictorOperationResult result;
-            try { result = inputs == rootInputs ? initial : execution.Evaluate(inputs, token); }
-            catch (Exception error) when (error is not OperationCanceledException)
-            { faults.Add(new("TransformAlternatives:" + source.Entry, inputs, error)); continue; }
-            if (result.Disposition != PredictorInputResult.Accepted)
-            { pending.Add("TransformationInput:" + result.Disposition); continue; }
-            var transformations = result.Effects.SelectMany(e => e.Transformations).ToArray();
             var orderedTargets = inputs.LastOrDefault() switch
             {
                 ChooseObtainDeckCards choice => choice.CardIds,
                 SelectTransformationCard choice => ImmutableArray.Create(choice.CardId),
                 _ => ImmutableArray<long>.Empty
             };
+            PredictorOperationResult result;
+            try { result = inputs == rootInputs ? initial : execution.Evaluate(inputs, token); }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                faults.Add(new("TransformAlternatives:" + source.Entry, inputs, error));
+                if (error is OperationForecastInterrupted interrupted)
+                    for (int slot = 0; slot < orderedTargets.Length; slot++)
+                        if (interrupted.Transformations.TryGetValue(orderedTargets[slot], out var card))
+                            AddOutcome(slot, orderedTargets[slot], card);
+                continue;
+            }
+            if (result.Disposition != PredictorInputResult.Accepted)
+            { pending.Add("TransformationInput:" + result.Disposition); continue; }
+            var transformations = result.Effects.SelectMany(e => e.Transformations).ToArray();
             if (!orderedTargets.IsEmpty)
                 transformations = orderedTargets.Select(id => transformations.Single(change => change.OriginalId == id)).ToArray();
             for (int ordinal = 0; ordinal < transformations.Length; ordinal++)
@@ -255,13 +283,7 @@ internal static class RelicOperationForecast
                 var change = transformations[ordinal];
                 var card = result.RandomUpgrades.SelectMany(u => u.Before).FirstOrDefault(c => c.Id == change.ReplacementId)
                     ?? result.State.Card(change.ReplacementId);
-                if (!outcomes.TryGetValue(ordinal, out var cards)) outcomes.Add(ordinal, cards = []);
-                // Tuple traversal order is not source order for later slots.
-                // Equivalent native copies may share one numerical query; their
-                // provenance still includes the earliest interchangeable copy.
-                int rank = equivalentTarget == null ? initial.State.Deck.IndexOf(change.OriginalId) :
-                    initial.State.Deck.FindIndex(id => equivalentTarget(id) == equivalentTarget(change.OriginalId));
-                cards.Add((card, rank));
+                AddOutcome(ordinal, change.OriginalId, card);
             }
             // W/WP effects remain attributed to their own source, never folded
             // into the transform's candidate group.
@@ -547,7 +569,7 @@ internal static class RelicOperationForecast
         bool BonesCurse(Observation o) => o.Source.Entry == "NEOWS_BONES" &&
             o.Row is { Action: OperationOutcomeAction.AddCard } row && row.Cards.All(c => c.Type == EffectCardType.Curse);
         string Signature(Observation o) => o.Source + ":" + (o.Row is { } row
-            ? row.Action + ":" + string.Join("|", row.Models) + ":" +
+            ? row.Action + ":" + row.Kind + ":" + string.Join("|", row.Models) + ":" +
                 string.Join("|", BonesCurse(o) ? row.Cards.Select(c => c with { Id = 0 }) : row.Cards)
             : o.Group!.Id + ":" + o.Group.MinimumSelect + ":" + o.Group.MaximumSelect + ":" + o.Group.CanSkip + ":" + string.Join("|", o.Group.Cards));
         var observations = paths.SelectMany((p, index) => p.Observations.Select(o => (Observation: o, Path: index)))
@@ -561,10 +583,10 @@ internal static class RelicOperationForecast
                     Group = item.Group is { } cards ? cards with { Possible = possible } : null };
             }).ToArray();
         var sections = observations.GroupBy(o => o.Source).Select(group => new OperationOutcomeSource(group.Key,
-            group.Where(o => o.Row != null).Select(o => o.Row!).GroupBy(r => r.Action).Select(rows =>
-                rows.Count() == 1 ? rows.Single() : new OperationOutcome(rows.Key,
+            group.Where(o => o.Row != null).Select(o => o.Row!).GroupBy(r => (r.Action, r.Kind)).Select(rows =>
+                rows.Count() == 1 ? rows.Single() : new OperationOutcome(rows.Key.Action,
                     rows.SelectMany(r => r.Models).Distinct().ToImmutableArray(),
-                    rows.SelectMany(r => r.Cards).Distinct().ToImmutableArray(), rows.Any(r => r.Possible))).ToImmutableArray(),
+                    rows.SelectMany(r => r.Cards).Distinct().ToImmutableArray(), rows.Any(r => r.Possible)) { Kind = rows.Key.Kind }).ToImmutableArray(),
             group.Where(o => o.Group != null).Select(o => o.Group!).ToImmutableArray())).ToImmutableArray();
         bool faulted = paths.Any(p => p.Faulted);
         return new(order, sections, pending, paths.Count, pending.IsEmpty && !faulted) { Faulted = faulted };

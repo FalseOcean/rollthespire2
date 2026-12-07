@@ -178,6 +178,13 @@ checks full small-board take/sacrifice truth and physical Curse effects;
 padding domain. `RT2_CRYSTAL_LANGUAGE_MEMO_PROFILE=1` records actual typed-word
 cache coverage; zero observed hits must not be presented as a reproduced case.
 
+The player-facing Crystal solver uses `PredictorCrystalGoalLanguage`. This host
+keeps the earlier single-word and batched searches as independent comparisons.
+For the same Driftwood experiment, set `RT2_CRYSTAL_CONTINUATION_COMPARE=1`
+and `RT2_CRYSTAL_GOAL_BATCH_COMPARE=1` to compare single-word and batch results.
+Set `RT2_CRYSTAL_GOAL_LANGUAGE=1` for the batch and production language pair.
+Positive plans replay the reveal, reroll and take actions against the native model.
+
 ## Resident warm replay desk (opt-in prototype)
 
 `Resident.ps1` keeps one rendering-enabled Godot window and one frozen candidate
@@ -458,7 +465,7 @@ Native InitialRooms calls retain their current finite canonical references;
 integer implementations have distinct identities and cannot borrow those
 prices. InitialRooms private bindings remain unavailable for either variant.
 
-For a tool-only selected CPU failure check, launch Main with `--cpu-only --cpu-fault` and a priced CPU case. It injects a failing matcher before session construction and expects Faulted; it is not a Product recovery path.
+For the selected CPU matcher failure check, launch Main with `--cpu-only --cpu-fault` and a priced scalar CPU matcher case. The check requires a completed scan, the filter isolation warning with its original cause, and zero pending candidates. Candidates from the affected filter continue to Exact.
 
 Default RT2 logs retain complete Production evidence; Host stdout/stderr remains capturable. Per-batch execution trace requires `RT2_REWRITE_DETAIL_LOG=1` before process launch and is also persisted to the RT2 file. Godot receives discovery/fault summaries only. Search rows correlate through `logSession`; `productionSearchWorkload` retains canonical JSON to end-of-line.
 
@@ -482,7 +489,7 @@ if ($LASTEXITCODE -ne 0) { throw "Logging checks failed ($LASTEXITCODE)." }
 
 Add `--logging-io-failure` after `--logging-checks` for the injected sink I/O failure. Success records `loggingChecks=PASS` in the RT2 operational log. These commands are checked against the current entry points, not newly executed by the documentation alignment.
 
-The separate `--logging-exact-fault` session branch requires normal context/workload/output inputs and is not forwarded by the wrapper either. Its legacy host assertion still expects `Faulted`, whereas current candidate Exact failures retain pending work; do not use that assertion as acceptance of the current recovery contract. This documentation change does not repair or run the tool fixture. Read an active log with shared-write access. Normal support starts with the RT2 log path; obtain Godot logs when RT2 itself did not initialize.
+Launch Main directly with `--logging-exact-fault` and the normal context/workload/output inputs. Choose a bounded workload that reaches Exact. The first Exact evaluation throws, then the remaining candidates use the production evaluator. The check reads the saved continuation and verifies the failed seed, ordinal, original exception, request identity and advanced scan cursor. Read an active log with shared-write access. Normal support starts with the RT2 log path; obtain Godot logs when RT2 itself did not initialize.
 
 Heterogeneous Cost/ETA checks in an isolated study: `dotnet run --project tests/functional/Rt2FunctionalChecks -c Release -p:Rt2ModsDir= -- --cpu-cost-closure`. Targeted measurement uses `--cpu-cost-measure` (no Product benchmark). `Corpus/heterogeneous-cost-v1/manifest.json` binds the current Product cases, contexts, ranges and worker budget. Run each with normal `Run.ps1`, `-CpuOnly` only for the marked cases, and `-Repeat 2` to inspect next-session calibration.
 

@@ -3,7 +3,7 @@ using Godot;
 
 namespace RolltheSpire2.Ui.Tooltips;
 
-/// <summary>Explicit text bindings for Search. Other workspace pages keep their own tooltips.</summary>
+/// <summary>Explicit text bindings for RT2 surfaces that use anchored tooltips.</summary>
 internal static class SearchTooltip
 {
     private sealed record ScopeReference(WeakReference<SearchTooltipScope>? Scope, WeakReference<Control>? Owner);
@@ -41,11 +41,15 @@ internal static class SearchTooltip
 
     internal static void Set(Control anchor, string text)
     {
+        if (string.IsNullOrWhiteSpace(text) && !Bindings.TryGetValue(anchor, out _))
+        {
+            anchor.TooltipText = string.Empty;
+            return;
+        }
+
         var binding = Bindings.GetValue(anchor, value => new Binding(value));
         binding.Text = text ?? string.Empty;
-        // Controls are commonly authored before AddChild. Preserve their text until
-        // entering an explicit Search scope; MouseEntered clears the native copy.
-        anchor.TooltipText = Resolve(anchor) is null ? binding.Text : string.Empty;
+        binding.UpdateNativeText(anchor);
         binding.Changed();
     }
 
@@ -95,6 +99,7 @@ internal static class SearchTooltip
         internal Binding(Control anchor)
         {
             Anchor = new(anchor);
+            anchor.TreeEntered += () => UpdateNativeText(anchor);
             anchor.MouseEntered += Enter;
             anchor.MouseExited += () => { _hovered = false; if (!_popupOpen) Leave(); };
             anchor.TreeExiting += () => { _hovered = false; Leave(); };
@@ -111,6 +116,9 @@ internal static class SearchTooltip
                 option.GetPopup().PopupHide += () => { _popupOpen = false; Leave(); };
             }
         }
+
+        internal void UpdateNativeText(Control anchor) =>
+            anchor.TooltipText = Resolve(anchor) is null ? Text : string.Empty;
 
         private void Enter()
         {

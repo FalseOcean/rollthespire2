@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Search.Contracts;
@@ -10,6 +11,24 @@ using RolltheSpire2.Ui.Settings;
 using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Ui.Workspace;
+
+internal readonly record struct InRunLauncherPreferences(bool ShowPrediction, string LanguageOverride,
+    bool ShowConsole, double ConsoleVerticalPercent, double ConsoleScalePercent)
+{
+    internal static InRunLauncherPreferences Defaults { get; } = From(new());
+
+    internal static InRunLauncherPreferences From(UserPreferencesDocument preferences)
+    {
+        var (vertical, scale) = NormalizeConsolePlacement(preferences.InRunConsoleVerticalPercent, preferences.InRunConsoleScalePercent);
+        string language = preferences.LanguageOverride is "zh" or "en" ? preferences.LanguageOverride : string.Empty;
+        return new(preferences.ShowInRunPredictionEntry || preferences.PersistentSearch, language,
+            preferences.ShowInRunConsole, vertical, scale);
+    }
+
+    internal static (double Vertical, double Scale) NormalizeConsolePlacement(double vertical, double scale) =>
+        (double.IsFinite(vertical) ? Math.Clamp(vertical, 10, 90) : 50,
+            double.IsFinite(scale) ? Math.Clamp(scale, 75, 125) : 100);
+}
 
 internal sealed partial class SearchWorkspace
 {
@@ -67,6 +86,8 @@ internal sealed partial class SearchWorkspace
         FlushPreferences();
     }
 
+    internal int SearchWorkers => ResolveSearchWorkers(_preferences.SearchWorkerBudget, System.Environment.ProcessorCount);
+
     internal static int ResolveSearchWorkers(int? savedBudget, int logicalProcessors) =>
         Math.Clamp(savedBudget ?? Math.Max(1, logicalProcessors / 2), 1, 64);
 
@@ -79,6 +100,19 @@ internal sealed partial class SearchWorkspace
     internal void SetGpuRootBatchSize(int size)
     {
         _preferences.GpuRootBatchSize = GpuRootBatchSizes.Normalize(size);
+        MarkPreferencesDirty(); FlushPreferences();
+    }
+
+    internal void SetLowerSearchFrameRate(bool enabled)
+    {
+        _preferences.LowerSearchFrameRate = enabled;
+        Runtime.RefreshSearchFrameRate();
+        MarkPreferencesDirty(); FlushPreferences();
+    }
+
+    internal void SetAllowAnyCombatRewardOpening(bool enabled)
+    {
+        _preferences.AllowAnyCombatRewardOpening = enabled;
         MarkPreferencesDirty(); FlushPreferences();
     }
 
@@ -154,8 +188,8 @@ internal sealed partial class SearchWorkspace
     public void SetInRunConsole(bool enabled, double verticalPercent, double scalePercent)
     {
         _preferences.ShowInRunConsole = enabled;
-        _preferences.InRunConsoleVerticalPercent = double.IsFinite(verticalPercent) ? Math.Clamp(verticalPercent, 10, 90) : 50;
-        _preferences.InRunConsoleScalePercent = double.IsFinite(scalePercent) ? Math.Clamp(scalePercent, 75, 125) : 100;
+        (_preferences.InRunConsoleVerticalPercent, _preferences.InRunConsoleScalePercent) =
+            InRunLauncherPreferences.NormalizeConsolePlacement(verticalPercent, scalePercent);
         MarkPreferencesDirty(); FlushPreferences();
     }
 
@@ -209,42 +243,6 @@ internal sealed partial class SearchWorkspace
         MarkPreferencesDirty();
         FlushPreferences();
     }
-    public void ApplyPreferencesToRuntimeSettings(RuntimePredictionSettings settings)
-    {
-        ArgumentNullException.ThrowIfNull(settings);
-        settings.RelicComputeBackendPreference = _preferences.SearchMode switch
-        {
-            "CPU" => Beta110RelicComputeBackendPreference.Cpu,
-            _ => Beta110RelicComputeBackendPreference.Auto
-        };
-        settings.NormalizeWorkshopSearchModePreference();
-        settings.SearchWorkerCount = ResolveSearchWorkers(_preferences.SearchWorkerBudget, System.Environment.ProcessorCount);
-    }
-
-    public void CapturePreferences(string languageCode, Vector2 logicalSize, RuntimePredictionSettings settings)
-    {
-        ArgumentNullException.ThrowIfNull(settings);
-        string normalizedLanguage = string.Equals(languageCode, "zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
-        Beta110RelicComputeBackendPreference mode = settings.NormalizeWorkshopSearchModePreference();
-        string storedMode = mode == Beta110RelicComputeBackendPreference.Cpu ? "CPU" : "Auto";
-        float width = Math.Max(0f, logicalSize.X);
-        float height = Math.Max(0f, logicalSize.Y);
-        if (string.Equals(_preferences.Language, normalizedLanguage, StringComparison.Ordinal) &&
-            Math.Abs(_preferences.PanelWidth - width) < 0.5f &&
-            Math.Abs(_preferences.PanelHeight - height) < 0.5f &&
-            string.Equals(_preferences.SearchMode, storedMode, StringComparison.Ordinal) &&
-            _preferences.SearchWorkerBudget == settings.SearchWorkerCount)
-        {
-            return;
-        }
-        _preferences.Language = normalizedLanguage;
-        _preferences.PanelWidth = width;
-        _preferences.PanelHeight = height;
-        _preferences.SearchMode = storedMode;
-        _preferences.SearchWorkerBudget = settings.SearchWorkerCount;
-        MarkPreferencesDirty();
-    }
-
     public void SetLastPage(string pageKey)
     {
         string normalized = pageKey?.Trim() ?? string.Empty;
@@ -308,8 +306,19 @@ internal sealed partial class SearchWorkspace
         MarkPredictorContextDirty();
     }
 
+    private static RecordDisplayRange MigrateRecordRange(RecordDisplayRange range) =>
+        range == RecordDisplayRange.All ? RecordDisplayRange.All : RecordDisplayRange.SameRules;
+
     private void NormalizePreferences()
     {
+        // Older files serialized Current even for players who never touched the selector.
+        if (!_preferences.RecordRangesUseRuleDefault)
+        {
+            _preferences.SearchResultsRange = MigrateRecordRange(_preferences.SearchResultsRange);
+            _preferences.FavoriteSeedsRange = MigrateRecordRange(_preferences.FavoriteSeedsRange);
+            _preferences.SearchHistoryRange = MigrateRecordRange(_preferences.SearchHistoryRange);
+            _preferences.RecordRangesUseRuleDefault = true;
+        }
         _preferences.Appearance = null;
         _preferences.FontChoice = NormalizeFontChoice(_preferences.FontChoice);
         _preferences.SchemaVersion = SchemaVersion;
@@ -319,10 +328,8 @@ internal sealed partial class SearchWorkspace
         _preferences.GpuRootBatchSize = GpuRootBatchSizes.Normalize(_preferences.GpuRootBatchSize);
         _preferences.MapLossyGpuBatchSize = MapLossyPreferences.GpuBatchSize;
         _preferences.WorkbenchFlags ??= new();
-        _preferences.InRunConsoleVerticalPercent = double.IsFinite(_preferences.InRunConsoleVerticalPercent)
-            ? Math.Clamp(_preferences.InRunConsoleVerticalPercent, 10, 90) : 50;
-        _preferences.InRunConsoleScalePercent = double.IsFinite(_preferences.InRunConsoleScalePercent)
-            ? Math.Clamp(_preferences.InRunConsoleScalePercent, 75, 125) : 100;
+        (_preferences.InRunConsoleVerticalPercent, _preferences.InRunConsoleScalePercent) =
+            InRunLauncherPreferences.NormalizeConsolePlacement(_preferences.InRunConsoleVerticalPercent, _preferences.InRunConsoleScalePercent);
         _preferences.ReadNotesVersions ??= new();
         // The old global button only acknowledged release notes, not positioning.
         if (!string.IsNullOrWhiteSpace(_preferences.ReadReleaseNotesVersion))
@@ -350,7 +357,7 @@ internal sealed partial class SearchWorkspace
                 .Where(key => key.Equals("Appearance", StringComparison.OrdinalIgnoreCase)).ToArray();
             if (fields.Length == 0) return;
             foreach (string field in fields) document.Remove(field);
-            SearchPersistenceFile.WriteAtomic(path, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(document, _json));
+            AtomicFile.WriteAllBytes(path, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(document, _json));
         }
         catch (Exception exception) { RememberDocumentFailure(fileName, exception); }
     }

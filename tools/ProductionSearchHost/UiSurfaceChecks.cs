@@ -23,6 +23,7 @@ internal static partial class UiSurfaceChecks
         int packAt = Array.IndexOf(args, "--game-pck");
         if (packAt < 0 || packAt + 1 >= args.Length || !ProjectSettings.LoadResourcePack(args[packAt + 1], false))
             throw new InvalidOperationException("UiSurface: pass --game-pck for current workspace resources");
+        if (args.Contains("--analysis-scroll-ui") || args.Contains("--result-browse-ui-only")) LoadPredictorSpine(output, args[packAt + 1]);
         bool actualRf = args.Contains("--operation-rf-coexistence");
         MegaCrit.Sts2.Core.Saves.SaveManager PrepareSave()
         {
@@ -68,6 +69,31 @@ internal static partial class UiSurfaceChecks
         var args = OS.GetCmdlineUserArgs();
         var runtime = ModRuntimeSnapshot.NotInitialized with { Profile = Beta111Profile.Instance,
             Detection = new("0.111.0", "0.111.0", "beta", "WorkspaceSurface", true, "") };
+        if (args.Contains("--combat-reward-opening-settings"))
+        {
+            runtime = runtime with { Detection = new("0.114.0", "0.114.0", "beta", "CombatRewardOpeningSettings", true, "") };
+            RuntimeAuthorityEnvironment.CaptureOnMainThread(runtime);
+        }
+        if (args.Contains("--bones-transform-sources-ui-only"))
+        {
+            await CheckBonesTransformSources(root, output, runtime);
+            return;
+        }
+        if (args.Contains("--result-browse-ui-only"))
+        {
+            await RunResultBrowseAsync(root, output, runtime);
+            return;
+        }
+        if (args.Contains("--history-recovery-ui-only"))
+        {
+            await CheckHistoryRecovery(root, output, runtime);
+            return;
+        }
+        if (args.Contains("--result-display-range-ui-only"))
+        {
+            await CheckResultDisplayRanges(root, output, runtime);
+            return;
+        }
         if (args.Contains("--elite-research-ui"))
         {
             await RunEliteResearchUiAsync(root, output, runtime);
@@ -111,7 +137,7 @@ internal static partial class UiSurfaceChecks
             await RunMapEditorChecksAsync(root, output, runtime);
             return;
         }
-        if (args.Contains("--map-witness-ui-only"))
+        if (args.Contains("--map-witness-ui-only") || args.Contains("--analysis-map-card"))
         {
             await RunMapWitnessChecksAsync(root, output, runtime);
             return;
@@ -130,6 +156,14 @@ internal static partial class UiSurfaceChecks
             await RunMenuPreparationChecksAsync(root, runtime, Check);
             File.WriteAllText(Path.Combine(output, "menu-preparation.json"),
                 System.Text.Json.JsonSerializer.Serialize(new { Passed = checks }));
+            return;
+        }
+        if (args.Contains("--ui-archived-history"))
+        {
+            string sample = System.Environment.GetEnvironmentVariable("RT2_ARCHIVED_LIBRARY_SAMPLE") ??
+                throw new ArgumentException("Archived history layout requires RT2_ARCHIVED_LIBRARY_SAMPLE");
+            await CheckArchivedHistoryLayoutAsync(root, output, runtime with {
+                Detection = new("0.114.0", "0.114.0", "beta", "ArchivedHistoryLayout", true, "") }, sample);
             return;
         }
         if (args.Contains("--ui-lifecycle-only"))
@@ -198,6 +232,11 @@ internal static partial class UiSurfaceChecks
             if (args.Contains("--manual-family-order-ui"))
             {
                 await RunManualFamilyOrderUi(root, output, shell, persistence, workbench);
+                return;
+            }
+            if (args.Contains("--combat-reward-opening-settings"))
+            {
+                await CheckCombatRewardOpeningSettings(root, shell, persistence, workbench, state);
                 return;
             }
             if (args.Contains("--font-settings-only"))
@@ -294,7 +333,7 @@ internal static partial class UiSurfaceChecks
             about.EmitSignal(Button.SignalName.Pressed);
             var notes = (DeveloperNotesPage)Field(shell, "_notesPage");
             Require(((Dictionary<string, Button>)Field(notes, "_chapterButtons")).Keys.SequenceEqual(
-                new[] { "release", "next", "positioning", "devlog", "contributors" }), "notes retain all five current peer chapters");
+                new[] { "release", "archive", "next", "positioning", "devlog", "contributors" }), "current and past updates are adjacent About chapters");
             await AwaitPageReady(root, shell);
             root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, "notes-unread.png"));
             ((Button)Field(shell, "_search")).EmitSignal(Button.SignalName.Pressed);

@@ -12,7 +12,7 @@ internal sealed partial class AnalysisPage
         catch (Exception ex)
         {
             RolltheSpire2.Bootstrap.RuntimeLog.Error("PredictorCombatPreview: " + ex);
-            area.AddChild(WLabel(RText("combat_preview_failed") + " · " + ex.Message));
+            area.AddChild(WLabel(RText("combat_preview_failed")));
             return;
         }
         if (preview == null) return;

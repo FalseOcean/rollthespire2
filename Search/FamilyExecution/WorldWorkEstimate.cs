@@ -2,16 +2,21 @@ namespace RolltheSpire2.Search.FamilyExecution;
 
 internal static class WorldWorkEstimate
 {
-    private static (bool Variant, double Work, int Comparisons) Work(WorldFamilyReplay replay)
+    private static (bool Variant, double Work, int Comparisons) Work(WorldFamilyReplay replay, WorldFamilyGpuPlan? gpu = null)
     {
         var p = replay.Plan;
         if (p.MaxRequiredAct == 0)
             return (true, p.ActSelectionGroups.Count(g => g.EligibleActIds.Length > 1), p.PredicateCount);
         double work = (p.UsesChildShuffle ? replay.BucketLengths.Length : replay.BucketLengths.Sum(n => Math.Max(0, (double)n - 1))) +
-            Math.Max(0, p.SharedAncients.Length - 1) + (p.UsesChildShuffle ? 5 : 0);
+            (gpu?.UsesSharedAncientCountOnly == true ? 0 : Math.Max(0, p.SharedAncients.Length - 1)) + (p.UsesChildShuffle ? 5 : 0);
+        double entryReach = 1;
         // One selected variant per Act, not the sum of every possible variant.
-        foreach (var act in p.Acts.Where(a => a.Act <= p.MaxRequiredAct).GroupBy(a => a.Act))
-            work += act.Max(a => {
+        foreach (var act in p.Acts.Where(a => a.Act <= p.MaxRequiredAct).GroupBy(a => a.Act).OrderBy(group => group.Key))
+        {
+            double nextReach = 0;
+            double actWork = 0;
+            foreach (var a in act)
+            {
                 // Materialized predicates shuffle candidates; other observations
                 // still advance the same stream through the eligible event pool.
                 int eventCount = a.HasEventPredicate ? a.EventCandidates.Length : a.EligibleEventCount;
@@ -33,18 +38,29 @@ internal static class WorldWorkEstimate
                     queues = weak + strong + elite + (weak > 0 ? a.WeakEncounters.Length : 0) +
                         (strong > 0 ? a.RegularEncounters.Length : 0) + (elite > 0 ? a.EliteEncounters.Length : 0) + .25 * a.EncounterConflictSourceOrdinals.Length;
                 }
-                return events + queues;
-            });
+                // Only a packed pair is priced as an early gate. A generic
+                // variant keeps full reach. The union bound also holds for
+                // correlated lanes and successive acts.
+                double? pairPass = gpu?.EventPairPassBound(a);
+                double queueReach = Math.Min(entryReach, Math.Min(1, 32 * (pairPass ?? 1)));
+                nextReach = Math.Max(nextReach, queueReach);
+                if (pairPass == 0) events = 5; // Fork and restore; neither shuffle nor queue runs.
+                actWork = Math.Max(actWork, entryReach * events + queueReach * queues);
+            }
+            work += actWork;
+            entryReach = nextReach;
+        }
         return (false, work, p.PredicateCount);
     }
 
     internal static FamilyPhysicalQuote? Gpu(WorldFamilyReplay replay, WorldFamilyGpuPlan plan, FamilyPhysicalQuoteRequest g)
     {
-        var w = Work(replay);
+        var w = Work(replay, plan);
         double ns = w.Variant ? .62 + .08 * Math.Max(0, w.Work - 1) : 1.6 + .025 * w.Work + .04 * w.Comparisons;
         return FamilyCoarsePricing.Gpu("W.World", w.Variant ? "W.VariantChoice" : "W.ProgressionQueues",
             ns, checked(plan.Capacity * plan.GroupingK), g,
             $"W.Variant_062AndProgression7To12nsEnvelopes;OwnedLoopWork={w.Work:G17};Comparisons={w.Comparisons};" +
+            $"SharedAncientsCountOnly={plan.UsesSharedAncientCountOnly};PackedEventPairUses32LanePassBound;" +
             "ActualShuffleAndQueueLengths;OneVariantPerAct;EventStopPreserved;NoTargetOrScratchExactKey", 190);
     }
 

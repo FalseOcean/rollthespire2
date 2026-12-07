@@ -13,6 +13,9 @@ public static class TreasureRelicPredictor
     private static readonly RelicSequenceKind[] Kinds =
         [RelicSequenceKind.Common, RelicSequenceKind.Uncommon, RelicSequenceKind.Rare];
 
+    internal static bool SuppressesFirstEncounter(IEnumerable<ModelKey> acquiredOpeningRelics) =>
+        acquiredOpeningRelics.Contains(BaseGameModelKeys.Relics.SilverCrucible);
+
     public static TreasureRelicPredictionResult Predict(
         IRuntimeProfile profile,
         ulong rootHash,
@@ -93,7 +96,7 @@ public static class TreasureRelicPredictor
         PredictionPrecision precision = exact ? PredictionPrecision.Exact : PredictionPrecision.Partial;
         var rng = new Xoshiro256StarStar(profile.DeriveNamedStreamSeed(rootHash, TreasureRelicPredictionResult.RngStream));
         int awardCalls = RuntimeProfilePolicies.SingleplayerTreasureAwardShuffleCalls(initialSequences.RngSemantics);
-        bool silverCrucible = acquiredOpeningRelics.Contains(new ModelKey("RELIC", "SILVER_CRUCIBLE"));
+        bool silverCrucible = SuppressesFirstEncounter(acquiredOpeningRelics);
         var output = new TreasureRelicEntryResult[count];
         for (int position = 0; position < count; position++)
         {

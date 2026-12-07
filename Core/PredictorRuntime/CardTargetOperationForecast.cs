@@ -80,6 +80,9 @@ internal static class CardTargetOperationForecast
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
                     {
+                        if (error is OperationForecastInterrupted interrupted &&
+                            interrupted.Transformations.TryGetValue(hovered, out var card) &&
+                            !cards.Any(existing => (existing with { Id = 0 }) == (card with { Id = 0 }))) cards.Add(card);
                         faults.Add(new("HoveredTransform:" + source.Entry + ":" + (slot + 1), [input], error));
                         // Preserve the failure and other independent paths if the
                         // representative input itself cannot complete.

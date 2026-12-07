@@ -1,9 +1,9 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Bootstrap;
 using System.Text.Json;
-using System.Text.Json.Serialization;
-using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Compatibility;
+using RolltheSpire2.Search.Contracts;
 
 namespace RolltheSpire2.Ui.Workspace;
 
@@ -17,17 +17,23 @@ internal sealed partial class SearchWorkspace
     private readonly Dictionary<string, Exception> _documentFailures = new(StringComparer.OrdinalIgnoreCase);
     internal Exception? LastPersistenceFailure { get; private set; }
     private readonly HashSet<string> _unreadableDocuments = new(StringComparer.OrdinalIgnoreCase);
+    private readonly string _checkpointIssueCorrelation = RuntimeLog.SessionId + "/checkpoint/" + Guid.NewGuid().ToString("N");
 
-    internal global::RolltheSpire2.Ui.Workspace.WorkbenchSearchDraft? LoadWorkbench()
+    private static string WorkbenchFile(SeedSearchEnvironment? mode) =>
+        mode == SeedSearchEnvironment.Ordinary ? "query_workbench.ordinary.json" : "query_workbench.json";
+
+    internal WorkbenchSearchDraft? LoadWorkbench() => LoadWorkbench(SearchEnvironment);
+
+    internal WorkbenchSearchDraft? LoadWorkbench(SeedSearchEnvironment mode)
     {
-        const string file = "query_workbench.json";
+        string file = WorkbenchFile(mode);
         var prepared = _preparedWorkbenchRead;
         _preparedWorkbenchRead = null;
         string path = Path.Combine(_directory, file);
         var current = ReadWorkbenchBytes(path);
         // Always observe the complete current file, including same-size replacements.
         // Only parsing is reused; menu preparation never owns disk freshness.
-        var read = prepared is not null && prepared.Revision == Volatile.Read(ref _workbenchReadRevision) &&
+        var read = prepared is not null && prepared.Path == path && prepared.Revision == Volatile.Read(ref _workbenchReadRevision) &&
             current.Error is null && prepared.SameBytes(current.Bytes)
             ? prepared : ParseWorkbenchRead(path, current.Bytes, current.Error, Volatile.Read(ref _workbenchReadRevision));
         if (read.Error is { } exception)
@@ -51,10 +57,11 @@ internal sealed partial class SearchWorkspace
         InvalidatePreparedWorkbenchRead();
         bool dirty = true;
         double age = 0;
-        FlushDocument(ref dirty, ref age, "query_workbench.json", draft.WithoutCapturedAuthority());
-        if (dirty) throw new IOException("WorkbenchPersistenceWriteFailed", _documentFailures.GetValueOrDefault("query_workbench.json"));
+        string file = WorkbenchFile(draft.Environment ?? SearchEnvironment);
+        FlushDocument(ref dirty, ref age, file, draft.WithoutSessionConfiguration().WithoutCapturedAuthority());
+        if (dirty) throw new IOException("WorkbenchPersistenceWriteFailed", _documentFailures.GetValueOrDefault(file));
         ResolvePresentationFailure("DraftSave");
-        ResolvePresentationFailure("Persistence:query_workbench.json");
+        ResolvePresentationFailure("Persistence:" + file);
     }
 
     internal void RecoverWorkbench(global::RolltheSpire2.Ui.Workspace.WorkbenchSearchDraft draft)
@@ -62,19 +69,19 @@ internal sealed partial class SearchWorkspace
         InvalidatePreparedWorkbenchRead();
         ArgumentNullException.ThrowIfNull(draft);
         if (draft.Version is not (1 or 2 or 3 or 4)) throw new InvalidDataException("integration.load_version");
-        const string file = "query_workbench.json";
+        string file = WorkbenchFile(draft.Environment ?? SearchEnvironment);
         string path = Path.Combine(_directory, file);
         // Explicit recovery is the only operation allowed to replace protected
         // intent. Keep protection until both preservation and commit succeed.
         _unreadableDocuments.Add(file);
-        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(draft.WithoutCapturedAuthority(), _json);
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(draft.WithoutSessionConfiguration().WithoutCapturedAuthority(), _json);
         if (File.Exists(path))
         {
             string backup = path + ".recovery-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff") + "-" + Guid.NewGuid().ToString("N");
-            SearchPersistenceFile.WriteAtomic(backup, File.ReadAllBytes(path));
+            AtomicFile.WriteAllBytes(backup, File.ReadAllBytes(path));
         }
         // Previously quarantined .corrupt files are deliberately left intact.
-        SearchPersistenceFile.WriteAtomic(path, payload);
+        AtomicFile.WriteAllBytes(path, payload);
         _unreadableDocuments.Remove(file);
         _documentFailures.Remove(file);
         LastPersistenceFailure = _documentFailures.Values.LastOrDefault();
@@ -82,13 +89,13 @@ internal sealed partial class SearchWorkspace
         ResolvePresentationFailure("Persistence:" + file);
     }
 
-    private T? Load<T>(string fileName, JsonSerializerOptions? options = null) where T : class
+    private T? Load<T>(string fileName, Func<string, T>? read = null) where T : class
     {
         string path = Path.Combine(_directory, fileName);
         if (!File.Exists(path)) return null;
         try
         {
-            return ReadDocument<T>(path, options ?? _json);
+            return read is null ? ReadDocument<T>(path, _json) : read(path);
         }
         catch (Exception ex)
         {
@@ -118,13 +125,18 @@ internal sealed partial class SearchWorkspace
     private static T ReadDocument<T>(string path, JsonSerializerOptions options) where T : class
     {
         string json = File.ReadAllText(path);
-        using (var header = JsonDocument.Parse(json))
-            if (header.RootElement.ValueKind == JsonValueKind.Object)
-                foreach (var field in header.RootElement.EnumerateObject())
-                    if (field.Name.Equals("SchemaVersion", StringComparison.OrdinalIgnoreCase) &&
-                        field.Value.ValueKind == JsonValueKind.Number && field.Value.TryGetInt32(out int version) && version > SchemaVersion)
-                        throw new InvalidDataException($"UnsupportedFutureSchema:{version}");
+        using var header = JsonDocument.Parse(json);
+        ValidateDocumentVersion(header.RootElement);
         return JsonSerializer.Deserialize<T>(json, options) ?? throw new InvalidDataException("PersistenceDocumentNull");
+    }
+
+    private static void ValidateDocumentVersion(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return;
+        foreach (var field in root.EnumerateObject())
+            if (field.Name.Equals("SchemaVersion", StringComparison.OrdinalIgnoreCase) &&
+                field.Value.ValueKind == JsonValueKind.Number && field.Value.TryGetInt32(out int version) && version > SchemaVersion)
+                throw new InvalidDataException($"UnsupportedFutureSchema:{version}");
     }
 
     private void Quarantine(string path)
@@ -160,7 +172,7 @@ internal sealed partial class SearchWorkspace
         {
             string path = Path.Combine(_directory, fileName);
             byte[] payload = JsonSerializer.SerializeToUtf8Bytes(document, _json);
-            SearchPersistenceFile.WriteAtomic(path, payload);
+            AtomicFile.WriteAllBytes(path, payload);
             _documentFailures.Remove(fileName);
             LastPersistenceFailure = _documentFailures.Values.LastOrDefault();
             return true;
@@ -172,7 +184,7 @@ internal sealed partial class SearchWorkspace
         }
     }
 
-    private static bool IsWorkspaceWriteIssue(string detail)
+    internal static bool IsWorkspaceWriteIssue(string detail)
     {
         if (detail.StartsWith(WorkspaceWriteStage + ": ", StringComparison.Ordinal)) return true;
         // Older builds recorded writes and reads under one stage. Only the
@@ -196,8 +208,19 @@ internal sealed partial class SearchWorkspace
         // Diagnostics are evidence, never an additional admission or terminal owner.
         try
         {
+            bool checkpoint = stage == WorkspaceWriteStage;
+            string messageKey = stage switch
+            {
+                WorkspaceWriteStage => Runtime.Receiving ? "issues.progress_save_continues" : "issues.progress_save_failed",
+                "DraftSave" => "issues.draft_save_failed",
+                "WorkbenchRestore" => "integration.load_shape",
+                "ManualValidationSetup" => "issues.manual_validation_setup_failed",
+                "QueryAdmission" => "integration.rejected",
+                _ => "workflow.auxiliary_issue"
+            };
             Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(exception, "SearchWorkspaceAuxiliaryFailed",
-                "SearchWorkspace", stage, "issues.capture_failed", correlationId: seed);
+                "SearchWorkspace", stage, messageKey,
+                Infrastructure.Diagnostics.RuntimeIssueSeverity.Warning, checkpoint ? _checkpointIssueCorrelation : seed);
         }
         catch { /* The original exception remains in memory below if diagnostics fail. */ }
         string detail = stage + ": " + exception;
@@ -233,27 +256,14 @@ internal sealed partial class SearchWorkspace
             catch { /* Original evidence remains in memory and its originating log. */ }
         }
         if (recovered.Length == 0) return false;
+        if (stage == WorkspaceWriteStage)
+            Infrastructure.Diagnostics.RuntimeIssueLedger.Current.MarkRecovered("SearchWorkspaceAuxiliaryFailed",
+                "SearchWorkspace", stage, _checkpointIssueCorrelation);
         foreach (string detail in recovered) workspace.AuxiliaryIssues.Remove(detail);
         // A successful render may have included the old notice just before it
         // recovered. Give the existing projection poll a revision to withdraw it.
         ResultsRevision++;
         MarkWorkspaceDirty();
         return true;
-    }
-    internal sealed class ModelKeyJsonConverter : JsonConverter<ModelKey>
-    {
-        public override ModelKey Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
-        {
-            string value = reader.GetString() ?? string.Empty;
-            // ':' is the existing serialized empty ModelKey used by inactive UI
-            // rows. Other malformed identities must not silently become that value.
-            if (value == ":") return default;
-            if (!ModelKey.TryParseExact(value, out ModelKey key))
-                throw new JsonException("PersistenceModelKeyInvalid");
-            return key;
-        }
-
-        public override void Write(Utf8JsonWriter writer, ModelKey value, JsonSerializerOptions options) =>
-            writer.WriteStringValue(value.Serialized);
     }
 }

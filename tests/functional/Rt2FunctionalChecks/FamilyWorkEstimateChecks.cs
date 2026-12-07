@@ -125,6 +125,27 @@ internal static class FamilyWorkEstimateChecks
             Check(FamilyCoarsePricing.PublicMilliseconds(full, new(false, false, 2048), .5) == 2048d / 1e6,
                 "an already complete wrapper does not pay output/submit twice");
 
+            // Shared lane initialization lives outside the two Bones routes in mc_matches.
+            var emptyPool = new RelicFamilyPool([], [], [], [], [], [], [], 1);
+            var capsuleOnly = new RelicFamilyPlan(emptyPool, [], [], [], new byte[4], new byte[4], [],
+                new int[4], new byte[4], 0, false);
+            var metadata = new uint[58];
+            metadata[3] = byte.MaxValue; metadata[7] = 3; metadata[25] = 15;
+            metadata[38] = 40; metadata[39] = 39; metadata[48] = 2;
+            var unpinned = new ModernCapsuleGpuPlan(metadata, GpuNumericalVariant.NativeFloat64, 40, true, true, false)
+                { CapsuleOnly = true };
+            var fixedMetadata = (uint[])metadata.Clone();
+            fixedMetadata[3] = 1;
+            double CapsuleCost(ModernCapsuleGpuPlan gpu) => RelicWorkEstimate.ModernCapsule(capsuleOnly, gpu,
+                new(false, false, 65536))!.NanosecondsPerInput;
+            Check(Math.Abs(CapsuleCost(unpinned) - CapsuleCost(unpinned with { Metadata = fixedMetadata }) - .05 * metadata[7]) < 1e-10,
+                "unfixed Bones Capsule repeats outcome draws but shares initialized lane heads across orders");
+            var integer = unpinned with { NumericalVariant = GpuNumericalVariant.IntegerRne };
+            Check(CapsuleCost(integer) > 0 &&
+                RelicWorkEstimate.ModernCapsule(capsuleOnly, integer, new(true, true, 65536)) is null,
+                "IntegerRne has an ordinary Capsule quote and does not advertise a private chain");
+
+            CheckRelicCpuWork(Check);
             checks += FamilyWorkEstimateReplayChecks.Run();
             checks += FamilyWorkEstimateCombatPoolChecks.Run();
             checks += FamilyWorkEstimateWorldPoolChecks.Run();
@@ -203,5 +224,65 @@ internal static class FamilyWorkEstimateChecks
         }
         Console.WriteLine($"FamilyWorkEstimate checks={checks};PASS");
         return 0;
+    }
+
+    private static void CheckRelicCpuWork(Action<bool, string> check)
+    {
+        // Shared ordinary bag, personal Shop, then a personal ordinary bag.
+        // This order also exercises the successful ordinary -> Shop restart.
+        var pool = new RelicFamilyPool([0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7], [0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1],
+            [0, 4, 8], [4, 4, 3], [0, 1, 1], [1, 4, 1], [0, 2, 1], 4)
+            { RngSemantics = RolltheSpire2.Compatibility.RngSemanticProfileId.Modern113 };
+        var plan = new RelicFamilyPlan(pool, [], [], [new(3, 0, [1, 2, 3])], [0, 0, 0, 3], new byte[4],
+            [], new int[4], new byte[4], 1, false);
+        RelicCpuWorkEstimate Work(RelicFamilyPlan p)
+        {
+            var shop = RelicShopCpuPlan.TryCompile(p);
+            return RelicCpuWorkEstimate.Describe(p, shop?.OrdinaryBucketCount ?? RelicCpuPlan.TryCompile(p)!.NextBucket,
+                shop?.Bucket, null);
+        }
+        var modern = Work(plan);
+        var old = Work(plan with { Pool = pool with { RngSemantics = RolltheSpire2.Compatibility.RngSemanticProfileId.Modern110 } });
+        check(modern.ParentSteps == 2 && modern.ChildInitializations == 1 && old.ParentSteps == 3 && old.ChildInitializations == 0,
+            "R charges one parent advance per modern skipped bucket and one fork at the observed Shop");
+        check(modern.ShopEntries == 4 && Math.Abs(modern.ShopDraws - (1 + .25 + 1d / 12)) < 1e-10,
+            "R initializes the full Shop bucket but rejects ordered mismatches after each eligible slot");
+        var expanded = pool with { DenseRelicIds = [0, ..pool.DenseRelicIds], EntryFlags = [0, ..pool.EntryFlags],
+            BucketOffsets = [0, 5, 9], BucketLengths = [5, 4, 3], MaxBucketLength = 5 };
+        check(Work(plan with { Pool = expanded }) == modern &&
+            Work(plan with { Pool = expanded with { RngSemantics = RolltheSpire2.Compatibility.RngSemanticProfileId.Modern110 } })
+                .ParentSteps == old.ParentSteps + 1,
+            "an extra item in a skipped bag costs a parent step only in the old continuous stream");
+        var gated = RelicShopCpuPlan.TryCompile(plan)!;
+        var gatedWork = RelicCpuWorkEstimate.Describe(plan, gated.OrdinaryBucketCount, gated.Bucket, null,
+            gated.FirstRawRejectProbability);
+        check(gated.FirstRawRejectProbability == .75 && gatedWork.FirstRawChecks == 1 && gatedWork.ShopEntries == 1 &&
+            Math.Abs(gatedWork.ShopDraws - (modern.ShopDraws - .75)) < 1e-10 &&
+            Math.Abs(gatedWork.Probes - (modern.Probes - .75)) < 1e-10,
+            "only roots surviving a sellable first-tail mismatch pay for Shop initialization and replay");
+        check(RelicShopCpuPlan.TryCompile(plan with { Pool = pool with {
+                RngSemantics = RolltheSpire2.Compatibility.RngSemanticProfileId.Modern110 } })!.FirstRawRejectProbability == 0 &&
+            RelicShopCpuPlan.TryCompile(plan with { ShopPredicates = [new(3, 0, [ushort.MaxValue, 1, 2])] })!
+                .FirstRawRejectProbability == 0, "old and unspecified-first Shop execution retain their ordinary path");
+        var widePrefix = Work(plan with { ShopPredicates = [new(3, 0, [ushort.MaxValue, 1, 2])] });
+        var unordered = Work(plan with { ShopPredicates = [new(3, 1, [1, 2, 3])] });
+        var masked = Work(plan with { Pool = pool with { EntryFlags = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1] },
+            ShopPredicates = [new(2, 0, [2, 3])], PositiveDepthByLane = [0, 0, 0, 2] });
+        check(widePrefix.ShopDraws == 2.25 && unordered.ShopDraws == 3 && masked.ShopDraws > modern.ShopDraws,
+            "R respects holes, late unordered matching and ineligible draws");
+        var mixed = Work(plan with { Predicates = [new(0, 0, 1, 0, 1, 0, 0, 0, 0)], PredicateTargetIndexes = [0],
+            PositiveDepthByLane = [1, 0, 0, 3], TrackedCountsByLane = [1, 0, 0, 0], TrackedInitialPositions = [0],
+            LastRequiredBucket = 2 });
+        check(mixed.ParentSteps == 5 && mixed.ChildInitializations == 2 && mixed.ActiveShuffleSteps == 2 &&
+            mixed.PositionUpdates == 2, "R charges the actual tracked child and restarts for an earlier Shop");
+        var ordinary = Work(plan with { Predicates = [new(0, 0, 1, 0, 1, 0, 0, 0, 0)], PredicateTargetIndexes = [0],
+            ShopPredicates = [], PositiveDepthByLane = [1, 0, 0, 0], TrackedCountsByLane = [1, 0, 0, 0],
+            TrackedInitialPositions = [0], LastRequiredBucket = 2 });
+        check(ordinary.ParentSteps == 3 && ordinary.ActiveShuffleSteps == 2 && ordinary.ShopEntries == 0,
+            "ordinary tracked CPU work skips the unobserved Shop in one parent step");
+        var sparse = modern.Quote(new(true, false, 65536), 1)!;
+        var dense = modern.Quote(new(false, false, 65536), 1)!;
+        check(sparse.NanosecondsPerInput > dense.NanosecondsPerInput && FamilyCoarsePricing.IsEstimate(dense),
+            "R compact roots reconstruct each ordinal and the historical anchor remains an estimate");
     }
 }

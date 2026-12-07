@@ -17,6 +17,9 @@ internal readonly record struct CombatRewardGpuMetrics(int Input, int Output, in
 internal sealed class CombatRewardGpuExecutor : IDisposable
 {
     internal const int Capacity = 1 << 20;
+    private const int HeaderWords = 8;
+    private const int PrefixCapacity = 8;
+    private readonly uint[] _emptyHeader;
     private readonly int _windowCapacity;
     private readonly RenderingDevice _rd;
     private readonly List<Rid> _owned = new();
@@ -56,6 +59,20 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
             Rid[] buffers=[default,Buffer(plan.Meta),Buffer(plan.ObservedBonesIds.Length > 0 ? plan.ObservedBonesIds : [0]),Buffer(plan.Pools),Buffer(plan.Ids),Buffer(plan.ObservedOpeningData.Length > 0 ? plan.ObservedOpeningData : [0]),
                 Buffer(plan.Predicates),Buffer(plan.Targets),default,default,default];
             string source=plan.ShaderSource(forceGeneric);
+            const string compactWrite = "output_ordinals.values[output_base+rank]=ordinal;";
+            bool prefix = _privateInput && privateOutput is null && source.Contains(compactWrite, StringComparison.Ordinal);
+            _emptyHeader = new uint[HeaderWords + (prefix ? PrefixCapacity : 0)];
+            _emptyHeader[0] = 0x43464d52;
+            _emptyHeader[1] = 1;
+            _emptyHeader[5] = 0x43463031;
+            if (prefix)
+            {
+                // This terminal receives compact ordinals. Return its first few results with
+                // the validated count so a rare hit does not trigger a separate GPU download.
+                string write = FormattableString.Invariant(
+                    $"{{ uint slot=output_base+rank; if(slot<{PrefixCapacity}u) header.values[{HeaderWords}u+slot]=ordinal; else output_ordinals.values[slot]=ordinal; }}");
+                source = source.Replace(compactWrite, write, StringComparison.Ordinal);
+            }
             if (_windowCapacity > Capacity)
                 source = GpuRootWindow.Shader2D(source).Replace("#version 450", "#version 450\n#define RT2_C_LARGE_WINDOW", StringComparison.Ordinal);
             if (_privateInput)
@@ -70,7 +87,7 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
             for (int slot=0;slot<_groupingK;slot++)
             {
                 buffers[0]=_batch[slot]=Buffer(new uint[8]);
-                buffers[8]=_header[slot]=privateOutput is not null && slot>0 ? _header[0] : Buffer(Header());
+                buffers[8]=_header[slot]=privateOutput is not null && slot>0 ? _header[0] : Buffer(_emptyHeader);
                 buffers[9]=_output[slot]=privateOutput?.Buffer ?? Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd, _windowCapacity*4));
                 buffers[10]=_input[slot]=privateInput?.Buffer ?? (privateOutput is not null && slot>0
                     ? _input[0] : Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd, privateOutput is null ? _windowCapacity*4 : sizeof(uint))));
@@ -84,7 +101,6 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
             throw;
         }
     }
-    private static uint[] Header() => [0x43464d52,1,0,0,0,0x43463031,0,0];
     private void AssertOwner()
     {
         if(_owner!=System.Environment.CurrentManagedThreadId)throw new InvalidOperationException("C.GpuOwnerMismatch");
@@ -129,7 +145,7 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
         var watch=Stopwatch.StartNew(); var survivors=new List<ulong>();
         double upload=0,sync=0,read=0,widen=0; long bytes=0; int dispatches=0,groups=0;
         int conditionalKeeps=0; uint conditionalReasons=0; bool observedCountsAvailable=true;
-        if (resident) FamilyGpuComputeUtility.Update(_rd,_header[0],Header(),"C.PrivateHeader");
+        if (resident) FamilyGpuComputeUtility.Update(_rd,_header[0],_emptyHeader,"C.PrivateHeader");
         for(int offset=0;offset<inputCount;)
         {
             token.ThrowIfCancellationRequested();
@@ -141,7 +157,7 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
                 int windowOffset=offset+slot*_windowCapacity,count=Math.Min(_windowCapacity,inputCount-windowOffset);
                 FamilyGpuComputeUtility.Update(_rd,_batch[slot],[(uint)input.Batch.BatchBase,(uint)(input.Batch.BatchBase>>32),
                     (uint)input.Batch.BatchCandidateCount,(uint)count,dense?0u:1u,(uint)(_privateOutput?.ElementCapacity ?? _windowCapacity),(uint)windowOffset,(uint)_routes],"C.Batch");
-                if (!resident) FamilyGpuComputeUtility.Update(_rd,_header[slot],Header(),"C.Header");
+                if (!resident) FamilyGpuComputeUtility.Update(_rd,_header[slot],_emptyHeader,"C.Header");
                 if(!input.IsDense)
                     FamilyGpuComputeUtility.UpdateBytes(_rd,_input[slot],FamilyGpuComputeUtility.PackAbi1UInt32(input,windowOffset,count),"C.CompactInput");
             }
@@ -179,7 +195,7 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
                 ExceptionDispatchInfo.Capture(recordingFailure).Throw();
             }
             for(int slot=0;slot<headerCount;slot++)
-                pendingHeaders[slot]=FamilyGpuReadback.Queue(_rd,_header[slot],0,32,"C.Header");
+                pendingHeaders[slot]=FamilyGpuReadback.Queue(_rd,_header[slot],0,(uint)(_emptyHeader.Length*sizeof(uint)),"C.Header");
             FamilyGpuComputeUtility.SubmitAndSync(_rd, "C.CombatReward"); groups++;
             for(int slot=0;slot<headerCount;slot++) headerData[slot]=pendingHeaders[slot].GetData();
             sync+=watch.Elapsed.TotalMilliseconds-start;
@@ -192,10 +208,10 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
             {
                 ReadOnlySpan<uint> header=FamilyGpuComputeUtility.UInt32Span(headerData[slot]);
                 int expected=resident?inputCount:Math.Min(_windowCapacity,inputCount-offset-slot*_windowCapacity);
-                if(header.Length!=8||header[0]!=0x43464d52||header[1]!=1||header[5]!=0x43463031||
+                if(header.Length!=_emptyHeader.Length||header[0]!=0x43464d52||header[1]!=1||header[5]!=0x43463031||
                     header[3]!=0||header[4]!=expected||header[2]>expected)
                     throw new InvalidDataException($"C.GpuHeaderOrNumericFailure:batch={input.Batch.BatchBase};offset={offset+slot*_windowCapacity};header={string.Join(',',header.ToArray())}");
-                bytes+=32;
+                bytes+=_emptyHeader.Length*sizeof(uint);
                 if (_observedHot)
                 {
                     int conditional = checked((int)(header[7] & 0x0fffffffu));
@@ -219,12 +235,17 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
                     ReportObservedHot(metrics);
                     return null;
                 }
-                uint n=header[2];bytes+=n*4L;
-                ReadOnlySpan<uint> packedOutput=n==0?[]:FamilyGpuComputeUtility.UInt32Span(_rd.BufferGetData(_output[slot],0,n*4));
-                if(packedOutput.Length!=n)throw new InvalidDataException("C.GpuPayloadCountMismatch");
+                int n=checked((int)header[2]);
+                int prefixCount=Math.Min(header.Length-HeaderWords,n);
+                int remaining=n-prefixCount;
+                ReadOnlySpan<uint> tail = remaining == 0 ? [] : FamilyGpuComputeUtility.UInt32Span(
+                    _rd.BufferGetData(_output[slot], (uint)(prefixCount*sizeof(uint)), (uint)(remaining*sizeof(uint))));
+                if(tail.Length!=remaining)throw new InvalidDataException("C.GpuPayloadCountMismatch");
+                bytes+=(long)remaining*sizeof(uint);
                 read+=watch.Elapsed.TotalMilliseconds-start;
                 start=watch.Elapsed.TotalMilliseconds;
-                foreach(uint ordinal in packedOutput)survivors.Add(ordinal);
+                foreach(uint ordinal in header.Slice(HeaderWords,prefixCount))survivors.Add(ordinal);
+                foreach(uint ordinal in tail)survivors.Add(ordinal);
                 widen+=watch.Elapsed.TotalMilliseconds-start;
                 start=watch.Elapsed.TotalMilliseconds;
             }

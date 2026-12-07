@@ -68,7 +68,7 @@ internal sealed partial class SeedLibraryCanvas
             EndModal();
             RolltheSpire2.Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(ex,
                 "CardCollectionEditorFailed", nameof(SeedLibraryCanvas), "OpenCardCollection", "issues.library_failed");
-            ShowIssue(T("未能打开牌集编辑器。原牌集已保留。", "The editor could not open. The saved collection is preserved.") + "\n" + ex.Message);
+            ShowIssue(IssueText("issues.collection_open_failed"), ex.ToString());
         }
     }
 
@@ -81,8 +81,8 @@ internal sealed partial class SeedLibraryCanvas
         if (!_visibleCollections.Any(c => c.Id == _selectedCollection))
             _selectedCollection = _visibleCollections.FirstOrDefault()?.Id ?? "";
         if (_cardCollections.LoadIssues.Count != 0)
-            ShowIssue(T("部分牌集无法读取，原文件已保留。", "Some collections could not be read; original files are preserved.")
-                + "\n" + string.Join("\n", _cardCollections.LoadIssues));
+            ShowIssue(IssueText("issues.collection_load_failed") + "\n" + IssueText("issues.collection_load_failed.detail"),
+                string.Join("\n", _cardCollections.LoadIssues));
         foreach (var collection in _visibleCollections)
         {
             AddListItem(collection.Id, collection.Name,

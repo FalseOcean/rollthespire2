@@ -35,7 +35,10 @@ internal static partial class CombinationRegressionChecks
         var context = ProductionSearchReplay.Read<ProductionSearchReplayContext>(
             Path.Combine(Environment.CurrentDirectory, "tools/ProductionSearchHost/Corpus/v1/context.json")).Context;
         CheckCombatAssignments(context);
+        CheckUnscopedAncientOwners(context);
         CheckPartyGaps(context);
+        CheckPartyCombatPoolContinuation(context);
+        CheckCapsuleOpeningContinuation(context);
         CheckCapsuleJointWitness(context);
         CheckPartyWorkerBudgets(context);
         CheckPartyModIdentity(context);
@@ -44,6 +47,49 @@ internal static partial class CombinationRegressionChecks
         CheckSoloOpeningAlternatives(context);
         Console.WriteLine($"COMBINATION_REGRESSIONS_PASS checks={_checks};gpu=false;seedScan=false");
         return 0;
+    }
+
+    private static void CheckUnscopedAncientOwners(SearchContext captured)
+    {
+        var world = captured.Authority.WorldAuthority!;
+        var generation = world.Beta109Generation!;
+        var target = new ModelKey("RELIC", "ASTROLABE");
+        var darv = new ModelKey("EVENT", "DARV");
+        var query = SearchQuery.Empty with { LegacyWorld = SearchQuery.Empty.LegacyWorld with {
+            AncientOptionFilters = [new(2, new([target], [], []))] } };
+        var partial = generation with { SharedAncients = [], SharedAncientReferenceIds = [], SharedAncientCatalogExact = false,
+            AncientEventContexts = generation.AncientEventContexts.Where(c => c.AncientKey != darv).ToArray() };
+        SearchModel Model(Beta109WorldGenerationSnapshot g, SearchQuery q)
+        {
+            var context = captured with { Authority = captured.Authority.WithWorldAuthority(world with { Beta109Generation = g }) };
+            return SearchPreparationCompiler.Compile(SearchCompiler.Compile(q, context), new("000000000000", 256, 257, 1)).Plan!.Model;
+        }
+        var input = TrustedRootHashInput.FromCanonicalSeed(RuntimeProfileRegistry.Select(captured.Detection), "00000000000C");
+        var full = Model(generation, query);
+        var missing = Model(partial, query);
+        var incomplete = new AncientOptionFamilyPlan(missing);
+        Check(ProductionExactSearchEvaluator.Evaluate(full, input).IsMatch &&
+            new AncientOptionFamilyPlan(full) is { GpuSupported: true } complete && complete.Matches(input.RootHash),
+            "The captured full source offers Astrolabe");
+        Check(ProductionExactSearchEvaluator.Evaluate(missing, input).Evaluation.Disposition == SearchDisposition.Unknown &&
+            incomplete.ReferenceDisposition(input.RootHash) == SearchDisposition.Unknown && incomplete.Matches(input.RootHash) &&
+            !incomplete.GpuSupported && !AncientOptionFamily.TryCreate(missing, new(1, false, MapLossyOptions.Default), out _),
+            "Missing the shared owner's row retains the candidate for Exact");
+        var named = Model(partial, query with { AncientBranches = [new(2, new("EVENT", "PAEL"), [target], [])] });
+        Check(new AncientOptionFamilyPlan(named).HasUsableAct && !new AncientOptionFamilyPlan(named).Matches(input.RootHash),
+            "A named owner's impossible option still rejects with independent evidence");
+        var otherAct = Model(partial, query with { AncientBranches = [new(3, new("EVENT", "VAKUU"), [target], [])] });
+        var mixed = new AncientOptionFamilyPlan(otherAct);
+        Check(mixed.GpuSupported && !mixed.Matches(input.RootHash), "The complete third-act predicate still participates");
+        var unverifiedUnlocks = Model(generation with { SharedAncientCatalogExact = false }, query);
+        Check(new AncientOptionFamilyPlan(unverifiedUnlocks).GpuSupported,
+            "The complete superset of shared owners can bound an unknown unlock selection");
+        Check(AncientOptionFamilyPlan.CouldPreviouslyRejectIncompleteAncientSet(missing) &&
+            !AncientOptionFamilyPlan.CouldPreviouslyRejectIncompleteAncientSet(full) &&
+            !AncientOptionFamilyPlan.CouldPreviouslyRejectIncompleteAncientSet(named) &&
+            !AncientOptionFamilyPlan.CouldPreviouslyRejectIncompleteAncientSet(unverifiedUnlocks) &&
+            !AncientOptionFamilyPlan.CouldPreviouslyRejectIncompleteAncientSet(Model(partial with { AncientEventContexts = [] }, query)),
+            "Only a previously active incomplete owner set invalidates a saved frontier");
     }
 
     private static PreparedSearch Compile(SearchContext context, SearchQuery query, string seed, int workers = 1)

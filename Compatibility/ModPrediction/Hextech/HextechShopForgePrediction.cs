@@ -20,6 +20,7 @@ internal sealed record HextechShopForgeSnapshot(string Fingerprint, ModelKey Sou
 {
     public ImmutableArray<HextechShopForgeUpgradePlan> UpgradePlans { get; init; } = [];
     public ImmutableArray<ModelKey> OwnedForges { get; init; } = [];
+    public ImmutableArray<ModelKey> AssumedAvailable { get; init; } = [];
     public ImmutableArray<ModelKey> ContinuationForges { get; init; } = [];
     public string? ContinuationIssue { get; init; }
 }
@@ -45,12 +46,13 @@ internal sealed record HextechShopForgeResult(string Fingerprint,
     ImmutableArray<ModelKey> Options, ModelKey? DirectGrant)
 {
     public ImmutableArray<HextechShopForgeUpgrade> Upgrades { get; init; } = [];
+    public bool AssumesAvailability { get; init; }
     public ImmutableArray<HextechShopForgePurchase> Purchases { get; init; } = [];
     public string? ContinuationIssue { get; init; }
 }
 
 internal sealed record HextechShopForgePurchase(int PurchaseOrdinal,
-    ImmutableArray<ModelKey> Options, ModelKey? DirectGrant);
+    ImmutableArray<ModelKey> Options, ModelKey? DirectGrant, bool AssumesAvailability = false);
 
 internal static class HextechShopForgePrediction
 {
@@ -110,7 +112,8 @@ internal static class HextechShopForgePrediction
         ModelKey? direct = snapshot.DirectGrant && !result.IsEmpty
             ? result[Index(snapshot, result.Length, "forge-direct-grant", snapshot.PlayerKey, "shop",
                 snapshot.RelicCount.ToString())] : null;
-        return new(snapshot.Fingerprint, result, direct);
+        return new(snapshot.Fingerprint, result, direct)
+        { AssumesAvailability = pool.Any(key => snapshot.AssumedAvailable.Contains(key)) };
     }
 
     private sealed record Branch(int RelicCount, ImmutableHashSet<ModelKey> Owned);
@@ -119,7 +122,8 @@ internal static class HextechShopForgePrediction
         HextechShopForgeSnapshot snapshot, HextechShopForgeResult first)
     {
         var purchases = ImmutableArray.CreateBuilder<HextechShopForgePurchase>();
-        purchases.Add(new(snapshot.PurchaseOrdinal, first.Options, first.DirectGrant));
+        bool conditional = first.AssumesAvailability;
+        purchases.Add(new(snapshot.PurchaseOrdinal, first.Options, first.DirectGrant, conditional));
         if (first.Options.IsEmpty) return (purchases.ToImmutable(), null);
         if (snapshot.ContinuationIssue != null)
             return (purchases.ToImmutable(), snapshot.ContinuationIssue);
@@ -145,6 +149,7 @@ internal static class HextechShopForgePrediction
                     RelicCount = advanced.RelicCount,
                     PurchaseOrdinal = unchecked(snapshot.PurchaseOrdinal + offset)
                 });
+                conditional |= candidate.AssumesAvailability;
                 if (common != null && (candidate.DirectGrant != common.DirectGrant ||
                     !candidate.Options.SequenceEqual(common.Options)))
                     return (purchases.ToImmutable(), "HextechForgeChoiceDivergence");
@@ -155,7 +160,7 @@ internal static class HextechShopForgePrediction
             }
             if (common == null || common.Options.IsEmpty)
                 return (purchases.ToImmutable(), "HextechForgeNoMoreOptions");
-            purchases.Add(new(unchecked(snapshot.PurchaseOrdinal + offset), common.Options, common.DirectGrant));
+            purchases.Add(new(unchecked(snapshot.PurchaseOrdinal + offset), common.Options, common.DirectGrant, conditional));
             offer = common;
             branches = next;
         }

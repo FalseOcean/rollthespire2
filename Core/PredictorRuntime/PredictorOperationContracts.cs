@@ -13,6 +13,8 @@ internal sealed record PredictorOperationContext(ulong PlayerId, int PlayerSlot,
     internal PredictorOperationEventRng? CombatCardRng { get; init; }
     internal PredictorOperationPotionPools? CombatCardPools { get; init; }
     internal ImmutableArray<PredictorVisitFact> PreviousVisits { get; init; } = [];
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal OperationKnownResults? KnownResults { get; init; }
     internal bool IgnoresBehavior(ModelKey key) => OpaqueModels.Contains(key);
 }
 

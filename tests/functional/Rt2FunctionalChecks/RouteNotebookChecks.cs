@@ -77,6 +77,13 @@ internal static class RouteNotebookChecks
                 var read = MapRouteNotebook.Local().Read(key).Seen[2];
                 Check(read.Walked.SequenceEqual(route.Take(3)) && read.Map(seed, 2).Points.Count == actual.Points.Count, "continued read after travel");
                 Check(page.FindChild("Act2OverviewMap", true, false) is not null && page.FindChild("SpoilsMapToggle", true, false) is null, "actual act opens with native graph");
+                var bracelet = MegaCrit.Sts2.Core.Models.ModelDb.Relic<MegaCrit.Sts2.Core.Models.Relics.JuzuBracelet>().ToMutable();
+                roster[0].AddRelicInternal(bracelet, silent: true);
+                page.SyncLiveRoute(native);
+                Check(page.FindChild("UnknownJuzuToggle", true, false) is CheckButton { Visible: true, ButtonPressed: true },
+                    "picking up the bracelet updates the sequence on the current map without travel");
+                roster[0].RemoveRelicInternal(bracelet, silent: true);
+                page.SyncLiveRoute(native);
                 var planned = new MapRouteSet(actual).MatchFrom([new(0, 6), new(1, 10)], read.Walked);
                 Check(planned.Take(3).SequenceEqual(read.Walked), "redraw keeps actual prefix");
                 var nativeDraft = new Core.PredictorRuntime.PredictorMapRouteDraft(actual, route[2]);

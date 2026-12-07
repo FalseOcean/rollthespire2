@@ -17,6 +17,8 @@ internal sealed class NeowSingleplayerLocalCpuPlan
     private readonly NeowCpuPositiveIdentityPlan? _identity;
     private readonly NeowSoloResultObservation? _observation;
     private readonly NeowIdentityCpuPlan? _trackedPair;
+    private readonly NeowCpuKaleidoscopeDrawGate? _drawGate;
+    internal NeowCpuKaleidoscopeDrawGate? DrawGate => _drawGate;
     private readonly (byte First, byte Second, int Rewards, int NonCombat)[] _routes = [];
     internal string Revision => (_operation switch {
         Operation.Index => "N.Neow.Cpu.DirectLocalFirst.20261015.v1",
@@ -24,7 +26,8 @@ internal sealed class NeowSingleplayerLocalCpuPlan
         Operation.ModernDirect => "N.Neow.Cpu.Direct." + _observation!.Shape + ".20261114.v1",
         Operation.ModernFixedPair => "N.Neow.Cpu.FixedPair." + (_observation?.Shape ?? "RouteReplay") + ".20261114.v1",
         _ => "N.Neow.Cpu.DirectMinimalObservation.20261015.v1"
-    }) + ".LocalPoolAuthority.20261114.v1" + (_identity is null ? "" : NeowCpuPositiveIdentityPlan.Revision);
+    }) + ".LocalPoolAuthority.20261114.v1" + (_identity is null ? "" : NeowCpuPositiveIdentityPlan.Revision) +
+        (_drawGate is null ? "" : ".KaleidoscopeGroupDraws.v1");
     private NeowSingleplayerLocalCpuPlan(NeowReplayPlan plan, ushort[] pool, ushort target, ulong streamHash,
         NeowCpuPositiveIdentityPlan? identity)
     { _plan = plan; _pool = pool; _target = target; _streamHash = streamHash; _identity = identity; }
@@ -33,7 +36,7 @@ internal sealed class NeowSingleplayerLocalCpuPlan
 
     private NeowSingleplayerLocalCpuPlan(NeowReplayPlan plan, NeowSoloResultObservation? observation,
         NeowCpuPositiveIdentityPlan? identity, NeowIdentityCpuPlan? trackedPair,
-        (byte First, byte Second, int Rewards, int NonCombat)[] routes)
+        (byte First, byte Second, int Rewards, int NonCombat)[] routes, bool kaleidoscopeAtRoot = false)
     {
         _plan = plan;
         _pool = [];
@@ -42,6 +45,7 @@ internal sealed class NeowSingleplayerLocalCpuPlan
         _observation = observation;
         _trackedPair = trackedPair;
         _routes = routes;
+        if (kaleidoscopeAtRoot) _drawGate = NeowCpuKaleidoscopeDrawGate.TryCompile(plan);
     }
 
     internal static NeowSingleplayerLocalCpuPlan? TryCompile(NeowReplayPlan plan, NeowCpuPositiveIdentityPlan? identity = null)
@@ -56,7 +60,7 @@ internal sealed class NeowSingleplayerLocalCpuPlan
             var observation = NeowSoloResultObservation.TryCompile(plan);
             if (plan.Bones) return TryCompileModernPair(plan, observation);
             if (!plan.RequireBones && observation is not null && plan.Selected == observation.Source)
-                return new(plan, observation, identity, null, []);
+                return new(plan, observation, identity, null, [], observation.Source == Beta110FastRelicCatalog.Kaleidoscope);
         }
         if (plan.Bones || plan.RequireBones || plan.HasFinalCurseFastProjection || plan.ExactOnly.Length != 0 ||
             plan.StructuredConditions is not [var condition] || condition.SourceRelicId != plan.Selected)
@@ -115,7 +119,9 @@ internal sealed class NeowSingleplayerLocalCpuPlan
             }
             routes[i] = (first, second, rewards, nc);
         }
-        return new(plan, observation, null, trackedPair, routes);
+        bool atRoot = plan.StructuredConditions is [{ SourceRelicId: Beta110FastRelicCatalog.Kaleidoscope }] &&
+            (observation is not null ? routes.All(route => route.Rewards == 0) : NeowBonesOrderReuse.CanShare(plan, sources));
+        return new(plan, observation, null, trackedPair, routes, atRoot);
     }
 
     private static bool TryProveArrival(NeowReplayPlan plan, NeowSoloResultObservation observation,
@@ -175,6 +181,7 @@ internal sealed class NeowSingleplayerLocalCpuPlan
 
     internal bool Matches(ulong root)
     {
+        if (_drawGate is not null && !_drawGate.Allows(root)) return false;
         if (_operation == Operation.ModernDirect)
         {
             var observation = _observation!;
@@ -203,7 +210,7 @@ internal sealed class NeowSingleplayerLocalCpuPlan
             // The original weighted card/potion draws are independent of NEOW.
             var rewards = new Beta110FastRng(unchecked(root + NeowSingleplayerReplay.RewardsHash));
             BurnLostCofferCards(ref rewards);
-            if (NeowLocalOperators.RollPotion(_plan.Authority.EffectCatalog.PotionPool, [], ref rewards) != _target) return false;
+            if (OpeningRewardDraws.RollPotion(_plan.Authority.EffectCatalog.PotionPool, [], ref rewards) != _target) return false;
             return IdentityPass(root);
         }
         if (_operation == Operation.Kaleidoscope)
@@ -217,13 +224,13 @@ internal sealed class NeowSingleplayerLocalCpuPlan
             var shuffle = new Beta110FastRng(unchecked(root + shuffleHash));
             Span<ushort> offers = stackalloc ushort[6];
             var catalog = _plan.Authority.EffectCatalog;
-            if (!NeowLocalOperators.GenerateKaleidoscopeOffers(_plan.Authority.Ascension, catalog, ref rewards, ref shuffle,
+            if (!OpeningRewardDraws.GenerateKaleidoscopeOffers(_plan.Authority.Ascension, catalog, ref rewards, ref shuffle,
                     offers[..3], groups: 1, semanticProfile: semanticProfile))
                 throw new InvalidOperationException("NFamilyContinuationAuthorityUnavailable");
             ushort other = _plan.StructuredConditions[0].Target1;
             bool first0 = offers[..3].Contains(_target), first1 = offers[..3].Contains(other);
             if (!first0 && !first1) return false;
-            if (!NeowLocalOperators.GenerateKaleidoscopeOffers(_plan.Authority.Ascension, catalog, ref rewards, ref shuffle,
+            if (!OpeningRewardDraws.GenerateKaleidoscopeOffers(_plan.Authority.Ascension, catalog, ref rewards, ref shuffle,
                     offers[3..], groups: 1, semanticProfile: semanticProfile))
                 throw new InvalidOperationException("NFamilyContinuationAuthorityUnavailable");
             return first0 && offers[3..].Contains(other) || first1 && offers[3..].Contains(_target);

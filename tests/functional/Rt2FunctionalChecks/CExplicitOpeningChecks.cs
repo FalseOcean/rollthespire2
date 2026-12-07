@@ -1,4 +1,5 @@
 using RolltheSpire2.Compatibility;
+using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Relics;
 using RolltheSpire2.Core.Seed;
@@ -77,24 +78,27 @@ internal static class CExplicitOpeningChecks
 
             // This is independent of the replay helper: Bones shuffles first,
             // Arcane draws one Rare identity, Capsule draws only rarity rolls.
+            var unpinnedPair = Replay(basis);
             for (ulong root = 0; root < (ulong)Math.Max(1, count); root++)
             {
                 var expected = new Beta110FastRng(unchecked(root + (ulong)context.Authority.PlayerSlotIndex +
                     XxHash64.Hash("rewards"u8, 0)));
                 expected.ConsumeUnstableShuffle(context.Authority.EffectAuthority!.BonesEligibleRelics!
                     .Count(k => k != bones));
-                var afterShuffle = expected.CaptureCheckpoint();
                 expected.NextInt(all.Catalog.CharacterRewardPool.Rare.Length);
+                expected.NextFloat(); expected.NextFloat();
                 Check(all.Opening(root, 0).Rewards.CaptureCheckpoint() == expected.CaptureCheckpoint(),
-                    "All Arcane advances the correct personal Rewards stream");
+                    "one authored Arcane replays the actual Large Capsule partner on the personal Rewards stream");
                 expected = new Beta110FastRng(unchecked(root + (ulong)context.Authority.PlayerSlotIndex +
                     XxHash64.Hash("rewards"u8, 0)));
                 expected.ConsumeUnstableShuffle(context.Authority.EffectAuthority.BonesEligibleRelics!.Count(k => k != bones));
                 expected.NextFloat(); expected.NextFloat(); expected.NextInt(all.Catalog.CharacterRewardPool.Rare.Length);
                 Check(exact.Opening(root, 0).Rewards.CaptureCheckpoint() == expected.CaptureCheckpoint(),
                     "ordered Large then Arcane retains exactly its declared consumption");
-                Check(Replay(basis).Opening(root, 0).Rewards.CaptureCheckpoint() == afterShuffle,
-                    "unspecified Bones has no invented child consumption");
+                Check(unpinnedPair.ObservedOpening is { DynamicBones: true } &&
+                    unpinnedPair.Opening(root, 0).Rewards.CaptureCheckpoint() == expected.CaptureCheckpoint() &&
+                    unpinnedPair.Opening(root, 1).Rewards.CaptureCheckpoint() == expected.CaptureCheckpoint(),
+                    "unspecified Bones observes both actual children and both acquisition orders");
             }
 
             var silkenAll = Replay(Legacy(new([], [silken], [])));
@@ -212,12 +216,27 @@ internal static class CExplicitOpeningChecks
     {
         int players = slot < 0 ? 1 : 4, owner = Math.Max(0, slot);
         var authority = Beta110FastSearchFixtureAuthority.CreateBeta111(BaseGameModelKeys.Characters.Defect, 10, owner, players);
-        authority = authority.WithEffectAuthority(authority.EffectAuthority! with { CharacterRewardIdentityPoolExact = true,
-            CharacterRewardPool = authority.EffectAuthority!.CharacterRewardPool!.Select(c => c with { CatalogProfileId = RuntimeProfileId.Beta111 }).ToArray() });
+        // Both possible pickups are real in this controlled pool. The Capsule's
+        // ordinary bag has known shop eligibility and only reward-neutral relics.
+        var effects = authority.EffectAuthority!;
+        NeowEffectRelicSnapshot[] bag = [
+            new(new("RELIC", "ANCHOR"), 0, EffectRelicRarity.Common, NestedRelicEffectKind.NoTrackedImmediateEffect),
+            new(new("RELIC", "HORN_CLEAT"), 1, EffectRelicRarity.Uncommon, NestedRelicEffectKind.NoTrackedImmediateEffect),
+            new(new("RELIC", "CAPTAINS_WHEEL"), 2, EffectRelicRarity.Rare, NestedRelicEffectKind.NoTrackedImmediateEffect)
+        ];
+        var buckets = bag.Select(relic => new Beta109RelicBucketSnapshot(relic.Rarity.ToString(), [relic.RelicKey], true)
+            { OrderedEntries = [new(relic.RelicKey, relic.IsAllowedInShops, true)] }).ToArray();
+        authority = authority.WithEffectAuthority(effects with { CharacterRewardIdentityPoolExact = true,
+            CharacterRewardPool = effects.CharacterRewardPool!.Select(c => c with { CatalogProfileId = RuntimeProfileId.Beta111 }).ToArray(),
+            BonesEligibleRelics = [BaseGameModelKeys.Relics.ArcaneScroll, BaseGameModelKeys.Relics.LargeCapsule],
+            SharedRelicPoolSource = bag, CharacterRelicPoolSource = [], OrderedRelicBag = bag });
         var world = Beta109WorldFixtureFactory.Create();
         authority = authority.WithWorldAuthority(world with { CapturedProfileId = RuntimeProfileId.Beta111,
             Beta109Generation = world.Beta109Generation! with { Profile = RuntimeProfileId.Beta111,
                 IsMultiplayer = players > 1, PlayerCount = players, PersonalPlayerSlot = owner,
+                RelicShopEligibilityAuthorityExact = true, SharedRelicBuckets = buckets, PlayerRelicBuckets = buckets,
+                LobbyPlayers = Enumerable.Range(0, players).Select(i => new Beta109LobbyPlayerSnapshot(i, authority.Character.CharacterKey, false, true)).ToArray(),
+                PartyRelicBuckets = Enumerable.Repeat<IReadOnlyList<Beta109RelicBucketSnapshot>>(buckets, players).ToArray(),
                 GameMode = players > 1 ? WorldGameMode.Multiplayer : WorldGameMode.Singleplayer } });
         return new(RuntimeProfileId.Beta111, authority.Character.CharacterKey, 10, authority,
             new("0.111.0", "0.111.0", "beta", "C-explicit-fixture", true, ""), SearchEvaluationAssumptions.BroadDefault);

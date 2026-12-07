@@ -63,8 +63,10 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             var observed = ObserveWorld(profile, character, playersCount, playerSlotIndex,
                 predictionGameMode, predictionGameModeAuthority, explicitUnlockState, orderedCharacters,
                 explicitDiscoveredActs, new NativeObservationSchedule(), act1OverrideRaw).GetAwaiter().GetResult();
-            return DeriveWorld(profile, rawSeed, character, ascension, playersCount, playerSlotIndex,
+            var world = DeriveWorld(profile, rawSeed, character, ascension, playersCount, playerSlotIndex,
                 noRunModifiers, effects, predictionGameMode, predictionGameModeAuthority, gameVersion, observed);
+            PredictionInputObservations.Worlds.Add(world, observed);
+            return world;
         }
         catch (Exception ex)
         {

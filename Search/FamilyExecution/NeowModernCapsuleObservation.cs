@@ -16,12 +16,14 @@ internal sealed class NeowModernCapsuleObservation(
     internal static NeowModernCapsuleObservation? Compile(SearchModel request, NeowReplayPlan route)
     {
         if (!route.Bones || !route.HasCapsuleNonCombatAlternatives ||
+            request.Authority.WorldAuthority?.Beta109Generation?.NoUnknownHooksOrModifiers != true ||
             request.Authority.EffectAuthority is not { HasExactRelicBagSourcePools: true } effects) return null;
         var shared = effects.SharedRelicPoolSource!;
         var personal = shared.Concat(effects.CharacterRelicPoolSource!)
             .Where(relic => relic.Rarity is EffectRelicRarity.Common or EffectRelicRarity.Uncommon or
                 EffectRelicRarity.Rare or EffectRelicRarity.Shop)
-            .DistinctBy(relic => relic.RelicKey, ModelKeyComparer.Instance).ToArray();
+            .ToArray();
+        if (personal.DistinctBy(relic => relic.RelicKey, ModelKeyComparer.Instance).Count() != personal.Length) return null;
         bool? candyAllowed = personal.Any(relic => relic.RelicKey == StandardOpeningRelicEligibility.LastingCandy)
             ? StandardOpeningRelicEligibility.AllowsLastingCandy(request.Authority) : true;
         if (candyAllowed is null) return null;
@@ -36,9 +38,12 @@ internal sealed class NeowModernCapsuleObservation(
             {
                 int lane = (int)rarity;
                 if (lanes[lane].Bucket >= 0) return null;
-                sbyte[] entries = group.Select(relic => !candyAllowed.Value &&
-                    relic.RelicKey == StandardOpeningRelicEligibility.LastingCandy ? Ineligible :
-                    (sbyte)NeowCapsuleNonCombatContinuation.NativeAdvance(relic)).ToArray();
+                sbyte[] entries = group.Select(relic => StandardOpeningRelicEligibility.AllowsCapsuleDrop(relic, request.Authority) switch
+                {
+                    false => Ineligible,
+                    null => (sbyte)-1,
+                    true => (sbyte)NeowCapsuleNonCombatContinuation.NativeAdvance(relic)
+                }).ToArray();
                 lanes[lane] = new(bucket, entries, entries.Count(entry => entry != Ineligible));
             }
             bucket++;

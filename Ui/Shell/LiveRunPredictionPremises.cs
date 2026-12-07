@@ -22,6 +22,11 @@ internal sealed record LiveRunPredictionPremises(
     internal bool IsOrdinaryDreadOpening =>
         GameMode == "Dread" && !IsCustomGame && StartedWithNeow && Modifiers.IsEmpty;
 
+    internal static LiveRunPredictionPremises FromSearch(Search.Semantics.CustomRunSearchConfig config) =>
+        new(config.BaseMode, true, true, config.Modifiers.Select(modifier => new PredictorRunModifier(
+            new ModelKey("MODIFIER", modifier.Id), modifier.Character is { } character ? new ModelKey("CHARACTER", character) : null))
+            .ToImmutableArray());
+
     internal static LiveRunPredictionPremises Capture(IRunState run)
     {
         string mode = run.GameMode.ToString();

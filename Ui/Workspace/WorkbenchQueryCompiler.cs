@@ -67,12 +67,15 @@ internal static class WorkbenchQueryCompiler
 
     internal static CompiledSearch CompileAuthoredQuery(SearchQuery query, AncientOptionConditionProfile ancientAssumptions,
         ModRuntimeSnapshot runtime, ModelKey characterKey, int ascension, out RuntimeContextAuthoritySnapshot authority,
-        RuntimeContextAuthoritySnapshot? capturedAuthority = null, bool fullUnlocks = false)
+        RuntimeContextAuthoritySnapshot? capturedAuthority = null, bool fullUnlocks = false,
+        MegaCrit.Sts2.Core.Unlocks.SerializableUnlockState? soloLobbyUnlocks = null, OrdinarySearchData? ordinary = null)
     {
         CharacterIdentity character = CharacterIdentity.FromKey(characterKey);
         string contextAuthoritySeed = ProfileSeedGenerator.CreateProbeSeed(runtime.Profile);
-        var unlocks = fullUnlocks ? MegaCrit.Sts2.Core.Unlocks.UnlockState.all : null;
-        authority = capturedAuthority ?? RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(
+        var unlocks = ordinary is not null ? MegaCrit.Sts2.Core.Unlocks.UnlockState.FromSerializable(ordinary.FullUnlocks()) :
+            soloLobbyUnlocks is not null ? MegaCrit.Sts2.Core.Unlocks.UnlockState.FromSerializable(soloLobbyUnlocks) :
+            fullUnlocks ? MegaCrit.Sts2.Core.Unlocks.UnlockState.all : null;
+        authority = ordinary?.Solo(characterKey, ascension) ?? capturedAuthority ?? RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(
             runtime.Profile, contextAuthoritySeed, character, ascension, runtime.Detection.DisplayVersion,
             playersCount: 1, playerSlotIndex: 0,
             predictionGameMode: WorldGameMode.Singleplayer,
@@ -81,26 +84,28 @@ internal static class WorkbenchQueryCompiler
             authority.PlayersCount != 1 || authority.PlayerSlotIndex != 0 || authority.ProfileId != runtime.Profile.ProfileId ||
             authority.GameVersion != runtime.Detection.DisplayVersion)
             throw new InvalidOperationException("Workbench.CapturedContextMismatch");
-        if (query.CombatCardExclusion is { IsEmpty: false })
+        if (ordinary is null && query.CombatCardExclusion is { IsEmpty: false })
             authority = RuntimeContextAuthorityCapture.AttachCardIdentityAuthority(authority);
+        authority = CustomCharacterCardPoolCapture.Bind(authority, query.CustomRun, () => unlocks ??
+            MegaCrit.Sts2.Core.Saves.SaveManager.Instance.GenerateUnlockStateFromProgress());
         SearchContext context = SearchContextFactory.From(
             runtime.Profile.ProfileId, characterKey, ascension, authority, runtime.Detection, ancientAssumptions);
         var scenarioAuthority = authority;
         query = query with { EventResultConditions = query.EventResultConditions.Select(c =>
             EventResultTransformSemantics.IsTransform(c.Kind)
-                ? c with { MorphicGroveScenario = Beta111MorphicGroveAuthorityCapture.CaptureAuthoredEventResult(scenarioAuthority, c.Kind, unlocks) }
+                ? c with { MorphicGroveScenario = Beta111MorphicGroveAuthorityCapture.CaptureAuthoredEventResult(scenarioAuthority, c.Kind, unlocks, ordinary) }
                 : c).ToArray() };
         if (query.TransformationAggregate is { } aggregate)
             query = query with { TransformationAggregate = aggregate with { EventScenario = aggregate.UsesEvents
-                ? CaptureAggregateEventPremises(authority, aggregate, unlocks) : null } };
+                ? CaptureAggregateEventPremises(authority, aggregate, unlocks, ordinary) : null } };
         RolltheSpire2.Infrastructure.Snapshots.ProductionSearchReplay.ExportIfRequested(context, query);
         return SearchCompiler.Compile(query, context);
     }
 
     private static RolltheSpire2.Core.Prediction.MorphicGroveScenario CaptureAggregateEventPremises(
-        RuntimeContextAuthoritySnapshot authority, TransformationAggregateCondition aggregate, MegaCrit.Sts2.Core.Unlocks.UnlockState? unlocks)
+        RuntimeContextAuthoritySnapshot authority, TransformationAggregateCondition aggregate, MegaCrit.Sts2.Core.Unlocks.UnlockState? unlocks, OrdinarySearchData? ordinary)
     {
-        var source = Beta111MorphicGroveAuthorityCapture.ObserveAuthoredBasics(authority, aggregate.MorphicGrove || aggregate.TrialNondescript ? 2 : 1, unlocks);
+        var source = Beta111MorphicGroveAuthorityCapture.ObserveAuthoredBasics(authority, aggregate.MorphicGrove || aggregate.TrialNondescript ? 2 : 1, unlocks, assumeAuthoredOpportunities: true, ordinary: ordinary);
         return new(source.Authority, source.Premises with { EventOccurrenceBasis =
             "Authored transformation events: " + (aggregate.MorphicGrove ? "Morphic Grove / Group; " : "") +
             (aggregate.AromaOfChaos ? "Aroma of Chaos / LetGo; " : "") + (aggregate.WhisperingHollow ? "Whispering Hollow / Hug; " : "") +

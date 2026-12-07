@@ -50,7 +50,7 @@ internal sealed record ModernNeowCapsuleComposite(ModernCapsuleGpuPlan Capsule, 
         composite = null;
         if (!n.AuditedModern113IdentityReplay || n.Authority.PlayersCount != 1 || !n.Bones ||
             n.StructuredConditions.Length == 0 && !n.HasFinalCurseFastProjection ||
-            n.ExactOnly.Any(issue => issue != NeowCapsuleNonCombatContinuation.Remainder) ||
+            n.ExactOnly.Any(issue => issue is not (NeowCapsuleNonCombatContinuation.Remainder or NeowCapsuleNonCombatContinuation.BoundedRemainder)) ||
             !neow.UsesGpu || neow.FamilyId != Neow || !neow.Coverage.SequenceEqual([Neow]) ||
             !relic.UsesGpu || relic.FamilyId != RelicFamily.Id ||
             !relic.Coverage.SequenceEqual([ModernCapsuleRelicFamily.Obligation]) ||
@@ -78,7 +78,7 @@ internal sealed record ModernNeowCapsuleComposite(ModernCapsuleGpuPlan Capsule, 
             gpu.FixedPairLocalSourceRevision(compact || !gpu.UsesStagedDense ? 3 : 2) +
             gpu.LocalObservationRevision + gpu.ModernTransformGateRevision + gpu.EntryIdentityRevision +
             options.Applicable(gpu, compact).Revision + NeowIdentityOfferFacts.Revision + GpuRngRotation.Revision;
-        string[] remainders = [..neow.Preparation.Remainders, ..relic.Preparation.Remainders];
+        string[] remainders = [..neow.Preparation.QualifiedRemainders, ..relic.Preparation.QualifiedRemainders];
         if (bag.LocalHasUnresolvedPickup)
             remainders = [..remainders, Neow + ":UnresolvedCapsulePickupContinuationRetainedForExact"];
         var preparation = new PreparedFilter(Neow)

@@ -135,6 +135,7 @@ internal static class TransformationScopeChecks
         var starter = new MorphicGroveCard(new("CARD", "STRIKE_IRONCLAD"), "IRONCLAD", "Attack", "Basic", 0, 1, true, true, null);
         CheckScopedCountStreams(context, starter, Check);
         var offered = starter with { CardKey = Common, Rarity = "Common" };
+        CheckTrialWithoutSecondPool(context, starter, offered, Check);
         TransformationAggregateCondition MixedEvents(bool closedPool, params string[] sources) =>
             large with
             {
@@ -245,14 +246,19 @@ internal static class TransformationScopeChecks
                 [gpuBody, slowCpu with { MaximumRootWindowSize = 1024 }]) == 1024,
             "expensive replay's explicit public bound survives GPU mixing and manual order");
         var registered = FamilyExecutionCoordinator.CreateRegisteredFamilies(run, gpuAvailable: false);
-        Check(registered.Last().FamilyId == TransformationAggregateFamily.Id &&
-            registered.Last().MaximumRootWindowSize is > 0 and <= 65536,
-            "scoped replay registers after existing rejection and declares a bounded completed batch");
         var scopedCpu = registered.Last();
-        Check(FamilyExecutionCoordinator.ResolveExecutionWindowSize(run, [scopedCpu, gpuBody]) == 1024 &&
-            FamilyExecutionCoordinator.ResolveExecutionWindowSize(run, [gpuBody, scopedCpu]) == 65536 &&
-            scopedCpu.WindowCapacity == 1024,
-            "scoped replay keeps a bounded dense entry and partitions survivors inside a larger GPU-led batch");
+        Check(scopedCpu.FamilyId == TransformationAggregateFamily.Id && scopedCpu.MaximumRootWindowSize is null &&
+            scopedCpu.MaximumEntryRootWindowSize == scopedCpu.WindowCapacity &&
+            FamilyExecutionCoordinator.ResolveExecutionWindowSize(run, [scopedCpu, gpuBody]) == scopedCpu.WindowCapacity &&
+            FamilyExecutionCoordinator.ResolveExecutionWindowSize(run, [gpuBody, scopedCpu]) == 1 << 24,
+            "CPU T bounds dense entry and keeps the preceding GPU's default root window");
+        var expandable = gpuBody with { SupportsStandaloneLargeWindow = true, LargeWindowRole = GpuLargeWindowRole.Dense };
+        var requested = run with { RunOptions = run.RunOptions with { GpuRootBatchSize = 1 << 27 } };
+        var expanded = FamilyExecutionCoordinator.WithGpuRootBatchSize(FamilyPlanner.InOrder([expandable, scopedCpu]), 1 << 27);
+        Check(expanded.Stages[0].Family.WindowCapacity == 1 << 26 && ReferenceEquals(expanded.Stages[1].Family, scopedCpu) &&
+            FamilyExecutionCoordinator.ResolveExecutionWindowSize(requested, expanded.OrderedFamilies) == 1 << 26 &&
+            FamilyExecutionCoordinator.ResolveExecutionWindowSize(requested, [scopedCpu, expandable]) == scopedCpu.WindowCapacity,
+            "a CPU T suffix preserves the full standalone GPU ceiling while a CPU T entry keeps its own bound");
         Check(SearchAuthorityProjector.TryProjectForSeed(capsuleModel, "000000000000", out var capsuleAuthority, out _, out _) &&
             capsuleAuthority.EffectAuthority is { HasExactRelicBag: true, CaptureDiagnosticCode: "SearchPerSeedRelicBagProjected" },
             "an unowned capsule opening still replays its per-seed nested relic bag for Pandora");
@@ -343,6 +349,10 @@ internal static class TransformationScopeChecks
             Opening = TransformationOpening.None, PandoraCountOverride = aboveDeck,
             ResultRequirements = [new([Pandora], Predicate.ContainsMultiset, 0, [target])]
         });
+        var interval = overridePlan.CompileDrawInterval() ??
+            throw new InvalidOperationException("Fixed single-pool count must bind the draw interval");
+        check(afterNewLeaf.CompileDrawInterval() is null && joint.CompileDrawInterval() is null,
+            "interval cannot ignore prior draws or multiple contributing streams");
         check(overridePlan.PackGpu()[0][8] == aboveDeck, "the authored Pandora count can exceed the captured deck size");
         int changed = 0, shared = 0;
         for (ulong root = 0; root < 64; root++)
@@ -359,6 +369,7 @@ internal static class TransformationScopeChecks
             bool supplied = first || second;
             for (int i = 2; i < aboveDeck; i++) supplied |= personal.NextInt(2) == 0;
             check(overridePlan.Matches(root) == supplied, "authored Pandora draws execute without a deck-size veto");
+            check(interval.Matches(root) == supplied, "CPU interval can stop without changing the minimum copy predicate");
 
             var starRng = new Xoshiro256StarStar(Beta111Profile.Instance.DeriveNamedStreamSeed(root, "transformations"));
             int leafHits = starRng.NextInt(2) == 0 ? 1 : 0;
@@ -373,6 +384,50 @@ internal static class TransformationScopeChecks
         }
         check(changed > 0 && shared is > 0 and < 64, "fixture distinguishes the opening cursor and exercises joint hits and misses");
         CheckScopedEventStreams(jointCondition, target, TryBind, check);
+    }
+
+    private static void CheckTrialWithoutSecondPool(SearchContext context, MorphicGroveCard starter,
+        MorphicGroveCard offered, Action<bool, string> check)
+    {
+        var scenario = new MorphicGroveScenario(context.Authority, new("Authored Trial and Symbiote", true, false, null),
+            [new("basic:0", starter, [offered]), new("basic:1", starter, null)]);
+        var trial = new EventResultSearchCondition(EventResultConditionKind.TrialNondescriptInitialBasicsContains,
+            offered.CardKey) { MorphicGroveScenario = scenario };
+        var aggregate = new TransformationAggregateCondition(TransformationOpening.None, TransformationPickupOrder.Any,
+            false, false, false, Predicate.ContainsMultiset, 0, [offered.CardKey])
+        {
+            EventScenario = scenario, TrialNondescript = true, Symbiote = true,
+            ResultRequirements = [new(["E.SYMBIOTE"], Predicate.ContainsMultiset, 0, [offered.CardKey])]
+        };
+        SearchModel Prepare(SearchQuery query) => SearchPreparationCompiler.Compile(SearchCompiler.Compile(query, context),
+            new SearchRunOptions("000000000000", 16, int.MaxValue, 1)).Plan!.Model;
+        var eventModel = Prepare(SearchQuery.Empty with { EventResultConditions = [trial] });
+        var aggregateModel = Prepare(SearchQuery.Empty with { TransformationAggregate = aggregate });
+        var unknownOnly = Prepare(SearchQuery.Empty with { TransformationAggregate = aggregate with
+        {
+            ResultRequirements = [new(["E.TRIAL"], Predicate.ContainsMultiset, 0, [offered.CardKey, offered.CardKey])]
+        } });
+        var caseGate = ScopedTransformationGeneralPlan.TryCreate(unknownOnly, out _, allowPartial: true);
+        check(caseGate?.PartialCoverage?.Contains("CheckedRows=0/1", StringComparison.Ordinal) == true &&
+            caseGate.PackGpu()[0][0] == 0, "a missing Trial pair still admits its independent case to GPU");
+        var cases = new HashSet<bool>();
+        for (ulong root = 0; root < 16; root++)
+        {
+            bool nondescript = Beta109WorldRng.CreateEventLocal(root, 0, false, "TRIAL").NextInt(3, "Accept:case") == 2;
+            cases.Add(nondescript);
+            check(caseGate!.Matches(root) == nondescript, "a case-only GPU predicate keeps unknown Trial results");
+            var trialVerdict = ProductionExactSearchEvaluator.Evaluate(unknownOnly, TrustedRootHashInput.RootOnly(root)).Evaluation.Disposition;
+            check(trialVerdict == (nondescript ? SearchDisposition.Unknown : SearchDisposition.NoMatch),
+                "the remaining unknown Trial card is still confirmed only by Exact");
+            var input = TrustedRootHashInput.RootOnly(root);
+            var aggregateVerdict = ProductionExactSearchEvaluator.Evaluate(aggregateModel, input).Evaluation.Disposition;
+            check(aggregateVerdict == (nondescript ? SearchDisposition.Match : SearchDisposition.NoMatch),
+                $"root {root}: a confirmed Symbiote target still requires the selected Trial case, got {aggregateVerdict}");
+            var eventVerdict = ProductionExactSearchEvaluator.Evaluate(eventModel, input).Evaluation.Disposition;
+            check(eventVerdict == (nondescript ? SearchDisposition.Unknown : SearchDisposition.NoMatch),
+                $"root {root}: the Trial case is knowable independently of its second card pool, got {eventVerdict}");
+        }
+        check(cases.Count == 2, "the interval exercises the required case and a wrong case");
     }
 
     private static void CheckScopedProbability(SearchContext context, TransformationAggregateCondition joint,
@@ -519,6 +574,37 @@ internal static class TransformationScopeChecks
             AncientSource = TransformationAncientSource.None, AncientAct = 0, PandoraCountOverride = null,
             ResultRequirements = [new([bones], Predicate.ContainsMultiset, 0, [rare.CardKey, rare.CardKey])]
         };
+        // A captured modded companion can be absent from the legacy N numeric ID table.
+        // Vanilla Exact still checks the actual offer. T only contributes the two card rolls.
+        var modded = new ModelKey("RELIC", "SCOPED_TEST_MOD_PICKUP");
+        var moddedAuthority = context.Authority.WithEffectAuthority(effects with { BonesEligibleRelics = [leafy, modded] });
+        var moddedContext = context with { Authority = moddedAuthority };
+        var legacySingleRow = opening with
+        {
+            Opening = TransformationOpening.BonesLeafyOther, CompanionRelic = modded,
+            PickupOrder = TransformationPickupOrder.Any, ResultRequirements = [],
+            Predicate = Predicate.ContainsMultiset, MinimumRareCount = 0, TargetMultiset = [rare.CardKey]
+        };
+        var moddedQuery = SearchCompiler.Compile(Request(legacySingleRow, modded), moddedContext);
+        var moddedModel = new SearchModel(moddedQuery, CompiledSearchEvaluationProjector.Project(moddedQuery).Evaluation,
+            CombatRewardRoutePolicyContract.None, moddedQuery.SemanticFingerprint);
+        check(TransformationAggregateFamily.TryCreate(moddedModel, new(1, false, MapLossyOptions.Default), out var promoted) &&
+            promoted is { UsesGpu: true } && promoted.PhysicalRevision.Contains("NecessaryRows", StringComparison.Ordinal),
+            "a mod companion outside the identity table leaves a single implicit T row on GPU");
+        check(!TransformationAggregateFamily.TryCreate(moddedModel, new(1, true, MapLossyOptions.Default), out var skip) ||
+            skip is not { UsesGpu: true }, "a candidate-only run does not silently drop the opening obligation");
+        var optional = ScopedTransformationGeneralPlan.TryCreate(moddedModel, out _, allowPartial: true) ?? throw new InvalidOperationException("Missing modded numerical T");
+        int positives = 0, removed = 0;
+        for (ulong root = 0; root < 256; root++)
+        {
+            var disposition = TransformationAggregateValidator.Evaluate(moddedModel, root, moddedAuthority).Disposition;
+            if (disposition == SearchDisposition.Match) positives++;
+            if (!optional.Matches(root)) removed++;
+            check(optional.Matches(root) || disposition == SearchDisposition.NoMatch,
+                "the GPU card check keeps every exact modded companion hit and unresolved candidate");
+        }
+        check(positives > 0 && removed > 0, "the modded companion fixture has nonempty hits and misses");
+
         // Tied ordinals retain capture order for Leafy and Pandora. New Leaf
         // resolves the tie by card identity, producing the opposite rank order.
         var orderedPools = effects with
@@ -570,6 +656,14 @@ internal static class TransformationScopeChecks
                 }) / (double)paths.Length;
                 var query = Request(condition with { PickupOrder = order }, newLeaf);
                 var compiled = SearchCompiler.Compile(query, selected);
+                var model = new SearchModel(compiled, CompiledSearchEvaluationProjector.Project(compiled).Evaluation,
+                    CombatRewardRoutePolicyContract.None, compiled.SemanticFingerprint);
+                var jointPlan = ScopedTransformationGeneralPlan.TryCreate(model, out var issue);
+                if (samePools || order != TransformationPickupOrder.Any)
+                    check(jointPlan is not null, $"GPU joint binds the fixed/equivalent Bones draw sequence: {issue}");
+                else
+                    check(jointPlan is null && issue == "T.BonesDistinctPickupOrdersRequireJointReplay",
+                        "two different Bones draw sequences retain their ordered CPU witnesses");
                 var preview = !samePools && laterSources && order == TransformationPickupOrder.Any
                     ? WorkbenchProbabilityPreview.Compute(compiled, 1, 1, true).View!
                     : SearchProbabilityPresentationBuilder.Build(compiled);
@@ -604,15 +698,18 @@ internal static class TransformationScopeChecks
             }
         }
         var capsule = BaseGameModelKeys.Relics.LargeCapsule;
-        var unknown = opening with
+        var capsulePair = opening with
         {
             Opening = TransformationOpening.BonesLeafyOther, CompanionRelic = capsule, PickupOrder = TransformationPickupOrder.CompanionThenLeafy,
             ResultRequirements = [new(["N.BonesLeafyOther"], Predicate.ContainsMultiset, 0, [rare.CardKey])]
         };
-        var partial = SearchProbabilityPresentationBuilder.Build(SearchCompiler.Compile(Request(unknown, capsule), context));
-        check(partial.TotalProbability is null && partial.Rows.Any(r => r.Kind == SearchProbabilityRowKind.Neow && r.Probability > 0) &&
-            partial.Rows.Single(r => r.Kind == SearchProbabilityRowKind.TransformationAggregate).Probability is null,
-            "unmodeled Capsule effects before Leafy leave the conditional transform unknown and preserve the Bones offer probability");
+        var pair = SearchProbabilityPresentationBuilder.Build(SearchCompiler.Compile(Request(capsulePair, capsule), context));
+        var reverse = SearchProbabilityPresentationBuilder.Build(SearchCompiler.Compile(Request(capsulePair with
+            { PickupOrder = TransformationPickupOrder.LeafyThenCompanion }, capsule), context));
+        var forwardT = pair.Rows.Single(r => r.Kind == SearchProbabilityRowKind.TransformationAggregate).Probability;
+        check(pair.TotalProbability > 0 && pair.Rows.Any(r => r.Kind == SearchProbabilityRowKind.Neow && r.Probability > 0) &&
+            forwardT > 0 && forwardT == reverse.Rows.Single(r => r.Kind == SearchProbabilityRowKind.TransformationAggregate).Probability,
+            "Capsule consumes no declared transform opportunity in either order; the pair offer is priced separately");
         foreach (var (ancient, source, draws) in new[] { (TransformationAncientSource.PandorasBox, Pandora, 1),
                                                          (TransformationAncientSource.Astrolabe, Astrolabe, 3) })
         {
@@ -736,9 +833,91 @@ internal static class TransformationScopeChecks
             [joint.EventScenario.Targets[0], joint.EventScenario.Targets[1] with { OrderedSourceCandidates = null }]);
         var unclosed = Model(joint with { EventScenario = missing, ResultRequirements =
             [new([grove], Predicate.ContainsMultiset, 0, [common, rare]), new([Pandora], Predicate.RareCountAtLeast, 1, [])] });
-        check(ScopedTransformationGeneralPlan.TryCreate(unclosed, out _) is null &&
-            TransformationAggregateFamily.TryCreate(unclosed, new(1, false, MapLossyOptions.Default), out var fallback) &&
-            fallback is { UsesGpu: false }, "a missing selected Grove pool keeps general T on the CPU");
+        var independent = ScopedTransformationGeneralPlan.TryCreate(unclosed, out _, allowPartial: true);
+        check(independent?.PartialCoverage?.Contains("CheckedRows=1/2", StringComparison.Ordinal) == true &&
+            TransformationAggregateFamily.TryCreate(unclosed, new(1, false, MapLossyOptions.Default), out var partial) &&
+            partial is { UsesGpu: true } && partial.PhysicalRevision.Contains("NecessaryRows", StringComparison.Ordinal),
+            "a missing Grove pool still permits the independent Pandora row to run on the GPU");
+        check(TransformationAggregateFamily.TryCreate(unclosed, new(1, true, MapLossyOptions.Default), out var candidateOnly) &&
+            candidateOnly is { UsesGpu: false }, "candidate-only execution keeps its full CPU filter when a row is missing");
+        for (ulong root = 0; root < 64; root++)
+        {
+            var rng = new Xoshiro256StarStar(Beta111Profile.Instance.DeriveNamedStreamSeed(root, "transformations"));
+            bool pandoraRare = rng.NextInt(2) == 1;
+            check(independent!.Matches(root) == pandoraRare, "only the independent Pandora row can reject this seed");
+            var result = ProductionExactSearchEvaluator.Evaluate(unclosed, TrustedRootHashInput.RootOnly(root)).Evaluation;
+            check(independent.Matches(root) || result.Disposition == SearchDisposition.NoMatch,
+                "partial rows retain candidates with missing evidence");
+        }
+        var legacyAuthority = Beta110FastSearchFixtureAuthority.CreateBeta111(BaseGameModelKeys.Characters.Ironclad, 10, 0, 1, "0.111.0");
+        var legacyContext = new SearchContext(RuntimeProfileId.Beta111, legacyAuthority.Character.CharacterKey, 10, legacyAuthority,
+            new("0.111.0", "0.111.0", "beta", "transformation-scope-fixture", true, ""), SearchEvaluationAssumptions.BroadDefault);
+        var legacyScenario = new MorphicGroveScenario(legacyAuthority, joint.EventScenario.Premises, joint.EventScenario.Targets);
+        var legacyEvents = new TransformationAggregateCondition(TransformationOpening.None, TransformationPickupOrder.Any,
+            true, false, true, Predicate.ContainsMultiset, 0, [common])
+        {
+            EventScenario = legacyScenario,
+            ResultRequirements = [new([grove], Predicate.ContainsMultiset, 0, [common]),
+                                  new(["E.WHISPERING_HOLLOW"], Predicate.RareCountAtLeast, 1, [])]
+        };
+        var compiledEvents = SearchCompiler.Compile(SearchQuery.Empty with { TransformationAggregate = legacyEvents }, legacyContext);
+        var legacyModel = new SearchModel(compiledEvents, CompiledSearchEvaluationProjector.Project(compiledEvents).Evaluation,
+            CombatRewardRoutePolicyContract.None, compiledEvents.SemanticFingerprint);
+        var eventPlan = ScopedTransformationGeneralPlan.TryCreate(legacyModel, out string legacyReason);
+        check(eventPlan is not null && eventPlan.PartialCoverage is null &&
+            TransformationAggregateFamily.TryCreate(legacyModel, new(1, false, MapLossyOptions.Default), out var legacyBody) &&
+            legacyBody is { UsesGpu: true }, "0.111 independent scoped event rows use their event streams: " + legacyReason);
+        var eventCases = new HashSet<bool>();
+        for (ulong root = 0; root < 64; root++)
+        {
+            bool hit = eventPlan!.Matches(root);
+            eventCases.Add(hit);
+            var verdict = ProductionExactSearchEvaluator.Evaluate(legacyModel, TrustedRootHashInput.RootOnly(root)).Evaluation;
+            check(verdict.Disposition == (hit ? SearchDisposition.Match : SearchDisposition.NoMatch),
+                "0.111 scoped events agree with full Exact");
+        }
+        check(eventCases.Count == 2, "old-version event rows exercise both outcomes");
+
+        foreach (var (opening, key, source, stream) in new[]
+        {
+            (TransformationOpening.NewLeaf, BaseGameModelKeys.Relics.NewLeaf, "N.NewLeaf", "niche"),
+            (TransformationOpening.LeafyPoultice, BaseGameModelKeys.Relics.LeafyPoultice, Leafy, "transformations")
+        })
+        {
+            var legacyEffects = legacyAuthority.EffectAuthority! with { TransformPool = effects.TransformPool };
+            var withOpening = legacyAuthority.WithEffectAuthority(legacyEffects);
+            var scoped = legacyEvents with
+            {
+                Opening = opening,
+                EventScenario = new(withOpening, legacyScenario.Premises, legacyScenario.Targets),
+                ResultRequirements = [new([source], Predicate.ContainsMultiset, 0, [rare]),
+                                      new([grove], Predicate.RareCountAtLeast, 1, [])]
+            };
+            var compiled = SearchCompiler.Compile(SearchQuery.Empty with { OpeningRoute = new(key), TransformationAggregate = scoped },
+                legacyContext with { Authority = withOpening });
+            var model = new SearchModel(compiled, CompiledSearchEvaluationProjector.Project(compiled).Evaluation,
+                CombatRewardRoutePolicyContract.None, compiled.SemanticFingerprint);
+            var plan = ScopedTransformationGeneralPlan.TryCreate(model, out string reason);
+            check(plan is { PartialCoverage: null } && TransformationAggregateFamily.TryCreate(model,
+                new(1, false, MapLossyOptions.Default), out var body) && body is { UsesGpu: true },
+                "direct old-version pickup with event rows selects the joint GPU: " + reason);
+            var pools = SearchOpeningTransformations.CapturePools(legacyEffects, key)!;
+            int exactHits = 0, numericalHits = 0;
+            for (ulong root = 0; root < 256; root++)
+            {
+                var rng = new Xoshiro256StarStar(Beta111Profile.Instance.DeriveNamedStreamSeed(root, stream));
+                bool openingHit = pools.Select(pool => pool[rng.NextInt(pool.Length)].CardKey).Contains(rare);
+                var groveRng = Beta109WorldRng.CreateEventLocal(root, 0, true, "MORPHIC_GROVE");
+                bool expected = openingHit && (groveRng.NextInt(2, "first") + groveRng.NextInt(2, "second") > 0);
+                check(plan!.Matches(root) == expected, "legacy direct opening and Grove consume their respective streams");
+                var verdict = TransformationAggregateValidator.Evaluate(model, root, withOpening);
+                if (verdict.Disposition == SearchDisposition.Match) exactHits++;
+                if (expected) numericalHits++;
+                check(expected || verdict.Disposition == SearchDisposition.NoMatch, "numeric device rejection agrees with Exact");
+            }
+            check(exactHits > 0 && numericalHits < 256 && numericalHits > exactHits,
+                "the old-version fixture exercises the independent opening offer and the stream predicates");
+        }
     }
 
     private static void CheckScopedEventStreams(TransformationAggregateCondition joint, ModelKey target,

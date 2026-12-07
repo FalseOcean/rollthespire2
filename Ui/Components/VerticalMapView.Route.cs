@@ -16,10 +16,12 @@ internal sealed partial class VerticalMapView
     public bool ReadOnly { get; set; }
     public override void _Ready() => GetWindow().FocusExited += CancelStroke;
 
-    public void SetRoute(IReadOnlyList<MapPosition>? path, bool committed, bool clearStroke = false)
+    private bool _showFlightJumps;
+    public void SetRoute(IReadOnlyList<MapPosition>? path, bool committed, bool clearStroke = false, bool showFlightJumps = false)
     {
         _highlight = path?.ToArray() ?? Array.Empty<MapPosition>();
         _committed = committed;
+        _showFlightJumps = showFlightJumps;
         if (clearStroke) _stroke.Clear();
         DrawMap();
     }

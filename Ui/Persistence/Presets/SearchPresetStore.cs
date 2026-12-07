@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using RolltheSpire2.Ui.Workspace;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -150,12 +151,12 @@ internal sealed class SearchPresetStore
         return updated;
     }
 
-    public SearchPresetDefinition UpdateEnvironment(string id, string fingerprint)
+    public SearchPresetDefinition UpdateEnvironment(string id, SearchEnvironmentSignature environment)
     {
         int index = _presets.FindIndex(p => p.Id == id);
         if (index < 0) throw new KeyNotFoundException("SearchPresetMissing");
-        if (string.IsNullOrWhiteSpace(fingerprint)) throw new InvalidOperationException("CurrentEnvironmentUnavailable");
-        var updated = _presets[index] with { EnvironmentFingerprint = fingerprint };
+        if (!SearchEnvironmentIdentity.IsComparable(environment) && !RecordDisplayEnvironment.HasAllDomains(environment)) throw new InvalidOperationException("CurrentEnvironmentUnavailable");
+        var updated = _presets[index] with { EnvironmentFingerprint = environment.Fingerprint, MarkedEnvironment = SearchPresetContentMarker.From(environment) };
         updated = WriteOne(updated);
         _presets[index] = updated;
         Revision++;
@@ -176,7 +177,7 @@ internal sealed class SearchPresetStore
                 EnsureOverlayTarget(_presets[index], path);
                 var tombstone = ToPersisted(_presets[index], _json);
                 tombstone.Deleted = true;
-                SearchPersistenceFile.WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(tombstone, _json));
+                AtomicFile.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(tombstone, _json));
             }
             else if (File.Exists(path)) File.Delete(path);
         }
@@ -308,7 +309,7 @@ internal sealed class SearchPresetStore
         string path = PathForId(preset.Id);
         EnsureOverlayTarget(preset, path);
         PersistedSearchPreset persisted = ToPersisted(preset, _json);
-        SearchPersistenceFile.WriteAtomic(path, JsonSerializer.SerializeToUtf8Bytes(persisted, _json));
+        AtomicFile.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(persisted, _json));
         _paths[preset.Id] = path;
         return preset;
     }
@@ -336,19 +337,7 @@ internal sealed class SearchPresetStore
         return Path.Combine(_directory, suffix + ".json");
     }
 
-    internal static JsonSerializerOptions CreateJsonOptions()
-    {
-        var json = new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            PropertyNameCaseInsensitive = true,
-            // A newer envelope may add context outside QuerySnapshot. Do not
-            // erase those fields when an older client edits the display metadata.
-            UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
-        };
-        json.Converters.Add(new SearchWorkspace.ModelKeyJsonConverter());
-        return json;
-    }
+    internal static JsonSerializerOptions CreateJsonOptions() => UserDocumentJson.StrictOptions(caseInsensitive: true);
 
     internal static SearchPresetDefinition BuildFromCapture(
         string id,
@@ -369,7 +358,10 @@ internal sealed class SearchPresetStore
         SearchPresetCompatibilityResolver.ValidateWorkbenchShape(workbench);
         return new(id, source, title, description, capture.CharacterKey, capture.Ascension,
             workbench, Math.Max(0, capture.ConditionCount), NormalizeVisualIcons(visualIcons),
-            capture.SavedProbability, capture.Provenance, capture.CapturedAtUtc);
+            capture.SavedProbability, capture.Provenance, capture.CapturedAtUtc)
+        {
+            MarkedEnvironment = capture.MarkedEnvironment
+        };
     }
 
     private static JsonSerializerOptions CreateWorkbenchJsonOptions(JsonSerializerOptions json) => new(json)
@@ -494,7 +486,8 @@ internal sealed class SearchPresetStore
                 ? new() { Zh = title, En = NormalizeTitle(persisted.EnglishTitle) } : null,
             BuiltInDescription = source == SearchPresetSource.BuiltIn
                 ? new() { Zh = NormalizeDescription(persisted.Description), En = NormalizeDescription(persisted.EnglishDescription) } : null,
-            EnvironmentFingerprint = persisted.EnvironmentFingerprint ?? ""
+            EnvironmentFingerprint = persisted.EnvironmentFingerprint ?? "",
+            MarkedEnvironment = persisted.MarkedEnvironment
         };
     }
 
@@ -510,6 +503,7 @@ internal sealed class SearchPresetStore
             SchemaVersion = SchemaVersion,
             Id = preset.Id,
             EnvironmentFingerprint = preset.EnvironmentFingerprint,
+            MarkedEnvironment = preset.MarkedEnvironment,
             Title = preset.Title,
             Description = preset.Description,
             CharacterKey = preset.CharacterKey.Serialized,
@@ -609,6 +603,7 @@ internal sealed class SearchPresetStore
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? PreservedSourceFileName { get; set; }
         public string EnvironmentFingerprint { get; set; } = "";
+        public SearchPresetContentMarker? MarkedEnvironment { get; set; }
         public int SchemaVersion { get; set; } = SearchPresetStore.SchemaVersion;
         public string Id { get; set; } = string.Empty;
 

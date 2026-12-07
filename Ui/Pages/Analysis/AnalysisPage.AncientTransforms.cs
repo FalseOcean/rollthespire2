@@ -14,7 +14,7 @@ internal sealed partial class AnalysisPage
     private int? _pandoraCountOverride;
     private readonly HashSet<(int Act, ModelKey Relic)> _expandedAncientTransforms = [];
 
-    private Button AncientTransformToggle(int act, ModelKey relic, string name, VBoxContainer results, Label openingNote)
+    private Button AncientTransformToggle(int act, ModelKey relic, string name, VBoxContainer results)
     {
         var panel = WColumn();
         results.AddChild(panel);
@@ -37,7 +37,7 @@ internal sealed partial class AnalysisPage
             // Use the displayed opening even when this act is the first page visited.
             if (_preferredOpeningChoiceSlotIndex is null && string.IsNullOrEmpty(_preferredOpeningRouteId))
                 ReconcileOpeningSelection();
-            RenderAncientTransformOption(panel, openingNote, relic, name);
+            RenderAncientTransformOption(panel, relic, name);
         }
         button.ButtonPressed = _expandedAncientTransforms.Contains((act, relic));
         ShowPanel(button.ButtonPressed);
@@ -50,7 +50,7 @@ internal sealed partial class AnalysisPage
         return button;
     }
 
-    private void RenderAncientTransformOption(VBoxContainer results, Label openingNote, ModelKey relic, string name)
+    private void RenderAncientTransformOption(VBoxContainer results, ModelKey relic, string name)
     {
         var block = WCard(results, _uiText!.Format("predictor.ancient.transform.title", name));
         if (!TryGetProjectionRoot(out ulong root)) { WEmpty(block); return; }
@@ -71,23 +71,18 @@ internal sealed partial class AnalysisPage
             }
         }
         var result = Project();
-        if (result is null) { WEmpty(block); return; }
-        bool openingKnown = result.Status is not (SeedAncientTransformStatus.UnsupportedVersion or
-            SeedAncientTransformStatus.UnsupportedParty or SeedAncientTransformStatus.OpeningUnavailable or
-            SeedAncientTransformStatus.ContextUnavailable);
-        if (openingKnown && !openingNote.Visible &&
-            request.Authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113)
+        if (result is null)
         {
-            var choice = _viewModel!.NeowChoices.FirstOrDefault(c => c.SlotIndex == _preferredOpeningChoiceSlotIndex);
-            var route = choice?.OpeningRoutes.FirstOrDefault(r => r.RouteId == _preferredOpeningRouteId);
-            string opening = route is { AcquisitionOrder.Count: > 0 } && choice?.BonesOutcome is not null
-                ? string.Join(" → ", route.AcquisitionOrder.Select(key => _contentNames!.Resolve(key, GameContentKind.Relic)))
-                : choice?.DisplayName ?? Text("predictor.ancient.transform.start");
-            openingNote.Text = _uiText.Format("predictor.ancient.transform.premise", opening);
-            openingNote.Show();
+            ShowAncientTransformFailure(block, () =>
+            {
+                WClear(results);
+                RenderAncientTransformOption(results, relic, name);
+            });
+            return;
         }
         var body = WColumn();
-        if (pandora && result.PreviewCount.HasValue)
+        void RecalculateCards() => ShowAncientTransformCards(body, Project(), RecalculateCards);
+        if (result.SupportsManualCount)
         {
             var controls = new HFlowContainer();
             controls.AddThemeConstantOverride("h_separation", 10);
@@ -104,7 +99,7 @@ internal sealed partial class AnalysisPage
             {
                 _pandoraCountOverride = count;
                 restore.Disabled = false;
-                ShowAncientTransformCards(body, Project());
+                RecalculateCards();
             };
             restore.Pressed += () =>
             {
@@ -113,13 +108,34 @@ internal sealed partial class AnalysisPage
             };
         }
         block.AddChild(body);
-        ShowAncientTransformCards(body, result);
+        ShowAncientTransformCards(body, result, RecalculateCards);
     }
 
-    private void ShowAncientTransformCards(VBoxContainer body, SeedAncientTransformResult? result)
+    private void ShowAncientTransformFailure(VBoxContainer body, Action retry)
+    {
+        body.AddChild(WNote(Text("predictor.analysis.domain_failed")));
+        var retryButton = WAction("predictor.map.retry_prediction");
+        retryButton.Name = "AncientTransformRetry";
+        retryButton.Pressed += retry;
+        body.AddChild(retryButton);
+    }
+
+    private void ShowAncientTransformCards(VBoxContainer body, SeedAncientTransformResult? result, Action retry)
     {
         WClear(body);
-        if (result is null) { WEmpty(body); return; }
+        if (result is null) { ShowAncientTransformFailure(body, retry); return; }
+        if (result.PreviewCount > 0 && result.Status is (SeedAncientTransformStatus.Ready or
+            SeedAncientTransformStatus.StreamUnknown or SeedAncientTransformStatus.PoolUnknown or
+            SeedAncientTransformStatus.DrawBudgetExceeded) &&
+            LastRequest!.Authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113)
+        {
+            var choice = _viewModel!.NeowChoices.FirstOrDefault(c => c.SlotIndex == _preferredOpeningChoiceSlotIndex);
+            var route = choice?.OpeningRoutes.FirstOrDefault(r => r.RouteId == _preferredOpeningRouteId);
+            string opening = route is { AcquisitionOrder.Count: > 0 } && choice?.BonesOutcome is not null
+                ? string.Join(" → ", route.AcquisitionOrder.Select(key => _contentNames!.Resolve(key, GameContentKind.Relic)))
+                : choice?.DisplayName ?? Text("predictor.ancient.transform.start");
+            body.AddChild(WNote(_uiText!.Format("predictor.ancient.transform.premise", opening)));
+        }
         if (result.Status != SeedAncientTransformStatus.Ready)
         {
             body.AddChild(WNote(Text("predictor.ancient.transform." + result.Status)));

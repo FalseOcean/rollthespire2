@@ -1,4 +1,6 @@
 using Godot;
+using System.Diagnostics;
+using RolltheSpire2.Ui.Persistence;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models.Characters;
@@ -6,7 +8,9 @@ using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.World;
+using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Workspace;
@@ -93,6 +97,7 @@ internal static class PersistentSearchUiChecks
             var rows = (VBoxContainer)AccessTools.Field(typeof(WorkspaceShell), "_runSearchRows").GetValue(overlay)!;
             if (store.Runtime.SessionProgress?.State != SearchRunState.Completed || store.Runtime.SessionResults.Count == 0 ||
                 rows.GetChildCount() != store.Runtime.SessionResults.Count) throw new Exception("Unattended results missing");
+            CheckRunSearchHistoryRefresh(overlay, store, draft);
             overlay.Free();
             Console.WriteLine("PERSISTENT_SEARCH_UI_PASS settings, closed-panel progress, menu reattach, room reattach, stop, unattended result rows");
         }
@@ -103,5 +108,88 @@ internal static class PersistentSearchUiChecks
             scene.Free();
         }
         return 0;
+    }
+    private static long _trialReads;
+    private static long _trialTicks;
+    private static void BeginTrialRead(out long __state) => __state = Stopwatch.GetTimestamp();
+    private static void FinishTrialRead(long __state)
+    {
+        _trialReads++;
+        _trialTicks += Stopwatch.GetTimestamp() - __state;
+    }
+
+    private static void CheckRunSearchHistoryRefresh(WorkspaceShell shell, SearchWorkspace store, WorkbenchSearchDraft draft)
+    {
+        var harmony = new Harmony("rt2.check.run-search-history-refresh");
+        var measure = AccessTools.Method(typeof(SearchWorkspace), nameof(SearchWorkspace.IsHistoricalTrialMatch));
+        harmony.Patch(measure, new HarmonyMethod(typeof(PersistentSearchUiChecks), nameof(BeginTrialRead)),
+            new HarmonyMethod(typeof(PersistentSearchUiChecks), nameof(FinishTrialRead)));
+        try
+        {
+            var rows = (VBoxContainer)AccessTools.Field(typeof(WorkspaceShell), "_runSearchRows").GetValue(shell)!;
+            var status = (Label)AccessTools.Field(typeof(WorkspaceShell), "_runSearchStatus").GetValue(shell)!;
+            string[] Labels() => rows.GetChildren().OfType<HBoxContainer>().Select(row => row.GetChild<Label>(0).Text).ToArray();
+            if (Labels().Length == 0) throw new Exception("Live session result was not displayed");
+
+            // Reopen the persisted side of the monitor after a completed session.
+            // This retains the real shell and _Process entry while replacing its source.
+            AccessTools.Field(store.Runtime.GetType(), "_lastBatch").SetValue(store.Runtime, null);
+            var trial = new TransformationAggregateCondition(TransformationOpening.None, TransformationPickupOrder.Any,
+                false, false, false, TransformationAggregatePredicate.ContainsMultiset, 0, [new("CARD", "PERFECTED_STRIKE")])
+                { TrialNondescript = true };
+            var historical = store.PrepareResultWorkspace("trial-history-fixture", draft with
+                { Query = SearchQuery.Empty with { TransformationAggregate = trial } });
+            store.BindPreparedResultWorkspace(historical);
+            var recordResult = AccessTools.Method(typeof(SearchWorkspace), "RecordHistoryResult");
+            void Add(string seed, string fingerprint)
+            {
+                recordResult.Invoke(store, [new PersistedSearchResult { Seed = seed, QueryFingerprint = fingerprint,
+                    ValidationDisposition = SearchDisposition.Match }, historical.History, historical.Batch]);
+            }
+
+            for (ulong ordinal = 0; ordinal < 29; ordinal++) Add(Beta110SeedCodec.FormatOrdinal(ordinal), "ordinary");
+            const string wrong = "0000000000E2";
+            Add(wrong, "profile=Beta111|game=0.111.0|transformationAggregate=archive");
+            var filler = Enumerable.Range(0, 128).Select(i => new QueryHistoryEntry { Id = "history-benchmark-" + i, Draft = draft });
+            store.Workspace.QueryHistory.InsertRange(0, filler);
+            store.FlushAll();
+            store.SetLanguageOverride("en");
+            shell._Process(.30);
+            if (!Labels().Any(label => label == wrong + " · Confirmed under previous rules") ||
+                !Labels().Any(label => label.EndsWith(" · Model-confirmed", StringComparison.Ordinal)) ||
+                status.Text.Contains("Model-confirmed", StringComparison.Ordinal))
+                throw new Exception("Historical and ordinary monitor verdicts were mixed");
+
+            _trialReads = _trialTicks = 0;
+            long start = Stopwatch.GetTimestamp();
+            for (int i = 0; i < 120; i++) shell._Process(.30);
+            Console.WriteLine($"RUN_SEARCH_STEADY reads={_trialReads};classifyMs={_trialTicks * 1000d / Stopwatch.Frequency:F3};" +
+                $"monitorMs={Stopwatch.GetElapsedTime(start).TotalMilliseconds:F3};ticks=120;rows={Labels().Length};history={store.Workspace.QueryHistory.Count}");
+            if (_trialReads != 0) throw new Exception("Unchanged result rows were reclassified on the monitor timer");
+
+            store.SetLanguageOverride("zh");
+            shell._Process(.30);
+            if (_trialReads != 0 || !Labels().Any(label => label == wrong + " · 旧规则确认"))
+                throw new Exception("Changing language must relabel the rows without rereading history");
+
+            var search = (Button)AccessTools.Field(typeof(WorkspaceShell), "_search").GetValue(shell)!;
+            ((Button)AccessTools.Field(typeof(WorkspaceShell), "_notes").GetValue(shell)!).EmitSignal(Button.SignalName.Pressed);
+            search.EmitSignal(Button.SignalName.Pressed);
+            if (_trialReads != 0 || !Labels().Any(label => label == wrong + " · 旧规则确认"))
+                throw new Exception("Returning to the page changed the same result projection");
+
+            Add(Beta110SeedCodec.FormatOrdinal(100), "ordinary");
+            shell._Process(.30);
+            if (_trialReads == 0 || !Labels().Any(label => label.EndsWith(" · 模型已确认", StringComparison.Ordinal) &&
+                label.StartsWith(Beta110SeedCodec.FormatOrdinal(100), StringComparison.Ordinal)))
+                throw new Exception("A newly received row did not update the visible revision and current verdict");
+
+            var soloDraft = historical.History!.Draft;
+            historical.History.Draft = soloDraft with { Mode = WorldGameMode.Multiplayer };
+            if (store.IsHistoricalTrialMatch(historical.Batch.Results.Single(row => row.Seed == wrong), historical.History))
+                throw new Exception("An invalid party archive borrowed a solo Trial verdict");
+            historical.History.Draft = soloDraft;
+        }
+        finally { harmony.Unpatch(measure, HarmonyPatchType.All, harmony.Id); }
     }
 }

@@ -30,8 +30,8 @@ internal sealed class CombatRewardObservedOpening
     internal bool HasUnresolvedEffects { get; }
     internal bool UsesLazyCapsuleBag => _modernLaneLengths is not null;
     internal int BagCapacity { get; }
-    internal int ShuffleDraws => _pool is null ? 0 : _pool.BucketLengths.Sum(n => Math.Max(0, n - 1)) +
-        (_pool.UsesChildShuffle ? _pool.BucketCount : 0);
+    internal int BagShuffleDrawBound { get; }
+    internal int BagValidationEntries { get; }
     internal uint[] GpuData { get; }
 
     internal static bool Needed(Beta110CombatRewardOpeningConsumptionProjection opening) =>
@@ -99,6 +99,29 @@ internal sealed class CombatRewardObservedOpening
                 foreach (int identity in _entries.AsSpan(pool.BucketOffsets[bucket], pool.BucketLengths[bucket]))
                     if (identity != _ineligibleRelic) _modernLaneLengths[kind - 1]++;
             }
+        }
+        if (pool is not null)
+        {
+            if (pool.UsesChildShuffle)
+            {
+                var ordinaryBuckets = Enumerable.Range(0, pool.BucketCount)
+                    .Where(i => pool.BucketScopes[i] == 1 && pool.BucketKinds[i] is >= 1 and <= 3).ToArray();
+                // The offered pair is regenerated inside C. Until it is known, either
+                // Capsule can occur even if the query named only one Bones partner.
+                var effects = DynamicBones ? BonesIds : opening.OrderedRelicIds;
+                int draws = effects.Select(id => id == Beta110FastRelicCatalog.LargeCapsule ? 2 :
+                    id == Beta110FastRelicCatalog.SmallCapsule ? 1 : 0).OrderDescending().Take(2).Sum();
+                int maxLanes = UsesLazyCapsuleBag ? draws : ordinaryBuckets.Length;
+                // Every bucket supplies one parent seed. Only a first visit to a
+                // nonempty ordinary lane pays for its raw permutation, before exclusions.
+                BagShuffleDrawBound = pool.BucketCount + ordinaryBuckets
+                    .Where(i => !UsesLazyCapsuleBag || _modernLaneLengths![pool.BucketKinds[i] - 1] > 0)
+                    .Select(i => Math.Max(0, pool.BucketLengths[i] - 1)).OrderDescending().Take(maxLanes).Sum();
+                // Lazy GPU initialization also checks identities in untouched lanes.
+                // CPU calculated the corresponding eligible lengths at preparation.
+                BagValidationEntries = UsesLazyCapsuleBag ? ordinaryBuckets.Sum(i => pool.BucketLengths[i]) : 0;
+            }
+            else BagShuffleDrawBound = pool.BucketLengths.Sum(n => Math.Max(0, n - 1));
         }
         _circlet = Identity(BaseGameModelKeys.OrdinaryRelics.Circlet);
         _top = new Beta110FastRewardRelicCapability[30];

@@ -65,6 +65,18 @@ internal static class NeowOperationPreviewChecks
         var original = Capture();
         Check(original.Count >= 3 && original.All(p => p.Cards.Count > 1), "candidate-order fixture pools");
         var manager = new Harmony("rt2.tests.external-candidate-order");
+        var rewardHook = AccessTools.Method(typeof(MegaCrit.Sts2.Core.Hooks.Hook), "TryModifyCardRewardOptions");
+        manager.Patch(rewardHook, postfix: new HarmonyMethod(typeof(NeowOperationPreviewChecks), nameof(ObserveReward)));
+        try
+        {
+            var observed = Capture();
+            Check(observed.Count == original.Count && original.Zip(observed).All(pair =>
+                pair.First.PoolId == pair.Second.PoolId && pair.Second.CandidateCaptureIssue is null &&
+                pair.First.Cards.Select(c => c.CardKey).SequenceEqual(pair.Second.Cards.Select(c => c.CardKey))),
+                "a post-roll observer must preserve the seed capture's candidate order");
+        }
+        finally { manager.Unpatch(rewardHook, HarmonyPatchType.Postfix, manager.Id); }
+
         var method = AccessTools.Method(typeof(CardCreationOptions), nameof(CardCreationOptions.GetPossibleCards));
         manager.Patch(method, postfix: new HarmonyMethod(typeof(NeowOperationPreviewChecks), nameof(ReverseCandidates)));
         try
@@ -77,6 +89,8 @@ internal static class NeowOperationPreviewChecks
         }
         finally { manager.Unpatch(method, HarmonyPatchType.Postfix, manager.Id); }
     }
+
+    private static void ObserveReward() { }
 
     private static void ReverseCandidates(ref IEnumerable<CardModel> __result) => __result = __result.Reverse();
 
@@ -108,6 +122,22 @@ internal static class NeowOperationPreviewChecks
             groups.SelectMany(g => g.Cards).Select(c => c.Id).Distinct().Count() == 6 &&
             grouped.Branches.Single().PendingReasons.Contains("AwaitingPlayerChoice:Rewards"),
             "Kaleidoscope lost two actual three-card reward groups or silently chose a card");
+
+        var catalog = kaleido.Context.Catalog!;
+        var pools = catalog.KaleidoscopePools ?? catalog.AllCharacterCards
+            .Where(card => card.IsUnlockedInCapturedPool && card.PoolId != catalog.CharacterCards[0].PoolId)
+            .GroupBy(card => card.PoolId).OrderBy(pool => pool.Key, StringComparer.Ordinal)
+            .Select(pool => new PredictorKaleidoscopePool(pool.Key!, pool.ToImmutableArray(), null)).ToImmutableArray();
+        var order = Enumerable.Range(0, pools.Length).ToList();
+        kaleido.State.Shuffle(kaleido.Context, PredictorStream.Niche, order);
+        var damaged = kaleido with { Context = kaleido.Context with { Catalog = catalog with
+            { KaleidoscopePools = pools.SetItem(order[1], pools[order[1]] with { Issue = "fixture:second pool unavailable" }) } } };
+        var partial = RelicOperationForecast.Build(damaged, OfferId(damaged));
+        var known = partial.Branches.Single().Sections.Single().Rows.Single();
+        Check(partial.Faults.Length == 1 && known.Action == OperationOutcomeAction.Choose &&
+            known.Models.SequenceEqual([groups[0].Cards[0].Key]) && known.Cards.IsEmpty &&
+            known.Kind == "KaleidoscopeGroup:1" && !partial.Branches[0].FullyEnumerated,
+            "a missing second pool must retain only the first identity without claiming later draws or final modifiers");
 
         CapsuleAutomaticNewCardUpgrade(baseline);
         BonesBothOrders(baseline);

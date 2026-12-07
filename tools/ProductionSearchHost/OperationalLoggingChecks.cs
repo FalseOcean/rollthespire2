@@ -1,4 +1,8 @@
 using System.Reflection;
+using RolltheSpire2.Compatibility;
+using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Search.FamilyExecution;
+using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Infrastructure.Snapshots;
 
 
@@ -42,12 +46,14 @@ internal static class OperationalLoggingChecks
         Log.Info($"loggingChecks=PASS;checks={checks};detail={Log.DetailEnabled};ioFailure={simulateIoFailure}");
         Log.Flush();
     }
-    internal static RolltheSpire2.Search.Runtime.ProductionSearchSession CreateExactFaultSession(RolltheSpire2.Search.Contracts.PreparedSearch request, bool cpuFault = false)
+    internal static ProductionSearchSession CreateFaultSession(PreparedSearch request, bool cpuFault, bool cpuOnly)
     {
-        // Reuse the current session's existing evaluator injection seam; no Product switch.
-        using var scope=Log.SearchScope("logging-exact-fault-check");
-        ProductionSearchReplay.LogSessionWorkload(request,"logging-exact-fault-check");
-        var plan=RolltheSpire2.Search.FamilyExecution.FamilyExecutionCoordinator.Plan(request, gpuAvailable: cpuFault ? false : null);
+        if (request.RunOptions.SkipExactValidation)
+            throw new ArgumentException("Fault recovery checks require Exact validation", nameof(request));
+        string scopeId = cpuFault ? "logging-cpu-fault-check" : "logging-exact-fault-check";
+        using var scope = Log.SearchScope(scopeId);
+        ProductionSearchReplay.LogSessionWorkload(request, scopeId);
+        var plan=RolltheSpire2.Search.FamilyExecution.FamilyExecutionCoordinator.Plan(request, gpuAvailable: cpuFault || cpuOnly ? false : null);
         var eta=RolltheSpire2.Search.FamilyExecution.FamilySearchEtaProjectorV1.Project(RolltheSpire2.Search.Compilation.SearchEstimationPreparation.ForRun(request, plan), plan);
         if(cpuFault)
         {
@@ -63,8 +69,42 @@ internal static class OperationalLoggingChecks
             plan=RolltheSpire2.Search.FamilyExecution.FamilyPlanner.InOrder(families.Select(f=>ReferenceEquals(f,cpu)?fault:f).ToArray());
             return new(request,plan,eta,65536,64,null,"",failOnPhysicalRecovery:true);
         }
+        int first = 1;
         return new(request,plan,eta,16777216,64,null,"",failOnPhysicalRecovery:true,
-            exactEvaluator:(_,_)=>throw new InvalidOperationException("LoggingExactFaultFixture"));
+            exactEvaluator:(model,input) =>
+            {
+                if (Interlocked.Exchange(ref first, 0) == 1)
+                    throw new InvalidOperationException("LoggingExactFaultFixture");
+                return ProductionExactSearchEvaluator.EvaluateCandidate(model, input);
+            });
+    }
+
+    internal static void CheckRecoveredFault(PreparedSearch request, SearchProgressSnapshot progress,
+        SearchContinuationSnapshot saved, bool cpuFault)
+    {
+        if (progress.State != SearchRunState.Completed || progress.FailureCode.Length != 0)
+            throw new InvalidOperationException($"Fault fixture did not complete: {progress.State} {progress.FailureCode}");
+        if (cpuFault)
+        {
+            if (progress.PendingCandidateCount != 0 || saved.PendingCandidates.Count != 0 ||
+                !progress.ExecutionWarnings.Any(w => w.StartsWith("FilterIsolated:", StringComparison.Ordinal) &&
+                    w.Contains(";stage=CpuMatcher;", StringComparison.Ordinal) && w.Contains("CpuSelectedFaultFixture", StringComparison.Ordinal)))
+                throw new InvalidOperationException("CPU matcher failure did not isolate the filter and retain its cause");
+            return;
+        }
+
+        var pending = saved.PendingCandidates.SingleOrDefault();
+        var profile = RuntimeProfileRegistry.Select(request.Model.Detection);
+        if (progress.PendingCandidateCount != 1 || pending is null || pending.Stage != "CandidateCheck" ||
+            pending.FailureCode != "CandidateCheckFailed:InvalidOperationException" ||
+            !pending.ExceptionText.Contains("LoggingExactFaultFixture", StringComparison.Ordinal) ||
+            pending.Seed != VisibleSeedCandidateCodec.FormatOrdinal(profile, pending.Ordinal) ||
+            pending.QueryFingerprint != request.Model.CompiledSearch.SemanticFingerprint ||
+            pending.SnapshotFingerprint != request.SnapshotFingerprint ||
+            string.IsNullOrEmpty(saved.ContinuationFingerprint) || pending.ContinuationFingerprint != saved.ContinuationFingerprint ||
+            pending.Ordinal >= saved.NextOrdinal ||
+            saved.PublishedOrdinals.Contains(pending.Ordinal))
+            throw new InvalidOperationException("Exact failure lost its pending identity, cause or scan frontier");
     }
     private static string ReadLiveLog()
     { using var reader=new StreamReader(new FileStream(Log.CurrentLogPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite)); return reader.ReadToEnd(); }

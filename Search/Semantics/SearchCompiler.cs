@@ -45,6 +45,8 @@ public static class SearchCompiler
     {
         ArgumentNullException.ThrowIfNull(query);
         ArgumentNullException.ThrowIfNull(context);
+        query.CustomRun?.Validate();
+        context = CustomWorldRules.Apply(context, query.CustomRun);
 
         if (context.Party is not null || query.Players.Count > 0) return PartyInitialQuery.Compile(query, context);
         if (context.Authority.PlayersCount != 1) throw new ArgumentException("Party.WholeTableEnvelopeRequired");
@@ -55,6 +57,7 @@ public static class SearchCompiler
     {
         if (query.Players.Count != 0 || context.Party is not null) throw new ArgumentException("Party.NestedEnvelope");
         ValidateAuthoredShape(query);
+        CustomRunPredicates.Validate(query);
 
         ValidateStandardMapConditions(query);
         if (query.FishingRodDrawResearch && !FishingRodDrawResearch.AreValidRequirements(query.FishingRodDrawRequirements))
@@ -68,6 +71,8 @@ public static class SearchCompiler
             context.Authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113))
             throw new ArgumentException(MerchantRelicCondition.UnsupportedCode);
         TransformationAggregateCondition.ValidateExclusiveOwnership(query);
+        if (query.TransformationAggregate is { AnyBonesCompanion: true } poultice)
+            query = poultice.WithOpeningPremise(query);
         if (query.TransformationAggregate is not null && (context.ProfileId != RuntimeProfileId.Beta111 || context.Authority.PlayersCount != 1))
             throw new ArgumentException("TransformationAggregate.SinglePlayerBeta111Required");
         query = query with { TransformationAggregate = query.TransformationAggregate?.Normalize() };
@@ -117,7 +122,7 @@ public static class SearchCompiler
     // Validate before IsEmpty/normalization can discard malformed authored data.
     // Empty predicates are neutral; invalid identities and shapes are input errors,
     // never evidence that every seed fails the player's otherwise valid query.
-    private static void ValidateAuthoredShape(SearchQuery query)
+    internal static void ValidateAuthoredShape(SearchQuery query)
     {
         static void Require(bool valid, string issue)
         {
@@ -267,7 +272,7 @@ public static class SearchCompiler
                     true,
                     policy.PolicyId)
                 : new ResolvedCombatRewardRouteSemantics(
-                    policy.UnpinnedCombatRewardRoute,
+                    query.AllowAnyCombatRewardOpening ? ResolvedCombatRewardRouteKind.AnyRealOpeningRoute : policy.UnpinnedCombatRewardRoute,
                     null,
                     false,
                     policy.PolicyId);
@@ -404,6 +409,14 @@ public static class SearchCompiler
             identity += research.Mode == ElitePrefixResearchMode.FloorSeven
                 ? "|elitePrefixResearch=Act1:AllPaths:FirstEliteFloor7:PrefixMonsterOrUnknown:UnrestrictedCounts"
                 : $"|elitePrefixResearch=Act1:AllPaths:FixedMonster1:ExtraMonsters{research.ExtraMonsters}:Unknowns{research.Unknowns}";
+        if (query.CustomRun is not null || query.CustomOpeningCardGoals is { Length: > 0 } || query.CombatRelicRewards is not null)
+            identity += "|CustomRun1=" + System.Text.Json.JsonSerializer.Serialize(new { query.CustomRun, query.CustomOpeningCardGoals, query.CombatRelicRewards });
+        if (context.AppliedCustomRun != null)
+        {
+            var effects = context.Authority.EffectAuthority;
+            identity += "|CustomInputs=" + OrderedPartyAuthority.Hash(System.Text.Json.JsonSerializer.Serialize(
+                new { StartingRelics = effects?.StartingRelics, CustomCharacterCardPools = effects?.CustomCharacterCardPools }));
+        }
         if (query.FishingRodDrawResearch)
             identity += "|" + FishingRodDrawResearch.SemanticIdentity(query.FishingRodDrawRequirements);
         if (query.TreasureRelics is { } treasure) identity +=
@@ -414,7 +427,7 @@ public static class SearchCompiler
         if (query.FirstActUnknownEventPrefixCount > 0) identity += "|unknownEventPrefix=" + query.FirstActUnknownEventPrefixCount;
         if (query.FirstActUnknownMonsterPrefixCount > 0) identity += "|unknownMonsterPrefix=" + query.FirstActUnknownMonsterPrefixCount;
         return query.TransformationAggregate is { } aggregate
-            ? identity + "|transformationAggregate=" + aggregate.SemanticIdentity : identity;
+            ? identity + "|transformationAggregate=" + aggregate.SemanticIdentity(query.OpeningRoute is not null) : identity;
     }
 
     private static bool UsesDeclaredCapsuleQueue(SearchQuery query) =>
@@ -699,6 +712,8 @@ internal static class SearchQueryNormalizer
 
         var normalized = query with
         {
+            AllowAnyCombatRewardOpening = query.AllowAnyCombatRewardOpening &&
+                query.OpeningRoute is null && query.HasCombatRewardConstraints,
             NeowOfferWhitelist = query.NeowOfferWhitelist is { } allowed
                 ? allowed with { AllowedKeys = StableKeys(allowed.AllowedKeys) } : null,
             OpeningRouteRelicRequirement = openingRouteRelics,
@@ -1019,19 +1034,7 @@ internal static class SearchQueryNormalizer
                 SemanticRelationKind.SharedState,
                 new SemanticFactRef("Act2.Ancient.DARV", SemanticFactKind.AncientIdentity, 2),
                 new SemanticFactRef("Act3.Ancient.DARV", SemanticFactKind.AncientIdentity, 3),
-                "Act2 and Act3 Ancient identities share the Darv assignment state."));
-
-            if (act2.Length > 0 && act2.All(item => string.Equals(item.AncientKey.Entry, "DARV", StringComparison.Ordinal)) &&
-                act3.Length > 0 && act3.All(item => string.Equals(item.AncientKey.Entry, "DARV", StringComparison.Ordinal)))
-            {
-                impossible = true;
-                diagnostics.Add("DarvCannotBeRequiredAsBothAct2AndAct3Ancient");
-                relations.Add(new SemanticRelation(
-                    SemanticRelationKind.Conflicts,
-                    new SemanticFactRef("Act2.Ancient.DARV", SemanticFactKind.AncientIdentity, 2),
-                    new SemanticFactRef("Act3.Ancient.DARV", SemanticFactKind.AncientIdentity, 3),
-                    "The shared Darv assignment cannot satisfy both Act2 and Act3 simultaneously."));
-            }
+                "Act2 and Act3 draw from their local Ancient pools and one shared allocation."));
         }
 
         bool capsuleNested = structured.Any(item =>

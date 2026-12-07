@@ -344,6 +344,7 @@ internal sealed partial class PredictorRun
                     dependencies.Select(d => d.Cause).Concat(local).Distinct().ToImmutableArray())
                 { Advanced = advanced, AppliedRestActions = appliedRestActions, RestHeal = heal, RestOfferPendingCauses = restOfferPending,
                     UnmodeledRelics = scratch.Context.DrawingUnmodeledRelics?.OrderBy(k => k.Serialized, StringComparer.Ordinal).ToImmutableArray() ?? [],
+                    UnmodeledExternalSources = scratch.Context.DrawingUnmodeledExternalSources,
                     DowsingPremise = scratch._preview.DowsingPremise,
                     OptionalObtainInputs = scratch._preview.Obtains.OptionalInputs.Where(input => input.Node == position.NodeId).Select(input => input.Input).ToImmutableArray(),
                     ObtainHealthEffects = scratch._preview.Obtains.HealthEffects.Where(value => value.Node == position.NodeId).Select(value => value.Effect).ToImmutableArray(),

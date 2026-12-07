@@ -1,6 +1,7 @@
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Relics;
 using RolltheSpire2.Core.World;
+using RolltheSpire2.Core.World.Snapshots;
 using Domain = RolltheSpire2.Core.Prediction.SeedPredictionDomainSelection;
 
 namespace RolltheSpire2.Core.Prediction;
@@ -9,13 +10,16 @@ internal static class SeedAnalysisModelResults
 {
     // This merge is for seed analysis only. Search assesses a strict and a modeled candidate separately.
     internal static SeedPredictionFacts Combine(SeedPredictionFacts observed, SeedPredictionFacts estimate,
-        IReadOnlyDictionary<Domain, string> reasons)
+        IReadOnlyDictionary<Domain, string> reasons, WorldAuthoritySnapshot? modeledWorld)
     {
         var displayed = new Dictionary<Domain, string>();
         var world = observed.World;
+        var menuSources = observed.AncientMenuSources;
         if (reasons.TryGetValue(Domain.World, out string? roomReason) && estimate.World is { } projected)
         {
             world = CombineWorld(world, projected, out bool estimatedRooms);
+            if (modeledWorld is not null && !ReferenceEquals(world, observed.World))
+                menuSources = new(modeledWorld, observed.World?.Ancients ?? [], projected.Ancients);
             if (estimatedRooms)
             {
                 string broadReason = string.Join("|", roomReason.Split('|').Where(c =>
@@ -53,7 +57,7 @@ internal static class SeedAnalysisModelResults
             return observed;
         return observed with
         {
-            World = world, Relics = relics, Neow = neow, CombatRewards = rewards,
+            World = world, AncientMenuSources = menuSources, Relics = relics, Neow = neow, CombatRewards = rewards,
             ModelAssumptions = observed.ModelAssumptions.Count == 0 ? displayed :
                 observed.ModelAssumptions.Concat(displayed).ToDictionary(pair => pair.Key, pair => pair.Value),
             InputStatus = displayed.Count > 0 ? SeedPredictionInputStatus.Ready : observed.InputStatus,
@@ -79,22 +83,16 @@ internal static class SeedAnalysisModelResults
         foreach (var ancient in projected.Ancients)
         {
             int index = ancients.FindIndex(a => a.Act == ancient.Act);
-            if (index < 0)
+            var existing = index < 0 ? null : ancients[index];
+            var merged = CombineAncient(existing, ancient);
+            if (existing is null)
             {
-                ancients.Add(ConditionalOptions(ancient) with { IdentityPrecision = Conditional(ancient.IdentityPrecision),
-                    Authority = SourceAuthority.ModdedRuntimeBestEffort });
+                ancients.Add(merged);
                 estimatedRooms = true;
             }
-            else if (ancient.OptionReplayAssumption.Length > 0 && ancients[index].AncientKey == ancient.AncientKey &&
-                ancients[index].OptionsEvaluationStatus is AncientOptionsEvaluationStatus.UnknownMissingAuthority or AncientOptionsEvaluationStatus.Unsupported &&
-                ancient.OptionsEvaluationStatus is AncientOptionsEvaluationStatus.EvaluatedNonEmpty or AncientOptionsEvaluationStatus.EvaluatedKnownEmpty
-                    or AncientOptionsEvaluationStatus.EvaluatedLocked or AncientOptionsEvaluationStatus.EvaluatedPartial)
+            else if (!ReferenceEquals(existing, merged))
             {
-                var options = ConditionalOptions(ancient);
-                ancients[index] = ancients[index] with { Options = options.Options, OptionPrecision = options.OptionPrecision,
-                    OptionReplayAssumption = options.OptionReplayAssumption, OptionRngTrace = options.OptionRngTrace,
-                    OptionEvidenceCode = options.OptionEvidenceCode, OptionRngCallCount = options.OptionRngCallCount,
-                    OptionsEvaluationStatus = options.OptionsEvaluationStatus, OptionIssueCode = options.OptionIssueCode };
+                ancients[index] = merged;
                 changed = true;
             }
         }
@@ -136,6 +134,25 @@ internal static class SeedAnalysisModelResults
             EncounterSequences = encounters.OrderBy(e => e.Act).ToArray(), EventPoolSequencePrediction = events ?? projected.EventPoolSequencePrediction,
             EventSequenceReplayAssumption = eventReason
         };
+    }
+
+    internal static AncientPredictionResult CombineAncient(AncientPredictionResult? observed, AncientPredictionResult projected)
+    {
+        if (observed is null)
+            return ConditionalOptions(projected) with { IdentityPrecision = Conditional(projected.IdentityPrecision),
+                Authority = SourceAuthority.ModdedRuntimeBestEffort };
+
+        if (projected.OptionReplayAssumption.Length == 0 || observed.AncientKey != projected.AncientKey ||
+            observed.OptionsEvaluationStatus is not (AncientOptionsEvaluationStatus.UnknownMissingAuthority or AncientOptionsEvaluationStatus.Unsupported) ||
+            projected.OptionsEvaluationStatus is not (AncientOptionsEvaluationStatus.EvaluatedNonEmpty or AncientOptionsEvaluationStatus.EvaluatedKnownEmpty
+                or AncientOptionsEvaluationStatus.EvaluatedLocked or AncientOptionsEvaluationStatus.EvaluatedPartial))
+            return observed;
+
+        var options = ConditionalOptions(projected);
+        return observed with { Options = options.Options, OptionPrecision = options.OptionPrecision,
+            OptionReplayAssumption = options.OptionReplayAssumption, OptionRngTrace = options.OptionRngTrace,
+            OptionEvidenceCode = options.OptionEvidenceCode, OptionRngCallCount = options.OptionRngCallCount,
+            OptionsEvaluationStatus = options.OptionsEvaluationStatus, OptionIssueCode = options.OptionIssueCode };
     }
 
     private static AncientPredictionResult ConditionalOptions(AncientPredictionResult result) => result with

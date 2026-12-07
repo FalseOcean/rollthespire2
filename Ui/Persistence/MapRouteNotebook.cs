@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using System.Reflection;
 using System.Text.Json;
 using MapCoord = MegaCrit.Sts2.Core.Map.MapCoord;
@@ -105,7 +106,7 @@ internal sealed class MapRouteNotebook(string path)
                     books.Remove(expired);
                 var bytes = JsonSerializer.SerializeToUtf8Bytes(books);
                 if (!File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes))
-                    SearchPersistenceFile.WriteAtomic(path, bytes);
+                    AtomicFile.WriteAllBytes(path, bytes);
             }
             finally { mutex.ReleaseMutex(); }
         }

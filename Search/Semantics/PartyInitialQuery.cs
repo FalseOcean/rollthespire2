@@ -65,7 +65,9 @@ internal static class PartyInitialQuery
         bool elitePrefixConflict = ConjoinEliteResearch(query).Conflict;
         query = BindSharedConditions(query);
         string empty = JsonSerializer.Serialize(SearchQuery.Empty);
-        var personalAtSharedLevel = query with { Players = [], VariantBossBranches = [], EncounterQueues = [], StandardMaps = [], StandardMapRoutes = [], ElitePrefixResearch = null, EventSequenceConstraints = [],
+        if (query.Players.Any(p => p.Conditions.CustomRun is not null))
+            throw new ArgumentException("CustomRun.SharedConfigurationRequired");
+        var personalAtSharedLevel = query with { CustomRun = null, Players = [], VariantBossBranches = [], EncounterQueues = [], StandardMaps = [], StandardMapRoutes = [], ElitePrefixResearch = null, EventSequenceConstraints = [],
             FirstActUnknownEventPrefixCount = 0,
             FirstActUnknownMonsterPrefixCount = 0,
             LegacyWorld = query.LegacyWorld with { BossFilters = [], BossOrdinalFilters = [], AncientIdentityFilters = [] } };
@@ -78,7 +80,7 @@ internal static class PartyInitialQuery
             throw new ArgumentException("Party.LegacySelectedOptionMustBeMigratedToPlayerConditions");
         var personal = query.Players.Select(p => SearchCompiler.CompilePlayer(p.Conditions,
             context with { Party = null, Authority = party.Players[p.Slot], CharacterKey = party.Players[p.Slot].Character.CharacterKey,
-                EvaluationAssumptions = new(p.AncientPremises) })).ToArray();
+                EvaluationAssumptions = new(CustomWorldRules.EffectiveAncientPremises(p.AncientPremises, context.AppliedCustomRun)) })).ToArray();
         var shared = SearchCompiler.CompilePlayer(query with { Players = [] }, context with { Party = null });
         for (int slot = 0; slot < query.Players.Count; slot++)
         {
@@ -148,6 +150,7 @@ internal static class PartyInitialQuery
                     .Concat(elitePrefixConflict ? ["ElitePrefixResearch:SharedCountsConflict"] : []).ToArray()),
             new(new(ResolvedCombatRewardRouteKind.NotApplicable, null, false, OrderedPartyAuthority.ObservationVersion)), false,
             OrderedPartyAuthority.Hash(party.Fingerprint + "|" + OpeningPremiseId + "|" + (PartyNeowQuery.HasTransactions(normalized) ? Core.Effects.PartyNeowAdmission.ObservationVersion : "") + "|" + JsonSerializer.Serialize(normalized, FingerprintJsonOptions) +
+                (query.CustomRun == null ? "" : "|CustomSeats=" + string.Join("|", personal.Select(p => p.SemanticFingerprint))) +
                 string.Concat(personal.Where(p => p.NormalizedQuery.CombatCardExclusion is { IsEmpty: false })
                     .Select(p => "|CardIdentity:P" + p.Context.Authority.PlayerSlotIndex + ":" + p.Context.Authority.CardIdentityFingerprint))))
             { PlayerSearches = personal.Append(shared).ToArray(), UsesPartyFamilyProjection = familyProjection };

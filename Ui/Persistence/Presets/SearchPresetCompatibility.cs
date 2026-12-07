@@ -8,6 +8,7 @@ using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Pages.Search.CombatReward;
 using RolltheSpire2.Search.Semantics;
+using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Infrastructure.Snapshots;
 
 namespace RolltheSpire2.Ui.Persistence;
@@ -53,15 +54,15 @@ internal static class SearchPresetCompatibilityResolver
             ? Resolve(draft.WithoutEditorSnapshots(), authority, encounterCatalog) : resolution;
     }
 
-    private static SearchPresetWorkbenchLoadResolution Resolve(WorkbenchSearchDraft candidate,
-        RuntimeAuthoritySnapshot authority, RuntimeEncounterCatalogSnapshot encounterCatalog)
+    internal static SearchPresetWorkbenchLoadResolution Resolve(WorkbenchSearchDraft candidate,
+        RuntimeAuthoritySnapshot authority, RuntimeEncounterCatalogSnapshot encounterCatalog, bool forSeedRecheck = false)
     {
         try
         {
             ValidateWorkbenchShape(candidate);
             candidate = candidate.WithoutCapturedAuthority();
             var unresolved = FindUnresolvedIntentReferences(candidate, authority,
-                "Workbench", deferActVariants: true, encounterCatalog: encounterCatalog);
+                "Workbench", deferActVariants: true, encounterCatalog: encounterCatalog, forSeedRecheck: forSeedRecheck);
             if (unresolved.Count != 0)
                 return new(null, unresolved, HasAuthorityIncomplete(unresolved)
                     ? "CurrentSemanticAuthorityIncomplete" : "PresetWorkbenchReferencesUnavailable");
@@ -79,7 +80,7 @@ internal static class SearchPresetCompatibilityResolver
 
     internal static IReadOnlyList<SearchPresetUnresolvedReference> FindUnresolvedIntentReferences(
         object intent, RuntimeAuthoritySnapshot authority, string rootPath, bool deferActVariants = false,
-        RuntimeEncounterCatalogSnapshot? encounterCatalog = null)
+        RuntimeEncounterCatalogSnapshot? encounterCatalog = null, bool forSeedRecheck = false)
     {
         var universe = UniverseIndexes.GetValue(authority, value => new(value));
         var encounters = encounterCatalog is null ? null : new HashSet<ModelKey>(encounterCatalog.EncounterKeys, ModelKeyComparer.Instance);
@@ -105,7 +106,7 @@ internal static class SearchPresetCompatibilityResolver
                 return;
             }
             universe.TryResolveAny(key, path, unresolved);
-        });
+        }, forSeedRecheck);
         return unresolved;
     }
 
@@ -155,7 +156,7 @@ internal static class SearchPresetCompatibilityResolver
             throw new InvalidDataException("PresetCardExclusionSnapshotMismatch");
     }
 
-    private static void VisitWorkbenchIntent(object value, string path, Action<ModelKey, string> visitKey)
+    private static void VisitWorkbenchIntent(object value, string path, Action<ModelKey, string> visitKey, bool forSeedRecheck = false)
     {
         if (value is ModelKey key)
         {
@@ -180,7 +181,7 @@ internal static class SearchPresetCompatibilityResolver
                     if (value is not IEnumerable<ModelKey?>)
                         throw new InvalidDataException("PresetNullListEntry:" + path);
                 }
-                else VisitWorkbenchIntent(item, $"{path}[{index}]", visitKey);
+                else VisitWorkbenchIntent(item, $"{path}[{index}]", visitKey, forSeedRecheck);
                 index++;
             }
             return;
@@ -192,8 +193,12 @@ internal static class SearchPresetCompatibilityResolver
             // Captured pools are deliberately excluded; they are removed before
             // writing and rebound by the existing Workbench compiler.
             if (property.Name is "MorphicGroveScenario" or "EventScenario") continue;
+            // Exact compares the complete observed set against the original alternatives.
+            // Editor restoration still resolves each identity before applying a preset.
+            if (forSeedRecheck && value is ModelKeySetFilter &&
+                property.Name == nameof(ModelKeySetFilter.Any)) continue;
             object? child = property.GetValue(value);
-            if (child is not null) VisitWorkbenchIntent(child, path + "." + property.Name, visitKey);
+            if (child is not null) VisitWorkbenchIntent(child, path + "." + property.Name, visitKey, forSeedRecheck);
             else if (nullability.Create(property).WriteState == NullabilityState.NotNull)
                 throw new InvalidDataException("PresetRequiredValueMissing:" + path + "." + property.Name);
         }

@@ -399,15 +399,25 @@ internal static partial class UiSurfaceChecks
                 }
             preferences.SetOperationPredictionMode(HextechShopForgeOperationPreview.FeatureId, OperationPredictionMode.Auto);
             run.AddModifierDebug(modifier); set(modifier, "_runState", run); ApplyConfig(config);
-            merchant = new MerchantRoom(); run.PushRoom(merchant); set(merchant, "_runState", run);
-            var inventory = new MerchantInventory(player); merchant.Inventories.Add(inventory);
-            var entry = new MerchantRelicEntry(placeholder, player); inventory.AddRelicEntry(entry);
+            merchant = new MerchantRoom(); run.PushRoom(merchant);
+            var inventory = new MerchantInventory(player);
+            using var mountedInventory = NativeGameFixture.UseRoomInventory(run, merchant, inventory);
+            var entry = new MerchantRelicEntry(placeholder, player); ((IList<MerchantRelicEntry>)inventory.RelicEntries).Add(entry);
             // Full package price hooks are intentionally absent. Mount its
             // default current quote on this controlled native offer.
             set(entry, "_cost", 250);
             player.Gold = 999;
             Check(HextechShopForgeCapture.IsForge(placeholder), "actual installed placeholder is recognized");
             foreach (int ordinal in new[] { 0, 1, 7 }) { Ordinal(ordinal); Verify("default-" + ordinal, run, player, placeholder); }
+            var pools = HextechShopForgeCapture.Capture(run, placeholder);
+            var uncheckedSilver = pools.SilverPool.First(key => !pools.GoldPool.Contains(key));
+            var extension = pools with { AssumedAvailable = [uncheckedSilver] };
+            var estimated = HextechShopForgePrediction.PredictCurrent(extension with { Weights = new(1, 0, 0) });
+            var independent = HextechShopForgePrediction.PredictCurrent(extension with { Weights = new(0, 1, 0) });
+            Check(estimated.AssumesAvailability && !estimated.Options.IsEmpty &&
+                !independent.AssumesAvailability && independent.Options.SequenceEqual(
+                    HextechShopForgePrediction.PredictCurrent(pools with { Weights = new(0, 1, 0) }).Options),
+                "an unchecked silver candidate is a premise only when a purchase draws from that pool");
             var dice = Relic("DiceManiacRune"); player.AddRelicInternal(dice, silent: true);
             Verify("dice-maniac", run, player, placeholder); relicList.Remove(dice);
             Config("RandomForgeDirectGrant", true); ApplyConfig(config);

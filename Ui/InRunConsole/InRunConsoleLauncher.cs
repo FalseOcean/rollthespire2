@@ -9,7 +9,6 @@ using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using MegaCrit.Sts2.Core.Runs;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Infrastructure.Snapshots;
-using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Theme;
 
 namespace RolltheSpire2.Ui.InRunConsole;
@@ -25,18 +24,18 @@ internal sealed partial class InRunConsoleLauncher : Button
     private InRunConsoleOverlay? _surface;
     private double _poll;
 
-    internal static void EnsureAttached(NTopBar topBar, IRunState run, ModRuntimeSnapshot runtime)
+    internal static void EnsureAttached(NTopBar topBar, IRunState run, ModRuntimeSnapshot runtime,
+        InRunLauncherPreferences preferences)
     {
         Control parent = topBar.GetParent() is NGlobalUi global ? global : topBar;
         const string name = "RolltheSpire2_InRunConsole";
         if (parent.GetNodeOrNull<Node>(EntryLayerName) is not null) return;
         RuntimeSnapshotThreadGuard.BindCurrentThread();
-        var preferences = new SearchWorkspace(OS.GetUserDataDir(), false).Preferences;
         var entry = new InRunConsoleLauncher
         {
             Name = name, Text = "RT2\n›", _run = run, _runtime = runtime,
-            _enabled = preferences.ShowInRunConsole, _vertical = preferences.InRunConsoleVerticalPercent,
-            _scale = preferences.InRunConsoleScalePercent, FocusMode = FocusModeEnum.None,
+            _enabled = preferences.ShowConsole, _vertical = preferences.ConsoleVerticalPercent,
+            _scale = preferences.ConsoleScalePercent, FocusMode = FocusModeEnum.None,
             TooltipText = "", AccessibilityName = "RT2 Console"
         };
         WorkspacePalette.MainPanel.ApplyButton(entry);

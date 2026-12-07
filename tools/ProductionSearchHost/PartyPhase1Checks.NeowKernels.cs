@@ -179,10 +179,10 @@ internal static partial class PartyPhase1Checks
         var rewards = NeowPartyReplay.Observe(root, plan).RewardsAfterBones;
         var niche = new Beta110FastRng(unchecked(root + XxHash64.Hash("niche"u8, 0)));
         for (int i = 0; i < nicheDraws; i++) niche.NextInt(2);
-        if (arcaneFirst && NeowLocalOperators.SelectUnused(plan.Authority.EffectCatalog.CharacterRewardPool.Rare, [], ref rewards) == Beta110FastDenseId.Invalid)
+        if (arcaneFirst && OpeningRewardDraws.SelectUnused(plan.Authority.EffectCatalog.CharacterRewardPool.Rare, [], ref rewards) == Beta110FastDenseId.Invalid)
             throw new InvalidDataException("MPN3.ArcanePool");
         ushort[] offers = new ushort[6];
-        if (!NeowLocalOperators.GenerateKaleidoscopeOffers(plan.Authority.Ascension, plan.Authority.EffectCatalog, ref rewards, ref niche, offers))
+        if (!OpeningRewardDraws.GenerateKaleidoscopeOffers(plan.Authority.Ascension, plan.Authority.EffectCatalog, ref rewards, ref niche, offers))
             throw new InvalidDataException("MPN3.OfferAuthority");
         return offers;
     }

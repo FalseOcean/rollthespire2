@@ -64,6 +64,8 @@ internal sealed partial class EventSearchEditor
         var results = new List<EventResultSearchCondition>();
         foreach (var (kind, slots) in _draft.Results.OrderBy(p => p.Key))
         {
+            if (kind == EventResultConditionKind.TrialNondescriptInitialBasicsContains && _draft.TrialCase != (int)TrialCaseTarget.Nondescript)
+                continue;
             string eventId = ResultEventId(kind);
             if (!IsResultActive(eventId) || TransformTakenOver?.Invoke(_activeSeat, "E." + eventId) == true) continue;
             var keys = slots.Where(k => k.HasValue).Select(k => k!.Value).ToArray();
@@ -72,7 +74,7 @@ internal sealed partial class EventSearchEditor
         }
         if (IsResultActive("COLORFUL_PHILOSOPHERS") && _draft.CharacterColor is { } color)
             results.Add(new(EventResultConditionKind.ColorfulPhilosophersOfferedColor, color));
-        if (IsResultActive("TRIAL") && TransformTakenOver?.Invoke(_activeSeat, "E.TRIAL") != true && _draft.TrialCase >= 0 && !results.Any(c => c.Kind == EventResultConditionKind.TrialNondescriptInitialBasicsContains))
+        if (IsResultActive("TRIAL") && (StarterDeckReplaced?.Invoke() == true || TransformTakenOver?.Invoke(_activeSeat, "E.TRIAL") != true) && _draft.TrialCase >= 0 && !results.Any(c => c.Kind == EventResultConditionKind.TrialNondescriptInitialBasicsContains))
             results.Add(new(EventResultConditionKind.TrialCase, new("EVENT", "TRIAL")) { TrialCase = (TrialCaseTarget)_draft.TrialCase });
         if (IsResultActive("TINKER_TIME") && _draft.TinkerType >= 0) results.Add(new(EventResultConditionKind.TinkerTimeTypeAndRider, new("CARD", "MAD_SCIENCE")) {
             TinkerCardType = (TinkerCardTypeTarget)_draft.TinkerType,

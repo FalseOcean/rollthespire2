@@ -12,6 +12,7 @@ using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Infrastructure.Snapshots;
+using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Shell;
@@ -32,6 +33,7 @@ internal static partial class UiSurfaceChecks
         {
             string folder = Path.Combine(fixtureRoot, name);
             var store = new SearchWorkspace(folder, initializeSearchCursor: false);
+            store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
             store.SaveWorkbench(authored);
             return (store, Path.Combine(folder, "RolltheSpire2", "state", "query_workbench.json"));
         }
@@ -174,7 +176,8 @@ internal static partial class UiSurfaceChecks
         var invalidFixture = Fixture("invalid-draft");
         using (var invalid = new MenuWorkspacePreparation(runtime, invalidFixture.Store))
         {
-            invalid.Advance(TimeSpan.FromTicks(1));
+            // Replace the isolated draft after the background pre-read releases its file handle.
+            await Ready(invalid);
             byte[] invalidBytes = Encoding.UTF8.GetBytes("{\"Query\":");
             File.WriteAllBytes(invalidFixture.File, invalidBytes);
             var originalFailure = invalidFixture.Store.PrepareWorkbenchRead().Error;

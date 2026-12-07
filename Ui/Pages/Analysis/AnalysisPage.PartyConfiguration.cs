@@ -51,7 +51,7 @@ internal sealed partial class AnalysisPage
         var column = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         column.AddThemeConstantOverride("separation", 10); scroll.AddChild(column);
         column.AddChild(_palette.Label(T("title"), 26));
-        var help = _palette.Label(T("help"), 18, true);
+        var help = _palette.Label(T(_runtime.Compatibility.UsesLegacyPartyPickupOrder ? "help_legacy" : "help"), 18, true);
         help.AutowrapMode = TextServer.AutowrapMode.WordSmart; column.AddChild(help);
         var context = new HBoxContainer(); context.AddThemeConstantOverride("separation", 16); column.AddChild(context);
         context.AddChild(_palette.Label(T("count"), 20));

@@ -45,11 +45,14 @@ internal sealed class NeowFamilyProjections
             "CpuDonorPrimitiveLedger.v2;FullPathEnvelope;RngDrawsAndObservationsAndPredicateCalls;NotCpuInstructionCount");
     }
 
+    private bool HasPassedSibling(IReadOnlySet<string> passed) => _correlated && passed.Contains(
+        _capsule ? "N.Neow" : _plan.Authority.UsesChildShuffle ? ModernCapsuleRelicFamily.Obligation : "R.Relic");
+
     internal FamilySurvivalProjection Survival(IReadOnlySet<string> passed)
     {
         if (HasInitialRoomCoverage(passed))
             return FamilySurvivalProjection.Unresolved(_id, "InitialRoomsPassedPopulationJointProbabilityUnavailable");
-        bool conditioned = _correlated && passed.Contains(_capsule ? "N.Neow" : "R.Relic");
+        bool conditioned = HasPassedSibling(passed);
         if (_ambiguousRouteUnion && conditioned)
             return FamilySurvivalProjection.Unresolved(_id, "IndependentUnpinnedRouteUnionsRequireIntersectionProbability_NotSameRouteJoint");
         NeowSearchFilter own = _capsule ? _r : _n;
@@ -69,7 +72,7 @@ internal sealed class NeowFamilyProjections
             return new(_id, Full.WorkUnitsPerInput + 1, null, null, 1, [],
                 "InitialRoomsPassedPopulationJointProbabilityUnavailable");
         FamilySurvivalProjection survival = Survival(passed);
-        bool conditional = _correlated && passed.Contains(_capsule ? "N.Neow" : "R.Relic");
+        bool conditional = HasPassedSibling(passed);
         NeowSearchFilter parent = conditional ? (_capsule ? _n : _r) : NeowSearchFilter.Empty;
         double? denominator = conditional ? Probability(parent) : 1d;
         var segments = new List<FamilyExpectedFilteringCostSegment>();

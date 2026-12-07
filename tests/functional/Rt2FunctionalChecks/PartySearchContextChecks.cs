@@ -5,12 +5,19 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
+using MegaCrit.Sts2.Core.Multiplayer.Messages.Lobby;
+using MegaCrit.Sts2.Core.Nodes.Screens.CustomRun;
+using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Search.Semantics;
+using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Infrastructure.Snapshots;
+using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Pages.Search;
 using RolltheSpire2.Ui.Theme;
 using RolltheSpire2.Ui.Workspace;
@@ -24,11 +31,19 @@ internal static class PartySearchContextChecks
     {
         var tree = (SceneTree)Engine.GetMainLoop();
         var store = new SearchWorkspace(Path.Combine(directory, "party-context"), false);
+        store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
         var frame = new QueryWorkbenchFrame(runtime, store) { Size = new(1536, 772) };
         var panel = new Control { Size = new(1600, 900), Theme = MainPanelTheme.Create() };
         tree.CurrentScene.AddChild(panel);
         panel.AddChild(frame);
-        void Press(string name) => frame.GetNode<Button>(name).EmitSignal(BaseButton.SignalName.Pressed);
+        T ControlNamed<T>(string name) where T : Control => (T)frame.FindChild(name, owned: false);
+        void Press(string name) => ControlNamed<Button>(name).EmitSignal(BaseButton.SignalName.Pressed);
+        void Toggle(string name, bool enabled)
+        {
+            var button = ControlNamed<BaseButton>(name);
+            button.SetPressedNoSignal(enabled);
+            button.EmitSignal(BaseButton.SignalName.Toggled, enabled);
+        }
         void Count(int count)
         {
             var pick = frame.GetNode<OptionButton>("PartyPlayerCount");
@@ -53,12 +68,38 @@ internal static class PartySearchContextChecks
         try
         {
             frame.Refresh("en", JsonUiTextProvider.CreateUi13("en"));
+            bool modalOpened = false;
+            frame.ModalChanged += open => modalOpened |= open;
+            check(frame.CaptureDraft().Query.CustomRun is null, "ordinary solo has no custom configuration");
+            Press("SearchRunConfigurationEntry");
+            Toggle("SearchCustomRunEnabled", true);
+            check(frame.CaptureDraft().Query.CustomRun is { BaseMode: "Standard", Modifiers.Length: 0 },
+                "custom solo keeps its separate identity with zero modifiers");
+            using var nativeList = new NCustomRunModifiersList();
+            var native = ((IEnumerable<ModifierModel>)AccessTools.Method(typeof(NCustomRunModifiersList), "GetAllModifiers")!
+                .Invoke(nativeList, null)!).Select(LobbyUnlockReadout.SearchModifier).ToArray();
+            string ModifierNode(CustomRunModifier modifier) =>
+                "SearchModifier_" + modifier.Id + (modifier.Character is { } character ? "_" + character : "");
+            check(native.Length > 15 && native.All(modifier => ControlNamed<CheckBox>(ModifierNode(modifier)) is { ButtonPressed: false }),
+                $"native modifier list, order and character parameters are available ({native.Length} options)");
+            var characterCards = native.First(modifier => modifier.Id == "CHARACTER_CARDS");
+            Toggle(ModifierNode(characterCards), true);
+            var oneModifier = frame.CaptureDraft();
+            check(oneModifier.Query.CustomRun?.Modifiers.SequenceEqual([characterCards]) == true,
+                "real checkbox preserves the selected character parameter in the solo draft");
+            Press("SearchCategory_combat");
+            check(!modalOpened && ControlNamed<PanelContainer>("SearchRunConfiguration").IsVisibleInTree() &&
+                frame.CaptureDraft().Query.CustomRun?.Modifiers.SequenceEqual([characterCards]) == true,
+                "category switches without closing configuration or discarding a modifier");
+            Toggle("SearchCustomRunEnabled", false);
+            Press("CloseSearchRunConfiguration");
             Press("SearchMode1");
             var defaults = frame.CaptureDraft();
             check(defaults.Players.Count == 2, "default multiplayer size is 2");
             Offline(defaults, "initial party");
             var previous = defaults with { GameVersion = "0.110.1" };
             var oldStore = new SearchWorkspace(Path.Combine(directory, "older-manual-party"), false);
+            oldStore.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
             oldStore.SaveWorkbench(previous);
             var reopened = new QueryWorkbenchFrame(runtime, oldStore) { Size = frame.Size };
             tree.CurrentScene.AddChild(reopened);
@@ -76,15 +117,15 @@ internal static class PartySearchContextChecks
                 var text = JsonUiTextProvider.CreateUi13(lang);
                 frame.Refresh(lang, text);
                 var count = frame.GetNode<OptionButton>("PartyPlayerCount");
-                var read = frame.GetNode<Button>("PartyReadLobby");
+                var read = frame.GetNode<Button>("SearchRunConfigurationEntry");
                 var left = count.GetRect();
                 var right = read.GetRect();
                 check(count.ItemCount == 3 && Enumerable.Range(0, 3).All(i => count.GetItemId(i) == i + 2 &&
                     count.GetItemText(i) == text.Format("query.context.player_count_value", i + 2)) &&
-                    read.Text == text.Get("query.context.read_lobby"), lang + ": count options and Read lobby labels");
-                check(left.Position.X == 8 && right.End.X == 216 && left.End.X <= right.Position.X &&
-                    left.Position.Y == right.Position.Y && count.IsVisibleInTree() && read.IsVisibleInTree(),
-                    lang + ": count and read controls fit on the same 208px rail row");
+                    read.Text == text.Get("query.context.read_configure_custom"), lang + ": count options and compatible configuration entry");
+                check(left.Position.X == right.Position.X && right.End.X == 216 && right.End.Y <= left.Position.Y &&
+                    count.IsVisibleInTree() && read.IsVisibleInTree(),
+                    lang + ": full-width custom mode entry fits above the player count");
                 var readFont = read.GetThemeFont("font");
                 float labelWidth = readFont.GetStringSize(read.Text, fontSize: read.GetThemeFontSize("font_size")).X;
                 float margins = read.GetThemeStylebox("normal").GetMinimumSize().X;
@@ -116,8 +157,10 @@ internal static class PartySearchContextChecks
                 }
                 Count(2);
             }
-            Press("PartyReadLobby");
+            Press("SearchRunConfigurationEntry");
+            check(frame.FindChild("PartyReadLobby", owned: false) is null, "offline party configuration needs no second read button");
             Offline(frame.CaptureDraft(), "no lobby");
+            Press("CloseSearchRunConfiguration");
             Count(4);
             check(frame.CaptureDraft().Players.Count == 4 && Enumerable.Range(0, 4).All(i =>
                 frame.GetNode<Button>("SearchPlayer" + i).Text == "P" + (i + 1)), "2 to 4 reveals P1–P4");
@@ -146,25 +189,31 @@ internal static class PartySearchContextChecks
             var service = DispatchProxy.Create<INetHostGameService, PartySearchNetProxy>();
             var proxy = (PartySearchNetProxy)(object)service;
             var lobbyType = typeof(StartRunLobby);
+            var listener = DispatchProxy.Create<IStartRunLobbyListener, PartySearchNetProxy>();
             object[] args = lobbyType.GetConstructors().Any(c => c.GetParameters().Length == 5 &&
                 c.GetParameters()[1].ParameterType == typeof(bool))
-                ? [GameMode.Standard, false, service, screen, 4] : [GameMode.Standard, service, screen, 4];
+                ? [GameMode.Standard, false, service, listener, 4] : [GameMode.Standard, service, listener, 4];
             var lobby = (StartRunLobby)Activator.CreateInstance(lobbyType, args)!;
-            AccessTools.Field(typeof(NCharacterSelectScreen), "_lobby").SetValue(screen, lobby);
             AccessTools.Property(lobbyType, nameof(StartRunLobby.Ascension)).SetValue(lobby, 7);
             var slotKeys = new[] { "SILENT", "DEFECT", "IRONCLAD" };
             var slotProgress = new[] { UnlockState.none.ToSerializable(), UnlockState.all.ToSerializable(), null };
-            foreach (int i in new[] { 2, 0, 1 })
+            for (int i = 0; i < slotKeys.Length; i++)
                 lobby.Players.Add(new() { slotId = i, id = (ulong)(100 + i),
                     character = ModelDb.AllCharacters.Single(c => c.Id.Entry == slotKeys[i]),
                     unlockState = slotProgress[i]! });
             tree.CurrentScene.AddChild(screen);
             try
             {
-                Press("PartyReadLobby");
+                var beforeLobby = frame.CaptureDraft();
+                frame.BindSearchLobby(null, screen);
+                check(frame.CaptureDraft().Players.Select(p => (p.Character, p.UnlockSource))
+                    .SequenceEqual(beforeLobby.Players.Select(p => (p.Character, p.UnlockSource))),
+                    "following a pending native screen keeps the existing party inputs");
+                AccessTools.Field(typeof(NCharacterSelectScreen), "_lobby").SetValue(screen, lobby);
+                frame._Process(2);
                 var captured = frame.CaptureDraft();
                 check(captured.Ascension == 7 && captured.Players.Select(p => p.Character.Entry).SequenceEqual(slotKeys) &&
-                    frame.GetNode<OptionButton>("PartyPlayerCount").GetSelectedId() == 3, "native lobby count, ascension and characters follow slotId");
+                    frame.GetNode<OptionButton>("PartyPlayerCount").GetSelectedId() == 3, "a late native party supplies count, ascension and characters without reopening");
                 check(captured.Players.Select(p => p.UnlockSource).SequenceEqual(["CapturedLobbySlot", "CapturedLobbySlot", "AssumedFullyUnlocked"]) &&
                     SameProgress(captured.Players[0].Unlocks, slotProgress[0]!) && SameProgress(captured.Players[1].Unlocks, slotProgress[1]!) &&
                     SameProgress(captured.Players[2].Unlocks, full), "missing P3 progress falls back independently");
@@ -172,15 +221,122 @@ internal static class PartySearchContextChecks
                 proxy.Connected = false;
                 frame._Process(2);
                 var disconnected = frame.CaptureDraft();
-                Offline(disconnected, "disconnect");
-                check(disconnected.Ascension == captured.Ascension && disconnected.Players.Select(p => p.Character.Entry).SequenceEqual(slotKeys),
-                    "disconnect keeps the configured party editable");
+                check(disconnected.Ascension == captured.Ascension && disconnected.Players.Select(p => p.Character.Entry).SequenceEqual(slotKeys) &&
+                    disconnected.Players.Select(p => p.UnlockSource).SequenceEqual(captured.Players.Select(p => p.UnlockSource)),
+                    "disconnect keeps the last completely observed party and its provenance editable");
                 proxy.Connected = true;
-                lobby.Players.RemoveAll(p => p.slotId == 1);
-                Press("PartyReadLobby");
+                proxy.Type = NetGameType.Client;
+                AccessTools.Method(lobbyType, "HandlePlayerLeftMessage").Invoke(lobby,
+                    [new PlayerLeftMessage { playerId = 101 }, 100UL]);
+                frame._Process(2);
                 var sparse = frame.CaptureDraft();
-                check(sparse.Compile(runtime, out _).SemanticFingerprint == disconnected.Compile(runtime, out _).SemanticFingerprint,
-                    "sparse native slots do not shift P3 into P2 or replace the editable request");
+                check(lobby.Players.Select(p => p.slotId).SequenceEqual([0, 2]) &&
+                    sparse.Players.Select(p => p.Character.Entry).SequenceEqual(["SILENT", "IRONCLAD"]) &&
+                    sparse.Players[1].UnlockSource == "AssumedFullyUnlocked",
+                    "native client departure leaves a visual hole and RT2 reads the remaining two run seats");
+
+                var replacement = lobby.Players[0];
+                replacement.id = 105;
+                replacement.slotId = 1;
+                replacement.character = ModelDb.AllCharacters.Single(c => c.Id.Entry == "REGENT");
+                replacement.unlockState = UnlockState.all.ToSerializable();
+                AccessTools.Method(lobbyType, "HandlePlayerJoinedMessage").Invoke(lobby,
+                    [new PlayerJoinedMessage { lobbyPlayer = replacement }, 100UL]);
+                frame._Process(2);
+                var refilled = frame.CaptureDraft();
+                check(lobby.Players.Select(p => p.slotId).SequenceEqual([0, 2, 1]) &&
+                    refilled.Players.Select(p => p.Character.Entry).SequenceEqual(["SILENT", "IRONCLAD", "REGENT"]) &&
+                    refilled.Players.Select(p => p.UnlockSource).SequenceEqual(["CapturedLobbySlot", "AssumedFullyUnlocked", "CapturedLobbySlot"]),
+                    "native join appends the reused visual slot while RT2 follows the actual run order and unlock sources");
+                var boundPreset = (WorkbenchSearchDraft)AccessTools.Method(typeof(QueryWorkbenchFrame), "BindPresetEnvironment")
+                    .Invoke(frame, [refilled.ToPresetIntent(), null])!;
+                check(boundPreset.Players.Select(p => p.UnlockSource).SequenceEqual(refilled.Players.Select(p => p.UnlockSource)),
+                    "party preset binding uses the same native seat positions as automatic read");
+                check(captured.Query.CustomRun is null && refilled.Query.CustomRun is null, "ordinary multiplayer remains ordinary");
+                proxy.Type = NetGameType.Host;
+
+                using var customScreen = new NCustomRunScreen();
+                var customArgs = args.Length == 5
+                    ? new object[] { GameMode.Standard, true, service, listener, 4 }
+                    : [Enum.Parse<GameMode>("Custom"), service, listener, 4];
+                var custom = (StartRunLobby)Activator.CreateInstance(lobbyType, customArgs)!;
+                AccessTools.Field(typeof(NCustomRunScreen), "_lobby").SetValue(customScreen, custom);
+                AccessTools.Property(lobbyType, nameof(StartRunLobby.Ascension)).SetValue(custom, 6);
+                custom.Players.AddRange(lobby.Players.OrderBy(p => p.slotId).Take(1));
+                custom.Players.Add(new() { slotId = 1, id = 101, character = ModelDb.AllCharacters.First(c => c.Id.Entry == "DEFECT"),
+                    unlockState = UnlockState.none.ToSerializable() });
+                frame.BindSearchLobby(LobbyUnlockReadout.ConnectedLobby(customScreen));
+                check(frame.CaptureDraft() is { Ascension: 6, Players.Count: 2, Query.CustomRun.Modifiers.Length: 0 },
+                    "host custom entry reads its own roster and keeps an empty native modifier list");
+
+                var nativeCharacterCards = QueryWorkbenchFrame.NativeSearchModifierOptions()
+                    .Single(model => LobbyUnlockReadout.SearchModifier(model) == characterCards);
+                custom.SetModifiers([nativeCharacterCards]);
+                frame._Process(2);
+                var hostConfig = frame.CaptureDraft().Query.CustomRun;
+                check(hostConfig?.Modifiers.SequenceEqual([characterCards]) == true,
+                    "native host modifiers update without clicking Read");
+
+                proxy.Type = NetGameType.Client;
+                var clientMessage = new LobbyModifiersChangedMessage { modifiers = [] };
+                AccessTools.Method(lobbyType, "HandleModifiersChangedMessage").Invoke(custom, [clientMessage, 100UL]);
+                frame._Process(2);
+                check(frame.CaptureDraft().Query.CustomRun is { Modifiers.Length: 0 } &&
+                    hostConfig?.Modifiers.SequenceEqual([characterCards]) == true,
+                    "native client synchronization clears the draft modifiers without mutating a captured request");
+                Press("SearchRunConfigurationEntry");
+                Toggle("SearchCustomRunEnabled", true);
+                Toggle(ModifierNode(characterCards), true);
+                clientMessage.modifiers = [];
+                AccessTools.Method(lobbyType, "HandleModifiersChangedMessage").Invoke(custom, [clientMessage, 100UL]);
+                frame._Process(2);
+                check(frame.CaptureDraft().Query.CustomRun?.Modifiers.SequenceEqual([characterCards]) == true,
+                    "manual trial configuration survives updates during this open");
+                frame.BindSearchLobby(custom);
+                check(frame.CaptureDraft() is { Players.Count: 2, Query.CustomRun.Modifiers.Length: 0 },
+                    "reopening the same client lobby automatically reads the synchronized party configuration");
+                check(frame.FindChild("SearchRunConfiguration", owned: false) is null,
+                    "opening an empty client lobby collapses the previously opened configuration");
+                Press("SearchCategory_map");
+                Press("SearchRunConfigurationEntry");
+                Toggle("SearchCustomRunEnabled", true);
+                Toggle(ModifierNode(characterCards), true);
+                Count(4);
+                Press("SearchRunConfigurationEntry");
+                var reread = frame.CaptureDraft();
+                check(reread is { Players.Count: 2, Ascension: 6, Query.CustomRun.Modifiers.Length: 0 } &&
+                    reread.Players.Select(p => p.Character.Entry).SequenceEqual(custom.Players.Select(p => p.character.Id.Entry)),
+                    "one rail click restores the lobby count, roles, shared ascension and current modifiers");
+                Press("CloseSearchRunConfiguration");
+                store.SaveWorkbench(oneModifier);
+                frame.RestoreDraft(store.LoadWorkbench()!);
+                frame.Refresh("en", JsonUiTextProvider.CreateUi13("en"));
+                check(frame.CaptureDraft() is { Players.Count: 0, Query.CustomRun: null } &&
+                    oneModifier.ToPresetIntent().Query.CustomRun?.Modifiers.SequenceEqual([characterCards]) == true,
+                    "automatic draft persistence omits custom mode while explicit preset intent retains its configuration");
+
+                if (OrdinarySearchData.TryGet(runtime.Detection.NormalizedVersion, out var ordinary))
+                {
+                    proxy.Type = NetGameType.Host;
+                    custom.SetModifiers([nativeCharacterCards]);
+                    frame.BindSearchLobby(custom);
+                    store.SetSearchEnvironment(SeedSearchEnvironment.Ordinary);
+                    var standard = frame.CaptureDraft();
+                    check(standard is { Environment: SeedSearchEnvironment.Ordinary, Players.Count: 2, Ascension: 6,
+                            Query.CustomRun: null, UseFullUnlocks: true } &&
+                        standard.Players.Select(player => player.Character.Entry).SequenceEqual(["SILENT", "DEFECT"]) &&
+                        standard.Players.All(player => player.UnlockSource == "AssumedFullyUnlocked" &&
+                            SameProgress(player.Unlocks, ordinary.FullUnlocks())),
+                        "ordinary reads native party seats and ascension while ignoring modifiers and lobby unlocks");
+                    check(frame.FindChild("SearchRunConfiguration", owned: false) is null &&
+                        frame.FindChild("SearchRunConfigurationEntry", owned: false) is null &&
+                        ControlNamed<OptionButton>("SearchCharacter").ItemCount == ordinary.Characters.Count,
+                        "ordinary party keeps only the original roster authority and no custom modifier panel");
+                    store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
+                    check(frame.CaptureDraft() is { Players.Count: 2, Query.CustomRun: not null } &&
+                        frame.CurrentCustomRun?.Modifiers.SequenceEqual([characterCards]) == true,
+                        "returning to compatible restores the custom lobby configuration");
+                }
             }
             finally { screen.Free(); }
         }
@@ -198,9 +354,10 @@ internal partial class PartySearchLobbyScreen : NCharacterSelectScreen
 public class PartySearchNetProxy : DispatchProxy
 {
     internal bool Connected = true;
+    internal NetGameType Type = NetGameType.Host;
     protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
     {
-        "get_Type" => NetGameType.Host, "get_IsConnected" => Connected, "get_NetId" => 100UL,
+        "get_Type" => Type, "get_IsConnected" => Connected, "get_NetId" => 100UL,
         _ => method.ReturnType == typeof(void) || !method.ReturnType.IsValueType ? null : Activator.CreateInstance(method.ReturnType)
     };
 }

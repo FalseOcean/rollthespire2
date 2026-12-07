@@ -1,3 +1,4 @@
+using RolltheSpire2.Core.Transformation;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
@@ -15,7 +16,8 @@ internal sealed partial class TransformationAggregateNumericalPlan
     private readonly NeowReplayPlan? _neow;
     private readonly NeowIdentityCpuPlan? _neowIdentity;
     private readonly NeowCpuPreGate? _neowIdentityOnly;
-    private readonly int[] _neowIds = [];
+    private readonly int[] _leafyStrike = [], _leafyDefend = [], _newLeaf = [];
+    private readonly Dictionary<ModelKey, int> _cardIds = [];
     private readonly List<bool> _rare = [];
     private readonly int[] _targets;
     private readonly (ulong Hash, int Prefix, int[][] Pools)[] _events;
@@ -23,8 +25,12 @@ internal sealed partial class TransformationAggregateNumericalPlan
     private readonly bool _probabilityClosedNeow;
     internal SearchModel Model { get; }
     internal bool UsesModern113 { get; }
+    private bool NewLeafFirst => _condition.Opening == TransformationOpening.BonesLeafyNewLeaf &&
+        (_condition.PickupOrder == TransformationPickupOrder.NewLeafThenLeafy ||
+         _condition.PickupOrder == TransformationPickupOrder.Any && Model.Evaluation.RequiredBonesAcquisitionOrder is [var first, _] &&
+         first == BaseGameModelKeys.Relics.NewLeaf);
     internal bool HasTwoSharedTransformOrders => UsesModern113 && _condition.Opening == TransformationOpening.BonesLeafyNewLeaf &&
-        _condition.PickupOrder == TransformationPickupOrder.Any;
+        _condition.PickupOrder == TransformationPickupOrder.Any && Model.Evaluation.RequiredBonesAcquisitionOrder.Count != 2;
     internal string RuleRevision => UsesModern113 ? ".Modern113" : "";
     // Probability may use the captured marginal pools under the Owner's neutral
     // unspecified-output premise. Runtime Closed/Matches keep their stricter
@@ -39,7 +45,7 @@ internal sealed partial class TransformationAggregateNumericalPlan
         Model = request;
         _condition = request.Evaluation.TransformationAggregate ?? throw new ArgumentException("MissingAggregate");
         UsesModern113 = request.Authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113;
-        var keys = new Dictionary<ModelKey, int>();
+        var keys = _cardIds;
         int Key(ModelKey key, bool rare)
         {
             if (keys.TryGetValue(key, out int id))
@@ -63,44 +69,35 @@ internal sealed partial class TransformationAggregateNumericalPlan
             // A necessary pre-gate alone cannot replace the complete identity predicate.
             if (_neowIdentity is null && NeowCpuPreGate.TryCompile(_neow) is { IdentityOnly: true } identityOnly)
                 _neowIdentityOnly = identityOnly;
-            var catalog = _neow.Authority.EffectCatalog;
-            _neowIds = Enumerable.Repeat(-1, catalog.DenseKeys.Length).ToArray();
-            foreach (ushort id in catalog.LeafyStrikeTransformPool.Concat(catalog.LeafyDefendTransformPool).Concat(catalog.NewLeafTransformPool).Distinct())
-                _neowIds[id] = Key(catalog.DenseKeys[id], catalog.CardRarityByDenseId[id] == (byte)EffectCardRarity.Rare);
-            bool leafy = _condition.Opening != TransformationOpening.NewLeaf, leaf = _condition.Opening is TransformationOpening.NewLeaf or TransformationOpening.BonesLeafyNewLeaf;
-            _closedNeow = (!leafy || catalog.LeafyTransformAuthorityExact && catalog.LeafyStrikeTransformPool.Length > 0 && catalog.LeafyDefendTransformPool.Length > 0) &&
-                (!leaf || catalog.NewLeafTransformAuthorityExact && catalog.NewLeafTransformPool.Length > 0);
-            _probabilityClosedNeow = _closedNeow;
-            if (_condition.Opening == TransformationOpening.BonesLeafyNewLeaf)
+            bool leafy = _condition.Opening != TransformationOpening.NewLeaf;
+            bool newLeaf = _condition.Opening is TransformationOpening.NewLeaf or TransformationOpening.BonesLeafyNewLeaf;
+            int[] Map(NeowEffectCardSnapshot[] pool) =>
+                pool.Select(card => Key(card.CardKey, card.Rarity == EffectCardRarity.Rare)).ToArray();
+            if (leafy && SearchOpeningTransformations.CapturePools(request.Authority.EffectAuthority,
+                BaseGameModelKeys.Relics.LeafyPoultice) is [var strike, var defend])
             {
-                var deck = request.Authority.EffectAuthority?.OrderedDeck;
-                var strikes = deck?.Where(c => c.IsBasic && c.IsStrike).ToArray() ?? [];
-                // Both routes consume distinct Basics. Equality of the surviving
-                // source pools is a captured fact, not a name-based assumption.
-                _closedNeow &= strikes.Length >= 2 && strikes.All(c => c.CardKey == strikes[0].CardKey && c.PoolId == strikes[0].PoolId);
+                _leafyStrike = Map(strike);
+                _leafyDefend = Map(defend);
             }
-        }
-        if (_condition.Opening == TransformationOpening.BonesLeafyOther)
-        {
-            // Only certify companions whose immediate projection cannot consume
-            // Transformations or remove the two source Basics before Leafy.
-            _closedNeow &= _condition.LeafyFirst || _condition.BonesCompanion.Entry is
-                "ARCANE_SCROLL" or "HEFTY_TABLET" or "LEAD_PAPERWEIGHT" or "LOST_COFFER" or "KALEIDOSCOPE" or
-                "SCROLL_BOXES" or "PHIAL_HOLSTER" or "NEOWS_TALISMAN" or "POMANDER" or
-                "BOOMING_CONCH" or "FISHING_ROD" or "GOLDEN_PEARL" or "NEOWS_TORMENT" or
-                "LAVA_ROCK" or "NUTRITIOUS_OYSTER" or "STONE_HUMIDIFIER";
+            if (newLeaf && SearchOpeningTransformations.CapturePools(request.Authority.EffectAuthority,
+                BaseGameModelKeys.Relics.NewLeaf) is [var pool]) _newLeaf = Map(pool);
+            _closedNeow = (!leafy || _leafyStrike.Length > 0 && _leafyDefend.Length > 0) &&
+                (!newLeaf || _newLeaf.Length > 0);
+            _probabilityClosedNeow = _closedNeow;
         }
         var events = new List<(ulong, int, int[][])>();
         if (_condition.EventScenario is { } scenario)
         {
-            int[][] Pool(int count) => Enumerable.Range(0, count).Select(i =>
-                scenario.Targets.Count >= count && scenario.Premises.VanillaLocalDependenciesBound && scenario.Targets[i].OrderedSourceCandidates is { } pool
-                    ? pool.Select(c => Key(c.CardKey, c.Rarity == "Rare")).ToArray() : []).ToArray();
-            if (_condition.MorphicGrove) events.Add((XxHash64.Hash("MORPHIC_GROVE"u8, 0), 0, Pool(2)));
-            if (_condition.AromaOfChaos) events.Add((XxHash64.Hash("AROMA_OF_CHAOS"u8, 0), 0, Pool(1)));
-            if (_condition.WhisperingHollow) events.Add((XxHash64.Hash("WHISPERING_HOLLOW"u8, 0), 1, Pool(1)));
-            if (_condition.Symbiote) events.Add((XxHash64.Hash("SYMBIOTE"u8, 0), 0, Pool(1)));
-            if (_condition.TrialNondescript) events.Add((XxHash64.Hash("TRIAL"u8, 0), 2, Pool(2)));
+            foreach (var kind in EventResultTransformSemantics.Selected(_condition))
+            {
+                int draws = EventResultTransformSemantics.DrawCount(kind);
+                var captured = ScopedTransformationPools.Event(kind, scenario);
+                int[][] pools = captured?.Select(pool => pool.Select(card => Key(card.CardKey, card.Rarity == "Rare")).ToArray()).ToArray()
+                    ?? Enumerable.Range(0, draws).Select(_ => Array.Empty<int>()).ToArray();
+                int prefix = kind == EventResultConditionKind.TrialNondescriptInitialBasicsContains ? 2 :
+                    kind == EventResultConditionKind.WhisperingHollowInitialBasicTransform ? 1 : 0;
+                events.Add((XxHash64.HashUtf8(EventResultTransformSemantics.Entry(kind), 0), prefix, pools));
+            }
         }
         _events = events.ToArray();
         _targets = _condition.TargetMultiset.Select(k => keys.TryGetValue(k, out int id) ? id : -2).ToArray();
@@ -110,7 +107,7 @@ internal sealed partial class TransformationAggregateNumericalPlan
     internal bool Matches(ulong root) => _streamingMatches is { } matches ? matches(root) : MatchesCollected(root);
 
     // Retain the complete collector as the non-closed path and direct numerical oracle.
-    internal bool MatchesCollected(ulong root) => MatchesCollectedOrder(root, _condition.PickupOrder == TransformationPickupOrder.NewLeafThenLeafy) ||
+    internal bool MatchesCollected(ulong root) => MatchesCollectedOrder(root, NewLeafFirst) ||
         HasTwoSharedTransformOrders && MatchesCollectedOrder(root, true);
 
     private bool MatchesCollectedOrder(ulong root, bool newLeafFirst)
@@ -125,19 +122,18 @@ internal sealed partial class TransformationAggregateNumericalPlan
             if (!_closedNeow) { outputs[..nc].Fill(-1); count = nc; }
             else
             {
-                var catalog = n.Authority.EffectCatalog;
                 var transformations = new Beta110FastRng(unchecked(root + (ulong)n.Authority.PlayerSlotIndex + TransformationsHash));
-                if (UsesModern113 && newLeafFirst)
-                    outputs[count++] = _neowIds[NeowLocalOperators.DrawNewLeafTransform(catalog, ref transformations)];
+                if (UsesModern113 && newLeafFirst && _condition.Opening == TransformationOpening.BonesLeafyNewLeaf)
+                    outputs[count++] = _newLeaf[transformations.NextInt(_newLeaf.Length)];
                 if (_condition.Opening != TransformationOpening.NewLeaf)
                 {
-                    Span<ushort> pair = stackalloc ushort[2]; NeowLocalOperators.DrawLeafyTransforms(catalog, ref transformations, pair);
-                    outputs[count++] = _neowIds[pair[0]]; outputs[count++] = _neowIds[pair[1]];
+                    outputs[count++] = _leafyStrike[transformations.NextInt(_leafyStrike.Length)];
+                    outputs[count++] = _leafyDefend[transformations.NextInt(_leafyDefend.Length)];
                 }
                 if ((!UsesModern113 || !newLeafFirst) && _condition.Opening is TransformationOpening.NewLeaf or TransformationOpening.BonesLeafyNewLeaf)
                 {
                     var rng = new Beta110FastRng(unchecked(root + NicheHash));
-                    outputs[count++] = _neowIds[NeowLocalOperators.DrawNewLeafTransform(catalog, ref (UsesModern113 ? ref transformations : ref rng))];
+                    outputs[count++] = _newLeaf[UsesModern113 ? transformations.NextInt(_newLeaf.Length) : rng.NextInt(_newLeaf.Length)];
                 }
             }
         }

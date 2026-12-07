@@ -40,7 +40,7 @@ internal sealed partial class NeowSearchEditor
 
     private VBoxContainer FamilyGuide(Control host, float width) =>
         SearchEditorGuide.Build(host, _p, width, _text.Get("query.neow.guide.title"),
-            _text.Get("query.neow.guide.summary"),
+            string.Empty,
             [_text.Get("query.neow.guide.usage"), _text.Get("query.neow.guide.pickup_order"),
                 _players == 1 ? _text.Get("query.neow.guide.choices") : string.Empty,
                 _text.Get("query.neow.guide.transform_scope")],

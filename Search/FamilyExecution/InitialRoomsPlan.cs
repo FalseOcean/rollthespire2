@@ -17,6 +17,8 @@ internal sealed partial class InitialRoomsPlan
 {
     internal const string Revision = "InitialRooms.DeclaredUnknownJuzu.TrackedSharedFront.20261029.v2";
     internal const int Capacity = 1 << 20;
+    internal PublicOrdinalGpuExecutor CreateGpu(Godot.RenderingDevice device) =>
+        new(device, "InitialRooms", Buffers, ShaderSource(), Capacity);
     internal GpuNumericalVariant NumericalVariant { get; private init; }
     internal string ActualRevision => Revision + (UnknownMonster ? ".MonsterPrefix.20261105.v1" : "") +
         (NumericalVariant == GpuNumericalVariant.NativeFloat64 ? "" : ".IntegerRne.20261025.v1") +
@@ -26,6 +28,7 @@ internal sealed partial class InitialRoomsPlan
     private static readonly ulong TreasureHash = XxHash64.Hash("treasure_room_relics"u8, 0);
     private static readonly ulong UpFrontHash = XxHash64.Hash("up_front"u8, 0);
     private readonly IRuntimeProfile _referenceProfile;
+    private readonly RngSemanticProfileId _semantics;
     private readonly RolltheSpire2.Core.World.Snapshots.WorldAuthoritySnapshot? _referenceWorld;
     private readonly bool _isParty;
     private readonly bool _childShuffle;
@@ -49,9 +52,10 @@ internal sealed partial class InitialRoomsPlan
     {
         _referenceProfile = RuntimeProfileRegistry.Select(request.Detection);
         _referenceWorld = request.Authority.WorldAuthority;
-        _childShuffle = treasure is not null && RuntimeProfilePolicies.UsesChildStreamShuffle(request.Authority.VersionResolution.SemanticProfileId);
+        _semantics = request.Authority.VersionResolution.SemanticProfileId;
+        _childShuffle = treasure is not null && RuntimeProfilePolicies.UsesChildStreamShuffle(_semantics);
         _treasureAwardCalls = treasure is null ? 0 :
-            RuntimeProfilePolicies.SingleplayerTreasureAwardShuffleCalls(request.Authority.VersionResolution.SemanticProfileId);
+            RuntimeProfilePolicies.SingleplayerTreasureAwardShuffleCalls(_semantics);
         _isParty = request.CompiledSearch.Context.Party is not null; _players = request.Authority.PlayersCount;
         UnknownPrefixCount = unknown; _treasure = treasure;
         UnknownMonster = UnknownRoomPrefixRequirements.MonsterCount(request.CompiledSearch.NormalizedQuery) > 0;
@@ -88,6 +92,7 @@ internal sealed partial class InitialRoomsPlan
     internal static InitialRoomsPlan? TryCompile(SearchModel request, bool includeTreasure = true, bool includeUnknown = true,
         GpuNumericalVariant numericalVariant = GpuNumericalVariant.NativeFloat64)
     {
+        if (CustomWorldRules.MayOverrideUnknownRooms(request.CompiledSearch.Context)) includeUnknown = false;
         if (request.CompiledSearch.Context.Party is not null)
         {
             if (!includeUnknown || !PartyInitialRooms.TryOrdinaryUnknown(request, out int prefix, out _)) return null;
@@ -258,7 +263,7 @@ internal sealed partial class InitialRoomsPlan
 
     internal bool Reference(ulong root)
     {
-        if (CoversUnknownPrefix && !OrdinaryUnknownRoomPredictor.ForAct1Filter(root, UnknownPrefixCount, UnknownJuzuAcquired)
+        if (CoversUnknownPrefix && !OrdinaryUnknownRoomPredictor.ForAct1Filter(root, UnknownPrefixCount, UnknownJuzuAcquired, _semantics)
                 .Steps.All(s => s.Room == (UnknownMonster ? UnknownRoomCategory.Monster : UnknownRoomCategory.Event))) return false;
         if (_treasure is null) return true;
         var profile = _referenceProfile;
@@ -282,9 +287,7 @@ internal sealed partial class InitialRoomsPlan
 
     internal string ShaderSource()
     {
-        string donor = FamilyGpuComputeUtility.LoadEmbeddedShader("Beta111GpuEventResult.comp.glsl");
-        string numerical = donor[donor.IndexOf("uint64_t s0;", StringComparison.Ordinal)..donor.IndexOf("bool evaluate_event_results", StringComparison.Ordinal)];
-        string source = FamilyGpuComputeUtility.LoadEmbeddedShader("InitialRoomsFamily.comp.glsl").Replace("/*__RNG_HASH__*/", numerical, StringComparison.Ordinal);
+        string source = PublicOrdinalGpuExecutor.ShaderSource("InitialRoomsFamily.comp.glsl");
         if (_childShuffle) source = source.Replace("#version 450", "#version 450\n#define RT2_TREASURE_CHILD_SHUFFLE 1", StringComparison.Ordinal);
         if (UnknownMonster) source = UnknownRoomPrefixGpuSource.RequireMonster(source, 27);
         return NumericalVariant == GpuNumericalVariant.NativeFloat64 ? source : InitialRoomsGpuNumericalSource.Adapt(source);

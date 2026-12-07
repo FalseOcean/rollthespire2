@@ -7,6 +7,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using RolltheSpire2.Bootstrap;
+using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Ui.Settings;
 
@@ -26,7 +27,7 @@ internal sealed partial class NeowOperationHoverController
             var ev = room.LocalMutableEvent;
             if (LocalContext.GetMe(run) is not { } player || !ReferenceEquals(player, ev.Owner)) return;
             var selector = owner as NDeckTransformSelectScreen;
-            if (selector != null ? !PredictorOperationEventCapture.IsRandomTransformEvent(ev.Id.Entry)
+            if (selector != null ? !TransformSelectionForecast.HasRandomEventTransform(ev.Id.Entry)
                 : owner is not NEventOptionButton button || !ReferenceEquals(button.Event, ev)) return;
             object source = (object?)selector ?? ev;
             if (QueuedEventPreparations.TryGetValue(source, out _)) return;

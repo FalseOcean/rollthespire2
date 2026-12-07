@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using RolltheSpire2.Compatibility;
@@ -73,14 +74,12 @@ public static class ProductionSearchReplay
 
     public static void Write<T>(string path, T value)
     {
-        string json = JsonSerializer.Serialize(value, JsonOptions);
+        byte[] json = JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions);
         // Refuse an export which cannot be losslessly reconstructed by this build.
         T copy = JsonSerializer.Deserialize<T>(json, JsonOptions) ?? throw new JsonException("ReplayNull");
-        if (JsonSerializer.Serialize(copy, JsonOptions) != json)
+        if (!json.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(copy, JsonOptions)))
             throw new JsonException("ReplayRoundTripMismatch:" + typeof(T).Name);
-        string full = Path.GetFullPath(path);
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-        File.WriteAllText(full, json);
+        AtomicFile.WriteAllBytes(path, json, flushToDisk: false);
     }
 
     public static T Read<T>(string path) => JsonSerializer.Deserialize<T>(File.ReadAllText(path), JsonOptions)

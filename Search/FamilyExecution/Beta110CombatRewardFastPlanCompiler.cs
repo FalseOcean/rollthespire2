@@ -11,6 +11,9 @@ internal static class Beta110CombatRewardFastPlanCompiler
     internal static Beta110CombatRewardFastPlan CompileForFamily(
         SearchModel request, Beta110FastEffectCatalog catalog)
     {
+        // A baseline reward roll cannot rule out a different actual opening's rewards.
+        if (request.CombatRewardRoutePolicy.FastPolicy == CombatRewardFastRoutePolicy.DeferRealRoutesToExact)
+            return Beta110CombatRewardFastPlan.Disabled("AnyRealCombatRewardOpeningRequiresExact", "any-real-opening");
         var cards = request.Evaluation.CombatCardRewardSequence;
         var potions = request.Evaluation.CombatPotionRewardSequence;
         var collection = request.Evaluation.CombatCardExclusion;

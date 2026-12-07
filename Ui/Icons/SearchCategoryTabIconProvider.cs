@@ -2,6 +2,7 @@ using System.Reflection;
 using Godot;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Ui.Pages.Search;
@@ -67,16 +68,12 @@ internal sealed class SearchCategoryTabIconProvider : ISearchCategoryTabIconProv
 
     private readonly Dictionary<SearchCategoryKey, SearchCategoryTabIconAsset> _cache = new();
     private readonly IGameIconResolver _icons;
-    private readonly Assembly? _gameAssembly;
-    private readonly Type[] _gameTypes;
+    private readonly RuntimeContentModels? _models = RuntimeContentModels.FindLoaded();
+    private Assembly? GameAssembly => _models?.Game;
 
     public SearchCategoryTabIconProvider(IGameIconResolver icons)
     {
         _icons = icons ?? throw new ArgumentNullException(nameof(icons));
-        _gameAssembly = AppDomain.CurrentDomain.GetAssemblies()
-            .FirstOrDefault(assembly =>
-                string.Equals(assembly.GetName().Name, "sts2", StringComparison.OrdinalIgnoreCase));
-        _gameTypes = _gameAssembly is null ? Array.Empty<Type>() : GetLoadableTypes(_gameAssembly);
     }
 
     public SearchCategoryTabIconAsset Resolve(SearchCategoryKey category)
@@ -181,16 +178,16 @@ internal sealed class SearchCategoryTabIconProvider : ISearchCategoryTabIconProv
 
         try
         {
-            if (_gameAssembly is null)
+            if (GameAssembly is null)
             {
                 return SearchCategoryTabIconAsset.Missing($"{evidencePrefix}:sts2-assembly-missing");
             }
 
-            Type? extensionsType = _gameAssembly.GetType(
+            Type? extensionsType = GameAssembly.GetType(
                 NetScreenTypeExtensionsTypeName,
                 throwOnError: false,
                 ignoreCase: false);
-            Type? enumType = _gameAssembly.GetType(
+            Type? enumType = GameAssembly.GetType(
                 NetScreenTypeName,
                 throwOnError: false,
                 ignoreCase: false);
@@ -235,12 +232,12 @@ internal sealed class SearchCategoryTabIconProvider : ISearchCategoryTabIconProv
 
         try
         {
-            if (_gameAssembly is null)
+            if (GameAssembly is null)
             {
                 return SearchCategoryTabIconAsset.Missing($"{evidencePrefix}:sts2-assembly-missing");
             }
 
-            Type? imageHelper = _gameAssembly.GetType(
+            Type? imageHelper = GameAssembly.GetType(
                 ImageHelperTypeName,
                 throwOnError: false,
                 ignoreCase: false);
@@ -323,7 +320,7 @@ internal sealed class SearchCategoryTabIconProvider : ISearchCategoryTabIconProv
         texture = null;
         evidence = "preload-manager-unavailable";
 
-        if (_gameAssembly is null)
+        if (GameAssembly is null)
         {
             evidence = "sts2-assembly-missing";
             return false;
@@ -378,13 +375,13 @@ internal sealed class SearchCategoryTabIconProvider : ISearchCategoryTabIconProv
 
     private Type? ResolvePreloadManagerType(out string evidence)
     {
-        if (_gameAssembly is null)
+        if (GameAssembly is null)
         {
             evidence = "sts2-assembly-missing";
             return null;
         }
 
-        Type? preloadManager = _gameAssembly.GetType(
+        Type? preloadManager = GameAssembly.GetType(
             PreloadManagerPreferredTypeName,
             throwOnError: false,
             ignoreCase: false);
@@ -394,7 +391,7 @@ internal sealed class SearchCategoryTabIconProvider : ISearchCategoryTabIconProv
             return preloadManager;
         }
 
-        Type[] exactNameMatches = _gameTypes
+        Type[] exactNameMatches = _models!.LoadableTypes()
             .Where(type =>
                 string.Equals(type.Name, "PreloadManager", StringComparison.Ordinal) &&
                 type.Namespace?.StartsWith("MegaCrit.Sts2.Core", StringComparison.Ordinal) == true)
@@ -480,17 +477,5 @@ internal sealed class SearchCategoryTabIconProvider : ISearchCategoryTabIconProv
             ? inner
             : exception;
         return actual.GetType().Name;
-    }
-
-    private static Type[] GetLoadableTypes(Assembly assembly)
-    {
-        try
-        {
-            return assembly.GetTypes();
-        }
-        catch (ReflectionTypeLoadException ex)
-        {
-            return ex.Types.Where(type => type is not null).Cast<Type>().ToArray();
-        }
     }
 }

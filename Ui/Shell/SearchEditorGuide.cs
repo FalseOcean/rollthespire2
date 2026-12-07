@@ -37,10 +37,13 @@ internal static class SearchEditorGuide
         }
         Link(zh ? (expanded ? "收起说明 ▴" : "使用说明 ▾") : (expanded ? "Hide help ▴" : "Help ▾"), toggle);
         Link(zh ? "百科 ↗" : "Guide ↗", openArticle);
-        var hint = palette.Label(summary, 16, true);
-        hint.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        hint.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        guide.AddChild(hint);
+        if (!string.IsNullOrWhiteSpace(summary))
+        {
+            var hint = palette.Label(summary, 16, true);
+            hint.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            hint.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
+            guide.AddChild(hint);
+        }
         if (expanded)
         {
             var panel = new PanelContainer();

@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using System.Text.Json;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Search.Runtime;
@@ -291,9 +292,9 @@ internal static class GpuCostCalibration
             if (!_loaded || !_dirty) return;
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(StorePath)!);
-                File.WriteAllText(StorePath + ".tmp", JsonSerializer.Serialize(new Document(1, Peaks.Values.ToList()), Json));
-                File.Move(StorePath + ".tmp", StorePath, true); _dirty = false;
+                byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new Document(1, Peaks.Values.ToList()), Json);
+                AtomicFile.WriteAllBytes(StorePath, payload, flushToDisk: false);
+                _dirty = false;
                 RuntimeLog.Info($"gpuCostStoreFlush=true;entries={Peaks.Count};diskIoThread=GodotMain");
             }
             catch (Exception ex) { RuntimeLog.Warn("gpuCostStoreFlushFailed=" + ex.GetType().Name); }

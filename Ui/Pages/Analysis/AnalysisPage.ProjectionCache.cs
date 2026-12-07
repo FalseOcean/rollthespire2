@@ -24,6 +24,8 @@ internal sealed partial class AnalysisPage
         _overviewLifetime?.Dispose();
         _overviewLifetime = null;
         _unknownSequenceRows = null;
+        _juzuToggle = null;
+        _refreshUnknownRoute = null;
         Array.Clear(_unknownMaximums);
         _overviewMaps.Clear();
         _overviewRoutes.Clear();
@@ -31,7 +33,7 @@ internal sealed partial class AnalysisPage
         _ancientPremiseVariants = null;
         _expandedAncientTransforms.Clear();
         _expandedEncounters.Clear();
-        _pandoraCountOverride = null;
+        if (!_switchingResultSeed) _pandoraCountOverride = null;
         _merchantProjection = null;
         _eventProjection = null;
         _eventTransformUnlocks = null;

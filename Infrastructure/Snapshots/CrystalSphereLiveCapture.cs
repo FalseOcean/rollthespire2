@@ -15,6 +15,7 @@ using MegaCrit.Sts2.Core.Nodes.Events.Custom.CrystalSphere;
 using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
+using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.PredictorRuntime;
 
@@ -31,8 +32,8 @@ internal static class CrystalSphereLiveCapture
     private const BindingFlags Fields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     private sealed class Pending { internal readonly List<Task> Tasks = []; }
     private static readonly ConditionalWeakTable<CrystalSphereMinigame, Pending> PendingClicks = new();
-    internal static void Install(Harmony harmony) => harmony.Patch(
-        AccessTools.Method(typeof(CrystalSphereMinigame), nameof(CrystalSphereMinigame.CellClicked)),
+    internal static void Install(StartupPatchInstallation group) => group.Patch(
+        StartupPatchInstallation.RequiredMethod(typeof(CrystalSphereMinigame), nameof(CrystalSphereMinigame.CellClicked)),
         postfix: new HarmonyMethod(typeof(CrystalSphereLiveCapture), nameof(ObserveClick)));
     private static void ObserveClick(CrystalSphereMinigame __instance, Task __result)
     {

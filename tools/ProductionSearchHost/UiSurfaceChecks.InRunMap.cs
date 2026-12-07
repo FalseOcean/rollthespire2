@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using Godot;
 using HarmonyLib;
@@ -24,9 +25,11 @@ using MegaCrit.Sts2.Core.TestSupport;
 using MegaCrit.Sts2.Core.Unlocks;
 using MegaCrit.Sts2.Core.Nodes.TopBar;
 using RolltheSpire2.Bootstrap;
+using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Ui.InRunMap;
+using RolltheSpire2.Ui.InRunConsole;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Settings;
@@ -46,7 +49,15 @@ internal static partial class UiSurfaceChecks
     // real. Full game startup and animated Spine remain outside this receipt.
     internal static async Task RunInRunMapChecks(Node root, string output, ModRuntimeSnapshot runtime, bool drawingOnly = false)
     {
-        bool productReviewOnly = OS.GetCmdlineUserArgs().Contains("--product-review-ui");
+        var args = OS.GetCmdlineUserArgs();
+        bool productReviewOnly = args.Contains("--product-review-ui");
+        if (productReviewOnly)
+        {
+            string gamePack = args[Array.IndexOf(args, "--game-pck") + 1];
+            var detected = GameVersionDetector.DetectFromCandidates(
+                [Path.Combine(Path.GetDirectoryName(gamePack)!, "release_info.json")]);
+            if (detected.IsExact) runtime = runtime with { Detection = detected, Profile = RuntimeProfileRegistry.Select(detected) };
+        }
         Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(typeof(NMapScreen).Assembly);
         Directory.CreateDirectory(output);
         File.WriteAllText(Path.Combine(output, productReviewOnly ? "product-review-wait-checks.json" :
@@ -85,7 +96,11 @@ internal static partial class UiSurfaceChecks
         run.AppendToMapPointHistory(run.Map.StartingMapPoint.PointType, RoomType.Event, run.Act.Ancient.Id);
         // Controlled restored-room condition: native unfinished room/history,
         // with no EnterMapCoord receipt. This does not exercise disk loading.
-        if (productReviewOnly) run.PushRoom(new EventRoom(run.Act.Ancient));
+        if (productReviewOnly)
+        {
+            run.PushRoom(new EventRoom(run.Act.Ancient));
+            player.Gold = 0;
+        }
         LocalContext.NetId = player.NetId;
         TestMode.IsOn = false;
 
@@ -322,7 +337,8 @@ internal static partial class UiSurfaceChecks
         }
         try
         {
-            InRunMapPredictionPatch.Install(productHarmony);
+            if (!StartupPatchInstallation.Install(productHarmony, "InRunMapPrediction", group => InRunMapPredictionPatch.Install(group)))
+                throw new InvalidOperationException("FixturePatchGroupUnavailable:InRunMapPrediction");
             if (productReviewOnly)
             {
                 var room = run.BaseRoom as EventRoom;
@@ -374,6 +390,63 @@ internal static partial class UiSurfaceChecks
                     Check(Signature() == departure && ReferenceEquals(run.Map, graphReference),
                         "recovered prediction preserves native room, inventory, RNG, graph, history and player serialized facts");
                     await Picture("product-review-wait-recovered.png");
+
+                    // Keep the same native screen open and exercise the original
+                    // console's registered command. Select a native route to a shop.
+                    var draft = panel.DisplayedDraft!;
+                    var points = draft.Map.Points.ToDictionary(p => p.Position);
+                    var paths = new Queue<MapPosition[]>();
+                    foreach (var child in points[draft.Previous!.Value].Children) paths.Enqueue([child]);
+                    MapPosition[] shopPath = [];
+                    while (paths.TryDequeue(out var path))
+                    {
+                        if (points[path[^1]].Type == RolltheSpire2.Core.Prediction.Maps.MapPointType.Shop) { shopPath = path; break; }
+                        foreach (var child in points[path[^1]].Children) paths.Enqueue([.. path, child]);
+                    }
+                    Check(shopPath.Length != 0, "fixture has an ordinary shop on the native map");
+                    draft.Clear();
+                    Check(draft.ApplyStroke(shopPath, PredictorMapStrokeMode.Draw) == PredictorMapDraftEditResult.Changed,
+                        "native route draft can select the shop");
+                    typeof(InRunMapPredictionPanel).GetMethod("UpdateStatus", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(panel, null);
+                    await Frame(6);
+                    var shopLocation = (run.CurrentActIndex, shopPath[^1]);
+                    var shopBefore = session.Nodes.GetValueOrDefault(shopLocation)?.Shop;
+                    Check(shopBefore != null && shopBefore.Offers.Any(offer => offer.IsKnown && offer.Affordable == false),
+                        "shop has a known offer beyond the old gold balance");
+                    ulong consolePlayer = player.NetId;
+                    int goldBefore = player.Gold;
+                    var potions = player.PotionSlots.ToArray();
+                    var command = new ConsoleActionRequest
+                    {
+                        Operation = "gold-adjust", RequestId = "map-refresh-native-fixture", Seed = run.Rng.StringSeed,
+                        Floor = run.TotalFloor, Location = run.RunLocation.ToString(), GoldDelta = 1000
+                    };
+                    var execution = new ConsoleActionCommand().Process(player,
+                        [Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(command)))]);
+                    Check(execution.success && execution.task != null, "native RT2 console dispatcher accepted a real gold change");
+                    await execution.task!;
+                    await Frame(6);
+                    var shopAfter = session.Nodes.GetValueOrDefault(shopLocation)?.Shop;
+                    var becameAffordable = shopBefore!.Offers.First(offer => offer.IsKnown && offer.Affordable == false);
+                    Check(screen.IsOpen && player.NetId == consolePlayer && player.Gold == goldBefore + command.GoldDelta &&
+                        potions.SequenceEqual(player.PotionSlots) && panel.DisplayedDraft!.Selected.SequenceEqual(shopPath) &&
+                        session.Snapshot?.State.GoldBudget == player.Gold &&
+                        shopAfter?.Offers.FirstOrDefault(offer => offer.Slot == becameAffordable.Slot) is
+                            { IsKnown: true, Affordable: true } purchased && purchased.Value!.Key == becameAffordable.Value!.Key,
+                        "same open map refreshes affordability after the console command without a potion or route change");
+                    screen.Close(true); await Transition();
+                    screen.Open(true); await Transition();
+                    var reopened = session.Nodes.GetValueOrDefault(shopLocation)?.Shop;
+                    Check(reopened?.GoldBalance == shopAfter!.GoldBalance && reopened!.Offers.Select(offer => offer.Affordable)
+                        .SequenceEqual(shopAfter.Offers.Select(offer => offer.Affordable)),
+                        "same-screen refresh agrees with closing and reopening the native map");
+                    File.WriteAllText(Path.Combine(output, "map-console-refresh.json"), JsonSerializer.Serialize(new
+                    {
+                        game = runtime.Detection.NormalizedVersion, goldBefore, goldAfter = player.Gold,
+                        beforeAffordability = becameAffordable.Affordable,
+                        afterAffordability = shopAfter.Offers.First(offer => offer.Slot == becameAffordable.Slot).Affordable,
+                        sameOpenScreen = true, samePotions = true, route = shopPath, reopened = true
+                    }));
                     File.WriteAllText(Path.Combine(output, "product-review-wait-checks.json"), JsonSerializer.Serialize(new {
                         status = "PASS", checks, receipts, nativeDiskLoad = false,
                         trigger = "native-unfinished-room-without-before-entry-receipt", recovery = "native-completed-room-departure",
@@ -564,8 +637,9 @@ internal static partial class UiSurfaceChecks
             var originalQueueSync = RunManager.Instance.ActionQueueSynchronizer;
             var onVoteChanged = typeof(NMapScreen).GetMethod("OnPlayerVoteChanged", BindingFlags.NonPublic | BindingFlags.Instance)!
                 .CreateDelegate<Action<Player, MapVote?, MapVote?>>(screen);
+            var voteCancelled = typeof(MapSelectionSynchronizer).GetEvent(nameof(MapSelectionSynchronizer.PlayerVoteCancelled))!;
             var onVoteCancelled = typeof(NMapScreen).GetMethod("OnPlayerVoteCancelled", BindingFlags.NonPublic | BindingFlags.Instance)!
-                .CreateDelegate<Action<Player>>(screen);
+                .CreateDelegate(voteCancelled.EventHandlerType!, screen);
             try
             {
                 foreach (int actIndex in new[] { 1, 2 })
@@ -580,9 +654,9 @@ internal static partial class UiSurfaceChecks
                     var laterQueueSync = new ActionQueueSynchronizer(laterRun, laterQueues, laterBuffer, RunManager.Instance.NetService);
                     var laterVotes = new MapSelectionSynchronizer(RunManager.Instance.NetService, laterQueueSync, laterRun);
                     originalVotes.PlayerVoteChanged -= onVoteChanged;
-                    originalVotes.PlayerVoteCancelled -= onVoteCancelled;
+                    voteCancelled.RemoveEventHandler(originalVotes, onVoteCancelled);
                     laterVotes.PlayerVoteChanged += onVoteChanged;
-                    laterVotes.PlayerVoteCancelled += onVoteCancelled;
+                    voteCancelled.AddEventHandler(laterVotes, onVoteCancelled);
                     queueSetProperty.SetValue(RunManager.Instance, laterQueues);
                     queueSyncProperty.SetValue(RunManager.Instance, laterQueueSync);
                     mapVotesProperty.SetValue(RunManager.Instance, laterVotes);
@@ -642,12 +716,12 @@ internal static partial class UiSurfaceChecks
                     finally
                     {
                         laterVotes.PlayerVoteChanged -= onVoteChanged;
-                        laterVotes.PlayerVoteCancelled -= onVoteCancelled;
+                        voteCancelled.RemoveEventHandler(laterVotes, onVoteCancelled);
                         mapVotesProperty.SetValue(RunManager.Instance, originalVotes);
                         queueSetProperty.SetValue(RunManager.Instance, originalQueues);
                         queueSyncProperty.SetValue(RunManager.Instance, originalQueueSync);
                         originalVotes.PlayerVoteChanged += onVoteChanged;
-                        originalVotes.PlayerVoteCancelled += onVoteCancelled;
+                        voteCancelled.AddEventHandler(originalVotes, onVoteCancelled);
                         laterQueueSync.Dispose(); laterQueues.Reset();
                     }
                 }
@@ -718,8 +792,9 @@ internal static partial class UiSurfaceChecks
         typeof(NBossMapPoint).GetField("_usesSpine", flags)!.SetValue(__instance, false);
         var image = visuals.GetNode<TextureRect>("PlaceholderImage");
         var outline = image.GetNode<TextureRect>("PlaceholderOutline");
-        var act = (ActModel)typeof(NBossMapPoint).GetField("_act", flags)!.GetValue(__instance)!;
-        var boss = act.BossEncounter;
+        var act = typeof(NBossMapPoint).GetField("_act", flags)?.GetValue(__instance) is ActModel legacy
+            ? legacy : RunManager.Instance.DebugOnlyGetState()!.Act;
+        var boss = typeof(NBossMapPoint).GetField("_bossEncounter", flags)?.GetValue(__instance) as EncounterModel ?? act.BossEncounter;
         image.Texture = PreloadManager.Cache.GetAsset<Texture2D>(boss.BossNodePath + ".png");
         outline.Texture = PreloadManager.Cache.GetAsset<Texture2D>(boss.BossNodePath + "_outline.png");
         image.Show(); outline.Modulate = act.MapBgColor;

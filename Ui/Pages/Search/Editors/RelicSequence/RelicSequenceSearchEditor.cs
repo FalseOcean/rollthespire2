@@ -305,11 +305,14 @@ internal sealed partial class RelicSequenceSearchEditor : Control
         return control;
     }
 
+    internal Func<ModelKey, bool> AllowsBagRelic { get; set; } = _ => true;
+
     private void OpenPicker()
     {
         if (_draft.Catalog is null || !_draft.Catalog.CatalogAvailable) return;
         ModelKey[] candidates = new[] { RelicSequenceKind.Common, RelicSequenceKind.Uncommon, RelicSequenceKind.Rare, RelicSequenceKind.Shop }
             .SelectMany(_draft.Catalog.CandidatesFor)
+            .Where(AllowsBagRelic)
             .Distinct(ModelKeyComparer.Instance)
             .ToArray();
         _picker.Open(new(candidates, CommitSelectedRelic, _names, _text, _icons,

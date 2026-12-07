@@ -49,6 +49,26 @@ internal static class NeowPrefixHashCache
         return words;
     }
 
+    // Keep the dynamic prefix rows at offset zero: each batch overwrites just
+    // those rows. The 34² two-character products are constant for the executor.
+    internal static class SuffixProducts
+    {
+        internal static readonly int Offset = TableWordsFor(GpuRootWindow.Maximum);
+        internal static readonly uint[] Words = Create();
+        private static uint[] Create()
+        {
+            var words = new uint[Offset + 2 * 34 * 34];
+            for (int rank = 0; rank < 34 * 34; rank++)
+            {
+                uint ascii = Alphabet[rank / 34] | (uint)Alphabet[rank % 34] << 8;
+                ulong product = unchecked(ascii * Prime1);
+                words[Offset + 2 * rank] = (uint)product;
+                words[Offset + 2 * rank + 1] = (uint)(product >> 32);
+            }
+            return words;
+        }
+    }
+
     internal static ulong EncodeFirst8(ulong blockOrdinal)
     {
         if (blockOrdinal >= PrefixCount) throw new ArgumentOutOfRangeException(nameof(blockOrdinal));

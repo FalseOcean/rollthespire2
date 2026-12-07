@@ -148,7 +148,6 @@ internal sealed partial class RelicPickerTile : Button
     private void BuildFallback(RelicPickerCandidate candidate)
     {
         CustomMinimumSize = new Vector2(142, 126);
-        TooltipText = candidate.LocalizedName;
         var label = MainPanelTheme.Label(candidate.LocalizedName, Ui1TextRole.Body, true);
         label.MouseFilter = Control.MouseFilterEnum.Ignore;
         label.HorizontalAlignment = HorizontalAlignment.Center;

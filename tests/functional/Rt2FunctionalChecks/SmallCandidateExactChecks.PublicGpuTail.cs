@@ -32,6 +32,25 @@ internal static partial class SmallCandidateExactChecks
         for (int i = 0; i < 12; i++) adaptive.Observe(4 * small, 130, 0);
         Check(adaptive.Choose(longRun, 100) == 2 * small, "fresh independent 64M samples can justify the next step down");
 
+        var noisy = new AdaptiveGpuRootWindow(4 * small);
+        int probes = 0, last = small;
+        for (int i = 0; i < 240; i++)
+        {
+            int window = noisy.Choose(longRun, 1000);
+            if (window == 2 * small && last == small) probes++;
+            last = window;
+            double elapsed = window == small ? 8 : window == 2 * small ? (probes == 1 ? 19 : 10) : 16;
+            noisy.Observe(window, elapsed, 0);
+        }
+        Check(probes == 2 && noisy.Selected == 4 * small,
+            "fresh reference and confirmation recover from a single noisy 32M trial");
+
+        for (int i = 0; i < 24 && noisy.Current == 4 * small; i++) noisy.Observe(4 * small, 40, 0);
+        Check(noisy.Current == 2 * small, "a sustained slowdown triggers a smaller-window comparison");
+        for (int i = 0; i < 40 && noisy.Current == 2 * small; i++) noisy.Observe(2 * small, 26, 0);
+        Check(noisy.Current == 4 * small && noisy.State == "RetainedLarger",
+            "when both sizes slow down keep the one that delivers more roots");
+
         var refused = new AdaptiveGpuRootWindow(8 * small);
         for (int i = 0; i < 80 && refused.Choose(longRun, 100) < 8 * small; i++)
             refused.Observe(refused.Current, 64, 0);
@@ -52,10 +71,13 @@ internal static partial class SmallCandidateExactChecks
         {
             var trial = new AdaptiveGpuRootWindow(mode == "cap" ? 2 * small : 8 * small);
             int largest = 0;
+            int promotions = 0, previous = small;
             for (int i = 0; i < 100; i++)
             {
                 int window = trial.Choose(mode == "short" ? 5L * small : longRun, mode == "target" ? 3 : 1000);
                 largest = Math.Max(window, largest);
+                if (window > previous) promotions++;
+                previous = window;
                 double ms = mode == "tiny-samples" ? 0.01 :
                     window == small ? 30 : mode == "tie" ? 59 : 40;
                 trial.Observe(mode == "partial" ? window - 1 : window, ms, mode == "target" ? 1 : 0);
@@ -67,6 +89,8 @@ internal static partial class SmallCandidateExactChecks
                 "cap" => largest == 2 * small && final == largest,
                 _ => largest == small && final == small
             }, "adaptive window samples and bounds: " + mode);
+            if (mode == "tie") Check(promotions == 2 && trial.State == "TrialRejected",
+                "a confirmed tie stops promotion without probing again");
             trial.Refuse();
             Check(trial.Choose(longRun, 1000) == small, "storage refusal locks the ordinary window");
         }

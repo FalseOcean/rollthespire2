@@ -281,16 +281,17 @@ internal static class TransformationAggregateChecks
         foreach(var order in new[]{TransformationPickupOrder.Any,TransformationPickupOrder.LeafyThenCompanion,TransformationPickupOrder.CompanionThenLeafy})
             cases.Add(condition with {Opening=TransformationOpening.BonesLeafyOther,CompanionRelic=companion,PickupOrder=order,
                 MorphicGrove=false,AromaOfChaos=false,WhisperingHollow=false,EventScenario=null,MinimumRareCount=1});
-        var uncertainCompanion=condition with {Opening=TransformationOpening.BonesLeafyOther,CompanionRelic=BaseGameModelKeys.Relics.LargeCapsule,
+        var capsuleCompanion=condition with {Opening=TransformationOpening.BonesLeafyOther,CompanionRelic=BaseGameModelKeys.Relics.LargeCapsule,
             MorphicGrove=false,AromaOfChaos=false,WhisperingHollow=false,EventScenario=null,MinimumRareCount=1};
-        var uncertainPlan=new TransformationAggregateNumericalPlan((Request(Query(uncertainCompanion))).Model);
-        Check(!uncertainPlan.Closed && !new TransformationAggregateGpuPlan(uncertainPlan).Supported &&
-            uncertainPlan.ProbabilityClosed && TransformationAggregateProbability.Build(uncertainPlan).QueryHitProbability.HasValue,
-            "Unspecified companion uses approved marginal probability without widening runtime/GPU continuation proof");
+        var capsulePlan=new TransformationAggregateNumericalPlan((Request(Query(capsuleCompanion))).Model);
+        Check(capsulePlan.Closed && new TransformationAggregateGpuPlan(capsulePlan).Supported &&
+            capsulePlan.ProbabilityClosed && TransformationAggregateProbability.Build(capsulePlan).QueryHitProbability.HasValue,
+            "Capsule adds no authored transformation draws; the Leafy pool serves both the GPU and probability estimate");
+        cases.Add(capsuleCompanion);
         for (ulong root = 0; root < 32; root++)
-            Check(uncertainPlan.Matches(root) == uncertainPlan.MatchesCollected(root),
-                "Probability closure leaves the non-closed runtime collector path intact");
-        Check(new TransformationAggregateGpuPlan(new((Request(Query(uncertainCompanion with {PickupOrder=TransformationPickupOrder.LeafyThenCompanion}))).Model)).Supported,
+            Check(capsulePlan.Matches(root) == capsulePlan.MatchesCollected(root),
+                "Capsule and Leafy agree in the streaming and collected numerical paths");
+        Check(new TransformationAggregateGpuPlan(new((Request(Query(capsuleCompanion with {PickupOrder=TransformationPickupOrder.LeafyThenCompanion}))).Model)).Supported,
             "Leafy-first needs no predecessor companion projection");
         var trialProbability=TransformationAggregateProbability.Build(new((Request(Query(trial))).Model));
         double rareMass=targets[0].OrderedSourceCandidates!.Count(c=>c.Rarity=="Rare")/(double)targets[0].OrderedSourceCandidates!.Count;

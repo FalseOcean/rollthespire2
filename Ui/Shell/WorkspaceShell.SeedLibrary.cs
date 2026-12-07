@@ -1,5 +1,6 @@
 using Godot;
 using RolltheSpire2.Ui.Persistence;
+using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Ui.Shell;
 
@@ -40,7 +41,7 @@ internal sealed partial class WorkspaceShell
             catch (Exception ex) { _references.ShowLibraryReceipt(SeedLibraryIssue(ex)); }
         };
         _references.FavoriteSeedRequested += action =>
-            FavoriteSeed(action.Result.Seed, action.Context!, action.Association, action.Provenance);
+            FavoriteSeed(action.Result.Seed, action.Context!, action.Association, action.Provenance, action.Draft);
         _references.PresetsChanged += () => _seedLibrary?.RefreshEntries();
         _references.PresetIssueReported += message =>
         {
@@ -60,7 +61,10 @@ internal sealed partial class WorkspaceShell
     private void InitializeSeedLibrary(string userDataDirectory)
     {
         var store = new SeedLibraryStore(Path.Combine(userDataDirectory, "RolltheSpire2", "state"));
-        _seedLibrary = new(store, _references is null ? null : _persistence, _languageCode, CardCollections) { Visible = false };
+        _seedLibrary = new(store, _references is null ? null : _persistence, _languageCode, CardCollections,
+            _runtime.Detection.NormalizedVersion) { Visible = false };
+        // The in-run prediction page can save a favorite without opening Search.
+        _seedLibrary.CaptureManualEnvironment = () => SearchEnvironmentSignatureBuilder.Capture(_runtime);
         _content.AddChild(_seedLibrary); _seedLibrary.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _seedLibrary.AttachOverlay(this);
         _seedLibrary.CardCollectionReturnRequested += () => SelectTask(Workspace.Search);
@@ -93,45 +97,57 @@ internal sealed partial class WorkspaceShell
                     ? (_languageCode == "zh" ? "已按推荐配置重新预测；游玩说明见资料库。" : "Predicted using the recommended configuration. See the library for play instructions.")
                     : (_languageCode == "zh" ? "已按保存的上下文重新预测；收藏备注仅供参考。" : "Predicted again using the saved context. Saved notes are historical."));
             }
-            catch (Exception ex) { _seedLibrary.ShowIssue(SeedLibraryIssue(ex)); }
+            catch (Exception ex) { _seedLibrary.ShowIssue(SeedLibraryIssue(ex), ex.ToString()); }
         };
         if (_references is not null)
         {
             _seedLibrary.SearchBusy = () => _references.HasActiveSearch;
-            _seedLibrary.RecheckHistory = _references.RecheckHistory;
+            _seedLibrary.CheckSavedSeeds = _references.CheckSavedSeeds;
             _seedLibrary.PresetUseRequested += preset =>
             {
                 try { _references.ApplyPreset(preset); SelectTask(Workspace.Search); }
-                catch (Exception ex) { _seedLibrary.ShowIssue(ex.Message); }
+                catch (Exception ex) { _seedLibrary.ShowIssue(SeedLibraryIssue(ex, context: false), ex.ToString()); }
             };
             _seedLibrary.QueryLoadRequested += (record, title) =>
             {
                 try { _references!.LoadQueryHistory(record, title); SelectTask(Workspace.Search); }
-                catch (Exception ex) { _seedLibrary.ShowIssue(SeedLibraryIssue(ex)); }
+                catch (Exception ex) { _seedLibrary.ShowIssue(SeedLibraryIssue(ex), ex.ToString()); }
             };
             _seedLibrary.PresetHistoryRequested += preset =>
             {
                 try { _seedLibrary.ShowPresetResults(preset); }
-                catch (Exception ex) { _seedLibrary.ShowIssue(ex.Message); }
+                catch (Exception ex) { _seedLibrary.ShowIssue(SeedLibraryIssue(ex, context: false), ex.ToString()); }
             };
             _seedLibrary.PresetEditRequested += (preset, metadata) =>
             {
                 try { _references.EditLibraryPreset(preset, metadata); }
-                catch (Exception ex) { _seedLibrary.ShowIssue(ex.Message); }
+                catch (Exception ex) { _seedLibrary.ShowIssue(SeedLibraryIssue(ex, context: false), ex.ToString()); }
             };
             _seedLibrary.PresetEnvironmentRequested += preset =>
             {
                 try { _references.RefreshPresetEnvironment(preset); }
-                catch (Exception ex) { _seedLibrary.ShowIssue(ex.Message); }
+                catch (Exception ex) { _seedLibrary.ShowIssue(SeedLibraryIssue(ex, context: false), ex.ToString()); }
             };
         }
-        _seedLibrary.ResultOpenRequested += OpenSavedSearchResult;
+        _seedLibrary.HistoryResultsOpenRequested += browse =>
+            OpenResultList(browse, OpenSavedSearchResult);
+        _seedLibrary.OpenRecheckedFavoriteRequested += (entry, result) =>
+        {
+            try { OpenSavedSearchResult(result, entry); }
+            catch (Exception ex) { _seedLibrary.ShowIssue(SeedLibraryIssue(ex), ex.ToString()); }
+        };
     }
 
     private void FavoriteSeed(string seed, SeedLibraryContext context, SeedQueryAssociation? association = null,
-        SeedLibraryResultProvenance? provenance = null)
+        SeedLibraryResultProvenance? provenance = null, WorkbenchSearchDraft? query = null)
     {
-        try { EnsureSeedLibrary(); _seedLibrary!.OpenSave(seed, context, queryKey: association?.QueryKey, association: association, resultProvenance: provenance); }
+        try
+        {
+            EnsureSeedLibrary();
+            var key = association?.QueryKey ?? (query is null ? null : QueryHistoryIdentity.Key(query));
+            _seedLibrary!.OpenSave(seed, context, queryKey: key, association: association,
+                resultProvenance: provenance, queryIntent: query);
+        }
         catch (Exception ex) { ShowSeedLibraryReceipt(SeedLibraryIssue(ex)); }
     }
 
@@ -152,7 +168,11 @@ internal sealed partial class WorkspaceShell
         else if (_workspace == Workspace.Analysis) _predictor?.ShowLibraryReceipt(message);
     }
 
-    private string SeedLibraryIssue(Exception ex) => (_languageCode == "zh"
-        ? "无法使用此上下文，原收藏已保留。请使用兼容版本，或复制种子后重新配置预测。\n"
-        : "This context could not be used. The original favorite is preserved. Use a compatible version, or copy the seed and configure a new prediction.\n") + ex.Message;
+    private string SeedLibraryIssue(Exception ex, bool context = true)
+    {
+        Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(ex, "LibraryOperationFailed",
+            nameof(WorkspaceShell), "LibraryAction", "issues.library_failed");
+        var text = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13(_languageCode);
+        return text.Get(context ? "issues.saved_seed_context_unavailable" : "issues.library_failed");
+    }
 }

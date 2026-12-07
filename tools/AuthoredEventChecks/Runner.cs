@@ -27,8 +27,10 @@ public partial class Runner : Node
                 throw new InvalidOperationException("Native check resource pack unavailable");
             System.Environment.SetEnvironmentVariable("RT2_AUTHORED_GODOT_RUNNER", "1");
             var assembly = Assembly.Load("Rt2FunctionalChecks");
-            if (check == "--result-map-layout")
-                result = await (System.Threading.Tasks.Task<int>)assembly.GetType("RolltheSpire2.Tests.FastSearch.ResultMapLayoutChecks", true)!
+            var asyncCheck = check switch { "--result-map-layout" => "ResultMapLayoutChecks",
+                "--feedback-inputs-ui" => "FeedbackInputUiChecks", _ => null };
+            if (asyncCheck is not null)
+                result = await (System.Threading.Tasks.Task<int>)assembly.GetType("RolltheSpire2.Tests.FastSearch." + asyncCheck, true)!
                     .GetMethod("RunAsync")!.Invoke(null, null)!;
             else result = (int)assembly.EntryPoint!.Invoke(null, new object[] { new[] { check } })!;
         }

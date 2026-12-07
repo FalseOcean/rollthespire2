@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.PredictorRuntime;
 
 namespace RolltheSpire2.Ui.Settings;
 
@@ -52,15 +53,7 @@ internal static class OperationPredictionCatalog
             "DREAM_CATCHER", "TINY_MAILBOX", "SHOVEL");
         entries.AddRange(RolltheSpire2.Compatibility.ModPrediction.ModOperationPredictions.Settings);
         Named("extra:obtain-chain", OperationPredictionCategory.RelicEffect, true);
-        Sources("EVENT", OperationPredictionCategory.EventOption,
-            "BRAIN_LEECH", "COLORFUL_PHILOSOPHERS", "INFESTED_AUTOMATON", "ROOM_FULL_OF_CHEESE",
-            "THE_FUTURE_OF_POTIONS", "TINKER_TIME", "DOLL_ROOM", "LUMINOUS_CHOIR", "POTION_COURIER",
-            "RANWID_THE_ELDER", "ROUND_TEA_PARTY", "THE_LEGENDS_WERE_TRUE", "THIS_OR_THAT", "TRASH_HEAP",
-            "UNREST_SITE", "WAR_HISTORIAN_REPY", "WELLSPRING", "DOORS_OF_LIGHT_AND_DARK", "REFLECTIONS",
-            "TABLET_OF_TRUTH", "SLIPPERY_BRIDGE", "AROMA_OF_CHAOS", "MORPHIC_GROVE", "SYMBIOTE",
-            "WHISPERING_HOLLOW", "ENDLESS_CONVEYOR", "TRIAL", "WELCOME_TO_WONGOS", "DENSE_VEGETATION",
-            "BATTLEWORN_DUMMY", "PUNCH_OFF", "RELIC_TRADER", "HUNGRY_FOR_MUSHROOMS", "THE_LANTERN_KEY",
-            "MUSEUM_OF_TORTURE", "WATERFALL_OF_OBVIOUS_SECRETS", "WUPPY_IN_TROUBLE", "THERMAE_NONUPEIPE");
+        Sources("EVENT", OperationPredictionCategory.EventOption, EventOperationForecast.InteractiveSources.ToArray());
         Named("extra:event-continuation", OperationPredictionCategory.EventOption, true);
         Named("extra:event-combat", OperationPredictionCategory.EventOption, true);
         Sources("POTION", OperationPredictionCategory.PotionResult,

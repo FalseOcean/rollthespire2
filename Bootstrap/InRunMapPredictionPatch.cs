@@ -13,7 +13,7 @@ namespace RolltheSpire2.Bootstrap;
 // observes only newly authored local strokes, independently of display visibility.
 internal static class InRunMapPredictionPatch
 {
-    internal static void Install(Harmony harmony, Func<Type, string, Type[], MethodInfo?>? targetResolver = null)
+    internal static void Install(StartupPatchInstallation group, Func<Type, string, Type[], MethodInfo?>? targetResolver = null)
     {
         // Resolve the complete observer/consumer group before installing anything.
         // The resolver is local to this call, allowing the native host to exercise
@@ -22,10 +22,8 @@ internal static class InRunMapPredictionPatch
         MethodInfo Target(Type type, string method, params Type[] parameters) =>
             targetResolver(type, method, parameters) ?? throw new MissingMethodException(type.FullName,
                 $"{method}({string.Join(",", parameters.Select(t => t.FullName))})");
-        HarmonyMethod Callback(string name) => new(MainMenuPatchInstaller.RequiredMethod(typeof(InRunMapPredictionPatch), name));
+        HarmonyMethod Callback(string name) => new(StartupPatchInstallation.RequiredMethod(typeof(InRunMapPredictionPatch), name));
         MethodInfo entryTarget = Target(typeof(RunManager), nameof(RunManager.EnterMapCoord), typeof(MapCoord));
-        _ = MainMenuPatchInstaller.RequiredMethod(typeof(PredictorLiveRunCapture), "BeforeNativeNodeEntry");
-        _ = MainMenuPatchInstaller.RequiredMethod(typeof(PredictorLiveRunCapture), "AfterNativeNodeEntry");
         (MethodInfo Target, HarmonyMethod? Prefix, HarmonyMethod? Postfix)[] patches =
         [
             (Target(typeof(NMapScreen), "Initialize", typeof(RunState)), null, Callback(nameof(Initialized))),
@@ -38,9 +36,9 @@ internal static class InRunMapPredictionPatch
             (Target(typeof(NMapDrawings), "StopLineLocal"), null, Callback(nameof(LineEnded))),
             (Target(typeof(NMapDrawings), "ClearDrawnLinesLocal"), null, Callback(nameof(LinesCleared)))
         ];
-        PredictorLiveRunCapture.InstallNodeEntryObserver(harmony, entryTarget);
+        PredictorLiveRunCapture.InstallNodeEntryObserver(group, entryTarget);
         foreach (var patch in patches)
-            harmony.Patch(patch.Target, prefix: patch.Prefix, postfix: patch.Postfix);
+            group.Patch(patch.Target, prefix: patch.Prefix, postfix: patch.Postfix);
     }
 
     private static void Initialized(NMapScreen __instance, RunState runState)

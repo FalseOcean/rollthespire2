@@ -36,9 +36,6 @@ internal static partial class RewardSequenceForecast
             PredictorOperationResult before, PredictorReward current, PredictorOperationResult firstResult,
             ModelKey source, CancellationToken token = default)
         {
-            if (source == Driftwood && snapshot.Scene is PredictorOperationRewardsScene { CombatKind: not null } combat &&
-                CombatRerollIcon(snapshot, combat.CombatKind.Value, current) is { } targetIcon)
-                return BuildCombatRerolls(snapshot, before, current, firstResult, source, targetIcon, token);
             var first = firstResult.Rewards.Single(r => r.Id == current.Id);
             var groups = ImmutableArray.CreateBuilder<OperationOutcomeChoices>();
             groups.Add(CardGroup(first, 1));
@@ -50,11 +47,15 @@ internal static partial class RewardSequenceForecast
             {
                 token.ThrowIfCancellationRequested();
                 var available = before.Rewards.Where(CanReroll).ToImmutableArray();
-                if (snapshot.Scene is PredictorOperationEventScene { Event.Entry: "COLORFUL_PHILOSOPHERS" })
+                bool customCursors = available.Any(reward => reward.RerollRecipe?.RerollCursor != null);
+                if (!customCursors && source == Driftwood && snapshot.Scene is PredictorOperationRewardsScene { CombatKind: not null } combat &&
+                    CombatRerollIcon(snapshot, combat.CombatKind.Value, current) is { } targetIcon)
+                    return BuildCombatRerolls(snapshot, before, current, firstResult, source, targetIcon, token);
+                if (customCursors || snapshot.Scene is PredictorOperationEventScene { Event.Entry: "COLORFUL_PHILOSOPHERS" })
                 {
                     label = "RewardRerollOrdinal";
                     if (source == Driftwood) groups[0] = groups[0] with { IconPaths = [new([[Driftwood]])] };
-                    BuildPhilosophers(snapshot, current, available, groups, faults, source == Driftwood, token);
+                    truncated = BuildPositionRerolls(before, current, available, groups, faults, source == Driftwood, customCursors, token);
                 }
                 else
                 {
@@ -132,6 +133,9 @@ internal static partial class RewardSequenceForecast
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                if (ex is OperationForecastInterrupted stopped)
+                    foreach (var section in stopped.Sections.Where(section => section.Source == wing.Key))
+                        sections.Add(section with { Kind = "RewardSacrificeStep:" + (step + 1) });
                 faults.Add(new("RewardSacrificeSequence", inputs, ex));
             }
             return new(wing.Key, [], [], false,
@@ -191,11 +195,16 @@ internal static partial class RewardSequenceForecast
         private bool SameKeys(ImmutableArray<ModelKey> a, ImmutableArray<ModelKey> b) =>
             a.IsDefault == b.IsDefault && (a.IsDefault || a.SequenceEqual(b));
 
-        private void BuildPhilosophers(PredictorOperationSnapshot snapshot, PredictorReward target,
+        private bool BuildPositionRerolls(PredictorOperationResult before, PredictorReward target,
             ImmutableArray<PredictorReward> available, ImmutableArray<OperationOutcomeChoices>.Builder groups,
-            ImmutableArray<OperationForecastFault>.Builder faults, bool showIcons, CancellationToken token)
+            ImmutableArray<OperationForecastFault>.Builder faults, bool showIcons, bool nameEveryPath, CancellationToken token)
         {
-            var others = available.Where(r => r.Id != target.Id).ToImmutableArray();
+            var others = available.Where(r => r.Id != target.Id && r.RerollRecipe != null).ToImmutableArray();
+            var missing = available.Where(r => r.Id != target.Id && r.RerollRecipe == null).ToArray();
+            foreach (var reward in missing)
+                faults.Add(new("RewardRerollRecipeComparison:" + reward.Id, [], new NotImplementedException("PredictorCardRewardRerollRecipeMissing")));
+            var shown = before.Rewards.Where(r => r.Kind == PredictorRewardKind.Card &&
+                r.Status == PredictorRewardStatus.Open).Select(r => r.Id).ToList();
             // Vanilla has three offers. Enumerating their finite prefixes is at
             // most five paths including the already computed first-position path.
             // In particular Lens before WingCharm may consume zero versus one
@@ -203,7 +212,8 @@ internal static partial class RewardSequenceForecast
             for (int length = 1; length <= others.Length; length++)
             {
                 var alternatives = new List<ImmutableArray<PredictorCard>>();
-                bool incomplete = false;
+                var orders = new List<string>();
+                bool incomplete = missing.Length != 0;
                 foreach (var prefix in Prefixes(others, length))
                 {
                     ImmutableArray<PredictorInput> path = [new ExitCardSelection()];
@@ -215,18 +225,26 @@ internal static partial class RewardSequenceForecast
                         path = path.Add(new EnterCardSelection(target.Id)).Add(new RerollCardReward(target.Id));
                         var result = RequireAccepted(execution.Evaluate(path, token), "PhilosophersRerollOrdinal");
                         alternatives.Add(result.Rewards.Single(r => r.Id == target.Id).Cards);
+                        orders.Add(string.Join(" → ", prefix.Select(r => shown.IndexOf(r.Id) + 1)));
+                        if (nameEveryPath && groups.Count + alternatives.Count > CombatRerollDisplayLimit) return true;
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException)
                     {
-                        faults.Add(new("PhilosophersRerollOrdinal:" + (length + 1), path, ex));
+                        faults.Add(new("RewardRerollOrdinal:" + (length + 1), path, ex));
                         incomplete = true;
                     }
                 }
                 if (alternatives.Count == 0) continue;
-                // A failed required prefix cannot establish a unique projection.
-                // Preserve known earlier positions and the original failure cause.
-                if (incomplete) continue;
                 var cards = alternatives[0];
+                if (nameEveryPath || incomplete || alternatives.Any(other => other.Length != cards.Length ||
+                    !other.Zip(cards).All(pair => pair.First.Key == pair.Second.Key &&
+                        pair.First.UpgradeLevel == pair.Second.UpgradeLevel)))
+                {
+                    for (int pathIndex = 0; pathIndex < alternatives.Count; pathIndex++)
+                        groups.Add(new(target.Id, alternatives[pathIndex], 1, 1, target.CanSkip, false)
+                        { Kind = "RewardRerollAfter:" + orders[pathIndex], SequenceOrdinal = length + 1 });
+                    continue;
+                }
                 bool sameCompleteResult = alternatives.All(other => SameDisplayedCards(cards, other));
                 for (int slot = 0; slot < cards.Length; slot++)
                 {
@@ -240,6 +258,7 @@ internal static partial class RewardSequenceForecast
                         IconPaths = showIcons && sameCompleteResult
                             ? [new(Enumerable.Repeat(ImmutableArray.Create(Driftwood), length + 1).ToImmutableArray())] : [] });
             }
+            return false;
         }
 
         private IEnumerable<ImmutableArray<PredictorReward>> Prefixes(ImmutableArray<PredictorReward> rewards, int length)

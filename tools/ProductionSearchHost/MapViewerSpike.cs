@@ -22,6 +22,16 @@ public partial class MapViewerSpike : Node
             string Arg(string name) => args[Array.IndexOf(args, name) + 1];
             _output = Path.GetFullPath(Arg("--output"));
             Directory.CreateDirectory(_output);
+            if (args.Contains("--analysis-map-card"))
+            {
+                await UiSurfaceChecks.RunAsync(this, _output);
+                File.WriteAllText(Path.Combine(_output, "result.json"), JsonSerializer.Serialize(new
+                {
+                    Passed = true, Checks = "Saved search result, visible seed-page map witness, Act navigation and return"
+                }));
+                GetTree().Quit();
+                return;
+            }
             // Standalone only; in the actual Mod the game PCK is already mounted.
             if (!ProjectSettings.LoadResourcePack(Arg("--game-pck"), replaceFiles: false))
                 throw new InvalidOperationException("Unable to mount game resources");
@@ -50,12 +60,6 @@ public partial class MapViewerSpike : Node
             }
             // Only the two fixture identities in this standalone process; no RunState or full game bootstrap.
             ModelDb.Init(new[] { typeof(KaiserCrabBoss), typeof(Neow) });
-            if (args.Contains("--analysis-map-card"))
-            {
-                await AnalysisMapCardChecks.Run(this, _output);
-                GetTree().Quit();
-                return;
-            }
             var boss = ModelDb.Encounter<KaiserCrabBoss>();
             visuals.Add(MapPointType.Boss, (Texture(boss.BossNodePath + ".png"), Texture(boss.BossNodePath + "_outline.png")));
             var ancient = ModelDb.Event<Neow>();

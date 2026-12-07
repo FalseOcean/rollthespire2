@@ -1,6 +1,8 @@
 using RolltheSpire2.Presentation.Ui1;
 using Godot;
 using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Infrastructure.ContentNames;
+using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Theme;
@@ -9,14 +11,21 @@ namespace RolltheSpire2.Ui.Components;
 
 internal static class SearchResultValidationDisplay
 {
-    internal static string StatusKey(PersistedSearchResult result) =>
-        EstimateStatus(result.ReplayEstimate) ?? StatusKey(result.IsUnverified, result.IsUnfiltered, result.EffectiveValidationDisposition);
+    internal static string StatusKey(PersistedSearchResult result, bool historicalTrial = false) => historicalTrial
+        ? "workflow.trial_history_match"
+        : EstimateStatus(result.ReplayEstimate) ?? StatusKey(result.IsUnverified, result.IsUnfiltered, result.EffectiveValidationDisposition);
 
     internal static string StatusKey(SearchDisposition disposition) =>
         StatusKey(disposition != SearchDisposition.Match, false, disposition);
 
-    internal static string StatusKey(SeedLibraryResultProvenance origin) =>
-        EstimateStatus(origin.ReplayEstimate) ?? StatusKey(origin.IsUnverified, origin.IsUnfiltered, origin.ValidationDisposition);
+    internal static string StatusKey(SeedLibraryResultProvenance origin) => origin.IsHistoricalTrialMatch
+        ? "workflow.trial_history_match"
+        : origin.TrialEvidence switch
+        {
+            FavoriteTrialEvidence.ConflictingCase => "workflow.favorite_trial_conflict",
+            FavoriteTrialEvidence.SourceMatchOnly => "workflow.favorite_original_match",
+            _ => EstimateStatus(origin.ReplayEstimate) ?? StatusKey(origin.IsUnverified, origin.IsUnfiltered, origin.ValidationDisposition)
+        };
 
     private static string? EstimateStatus(SearchReplayEstimate? estimate) => estimate?.Disposition switch
     {
@@ -39,13 +48,20 @@ internal static class SearchResultValidationDisplay
         WorkspacePalette palette, IUiTextProvider text)
     {
         MapSearchProvenanceDisplay.Add(content, result.MapSearch, palette, text);
+        if (result.EffectiveValidationDisposition == SearchDisposition.Match)
+            AddOpening(content, result.CustomOpening, palette, text);
         AddReason(content, result.IsUnverified, result.EffectiveValidationDisposition, result.ValidationIssue, result.ReplayEstimate, palette, text);
+        if (result.ExecutionWarnings.Count > 0)
+            AddDetails(content, palette, text.Get("workflow.execution_warning"),
+                () => text.Get("workflow.execution_warning_detail"), string.Join("\n", result.ExecutionWarnings), text);
     }
 
     internal static void AddReason(VBoxContainer content, SeedLibraryResultProvenance origin,
         WorkspacePalette palette, IUiTextProvider text)
     {
         MapSearchProvenanceDisplay.Add(content, origin.MapSearch, palette, text);
+        if (origin.AppliesToCurrentContext && origin.ValidationDisposition == SearchDisposition.Match)
+            AddOpening(content, origin.CustomOpening, palette, text);
         AddReason(content, origin.IsUnverified, origin.ValidationDisposition, origin.ValidationIssue, origin.ReplayEstimate, palette, text);
     }
 
@@ -66,14 +82,65 @@ internal static class SearchResultValidationDisplay
                     string.Join(", ", fact.OrderedOptionKeys?.Select(key => key.Serialized) ?? []) }
                     .Where(value => !string.IsNullOrWhiteSpace(value)));
         }
-        var detail = palette.Label((incomplete ? text.Get("workflow.incomplete_detail") + "\n" : "") + issue, 15, true);
+        string explanation = disposition == SearchDisposition.Unsupported
+            ? text.Get("workflow.validation_unsupported") : text.Get("workflow.incomplete_detail");
+        if (estimate?.Assumptions.Length > 0)
+            explanation += "\n" + text.Format("workflow.replay_assumptions", ReplayAssumptionPresentation.Describe(text, estimate.Assumptions));
+        AddDetails(content, palette, text.Get("workflow.validation_reason"), () => explanation, issue, text);
+    }
+
+    private static void AddOpening(VBoxContainer content, CustomOpeningAward[]? groups, WorkspacePalette palette, IUiTextProvider text)
+    {
+        if (groups is not { Length: > 0 }) return;
+        AddDetails(content, palette, text.Get("query.custom.opening_result"), () =>
+        {
+            var names = RuntimeGameContentNameResolver.Create(text.LanguageCode);
+            string CardList(IEnumerable<string> cards) => string.Join(" · ", cards.GroupBy(card => card).Select(group =>
+                names.Resolve(new("CARD", group.Key), GameContentKind.Card) + (group.Count() > 1 ? " ×" + group.Count() : "")));
+            var lines = new List<string>();
+            foreach (var seat in groups.GroupBy(group => group.Seat))
+            foreach (var source in seat.GroupBy(group => group.Source))
+            {
+                string title = names.Resolve(new("MODIFIER", source.Key), GameContentKind.Modifier);
+                lines.Add($"P{seat.Key} · {title}");
+                int round = 0;
+                foreach (var group in source)
+                {
+                    if (group.Offered is { Length: > 0 })
+                    {
+                        if (source.Key == "DRAFT") lines.Add(text.Format("query.custom.opening_round", ++round));
+                        lines.Add(text.Format("query.custom.opening_offered", CardList(group.Offered)));
+                    }
+                    lines.Add(text.Format("query.custom.opening_take", CardList(group.Taken)));
+                }
+            }
+            return string.Join("\n", lines);
+        });
+    }
+
+    private static void AddDetails(VBoxContainer content, WorkspacePalette palette, string caption, Func<string> message,
+        string evidence = "", IUiTextProvider? text = null)
+    {
+        var detail = palette.Label("", 15, true);
         detail.Visible = false; detail.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         detail.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-        var button = palette.CompactButton(text.Get("workflow.validation_reason"), 32, 14);
+        var button = palette.CompactButton(caption, 32, 14);
         button.CustomMinimumSize = new Vector2(128, 32);
         button.ClipText = false;
         button.SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
-        button.Pressed += () => detail.Visible = !detail.Visible;
+        button.Pressed += () =>
+        {
+            if (!detail.Visible && detail.Text.Length == 0) detail.Text = message();
+            detail.Visible = !detail.Visible;
+        };
         content.AddChild(button); content.AddChild(detail);
+        if (!string.IsNullOrWhiteSpace(evidence) && text is not null)
+        {
+            var copy = palette.CompactButton(text.Get("issues.copy"), 32, 14);
+            copy.Visible = false;
+            button.Pressed += () => copy.Visible = detail.Visible;
+            copy.Pressed += () => DisplayServer.ClipboardSet(evidence);
+            content.AddChild(copy);
+        }
     }
 }

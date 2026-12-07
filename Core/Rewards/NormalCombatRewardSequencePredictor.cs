@@ -210,17 +210,8 @@ public static class NormalCombatRewardSequencePredictor
                 "RewardAuthorityProfileMismatch",
                 fingerprint);
         }
-        if (!effectAuthority.HasExactFoundation ||
-            !effectAuthority.CharacterRewardPoolExact ||
-            effectAuthority.CharacterRewardPool is null)
-        {
-            return NormalCombatRewardSequencePredictionResult.Unknown(
-                profile.ProfileId,
-                effectAuthority.CharacterRewardPool is null
-                    ? "MissingCharacterRewardPool"
-                    : "CharacterRewardPoolAuthorityIncomplete",
-                fingerprint);
-        }
+        if (!effectAuthority.HasExactFoundation)
+            return NormalCombatRewardSequencePredictionResult.Unknown(profile.ProfileId, "RewardAuthorityFoundationIncomplete", fingerprint);
 
         if (!TryResolveStartingAct(profile, rootHash, seedIdentity, worldAuthority, out int act, out ModelKey actKey, out string actIssue))
         {
@@ -239,11 +230,9 @@ public static class NormalCombatRewardSequencePredictor
         IReadOnlyList<NeowEffectPotionSnapshot> potions;
         if (prepared is not null) { cards = prepared.Cards; potions = prepared.Potions; }
         else (cards, potions) = BuildPoolInputs(effectAuthority, worldAuthority);
-        string? poolIssue = prepared is null ? ValidateCardPool(profile.ProfileId, cards) : null;
-        if (poolIssue is not null)
-        {
-            return NormalCombatRewardSequencePredictionResult.Unknown(profile.ProfileId, poolIssue, fingerprint);
-        }
+        string? cardPoolIssue = effectAuthority.CharacterRewardPool is null ? "MissingCharacterRewardPool"
+            : !effectAuthority.CharacterRewardPoolExact ? "CharacterRewardPoolAuthorityIncomplete"
+            : prepared is null ? ValidateCardPool(profile.ProfileId, cards) : null;
         string? potionPoolIssue = effectAuthority.PotionPool is null ? "MissingPotionPool"
             : !effectAuthority.PotionPoolExact ? "PotionPoolAuthorityIncomplete"
             : prepared is null ? ValidatePotionPool(potions) : null;
@@ -334,7 +323,7 @@ public static class NormalCombatRewardSequencePredictor
                 actKey,
                 clampedAscension,
                 cards,
-                potions, potionPoolIssue, projectionRequest.BattleCount));
+                cardPoolIssue, potions, potionPoolIssue, projectionRequest.BattleCount));
         }
 
         bool anyEvaluated = routeResults.Any(route => route.Status == SeedDomainEvaluationStatus.Evaluated);
@@ -351,7 +340,7 @@ public static class NormalCombatRewardSequencePredictor
         int maxCallCount = routeResults
             .Where(route => route.Status == SeedDomainEvaluationStatus.Evaluated)
             .SelectMany(route => route.Battles)
-            .Select(battle => battle.RngCallCountAfter)
+            .Select(battle => battle.RngCallCountAfter ?? battle.RngTrace.LastOrDefault()?.CallCountAfter ?? battle.RngCallCountBefore)
             .DefaultIfEmpty(0)
             .Max();
         string authorityFingerprint = BuildFingerprint(new[]
@@ -459,7 +448,7 @@ public static class NormalCombatRewardSequencePredictor
         ModelKey actKey,
         int ascension,
         IReadOnlyList<NeowEffectCardSnapshot> cards,
-        IReadOnlyList<NeowEffectPotionSnapshot> potions, string? potionPoolIssue, int battleCount)
+        string? cardPoolIssue, IReadOnlyList<NeowEffectPotionSnapshot> potions, string? potionPoolIssue, int battleCount)
     {
         if (battleCount is < 1 or > 6) throw new ArgumentOutOfRangeException(nameof(battleCount));
         if (!TryBuildRouteImpactPlan(profileId, continuation, out RouteRewardImpactPlan impactPlan, out string impactIssue))
@@ -562,95 +551,31 @@ public static class NormalCombatRewardSequencePredictor
                     IntResult: fixedGold.Amount));
             }
 
-            NormalCombatRewardPotionResult potionResult;
-            if (potionDropped)
-            {
-                if (potionPoolIssue is not null)
-                    return UnknownRoute(groupId, continuation, equivalentRoutes, potionPoolIssue, battles);
-                float rarityRoll = NextFloat(rewards, trace, battleOrdinal, "potion-rarity");
-                EffectPotionRarity potionRarity = PotionRarityRules.Evaluate(rarityRoll);
-                List<NeowEffectPotionSnapshot> candidates = potions
-                    .Where(item => item.Rarity == potionRarity)
-                    .ToList();
-                if (candidates.Count == 0)
-                {
-                    return UnknownRoute(
-                        groupId,
-                        continuation,
-                        equivalentRoutes,
-                        $"PotionPoolEmptyForRolledRarity:Battle{battleOrdinal}:{potionRarity}", battles);
-                }
-                NeowEffectPotionSnapshot selectedPotion = NextItem(
-                    rewards,
-                    candidates,
-                    trace,
-                    battleOrdinal,
-                    "potion-identity",
-                    item => item.PotionKey);
-                potionResult = new NormalCombatRewardPotionResult(
-                    true,
-                    selectedPotion.PotionKey,
-                    selectedPotion.Rarity,
-                    PredictionPrecision.Partial,
-                    Evidence(profileId, "potion"));
-            }
-            else
-            {
-                potionResult = new NormalCombatRewardPotionResult(
-                    false,
-                    null,
-                    null,
-                    PredictionPrecision.Partial,
-                    Evidence(profileId, "potion-none"));
-            }
+            var potionResult = ProjectPotion(profileId, rewards, trace, battleOrdinal, potionDropped,
+                potions, potionPoolIssue, out string? issue);
+            issue ??= cardPoolIssue;
 
             var cardRewards = new List<NormalCombatRewardCardRewardResult>(
                 1 + impactPlan.AdditionalCardRewardCount);
-            NormalCombatRewardCardRewardResult primaryCards;
-            try
+            if (issue is null)
             {
-                primaryCards = GenerateCardReward(
-                    profileId,
-                    rewards,
-                    trace,
-                    battleOrdinal,
-                    1,
-                    true,
-                    act,
-                    ascension,
-                    cards,
-                    ref cardOffset,
-                    impactPlan,
-                    impactState);
-                cardRewards.Add(primaryCards);
-                for (int extraOrdinal = 0; extraOrdinal < impactPlan.AdditionalCardRewardCount; extraOrdinal++)
+                try
                 {
-                    cardRewards.Add(GenerateCardReward(
-                        profileId,
-                        rewards,
-                        trace,
-                        battleOrdinal,
-                        extraOrdinal + 2,
-                        impactPlan.AdditionalCardRewardIsFromCombat[extraOrdinal],
-                        act,
-                        ascension,
-                        cards,
-                        ref cardOffset,
-                        impactPlan,
-                        impactState));
+                    for (int group = 0; group <= impactPlan.AdditionalCardRewardCount; group++)
+                    {
+                        bool fromCombat = group == 0 || impactPlan.AdditionalCardRewardIsFromCombat[group - 1];
+                        cardRewards.Add(GenerateCardReward(profileId, rewards, trace, battleOrdinal, group + 1,
+                            fromCombat, act, ascension, cards, ref cardOffset, impactPlan, impactState));
+                    }
+                }
+                catch (InvalidOperationException ex) when (
+                    ex.Message.StartsWith("CardRewardPoolExhausted:", StringComparison.Ordinal))
+                {
+                    issue = ex.Message;
                 }
             }
-            catch (InvalidOperationException ex) when (
-                ex.Message.StartsWith("CardRewardPoolExhausted:", StringComparison.Ordinal))
-            {
-                return UnknownRoute(
-                    groupId,
-                    continuation,
-                    equivalentRoutes,
-                    ex.Message, battles);
-            }
 
-            if (candyPolicy == LastingCandyCounterPolicy.RewardOfferingOdd && impactPlan.EveryOtherPowerCardImpacts.Count > 0)
+            if (issue is null && candyPolicy == LastingCandyCounterPolicy.RewardOfferingOdd && impactPlan.EveryOtherPowerCardImpacts.Count > 0)
             {
                 impactState.LastingCandyCounter = CardRewardRelicRules.CandyCounterBeforeOffering(candyPolicy, impactState.LastingCandyCounter, true);
                 trace.Add(new NormalCombatRewardRngTraceEntry(
@@ -673,17 +598,17 @@ public static class NormalCombatRewardSequencePredictor
                 NormalCombatGoldProjectionStatus.ConditionalDefaultMonsterFullKill,
                 true,
                 potionResult,
-                primaryCards.Cards,
+                cardRewards.FirstOrDefault()?.Cards ?? [],
                 potionBefore,
                 potionOdds,
                 rarityBefore,
-                cardOffset,
+                issue is null ? cardOffset : null,
                 PredictionPrecision.Partial,
                 continuation.Authority,
-                continuation.Completeness,
+                issue is null ? continuation.Completeness : SnapshotCompleteness.Partial,
                 "player.rewards",
                 callsBefore,
-                rewards.CallCount,
+                issue is null ? rewards.CallCount : null,
                 projectionScope == NormalCombatRewardBattleProjectionScope.OpeningRouteFirstCombat
                     ? ConditionalReason(profileId, "opening-route-first-combat")
                     : ConditionalReason(profileId, "consecutive-no-intervening-consumer"),
@@ -694,11 +619,13 @@ public static class NormalCombatRewardSequencePredictor
                 CardRewards = cardRewards,
                 GoldRewards = goldRewards,
                 AppliedRewardImpactSources = impactPlan.Sources,
-                RewardImpactFingerprint = BuildBattleImpactFingerprint(
+                RewardImpactFingerprint = issue is null ? BuildBattleImpactFingerprint(
                     impactPlan,
                     impactState,
-                    battleOrdinal)
+                    battleOrdinal) : string.Empty
             });
+            if (issue is not null)
+                return UnknownRoute(groupId, continuation, equivalentRoutes, issue, battles);
         }
 
         return new NormalCombatRewardRoutePredictionResult(
@@ -713,6 +640,30 @@ public static class NormalCombatRewardSequencePredictor
             string.Empty,
             continuation.ContinuationFingerprint,
             Evidence(profileId, "route"));
+    }
+
+    private static NormalCombatRewardPotionResult ProjectPotion(RuntimeProfileId profileId,
+        Xoshiro256StarStar rewards, List<NormalCombatRewardRngTraceEntry> trace, int battleOrdinal, bool dropped,
+        IReadOnlyList<NeowEffectPotionSnapshot> potions, string? poolIssue, out string? issue)
+    {
+        issue = null;
+        if (!dropped)
+            return new(false, null, null, PredictionPrecision.Partial, Evidence(profileId, "potion-none"));
+
+        if (poolIssue is not null)
+        {
+            issue = poolIssue;
+            return new(true, null, null, PredictionPrecision.Partial, Evidence(profileId, "potion-drop-gate"));
+        }
+        var rarity = PotionRarityRules.Evaluate(NextFloat(rewards, trace, battleOrdinal, "potion-rarity"));
+        var candidates = potions.Where(item => item.Rarity == rarity).ToList();
+        if (candidates.Count > 0)
+        {
+            var selected = NextItem(rewards, candidates, trace, battleOrdinal, "potion-identity", item => item.PotionKey);
+            return new(true, selected.PotionKey, rarity, PredictionPrecision.Partial, Evidence(profileId, "potion"));
+        }
+        issue = $"PotionPoolEmptyForRolledRarity:Battle{battleOrdinal}:{rarity}";
+        return new(true, null, rarity, PredictionPrecision.Partial, Evidence(profileId, "potion-drop-gate"));
     }
 
     private static NormalCombatRewardCardRewardResult GenerateCardReward(
@@ -1159,13 +1110,13 @@ public static class NormalCombatRewardSequencePredictor
         string groupId,
         OpeningRewardContinuation continuation,
         IReadOnlyList<OpeningRewardRouteDescriptor> equivalentRoutes,
-        string issueCode, IReadOnlyList<NormalCombatRewardBattleResult>? completedBattles = null) => new(
+        string issueCode, IReadOnlyList<NormalCombatRewardBattleResult>? observedBattles = null) => new(
         groupId,
         continuation,
         equivalentRoutes,
-        completedBattles is { Count: > 0 } ? SeedDomainEvaluationStatus.Evaluated : SeedDomainEvaluationStatus.Unknown,
-        completedBattles ?? Array.Empty<NormalCombatRewardBattleResult>(),
-        completedBattles is { Count: > 0 } ? PredictionPrecision.Partial : PredictionPrecision.Unknown,
+        observedBattles is { Count: > 0 } ? SeedDomainEvaluationStatus.Evaluated : SeedDomainEvaluationStatus.Unknown,
+        observedBattles ?? Array.Empty<NormalCombatRewardBattleResult>(),
+        observedBattles is { Count: > 0 } ? PredictionPrecision.Partial : PredictionPrecision.Unknown,
         continuation.Authority,
         SnapshotCompleteness.Partial,
         issueCode,
@@ -1182,11 +1133,8 @@ public static class NormalCombatRewardSequencePredictor
             return new ContinuationSelection(real, real.Length, 0, 0);
         }
 
-        // SearchExact has no "all legal routes" product mode in P10-RP1. A
-        // malformed request must fail closed rather than silently restoring the
-        // historical AnyLegalSameRoute semantics.
         if (request.RouteSelectionMode == NormalCombatRewardRouteSelectionMode.AllRealRoutes)
-            return new ContinuationSelection(Array.Empty<OpeningRewardContinuation>(), real.Length, 0, real.Length);
+            return new ContinuationSelection(real, real.Length, 0, 0);
 
         if (request.RouteSelectionMode == NormalCombatRewardRouteSelectionMode.PinnedRealRoute)
         {
@@ -1318,7 +1266,7 @@ public static class NormalCombatRewardSequencePredictor
     {
         // Post-combat reward-pool membership is distinct from the combat-only
         // CanBeGeneratedInCombat filter. Keep original ordering and duplicates.
-        return (authority.CharacterRewardPool!
+        return ((authority.CharacterRewardPool ?? [])
             .Where(card => worldAuthority?.Beta109Generation?.IsMultiplayer == true || !card.IsMultiplayerOnly)
             .Where(card => card.EligibleForPostCombatRewardByPoolMembership)
             .Where(card => card.IsUnlockedInCapturedPool)

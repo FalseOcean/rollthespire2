@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text;
 using System.Text.Json;
 using Godot;
 using HarmonyLib;
@@ -21,6 +22,7 @@ using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Ui.InRunOperations;
+using RolltheSpire2.Ui.InRunConsole;
 
 internal static partial class UiSurfaceChecks
 {
@@ -36,6 +38,69 @@ internal static partial class UiSurfaceChecks
     {
         if (_transformConfirmationInjectSourceFailure)
             throw new InvalidOperationException("TransformConfirmationInjectedSourceDiscoveryFailure");
+    }
+
+    private static async Task RunTransformConsoleFreshness(Node root, string output, ModRuntimeSnapshot runtime,
+        RunState run, Player player, NOverlayStack overlays)
+    {
+        async Task Frames(int count = 4)
+        { for (int i = 0; i < count; i++) await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame); }
+        void Check(bool condition, string reason)
+        { if (!condition) throw new InvalidOperationException("TransformConsoleFreshness: " + reason); }
+
+        var reward = new RelicReward(ModelDb.Relic<Astrolabe>().ToMutable(), player);
+        var rewards = new RewardsSet(player).WithCustomRewards([reward]); await rewards.GenerateWithoutOffering();
+        _ = RunManager.Instance.RewardsSetSynchronizer.BeginRewardsSet(rewards);
+        var rewardScreen = NRewardsScreen.ShowScreen(rewards, false, run); await Frames();
+        var selection = RunManager.Instance.RewardsSetSynchronizer.SelectLocalReward(reward);
+        for (int frame = 0; frame < 180 && overlays.Peek() is not NDeckTransformSelectScreen; frame++) await Frames(1);
+        Check(overlays.Peek() is NDeckTransformSelectScreen && !selection.IsCompleted,
+            "native Astrolabe reaches a real pending selector");
+        var selector = (NDeckTransformSelectScreen)overlays.Peek()!;
+        var originals = PredictorOperationCapture.Read<IReadOnlyList<CardModel>>(selector, "_cards").Take(3).ToArray();
+        var selected = PredictorOperationCapture.Read<HashSet<CardModel>>(selector, "_selectedCards");
+        foreach (var card in originals)
+            AccessTools.Method(typeof(NDeckTransformSelectScreen), "OnCardClicked").Invoke(selector, [card]);
+        await Frames();
+        var view = PredictorOperationCapture.Read<NTransformPreview>(selector, "_transformPreview");
+        var after = PredictorOperationCapture.Read<Control>(view, "_after");
+        Check(view.IsVisibleInTree() && after.GetChildren().OfType<NPreviewCardHolder>().Count() == 3 &&
+            selected.SequenceEqual(originals), "native confirmation presents three selected cards");
+
+        var console = new InRunConsoleOverlay();
+        console.Initialize(run, runtime, overlays, 50, 100);
+        overlays.Push(console); await Frames();
+        Check(ReferenceEquals(overlays.Peek(), console) && !view.IsVisibleInTree(),
+            "enabled RT2 singleplayer console can cover the pending transform screen");
+        var removed = originals[0];
+        var command = new ConsoleActionRequest
+        {
+            Operation = "card-remove", RequestId = "pending-transform-remove", Seed = run.Rng.StringSeed,
+            Floor = run.TotalFloor, Location = run.RunLocation.ToString(), Models = [removed.Id.ToString()],
+            Pile = PileType.Deck, Indices = [player.Deck.Cards.ToList().IndexOf(removed)],
+            Snapshot = ConsoleActions.CardSnapshot(player, PileType.Deck)
+        };
+        var result = new ConsoleActionCommand().Process(player,
+            [Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(command)))]);
+        Check(result.success && result.task != null, "native console dispatcher admitted removing the master card");
+        await result.task!;
+        Check(!player.Deck.Cards.Contains(removed) && selected.SequenceEqual(originals) && !selection.IsCompleted,
+            "the deck changed while the selected identity, order and native task stayed pending");
+        console.Close();
+        for (int frame = 0; frame < 40; frame++) await Frames();
+        var remainingFaces = after.GetChildren().OfType<NPreviewCardHolder>().Count(holder => holder.IsVisibleInTree());
+        bool unavailable = after.GetChildren().OfType<Label>().Any(label => label.IsVisibleInTree() &&
+            (label.Text.Contains("unavailable", StringComparison.OrdinalIgnoreCase) || label.Text.Contains("不可用")));
+        File.WriteAllText(Path.Combine(output, "transform-console-freshness.json"), JsonSerializer.Serialize(new
+        {
+            peekOriginal = ReferenceEquals(overlays.Peek(), selector), selectionPending = !selection.IsCompleted,
+            removed = removed.Id.ToString(), sameSelected = selected.SequenceEqual(originals), remainingFaces, unavailable
+        }));
+        Check(ReferenceEquals(overlays.Peek(), selector) && unavailable && remainingFaces == 0 && !selection.IsCompleted,
+            "resuming the same native confirmation must not show cards for the old master deck");
+        AccessTools.Method(typeof(NDeckTransformSelectScreen), "CloseSelection").Invoke(selector, [null]);
+        await Frames();
+        overlays.Remove(rewardScreen);
     }
 
     // A real suspended reward-obtain and native transform confirmation, mounted

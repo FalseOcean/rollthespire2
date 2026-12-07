@@ -205,7 +205,8 @@ internal sealed partial class NeowOperationOverlay : Control
                     section.Rows.Any(row => row.Cards.Any(card => !MapUsesCardFace(card))) ||
                     section.CardGroups.Any(group => group.Cards.Any(card => !MapUsesCardFace(card))));
                 bool text = separateEffect || primarySource != preview.Source || purchaseWithRestock && section.Source == primarySource ||
-                    style.Text != OperationTextMode.None || mapNeedsCardNames;
+                    style.Text != OperationTextMode.None || mapNeedsCardNames ||
+                    section.Rows.Any(row => !row.Models.IsEmpty && row.Action == OperationPreviewAction.Choose);
                 bool compactEventCardNames = OperationDisplayPolicy.CompactEventCardNames(preview, section,
                     !suppressBranchCards, MapCardPresentation);
                 var sectionBlock = block;
@@ -584,6 +585,9 @@ internal sealed partial class NeowOperationOverlay : Control
 
     private static string LocalizedLabel(ModelKey source, string? value)
     {
+        if (value?.StartsWith("KaleidoscopeGroup:", StringComparison.Ordinal) == true &&
+            int.TryParse(value.AsSpan("KaleidoscopeGroup:".Length), out int group))
+            return UiText.Format("operation.group", group);
         if (value == "HeldRelicThisVictory") return UiText.Get("operation.heldRelic.thisVictory");
         if (value == "HeldRelicEliteVictory") return UiText.Get("operation.heldRelic.eliteVictory");
         if (value == "HeldRelicNoUpgradeTarget") return UiText.Get("operation.heldRelic.noUpgradeTarget");
@@ -606,6 +610,8 @@ internal sealed partial class NeowOperationOverlay : Control
         if (value == "CardTargetConditional") return UiText.Get("operation.current.selection.order");
         if (value == "RewardRerollSameRecipe") return UiText.Get("operation.label.sameRewardRerolls");
         if (value == "RewardRerollOrdinal") return UiText.Get("operation.place.this.group");
+        if (value.StartsWith("RewardRerollAfter:", StringComparison.Ordinal))
+            return UiText.Format("operation.rerollAfterRewards", value["RewardRerollAfter:".Length..]);
         if (value.StartsWith("RewardRerollStep:", StringComparison.Ordinal) && int.TryParse(value[17..], out int rerollStep))
             return UiText.Format("operation.rerollStep", rerollStep);
         if (value.StartsWith("RewardSacrificeStep:", StringComparison.Ordinal) && int.TryParse(value[20..], out int sacrificeStep))

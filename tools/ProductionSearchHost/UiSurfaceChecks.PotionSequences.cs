@@ -128,8 +128,9 @@ internal static partial class UiSurfaceChecks
                 var selected = pool.Where(c => type == null || c.Type == type);
                 // Same native player-count filtering used by GetDistinctForCombat,
                 // before FilterForCombat/TakeRandom; omit only combat card creation.
-                selected = (IEnumerable<CardModel>)AccessTools.Method(typeof(CardFactory), "FilterForPlayerCount")
-                    .Invoke(null, [run, selected])!;
+                var filter = AccessTools.Method(typeof(CardFactory), "FilterForRun") ??
+                    AccessTools.Method(typeof(CardFactory), "FilterForPlayerCount");
+                selected = (IEnumerable<CardModel>)filter.Invoke(null, [run, selected])!;
                 return CardFactory.FilterForCombat(selected).TakeRandom(count, rng);
             }
             return key == "OROBIC_ACID" ? Generate(own, CardType.Attack, 1).Concat(Generate(own, CardType.Skill, 1))
@@ -137,7 +138,7 @@ internal static partial class UiSurfaceChecks
                 Generate(key is "COLORLESS_POTION" or "COSMIC_CONCOCTION" ? colorless : own, key switch
                 { "ATTACK_POTION" => CardType.Attack, "SKILL_POTION" => CardType.Skill, "POWER_POTION" => CardType.Power, _ => null }, 3).ToArray();
         }
-        void CheckCardOracle(OperationPreview preview, PredictorOperationPotionObservation observation)
+        (int Groups, int Depth) CheckCardOracle(OperationPreview preview, PredictorOperationPotionObservation observation)
         {
             string before = signature(), detachedBefore = ObservationSignature(observation);
             var source = observation.Source;
@@ -209,6 +210,7 @@ internal static partial class UiSurfaceChecks
                 "native cloned CardFactory oracle preserves every explicit legal route while merging equal ordered cards within a depth: " + source.Potion.Key.Entry);
             check(signature() == before && ObservationSignature(observation) == detachedBefore,
                 "native identity oracle and forecast leave live and captured input unchanged");
+            return (expected.GroupBy(row => (row.Depth, row.Cards)).Count(), expected.Max(row => row.Depth));
         }
         void InspectCards(NeowOperationOverlay view, OperationPreview preview)
         {
@@ -399,6 +401,29 @@ internal static partial class UiSurfaceChecks
                 directColorless = colorlessDirect.Cards, directCosmic = cosmicDirect.Cards });
 
             // A heterogeneous current inventory keeps distinct results.
+            await Leave(); ClearInventory();
+            var power = Add("POWER_POTION");
+            Add("COLORLESS_POTION");
+            var directSource = new PredictorOperationPotionSource(new(PredictorLiveRunCapture.Id(power),
+                PredictorLiveRunCapture.Key(power)), player.PotionSlots.ToList().IndexOf(power));
+            var directObservation = PredictorOperationPotionTargetCapture.CaptureLive(run, player.NetId,
+                runtime.Detection.NormalizedVersion, directSource, includeOrder: false);
+            var directPools = directObservation.Context.Operation!.CombatCardPools!;
+            check(!directPools.CharacterCards.IsDefault && directPools.ColorlessCards.IsDefault &&
+                directPools.MelodyCards.IsDefault &&
+                !Capture(power).Context.Operation!.CombatCardPools!.ColorlessCards.IsDefault,
+                "power bottle reads the colorless pool only for an enabled order with a colorless predecessor");
+            var withOrders = Capture(power);
+            var operationWithOrders = withOrders.Context.Operation!;
+            var missingColorless = withOrders with { Context = withOrders.Context with { Operation = operationWithOrders with
+                { CombatCardPools = operationWithOrders.CombatCardPools! with { ColorlessCards = default } } } };
+            var availableGroups = Groups(PotionOperationPreview.Build(missingColorless));
+            check(availableGroups.Length == 1 &&
+                GroupSignature(availableGroups[0]) == GroupSignature(Groups(PotionOperationPreview.Build(directObservation))[0]) &&
+                availableGroups[0].IconPaths.SelectMany(ExpandOperationIconPath).All(path => path.Length == 1),
+                "missing predecessor pool keeps the exact direct power bottle and stops only the colorless order");
+            _ = ObservationSignature(directObservation);
+
             // Three identical bottles collapse to one recipe per use position.
             foreach (bool mixed in new[] { true, false })
             {
@@ -406,13 +431,13 @@ internal static partial class UiSurfaceChecks
                 var potion = Add("ATTACK_POTION");
                 Add(mixed ? "SKILL_POTION" : "ATTACK_POTION"); Add(mixed ? "POWER_POTION" : "ATTACK_POTION");
                 var holder = await Mount(potion); var observation = Capture(potion);
-                var expected = PotionOperationPreview.Build(observation); CheckCardOracle(expected, observation);
+                var expected = PotionOperationPreview.Build(observation); var reference = CheckCardOracle(expected, observation);
                 check(Groups(expected).Select(g => g.IconPaths[0].Segments.Sum(segment => segment.Length)).Distinct().Order().SequenceEqual([1, 2, 3]) &&
-                    Groups(expected).Length == (mixed ? 4 : 3), "three actual bottles retain all first-to-third-use recipes and equivalent predecessor identities coalesce");
+                    Groups(expected).Length == (observation.Context.UsesNonCombatGeneration ? reference.Groups : mixed ? 4 : 3), "three actual bottles retain all first-to-third-use recipes and equivalent predecessor identities coalesce");
                 if (mixed)
                 {
-                    // Both predecessors consume no RNG in this reduced legal
-                    // pool. Equal results merge but retain every genuine route.
+                    // Both predecessor orders give the same card in this one-card pool.
+                    // Equal results merge but retain every genuine route.
                     var operation = observation.Context.Operation!;
                     var pools = operation.CombatCardPools!;
                     var reduced = observation with { Context = observation.Context with { Operation = operation with
@@ -458,9 +483,9 @@ internal static partial class UiSurfaceChecks
                     var potion = Add("ATTACK_POTION");
                     foreach (string key in scenario.Others) Add(key);
                     var holder = await Mount(potion); var observation = Capture(potion);
-                    var expected = PotionOperationPreview.Build(observation); CheckCardOracle(expected, observation);
-                    check(Groups(expected).Length == scenario.Groups && Groups(expected).Count(group => group.IconPaths[0].Segments.Sum(segment => segment.Length) == 1) == 1 &&
-                        Groups(expected).Max(group => group.IconPaths[0].Segments.Sum(segment => segment.Length)) == scenario.Depth,
+                    var expected = PotionOperationPreview.Build(observation); var reference = CheckCardOracle(expected, observation);
+                    check(Groups(expected).Length == (observation.Context.UsesNonCombatGeneration ? reference.Groups : scenario.Groups) && Groups(expected).Count(group => group.IconPaths[0].Segments.Sum(segment => segment.Length) == 1) == 1 &&
+                        Groups(expected).Max(group => group.IconPaths[0].Segments.Sum(segment => segment.Length)) == (observation.Context.UsesNonCombatGeneration ? reference.Depth : scenario.Depth),
                         "expanded actual bottles select the expected recipe count/depth at the eight-group boundary: " + scenario.Name);
                     await exercise("potion-sequence-dense-" + scenario.Name, holder, holder, "ATTACK_POTION", null,
                         preview => JsonSerializer.Serialize(preview) == JsonSerializer.Serialize(expected),
@@ -469,9 +494,15 @@ internal static partial class UiSurfaceChecks
                             InspectCards(view, preview);
                             var stacks = Descendants(view).OfType<Control>().Where(control =>
                                 control.Name.ToString().StartsWith("Rt2NeowCardStack_", StringComparison.Ordinal)).ToArray();
-                            check(stacks.All(stack => Math.Abs(stack.GlobalPosition.Y - stacks[0].GlobalPosition.Y) < .2f) &&
-                                stacks.Zip(stacks.Skip(1)).All(pair => pair.First.GetGlobalRect().End.X <= pair.Second.GlobalPosition.X),
-                                "all potion possibility groups occupy one left-to-right row, including exactly eight recipe groups");
+                            // Modern child-stream shuffles merge more routes into one result.
+                            // Long route captions may require the layout's multi-row fallback.
+                            bool oneRow = stacks.All(stack => Math.Abs(stack.GlobalPosition.Y - stacks[0].GlobalPosition.Y) < .2f);
+                            check((oneRow || observation.Context.UsesNonCombatGeneration) &&
+                                stacks.SelectMany((stack, i) => stacks.Skip(i + 1)
+                                    .Select(other => stack.GetGlobalRect().Intersects(other.GetGlobalRect()))).All(overlap => !overlap) &&
+                                (!oneRow || stacks.Zip(stacks.Skip(1)).All(pair =>
+                                    pair.First.GetGlobalRect().End.X <= pair.Second.GlobalPosition.X)),
+                                "dense route groups have distinct visible regions and read left to right within a single row");
                             float baselineScale = .6f * Math.Min(view.GetViewportRect().Size.X / 1920f,
                                 view.GetViewportRect().Size.Y / 1080f);
                             var faces = Descendants(view).OfType<NCard>().ToArray();

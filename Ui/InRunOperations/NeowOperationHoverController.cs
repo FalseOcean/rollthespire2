@@ -74,7 +74,9 @@ internal sealed partial class NeowOperationHoverController : Control
     private PredictorOperationSnapshot? _snapshot;
     private string? _stamp;
     private PredictorOperationPotionObservation? _potionObservation;
+    private HeldRelicOperationResult? _heldRelicProgress;
     private HeldRelicOperationObservation? _heldRelicObservation;
+    private RestDigOperationObservation? _restDigObservation;
     private PredictorOperationCapture.EventHoverSource? _eventHoverSource;
     private CancellationTokenSource? _cancellation;
     private Task<OperationPreview>? _work;
@@ -83,7 +85,7 @@ internal sealed partial class NeowOperationHoverController : Control
     private ulong? _viewLayoutFrame;
     private readonly OperationCardDisplayReuse _cardDisplays = new();
     private double _poll;
-    private bool _captureQueued;
+    private bool _captureQueued, _showingMainThreadFailure;
     private NDeckTransformSelectScreen? _directTransformSelector;
     internal sealed class HoverTiming
     {
@@ -172,7 +174,8 @@ internal sealed partial class NeowOperationHoverController : Control
             case NMerchantSlot merchant when OperationSurfaceHoverCapture.TryShop(merchant, out run, out long entryId, out var shopSource):
                 request = new(Kind.Shop, shopSource, entryId); return true;
             case NRestSiteButton rest when OperationSurfaceHoverCapture.TryRest(rest, out run, out var action):
-                request = new(Kind.Rest, new("RELIC", action == PredictorRestAction.Dig ? "SHOVEL" : "DREAM_CATCHER"), Rest: action); return true;
+                request = new(Kind.Rest, new("RELIC", action == PredictorRestAction.Dig ? "SHOVEL" : "DREAM_CATCHER"),
+                    PredictorLiveRunCapture.Id(rest.Option), Rest: action); return true;
             case NCardRewardAlternativeButton alternative when OperationSurfaceHoverCapture.TryRewardAlternative(alternative, out run,
                 out long rewardId, out string optionId, out long? wingId):
                 request = new(Kind.RewardAlternative, default, rewardId, Option: optionId, Wing: wingId); return true;
@@ -221,6 +224,7 @@ internal sealed partial class NeowOperationHoverController : Control
     }
     public override void _Process(double delta)
     {
+        bool ownerConfirmed = false;
         try
         {
             if (!InRunFeaturePreferences.OperationPredictionEnabled) { Clear(); return; }
@@ -238,6 +242,12 @@ internal sealed partial class NeowOperationHoverController : Control
                         ";modal=" + NModalContainer.Instance?.OpenModal?.GetType().Name);
                 }
                 Clear(); return;
+            }
+            ownerConfirmed = true;
+            if (_showingMainThreadFailure)
+            {
+                PositionView();
+                return;
             }
             if ((_policyPoll -= delta) <= 0)
             {
@@ -262,9 +272,8 @@ internal sealed partial class NeowOperationHoverController : Control
                     return;
                 }
                 long rendering = Stopwatch.GetTimestamp();
-                PresentPreview(preview);
+                PrepareView(preview);
                 _timing.RenderMs = Elapsed(rendering);
-                _preparedPreview = preview;
                 if (!_view!.HasPendingCardFaces) PublishPreparedView();
                 return;
             }
@@ -276,21 +285,20 @@ internal sealed partial class NeowOperationHoverController : Control
                 if (!pending.HasPendingCardFaces) PublishPreparedView();
                 return;
             }
+            if (_preparedPreview != null)
+            {
+                PublishPreparedView();
+                return;
+            }
             // A pending worker cannot publish without the check above. Reading
             // the same scene while it computes would only duplicate that work.
             if (!_captureQueued && _work == null && _stamp != null && (_poll -= delta) <= 0)
             {
                 _poll = .5;
                 long checking = Stopwatch.GetTimestamp();
-                string? current = _request?.Kind == Kind.ModOperation
-                    ? ModOperationObservationStamp()
-                    : _eventHoverSource is { } eventSource ? PredictorOperationCapture.EventHoverObservationStamp(_run!, eventSource)
-                    : _directTransformSelector != null
-                    ? PredictorOperationCapture.DirectTransformObservationStamp(_snapshot!, _run!, _directTransformSelector)
-                    : _heldRelicObservation is { } heldRelic ? PredictorLiveRunCapture.HeldRelicObservationStamp(_run!, heldRelic)
-                    : _potionObservation is { } potion ? PredictorOperationPotionTargetCapture.ObservationStamp(
-                        _run!, potion.Context.Operation!.PlayerId, potion.Source) :
-                    PredictorOperationCapture.ObservationStamp(_run!, _snapshot!.Context.Catalog!, NGame.Instance, _snapshot.Context.VersionResolution.SemanticProfileId);
+                string? current = TryObserveScopedOperation(null, out var stamp) ? stamp :
+                    PredictorOperationCapture.ObservationStamp(_run!, _snapshot!.Context.Catalog!, NGame.Instance,
+                        _snapshot.Context.VersionResolution.SemanticProfileId, (_snapshot.Scene as PredictorOperationShopScene)?.HoveredEntryId);
                 _timing.PollObservationMs += Elapsed(checking); _timing.PollCount++;
                 if (_request?.Kind == Kind.CardTarget && _timing.PollCount == 1) LogTiming("first-poll");
                 if (current != _stamp) { QueueRefresh(); return; }
@@ -300,39 +308,109 @@ internal sealed partial class NeowOperationHoverController : Control
         catch (Exception error)
         {
             RuntimeLog.Fault("operationUiFailed=true;stage=main-thread-capture-or-publication;source=" + _request?.Source, error);
+            if (_snapshot != null && _demand?.PublicSacrificeProgress is { } progress)
+            {
+                PrepareSacrificeProgress(progress);
+                return;
+            }
+            if (ownerConfirmed && !_showingMainThreadFailure && _request is { } failedRequest)
+            {
+                try
+                {
+                    QueueRefresh();
+                    _captureQueued = false;
+                    _showingMainThreadFailure = true;
+                    // The current native owner can display the failure even
+                    // though there is no trustworthy result to publish.
+                    PrepareView(new(failedRequest.Source, [], [], false, [], [])
+                    { Faults = [new("MainThreadCaptureOrPublication", [], error)] });
+                    _preparedPreview = null;
+                    return;
+                }
+                catch (Exception displayError)
+                {
+                    RuntimeLog.Fault("operationUiFailed=true;stage=main-thread-failure-display;source=" + failedRequest.Source, displayError);
+                }
+            }
             Clear();
         }
     }
 
     private void PublishPreparedView()
     {
-        // Faces can take several frames to prepare. Validate the actual inputs
-        // at publication, even when every displayed face was reused.
+        // Keep the preview transparent until Godot has laid it out. Check the
+        // current policy and game inputs on the frame that can actually show it.
+        if (_viewLayoutFrame == Engine.GetProcessFrames())
+        {
+            PositionView();
+            return;
+        }
         long checking = Stopwatch.GetTimestamp();
-        bool fresh = _request?.Kind == Kind.ModOperation
-            ? ModOperationObservationStamp() == _stamp
-            : _eventHoverSource is { } eventSource
-            ? PredictorOperationCapture.EventHoverObservationStamp(_run!, eventSource, _timing.Publication) == _stamp
-            : _directTransformSelector != null
-            ? PredictorOperationCapture.DirectTransformObservationStamp(_snapshot!, _run!, _directTransformSelector) == _stamp
-            : _heldRelicObservation is { } heldRelic
-            ? PredictorLiveRunCapture.HeldRelicObservationStamp(_run!, heldRelic) == _stamp
-            : _potionObservation is { } potion
-            ? PredictorOperationPotionTargetCapture.ObservationStamp(_run!, potion.Context.Operation!.PlayerId, potion.Source) == _stamp
-            : _snapshot != null && (_request?.Kind == Kind.CardTarget && _owner is NCardHolder holder &&
-                PredictorOperationCapture.TransformSelector(holder) != null
-                ? PredictorOperationCapture.IsCurrentSelection(_snapshot, _run!, _version, NGame.Instance, _timing.Publication)
-                : PredictorOperationCapture.IsCurrent(_snapshot, _run!, _version, NGame.Instance, _timing.Publication));
+        bool fresh = _demand is { } demand && demand.SamePolicy(CaptureDemand()) &&
+            (demand.PublicSacrificeProgress != null && _snapshot == null || CurrentOperationInputs());
         _timing.PublishCaptureMs = Elapsed(checking);
         if (!fresh) { QueueRefresh(); return; }
         if (_request?.Kind == Kind.CardTarget && _preparedPreview is { } preview)
             RuntimeLog.Info("operationCardHover=true;stage=publication;visibleContent=true;paths=" +
                 preview.Branches.Sum(branch => branch.PathsExamined) + ";faults=" + preview.Faults.Length);
         _preparedPreview = null;
-        _poll = .5;
+        _poll = _policyPoll = .5;
         long placement = Stopwatch.GetTimestamp();
         PositionView(); _timing.PlacementMs = Elapsed(placement);
         if (_request?.Kind == Kind.CardTarget || _request?.Source.Entry == "THE_FUTURE_OF_POTIONS") LogTiming("published");
+    }
+
+    private bool CurrentOperationInputs()
+    {
+        if (TryObserveScopedOperation(_timing.Publication, out var stamp)) return stamp == _stamp;
+        return _snapshot != null && (_request?.Kind == Kind.CardTarget && _owner is NCardHolder holder &&
+            PredictorOperationCapture.TransformSelector(holder) != null
+            ? PredictorOperationCapture.IsCurrentSelection(_snapshot, _run!, _version, NGame.Instance, _timing.Publication)
+            : PredictorOperationCapture.IsCurrent(_snapshot, _run!, _version, NGame.Instance, _timing.Publication));
+    }
+
+    // A scoped observation with unavailable inputs is stale. An operation
+    // captured in full instead uses its full/selection publication check.
+    private bool TryObserveScopedOperation(PredictorOperationCapture.CaptureTiming? timing, out string? stamp)
+    {
+        if (_request?.Kind == Kind.ModOperation) stamp = ModOperationObservationStamp();
+        else if (_eventHoverSource is { } source) stamp = PredictorOperationCapture.EventHoverObservationStamp(_run!, source, timing);
+        else if (_restDigObservation != null)
+        {
+            stamp = CurrentRestDig()?.Stamp;
+            if (timing == null && _restDigObservation.ObtainIssue != null && stamp == _restDigObservation.Stamp)
+            {
+                try
+                {
+                    PredictorOperationCapture.Capture(_run!, _version, NGame.Instance);
+                    stamp += ":obtain-ready";
+                }
+                catch (Exception error) when (error is not OperationCanceledException) { }
+            }
+        }
+        else if (_directTransformSelector != null)
+            stamp = PredictorOperationCapture.DirectTransformObservationStamp(_snapshot!, _run!, _directTransformSelector);
+        else if (_heldRelicProgress != null) stamp = PredictorLiveRunCapture.FishingRodProgress(_run!, _request!.Id).Stamp;
+        else if (_heldRelicObservation is { } held)
+        {
+            try { stamp = PredictorLiveRunCapture.HeldRelicObservationStamp(_run!, held); }
+            catch (Exception error) when (error is not OperationCanceledException && _request!.Source.Entry == "FISHING_ROD")
+            { stamp = PredictorLiveRunCapture.FishingRodProgress(_run!, held.RelicId).Stamp; }
+        }
+        else if (_potionObservation is { } potion)
+            stamp = PredictorOperationPotionTargetCapture.ObservationStamp(_run!, potion.Context.Operation!.PlayerId, potion.Source, _demand!.Potion.IncludeOrder);
+        else { stamp = null; return false; }
+        return true;
+    }
+
+    private RestDigOperationObservation? CurrentRestDig()
+    {
+        try { return PredictorOperationCapture.CapturePassiveDig(_run!, _request!.Id, NGame.Instance, includeActive: true); }
+        catch (Exception error)
+        {
+            RuntimeLog.WarnException("operationDigIdentityCaptureFailed=true;fullCaptureAvailable=true;option=" + _request?.Id, error);
+            return null;
+        }
     }
 
     private void BeginPrediction()
@@ -343,13 +421,12 @@ internal sealed partial class NeowOperationHoverController : Control
         _demand = CaptureDemand(); _policyPoll = .5;
         var demand = _demand;
         if (!demand.MayPredict) { HideView(); return; }
-        if (demand.PublicSacrificeProgress is { } progress)
+        if (demand.PublicSacrificeProgress is { } progress && !demand.Surface.IncludeRewardAlternative &&
+            !demand.Surface.IncludeRewardSequence && !demand.Surface.IncludeConditionalRestock && !demand.Surface.IncludeRestockWhetstone)
         {
             // Only a public Wing counter remains visible. Its value is part of
             // the lightweight demand observation; no RNG snapshot is needed.
-            PresentPreview(new(new("RELIC", "PAELS_WING"), [], [], false, [], [])
-            { OptionKey = "SACRIFICE", Notices = ["RewardSacrificeProgress:" + progress] });
-            PositionView();
+            PrepareSacrificeProgress(progress);
             return;
         }
         var request = _request!;
@@ -362,15 +439,50 @@ internal sealed partial class NeowOperationHoverController : Control
         else if (request.Kind == Kind.Potion)
         {
             _potionObservation = PredictorOperationPotionTargetCapture.CaptureLive(_run!, LocalContext.GetMe(_run!)!.NetId,
-                _version, request.PotionSource!, _potionObservation);
+                _version, request.PotionSource!, _potionObservation, demand.Potion.IncludeOrder);
             _snapshot = null;
             _stamp = _potionObservation.Stamp;
             timing.CaptureMs = Elapsed(capture);
         }
         else if (request.Kind == Kind.HeldRelic)
         {
-            _heldRelicObservation = PredictorLiveRunCapture.CaptureHeldRelic(_run!, _version, request.Id, _heldRelicObservation);
-            _stamp = _heldRelicObservation.Stamp;
+            _heldRelicProgress = null;
+            try
+            {
+                _heldRelicObservation = PredictorLiveRunCapture.CaptureHeldRelic(_run!, _version, request.Id, _heldRelicObservation);
+                _stamp = _heldRelicObservation.Stamp;
+            }
+            catch (Exception error) when (error is not OperationCanceledException && request.Source.Entry == "FISHING_ROD")
+            {
+                var rodTiming = PredictorLiveRunCapture.FishingRodProgress(_run!, request.Id);
+                if (rodTiming.Combat == HeldRelicCombat.Transition) throw;
+                _heldRelicObservation = null;
+                _heldRelicProgress = new([], rodTiming.Remaining,
+                    rodTiming.Remaining == 1 && rodTiming.Combat == HeldRelicCombat.Monster, TargetIssue: error);
+                _stamp = rodTiming.Stamp;
+            }
+            timing.CaptureMs = Elapsed(capture);
+        }
+        else if (request is { Kind: Kind.Rest, Rest: PredictorRestAction.Dig } &&
+            CurrentRestDig() is { } dig)
+        {
+            if (dig.MayHaveObtain)
+            {
+                try
+                {
+                    _snapshot = PredictorOperationCapture.Capture(_run!, _version, NGame.Instance, out _stamp, timing.Capture);
+                }
+                catch (Exception error) when (error is not OperationCanceledException)
+                {
+                    _restDigObservation = dig with { ObtainIssue = error };
+                    _stamp = dig.Stamp;
+                }
+            }
+            else
+            {
+                _restDigObservation = dig;
+                _stamp = dig.Stamp;
+            }
             timing.CaptureMs = Elapsed(capture);
         }
         else
@@ -389,14 +501,25 @@ internal sealed partial class NeowOperationHoverController : Control
                 if (direct) _directTransformSelector = selector;
             }
             else if (!scopedEvent)
-                _snapshot = PredictorOperationCapture.Capture(_run!, _version, NGame.Instance, out _stamp, timing.Capture);
+            {
+                try { _snapshot = PredictorOperationCapture.Capture(_run!, _version, NGame.Instance, out _stamp, timing.Capture,
+                    request.Kind == Kind.Shop ? request.Id : null); }
+                catch (Exception error) when (error is not OperationCanceledException && demand.PublicSacrificeProgress.HasValue)
+                {
+                    RuntimeLog.WarnException("operationSacrificeCaptureFailed=true;reward=" + request.Id, error);
+                    PrepareSacrificeProgress(demand.PublicSacrificeProgress.Value);
+                    return;
+                }
+            }
             timing.CaptureMs = Elapsed(capture);
         }
         var snapshot = _snapshot;
         var potionObservation = _potionObservation;
+        var heldRelicProgress = _heldRelicProgress;
         var heldRelicObservation = _heldRelicObservation;
         var modSnapshot = _modSnapshot;
-        string? fingerprint = modSnapshot?.Fingerprint ?? snapshot?.Fingerprint ?? heldRelicObservation?.Stamp;
+        var restDigObservation = _restDigObservation;
+        string? fingerprint = modSnapshot?.Fingerprint ?? snapshot?.Fingerprint ?? heldRelicObservation?.Stamp ?? restDigObservation?.Stamp;
         bool playRoyalties = _owner is NEventOptionButton eventButton &&
             RoyaltiesChoices.TryGetValue(eventButton.Option, out var hypothesis) && hypothesis.Played;
         if (request.Kind == Kind.CardTarget) RuntimeLog.Info("operationCardHover=true;stage=capture;scene=" + snapshot?.Scene.GetType().Name +
@@ -414,10 +537,13 @@ internal sealed partial class NeowOperationHoverController : Control
                         demand.IncludeEventContinuation, demand.IncludeEventCombat),
                     Kind.Shop => SurfaceOperationPreview.BuildShop(snapshot!, request.Id, token, demand.Surface),
                     Kind.ModOperation => modSnapshot!.Predict(token),
+                    Kind.Rest when restDigObservation != null => OperationForecastProjection.Project(
+                        SurfaceOperationForecast.BuildPassiveDig(restDigObservation.Relic, restDigObservation.ObtainIssue)),
                     Kind.Rest => SurfaceOperationPreview.BuildRest(snapshot!, request.Rest, token, demand.Surface),
                     Kind.RewardAlternative => SurfaceOperationPreview.BuildRewardAlternative(snapshot!, request.Id, request.Option, request.Wing, token, demand.Surface),
                     Kind.Reward => RelicOperationPreview.Build(snapshot!, [new TakeReward(request.Id)], request.Source, token, demand.IncludeChain),
                     Kind.Potion => PotionOperationPreview.Build(potionObservation!, token, demand.Potion),
+                    Kind.HeldRelic when heldRelicProgress != null => HeldRelicOperationPreview.Build(request.Source, heldRelicProgress),
                     Kind.HeldRelic => HeldRelicOperationPreview.Build(request.Source, heldRelicObservation!),
                     Kind.CardTarget => CardTargetOperationPreview.Build(snapshot!, request.Id, token,
                         demand.IncludeEventContinuation, demand.IncludeEventCombat),
@@ -435,7 +561,8 @@ internal sealed partial class NeowOperationHoverController : Control
                 RuntimeLog.Fault("operationPredictionFailed=true;stage=detached-projection;source=" + request.Source +
                     ";fingerprint=" + fingerprint, error);
                 return new OperationPreview(request.Source, [], [], false, [], [])
-                    { Faults = [new("DetachedProjection", [], error)] };
+                    { Faults = [new("DetachedProjection", [], error)],
+                        Notices = demand.PublicSacrificeProgress is { } known ? ["RewardSacrificeProgress:" + known] : [] };
             }
             finally { timing.WorkerMs = Elapsed(calculating); }
         }, token);
@@ -480,8 +607,9 @@ internal sealed partial class NeowOperationHoverController : Control
 
     private void QueueRefresh()
     {
+        _showingMainThreadFailure = false;
         _cancellation?.Cancel(); _cancellation?.Dispose(); _cancellation = null; _work = null;
-        _snapshot = null; _modSnapshot = null; _stamp = null; _directTransformSelector = null; _eventHoverSource = null; HideView(); _captureQueued = true;
+        _snapshot = null; _modSnapshot = null; _stamp = null; _directTransformSelector = null; _eventHoverSource = null; _restDigObservation = null; HideView(); _captureQueued = true;
     }
 
     private void PositionView()
@@ -558,7 +686,15 @@ internal sealed partial class NeowOperationHoverController : Control
         if (IsInstanceValid(_view)) { _view.Hide(); _view.ReleaseCardDisplays(); RemoveChild(_view); _view.QueueFree(); }
         _view = null;
     }
-    private void PresentPreview(OperationPreview preview)
+    private void PrepareSacrificeProgress(int progress)
+    {
+        _snapshot = null;
+        _stamp = null;
+        PrepareView(new(new("RELIC", "PAELS_WING"), [], [], false, [], [])
+        { OptionKey = "SACRIFICE", Notices = ["RewardSacrificeProgress:" + progress] });
+    }
+
+    private void PrepareView(OperationPreview preview)
     {
         HideView();
         _view = new() { Modulate = new Color(1, 1, 1, 0), StageCardFaces = _request != null };
@@ -566,6 +702,7 @@ internal sealed partial class NeowOperationHoverController : Control
         if (_request?.Kind == Kind.HeldRelic && _owner is NRelicInventoryHolder { Relic.Model: { } held })
             preview = preview with { Heading = held.Title.GetFormattedText() };
         AddChild(_view); _view.SetPreview(preview);
+        _preparedPreview = preview;
         _viewLayoutFrame = _view.SummaryDesiredSize.Y > 0 ? Engine.GetProcessFrames() : null;
     }
     private void RestoreNativeTip()
@@ -575,9 +712,10 @@ internal sealed partial class NeowOperationHoverController : Control
     }
     private void Clear()
     {
+        _showingMainThreadFailure = false;
         _cancellation?.Cancel(); _cancellation?.Dispose(); _cancellation = null; _work = null;
         _snapshot = null; _modSnapshot = null; _stamp = null; _directTransformSelector = null; _eventHoverSource = null; _captureQueued = false;
-        _potionObservation = null; _heldRelicObservation = null;
+        _potionObservation = null; _heldRelicObservation = null; _heldRelicProgress = null; _restDigObservation = null;
         _demand = null; _policyPoll = 0;
         _owner = null; _run = null; _request = null; HideView(); SetProcess(false);
     }

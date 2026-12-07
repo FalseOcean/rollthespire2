@@ -2,6 +2,7 @@ using RolltheSpire2.Compatibility;
 using System.Collections;
 using System.Collections.Immutable;
 using Godot;
+using RolltheSpire2.Bootstrap;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Players;
@@ -23,10 +24,10 @@ namespace RolltheSpire2.Infrastructure.Snapshots;
 
 internal static partial class PredictorOperationCapture
 {
-    private static PredictorOperationScene CaptureScene(RunState run, Player player, PredictorCatalog catalog, Node? root, RngSemanticProfileId semanticProfile)
+    private static PredictorOperationScene CaptureScene(RunState run, Player player, PredictorCatalog catalog, Node? root, RngSemanticProfileId semanticProfile, long? shopEntryId = null)
     {
         var inventoryNode = Nodes<NMerchantInventory>(root).LastOrDefault(n => n.Inventory?.Player == player);
-        if (inventoryNode?.Inventory is { } inventory) return CaptureLiveShop(run, inventory, catalog, inventoryNode.IsOpen, root);
+        if (inventoryNode?.Inventory is { } inventory) return CaptureLiveShop(run, inventory, catalog, inventoryNode.IsOpen, root, shopEntryId);
         // Crystal's native minigame offers ordinary RewardsSet loot before its
         // event callback returns. That live reward stack owns reroll/sacrifice
         // and any child obtain; the finished board cannot represent them.
@@ -35,7 +36,7 @@ internal static partial class PredictorOperationCapture
         if (run.CurrentRoom is EventRoom ev && !crystalLoot)
         {
             if (ev.LocalMutableEvent is MegaCrit.Sts2.Core.Models.Events.FakeMerchant { Inventory: { } fakeInventory } && fakeInventory.Player == player)
-                return CaptureLiveShop(run, fakeInventory, catalog, true, root);
+                return CaptureLiveShop(run, fakeInventory, catalog, true, root, shopEntryId);
             return ev.LocalMutableEvent.Id.Entry == "CRYSTAL_SPHERE" ? CaptureCrystal(run, ev.LocalMutableEvent, root)
                 : ev.LocalMutableEvent is AncientEventModel ancient
                 ? PredictorOperationAncientCapture.Capture(run, ancient, catalog, root)
@@ -45,7 +46,7 @@ internal static partial class PredictorOperationCapture
         {
             var localInventory = MerchantRuntimeBinding.LocalInventory(run, merchant)
                 ?? throw new InvalidOperationException("OperationShopLocalInventoryUnavailable");
-            return CaptureLiveShop(run, localInventory, catalog, false, root);
+            return CaptureLiveShop(run, localInventory, catalog, false, root, shopEntryId);
         }
         if (run.CurrentRoom is RestSiteRoom rest) return CaptureRest(run, player, rest, catalog, root);
         if (run.CurrentRoom is TreasureRoom) return CaptureTreasure(run, player, catalog, root, semanticProfile);
@@ -134,14 +135,13 @@ internal static partial class PredictorOperationCapture
         var selected = nativeRewards.OfType<CardReward>().Where(r =>
             ReadNullable(r, "_currentlyShownScreen") is NCardRewardSelectionScreen s && s.IsInsideTree())
             .Select(r => (long?)Id(r)).SingleOrDefault();
-        var eventRngs = nativeRewards.OfType<CardReward>().Where(r => r.CanReroll)
-            .Select(r => Read<CardCreationOptions>(r, "<RerollOptions>k__BackingField").RngOverride)
-            .Where(r => r != null && !ReferenceEquals(r, player.PlayerRng.Rewards)).Distinct().ToArray();
-        if (eventRngs.Length > 1) throw new NotSupportedException("OperationMultipleRewardRngOverridesNotCaptured");
         PredictorOperationEventRng? eventRng = null;
-        if (eventRngs.FirstOrDefault() is { } rng)
+        // UseEventRng is set only for the current native event's own stream.
+        // Other overrides carry their own source identity and cursor on the recipe.
+        if (rewards.Any(r => r.CanReroll && r.RerollRecipe?.UseEventRng == true) &&
+            player.RunState.CurrentRoom is EventRoom room)
         {
-            var value = rng.ToSerializable();
+            var value = room.LocalMutableEvent.Rng.ToSerializable();
             eventRng = new(value.state0, value.state1, value.state2, value.state3, value.counter);
         }
         // An obtain can open a separate reward set while the player is still
@@ -205,15 +205,19 @@ internal static partial class PredictorOperationCapture
     }
 
     internal static PredictorOperationShopScene CaptureShop(MerchantInventory inventory, PredictorCatalog catalog,
-        bool inventoryOpen, Node? root = null)
+        bool inventoryOpen, Node? root = null, long? hoveredEntryId = null)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
         var entries = ImmutableArray.CreateBuilder<PredictorShopEntry>();
         void Add(MerchantEntry native, PredictorShopEntryKind kind, AbstractModel? model, bool sale = false)
         {
-            var card = model is CardModel c ? Card(c, catalog) : null;
+            bool identityOnly = hoveredEntryId.HasValue && Id(native) != hoveredEntryId;
+            var card = !identityOnly && model is CardModel c ? Card(c, catalog) : null;
             PredictorOperationShopRefill? refill = null;
-            if (native is MerchantCardEntry)
+            string? refillIssue = null;
+            if (!identityOnly && native is MerchantCardEntry && (!hoveredEntryId.HasValue ||
+                inventory.Player.Relics.Any(relic => !relic.IsMelted && relic.Id.Entry == "THE_COURIER")))
+            try
             {
                 var pool = Read<IEnumerable<CardModel>>(native, "_cardPool")
                     .Where(candidate => inventory.Player.RunState.Players.Count > 1
@@ -236,21 +240,26 @@ internal static partial class PredictorOperationCapture
                     nativeType == null ? null : Enum.Parse<EffectCardType>(nativeType.ToString()!),
                     nativeRarity == null ? null : Enum.Parse<EffectCardRarity>(nativeRarity.ToString()!));
             }
+            catch (Exception error) when (error is not OperationCanceledException)
+            {
+                refillIssue = "ShopRefillPool:" + error.GetType().Name + ":" + error.Message;
+                RuntimeLog.WarnException("operation=ShopRefill;entry=" + Id(native), error);
+            }
             entries.Add(new PredictorShopEntry(Id(native), kind, model == null ? null : Key(model), card,
-                Read<int>(native, "_cost"), sale, native.IsStocked, 0) { OperationRefill = refill });
+                Read<int>(native, "_cost"), sale, native.IsStocked, 0) { OperationRefill = refill, IdentityOnly = identityOnly, RefillIssue = refillIssue });
         }
         foreach (var entry in inventory.CharacterCardEntries) Add(entry, PredictorShopEntryKind.CharacterCard, entry.CreationResult?.Card, entry.IsOnSale);
         foreach (var entry in inventory.ColorlessCardEntries) Add(entry, PredictorShopEntryKind.ColorlessCard, entry.CreationResult?.Card, entry.IsOnSale);
         foreach (var entry in inventory.RelicEntries) Add(entry, PredictorShopEntryKind.Relic, entry.Model);
         foreach (var entry in inventory.PotionEntries) Add(entry, PredictorShopEntryKind.Potion, entry.Model);
         if (inventory.CardRemovalEntry is { } removal) Add(removal, PredictorShopEntryKind.CardRemoval, null);
-        return new(entries.ToImmutable(), inventoryOpen);
+        return new(entries.ToImmutable(), inventoryOpen) { HoveredEntryId = hoveredEntryId };
     }
 
     private static PredictorOperationScene CaptureLiveShop(RunState run, MerchantInventory inventory,
-        PredictorCatalog catalog, bool inventoryOpen, Node? root)
+        PredictorCatalog catalog, bool inventoryOpen, Node? root, long? hoveredEntryId = null)
     {
-        var parent = CaptureShop(inventory, catalog, inventoryOpen, root);
+        var parent = CaptureShop(inventory, catalog, inventoryOpen, root, hoveredEntryId);
         parent = parent with { IsMerchantRoom = run.CurrentRoom is MerchantRoom };
         if (CaptureShopRemoval(inventory, root) is { } removal) return parent with { PendingRemoval = removal };
         var receipt = CapturePaidPurchase(inventory);

@@ -82,27 +82,32 @@ internal static class NeowBonesOrderReuse
             if ((streams & Streams.Transformations) != 0)
                 code.AppendLine("state.transformations = rng_initialize(root + plan_u64(37u));");
 
-            int at = source * 5;
-            string Target(int slot) => FormattableString.Invariant($"conditions.values[{at + slot}u]");
-            string count = FormattableString.Invariant($"{plan.Conditions[at]}u");
-            uint flags = plan.Conditions[at + 4] & 0x7fffffffu;
-            string call = source switch
-            {
-                ArcaneScroll => $"execute_arcane_scroll_route({Target(1)},true,state)",
-                HeftyTablet => $"execute_hefty_tablet_route({Target(1)},true,state)",
-                LeadPaperweight => $"execute_lead_paperweight_route({Target(1)},true,state)",
-                LostCoffer => $"execute_lost_coffer_route({count},{Target(1)},{Target(2)},true,state)",
-                ScrollBoxes => FormattableString.Invariant($"execute_scroll_boxes_route({count},{Target(1)},{Target(2)},{Target(3)},{flags}u,true,state)"),
-                Kaleidoscope when (flags & 4u) != 0 => $"execute_kaleidoscope_ordered_route({Target(1)},{Target(2)},state)",
-                Kaleidoscope => $"execute_kaleidoscope_route({count},{Target(1)},{Target(2)},true,state)",
-                PhialHolster => $"execute_phial_holster_route({count},{Target(1)},{Target(2)},true,state)",
-                LeafyPoultice => $"execute_leafy_route({count},{Target(1)},{Target(2)},true,state)",
-                NewLeaf => $"execute_new_leaf_route({Target(1)},true,state)",
-                _ => throw new InvalidOperationException("N.UnknownIndependentBonesObservation")
-            };
+            string call = ObservationCall(plan, source);
             code.Append("if (!").Append(call).AppendLine(") return false;");
         }
         return code.Append("return true;").ToString();
+    }
+
+    internal static string ObservationCall(NeowFamilyGpuPlan plan, byte source)
+    {
+        int at = source * 5;
+        string Target(int slot) => FormattableString.Invariant($"conditions.values[{at + slot}u]");
+        string count = FormattableString.Invariant($"{plan.Conditions[at]}u");
+        uint flags = plan.Conditions[at + 4] & 0x7fffffffu;
+        return source switch
+        {
+            ArcaneScroll => $"execute_arcane_scroll_route({Target(1)},true,state)",
+            HeftyTablet => $"execute_hefty_tablet_route({Target(1)},true,state)",
+            LeadPaperweight => $"execute_lead_paperweight_route({Target(1)},true,state)",
+            LostCoffer => $"execute_lost_coffer_route({count},{Target(1)},{Target(2)},true,state)",
+            ScrollBoxes => FormattableString.Invariant($"execute_scroll_boxes_route({count},{Target(1)},{Target(2)},{Target(3)},{flags}u,true,state)"),
+            Kaleidoscope when (flags & 4u) != 0 => $"execute_kaleidoscope_ordered_route({Target(1)},{Target(2)},state)",
+            Kaleidoscope => $"execute_kaleidoscope_route({count},{Target(1)},{Target(2)},true,state)",
+            PhialHolster => $"execute_phial_holster_route({count},{Target(1)},{Target(2)},true,state)",
+            LeafyPoultice => $"execute_leafy_route({count},{Target(1)},{Target(2)},true,state)",
+            NewLeaf => $"execute_new_leaf_route({Target(1)},true,state)",
+            _ => throw new InvalidOperationException("N.UnknownIndependentBonesObservation")
+        };
     }
 
     // These vanilla pickups advance none of Rewards, NonCombatGeneration or Transformations.

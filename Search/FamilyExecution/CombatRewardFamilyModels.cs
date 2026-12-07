@@ -37,9 +37,9 @@ internal sealed class CombatRewardFamilyModels
         if (replay.UsesNeutralWitness)
             Add("Opening.RealNeutralWitness.IdentityOnFailureEnvelope", FamilyAnalyticalOperation.PredicateProbe,
                 CombatRewardNeutralWitness.MaximumIdentityDraws);
-        if (replay.UsesObservedOpening)
-            Add("Opening.InitialBagShuffles", FamilyAnalyticalOperation.ObservationWrite,
-                replay.RouteCount * replay.ObservedOpening!.ShuffleDraws);
+        if (replay.UsesObservedOpening && !replay.ConservativelyKeeps)
+            Add("Opening.InitialBagShuffleDrawBound", FamilyAnalyticalOperation.ObservationWrite,
+                replay.RouteCount * replay.ObservedOpening!.BagShuffleDrawBound);
         // Full reference envelope: both authored routes, all combats and pool
         // scans. No unproved early-stop reach discounts, hot-loop savings or ms.
         // CountAvailable + SelectAvailable each scan at most the complete pool,

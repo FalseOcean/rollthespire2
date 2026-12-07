@@ -63,7 +63,11 @@ internal sealed partial class QueryWorkbenchFrame
             _renderedEditorDomains.Clear();
             if (RefreshAllEditorContexts(render: false))
             {
-                if (render) RenderEditorDomain(_selectedDomain);
+                if (render)
+                {
+                    RenderEditorDomain(_selectedDomain);
+                    RefreshCustomConditionControls();
+                }
                 _boundEditorFreshness = _editorInputs.Freshness;
                 return true;
             }

@@ -78,14 +78,10 @@ internal static class ExplicitOpeningRelicFacts
             AddGuaranteed(keys, legacy.BonesRelics);
             foreach (var row in structured.Where(row => !row.IsEmpty))
             {
-                if (row.SourceRelicKey != BaseGameModelKeys.Relics.NeowsBones) keys.Add(row.SourceRelicKey);
-                else if (row.Scope == NeowStructuredEffectScope.BonesOfferedRelics && row.OutputKind == NeowStructuredOutputKind.Relic)
+                if (row.SourceRelicKey == BaseGameModelKeys.Relics.NeowsBones &&
+                    row.Scope == NeowStructuredEffectScope.BonesOfferedRelics && row.OutputKind == NeowStructuredOutputKind.Relic)
                     keys.UnionWith(row.OutputKeys);
-                else if (row.Kind == NeowStructuredConditionKind.ExactGroupedCapsuleMultiset)
-                {
-                    keys.Add(BaseGameModelKeys.Relics.SmallCapsule);
-                    keys.Add(BaseGameModelKeys.Relics.LargeCapsule);
-                }
+                else keys.UnionWith(BonesObservationSources(row));
             }
             if (legacy.RequireSmallCapsule) keys.Add(BaseGameModelKeys.Relics.SmallCapsule);
             if (legacy.RequireLargeCapsule) keys.Add(BaseGameModelKeys.Relics.LargeCapsule);
@@ -116,6 +112,18 @@ internal static class ExplicitOpeningRelicFacts
                 { Any = any, Ban = row.Keys.Ban.Where(key => !keys.Contains(key)).ToArray() } });
         }
         return result;
+    }
+
+    // A grouped contents request observes both Capsule pickups, even when it
+    // names one nested relic and the player leaves the two identity slots blank.
+    internal static IEnumerable<ModelKey> BonesObservationSources(NeowStructuredEffectSearchCondition row)
+    {
+        if (row.SourceRelicKey != BaseGameModelKeys.Relics.NeowsBones) yield return row.SourceRelicKey;
+        else if (row.Kind == NeowStructuredConditionKind.ExactGroupedCapsuleMultiset)
+        {
+            yield return BaseGameModelKeys.Relics.SmallCapsule;
+            yield return BaseGameModelKeys.Relics.LargeCapsule;
+        }
     }
 
     private static void AddGuaranteed(HashSet<ModelKey> keys, ModelKeySetFilter filter)

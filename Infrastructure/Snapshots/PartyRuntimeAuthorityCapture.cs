@@ -29,6 +29,7 @@ public static class PartyRuntimeAuthorityCapture
         var world = ReflectionNeowEffectSnapshotAdapter.CaptureWorld(profile, seed, CharacterIdentity.FromKey(characters[0]),
             ascension, characters.Count, 0, true, players[0].EffectAuthority, WorldGameMode.Multiplayer,
             PredictionGameModeAuthority.ExplicitRequest, version, explicitUnlockState: union, orderedCharacters: characters);
+        PredictionInputObservations.Worlds.TryGetValue(world, out var unionObservation);
         var generation = world.Beta109Generation ?? throw new InvalidOperationException("Party.WorldCaptureMissing");
         var bags = players.Select(p => p.WorldAuthority?.Beta109Generation?.PlayerRelicBuckets ??
             throw new InvalidOperationException("Party.PersonalBagCaptureMissing")).ToArray();
@@ -107,6 +108,7 @@ public static class PartyRuntimeAuthorityCapture
             });
         }
         world = players[0].WorldAuthority!;
+        if (unionObservation is not null) PredictionInputObservations.Worlds.Add(world, unionObservation);
         return new OrderedPartyAuthority(players, provenance, world, unlockSources);
     }
 }

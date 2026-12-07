@@ -18,8 +18,8 @@ internal static class HextechShopForgeOperationPreview
         if (result.Options.IsEmpty)
             return new(snapshot.Source, [], [], false, [], []) { Notices = ["UiText:operation.hextechForge.noOptions"] };
         var row = result.DirectGrant is { } granted
-            ? new OperationPreviewRow(OperationPreviewAction.ObtainRelic, [granted], [], false)
-            : new OperationPreviewRow(OperationPreviewAction.Choose, result.Options, [], false);
+            ? new OperationPreviewRow(OperationPreviewAction.ObtainRelic, [granted], [], result.AssumesAvailability)
+            : new OperationPreviewRow(OperationPreviewAction.Choose, result.Options, [], result.AssumesAvailability);
         var section = new OperationPreviewSection(snapshot.Source, [row], [])
         {
             FeatureId = FeatureId, Category = OperationPredictionCategory.RelicEffect,
@@ -45,7 +45,8 @@ internal static class HextechShopForgeOperationPreview
             sections.Add(new(upgrade.Forge, rows.ToImmutable(), [])
             {
                 FeatureId = FeatureId, Category = OperationPredictionCategory.RelicEffect,
-                Label = result.DirectGrant == null ? "UiText:operation.hextechForge.ifChosen" : null,
+                Label = result.DirectGrant == null ? "UiText:operation.hextechForge.ifChosen" :
+                    result.AssumesAvailability ? "UiText:operation.hextechForge.ifGranted" : null,
                 EmptyReason = upgrade.Targets.IsEmpty && upgrade.Issue == null ? "UiText:operation.noUpgradeTargets" :
                     upgrade.Issue != null && unverified.IsEmpty ? UpgradeIssueLabel(upgrade.Issue) : null
             });
@@ -55,8 +56,8 @@ internal static class HextechShopForgeOperationPreview
             token.ThrowIfCancellationRequested();
             var purchase = result.Purchases[index];
             var futureRow = purchase.DirectGrant is { } direct
-                ? new OperationPreviewRow(OperationPreviewAction.ObtainRelic, [direct], [], false)
-                : new OperationPreviewRow(OperationPreviewAction.Choose, purchase.Options, [], false);
+                ? new OperationPreviewRow(OperationPreviewAction.ObtainRelic, [direct], [], purchase.AssumesAvailability)
+                : new OperationPreviewRow(OperationPreviewAction.Choose, purchase.Options, [], purchase.AssumesAvailability);
             sections.Add(new(snapshot.Source, [futureRow], [])
             {
                 FeatureId = FeatureId, Category = OperationPredictionCategory.RelicEffect,
@@ -64,6 +65,8 @@ internal static class HextechShopForgeOperationPreview
             });
         }
         var notices = ImmutableArray.CreateBuilder<string>();
+        bool assumesAvailability = result.Purchases.Any(purchase => purchase.AssumesAvailability);
+        if (assumesAvailability) notices.Add("UiText:operation.hextechForge.assumedAvailability");
         if (result.Purchases.Length > 1) notices.Add("UiText:operation.hextechForge.continuousPurchases");
         if (result.ContinuationIssue is { } issue)
             notices.Add(issue switch
@@ -73,7 +76,7 @@ internal static class HextechShopForgeOperationPreview
                 _ => "UiText:operation.hextechForge.continuationUnsupported"
             });
         return new(snapshot.Source, [], [], false,
-            [new([], sections.ToImmutable(), [], 1, result.Upgrades.All(upgrade => upgrade.Issue == null))], [])
+            [new([], sections.ToImmutable(), [], 1, !assumesAvailability && result.Upgrades.All(upgrade => upgrade.Issue == null))], [])
         { Style = OperationDisplayPolicy.A1, Notices = notices.ToImmutable() };
     }
 

@@ -1,4 +1,5 @@
 using Godot;
+using RolltheSpire2.Ui.Tooltips;
 using RolltheSpire2.Core.Events;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Prediction;
@@ -59,8 +60,7 @@ internal sealed partial class AnalysisPage
 
         var choices = WCard(_wbCenter, "");
         var toolbar = new HBoxContainer(); toolbar.AddThemeConstantOverride("separation", 10); choices.AddChild(toolbar);
-        var heading = WLabel(Text("predictor.neow_offers"), true); toolbar.AddChild(heading);
-        heading.TooltipText = Text("predictor.design.opening_hint");
+        WTitle(toolbar, "predictor.neow_offers");
         AddModelPremise(choices, SeedPredictionDomainSelection.Neow);
         _neowChoiceStrip.Reparent(choices);
         _neowChoiceStrip.Bind(_viewModel.NeowChoices, _selectedNeowRelicKey, _preferredOpeningRouteId,
@@ -130,9 +130,10 @@ internal sealed partial class AnalysisPage
 
     private string BattlePotionStatus(NormalCombatRewardBattleViewModel battle)
     {
-        bool knownAbsent = !battle.Potion.Generated && (battle.Potion.Precision == PredictionPrecision.Exact ||
-            battle.Potion.Precision == PredictionPrecision.Partial && UsesStandardCombatAssumptions(battle));
-        return Text(knownAbsent ? "predictor.design.potion_none" : "predictor.design.potion_unknown");
+        bool knownGate = battle.Potion.Precision == PredictionPrecision.Exact ||
+            battle.Potion.Precision == PredictionPrecision.Partial && UsesStandardCombatAssumptions(battle);
+        if (!knownGate) return Text("predictor.design.potion_unknown");
+        return Text(battle.Potion.Generated ? "predictor.design.potion_drop_unknown_identity" : "predictor.design.potion_none");
     }
 
     private void RenderBattleOutcome(Node parent, NormalCombatRewardBattleViewModel? battle, int ordinal, bool current, bool narrow)
@@ -149,7 +150,12 @@ internal sealed partial class AnalysisPage
             ? _uiText.Format(Ui1TextKey.AnalysisCombatRewardGoldShort, battle.GoldRewards.Sum(g => g.Amount)) : battle.GoldLabel;
         var goldLabel = WNote(gold); goldLabel.SizeFlagsHorizontal = SizeFlags.Fill;
         goldLabel.Name = "GoldStatus"; goldLabel.AutowrapMode = TextServer.AutowrapMode.Off;
-        goldLabel.TooltipText = battle.GoldLabel; summary.AddChild(goldLabel);
+        if (gold != battle.GoldLabel)
+        {
+            goldLabel.MouseFilter = MouseFilterEnum.Pass;
+            SearchTooltip.Set(goldLabel, battle.GoldLabel);
+        }
+        summary.AddChild(goldLabel);
         if (battle.Potion.PotionDisplay is { } potion)
         {
             var icon = new TextureRect { Texture = _icons.Resolve(potion.ModelKey, GameContentKind.Potion, IconVariant.Small).Texture,
@@ -167,7 +173,9 @@ internal sealed partial class AnalysisPage
         if (battle.Precision != PredictionPrecision.Exact && !UsesStandardCombatAssumptions(battle))
             block.AddChild(WNote(_uiText.Format("predictor.design.precision", battle.PrecisionLabel)));
         var rewards = WColumn(); rewards.AddThemeConstantOverride("separation", 6); row.AddChild(rewards);
-        var groups = battle.CardRewards.Count > 0 ? battle.CardRewards.Select(g => g.Cards) : [battle.Cards];
+        var groups = battle.CardRewards.Count > 0 || !battle.CardRewardsComplete
+            ? battle.CardRewards.Select(g => g.Cards) : [battle.Cards];
+        if (!battle.CardRewardsComplete) rewards.AddChild(WNote(Text("predictor.design.card_rewards_incomplete")));
         int groupOrdinal = 0;
         foreach (var cards in groups)
         {
@@ -198,15 +206,15 @@ internal sealed partial class AnalysisPage
         _ancientSurface = section;
         var header = new HBoxContainer(); header.AddThemeConstantOverride("separation", 12); section.AddChild(header);
         header.AddChild(WLabel(Text("predictor.ancient_options"), true));
-        var keys = AncientOptionConditionProfile.AuthoredOptionKeys.Where(k => AncientForOption(k) == ancient.AncientDisplay.ModelKey.Entry).ToArray();
-        var authored = _ancientGroupCard.CurrentConditions;
+        var keys = AncientOptionConditionProfile.OptionsForAncient(ancient.AncientDisplay.ModelKey).ToArray();
+        var authored = _ancientPremises;
         int excluded = keys.Count(k => authored.TryGetOptionEligibility(k, out bool eligible) && !eligible);
         if (keys.Length > 0)
         {
             var edit = WAction(_ancientConditionsOpen ? "predictor.design.conditions_close" : "predictor.design.conditions");
             edit.Name = "AncientConditionsToggle";
             if (excluded > 0) edit.Text += $" · {excluded}";
-            header.AddChild(edit); edit.Pressed += () => { _ancientConditionsOpen = !_ancientConditionsOpen; RenderWorkbench(); };
+            header.AddChild(edit); edit.Pressed += () => { _ancientConditionsOpen = !_ancientConditionsOpen; RenderAncientInspector(ancient, section); };
         }
         string? optionAssumption = LastFacts?.World?.Ancients.FirstOrDefault(item =>
             item.Act == ancient.Act && item.AncientKey == ancient.AncientDisplay.ModelKey)?.OptionReplayAssumption;
@@ -231,15 +239,12 @@ internal sealed partial class AnalysisPage
         var transformResults = WColumn();
         transformResults.Name = "AncientTransformResults";
         transformResults.Hide();
-        var openingNote = WNote("");
-        openingNote.Hide();
-        transformResults.AddChild(openingNote);
         foreach (var option in ancient.Options.OrderBy(o => o.Ordinal))
         {
             var tile = WColumn(); offers.AddChild(tile);
             var display = option.OptionDisplay;
             tile.AddChild(display.ModelKey.Entry is "ASTROLABE" or "PANDORAS_BOX"
-                ? AncientTransformToggle(ancient.Act, display.ModelKey, display.DisplayName, transformResults, openingNote)
+                ? AncientTransformToggle(ancient.Act, display.ModelKey, display.DisplayName, transformResults)
                 : WAncientOption(display.ModelKey, display.DisplayName));
             if (option.CharacterTargetDisplay is { } target)
                 tile.AddChild(WCompactIdentity(target.ModelKey, GameContentKind.Character, target.DisplayName, 24));
@@ -283,20 +288,20 @@ internal sealed partial class AnalysisPage
             if (key.Entry == "BEAUTIFUL_BRACELET")
                 premise = string.Format(premise, _contentNames.Resolve(new("ENCHANTMENT", "SWIFT"), GameContentKind.Enchantment));
             description.AddChild(WNote(premise));
-            toggle.Toggled += value => _ancientGroupCard.SetConditions(_ancientGroupCard.CurrentConditions.WithOptionEligibility(key, value), notify: true);
+            toggle.Toggled += value => ApplyAncientPremises(_ancientPremises.WithOptionEligibility(key, value));
         }
         var reset = WAction("predictor.design.conditions_reset"); reset.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
+        reset.Name = "AncientPremisesReset";
         reset.Disabled = !canEdit;
         section.AddChild(reset);
-        reset.Pressed += () => _ancientGroupCard.SetConditions(ResetAncientPremises(_ancientGroupCard.CurrentConditions, ancient.AncientDisplay.ModelKey), notify: true);
+        reset.Pressed += () =>
+        {
+            var conditions = _ancientPremises;
+            foreach (var key in keys)
+                conditions = conditions.WithOptionEligibility(key, true);
+            ApplyAncientPremises(conditions);
+        };
     }
-
-    private static string AncientForOption(ModelKey key) => key.Entry switch
-    {
-        "PAELS_CLAW" or "PAELS_LEGION" or "PAELS_TOOTH" => "PAEL",
-        "ARCHAIC_TOOTH" or "TOUCH_OF_OROBAS" => "OROBAS", "NUTRITIOUS_SOUP" => "TEZCATARA",
-        "BEAUTIFUL_BRACELET" => "NONUPEIPE", "TRI_BOOMERANG" => "TANX", "PANDORAS_BOX" => "DARV", _ => ""
-    };
 
     private void RenderEventInspector(int act, EventPoolActSequenceViewModel? info)
     {
@@ -329,9 +334,6 @@ internal sealed partial class AnalysisPage
         var grid = new GridContainer { Name = "EventQueue", Columns = 8, SizeFlagsHorizontal = SizeFlags.ExpandFill };
         grid.AddThemeConstantOverride("h_separation", 6); grid.AddThemeConstantOverride("v_separation", 8); section.AddChild(grid);
         var details = WColumn(); details.Name = "EventDetails"; section.AddChild(details);
-        var tooltipSource = _actCards[act - 1];
-        tooltipSource.BindEventTooltipContext(_viewModel!.ProfileId, _viewModel.PlayersCount,
-            BuildEventResultProjection(), _uiText!, ConditionalEventResultTooltipText, LastRequest!.Authority.VersionResolution.SemanticProfileId);
         var buttons = new List<(ModelKey Key, Button Button)>();
         void ShowDetails()
         {
@@ -350,11 +352,11 @@ internal sealed partial class AnalysisPage
             expand.Text = Text(_allEvents[act - 1] ? "predictor.collapse" : "predictor.design.show_all");
             foreach (var entry in info.Entries.OrderBy(e => e.Ordinal).Take(count))
             {
-                var tile = WEventTile(entry, tooltipSource);
+                var tile = WEventTile(entry);
                 buttons.Add((entry.EventDisplay.ModelKey, tile)); grid.AddChild(tile);
                 tile.Pressed += () =>
                 {
-                    tooltipSource.DismissEventTooltipFor(tile);
+                    _tooltipHost.Dismiss(tile);
                     _inspectedEvents[act - 1] = _inspectedEvents[act - 1] == entry.EventDisplay.ModelKey ? default : entry.EventDisplay.ModelKey;
                     ShowDetails();
                 };

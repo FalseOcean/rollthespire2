@@ -3,7 +3,15 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Commands;
+using MegaCrit.Sts2.Core.Entities.Merchant;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Events;
 using MegaCrit.Sts2.Core.Modding;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Nodes.Cards;
+using MegaCrit.Sts2.Core.Nodes.Events;
 using MegaCrit.Sts2.Core.Map;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
 using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
@@ -24,15 +32,7 @@ internal static class StartupSurfaceChecks
     internal static async Task RunAsync(Node root, string output, string? baseline)
     {
         var assembly = typeof(ModEntry).Assembly;
-        var entry = assembly.GetTypes().Single(t => t.GetCustomAttribute<ModInitializerAttribute>() is not null);
-        var loader = typeof(ModManager).GetMethod("CallModInitializer", BindingFlags.Static | BindingFlags.NonPublic)!;
-        if (!(bool)loader.Invoke(null, [entry])!) throw new InvalidOperationException("ActualModLoaderEntryFailed");
-        // A capture patch under this owner cannot stand in for the real menu,
-        // TopBar or complete map observer/consumer group.
-        const string startupOwner = "RolltheSpire2.MainMenu";
-        CheckIndependentPatches(startupOwner);
-        CheckMapPatches(startupOwner);
-        CheckMissingMapIsolation();
+        var entry = CheckRegistrations();
         using var entryNode = new ModEntry();
         if (!GodotObject.IsInstanceValid(entryNode)) throw new InvalidOperationException("GodotEntryBindingFailed");
 
@@ -77,10 +77,27 @@ internal static class StartupSurfaceChecks
         {
             for (int i = 0; i < 4; i++) await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
             root.GetViewport().GetTexture().GetImage().SavePng(System.IO.Path.Combine(output, "search.png"));
-            File.WriteAllText(System.IO.Path.Combine(output, "startup.json"), JsonSerializer.Serialize(new { entry = entry.FullName, resources = resources.Length, officialIds = ids, loader = "PASS", menuPatch = "PASS", topBarPatch = "PASS", mapPatches = "PASS", missingMapIsolation = "PASS", patchRollback = "PASS", workspace = "PASS" }));
-            GD.Print($"StartupSurface=PASS;loaderEntry={entry.FullName};godotBinding=PASS;menuPatch=PASS;topBarPatch=PASS;mapPatches=PASS;missingMapIsolation=PASS;patchRollback=PASS;resources={resources.Length};officialIds=PASS;Workspace=PASS");
+            File.WriteAllText(System.IO.Path.Combine(output, "startup.json"), JsonSerializer.Serialize(new { entry = entry.FullName, resources = resources.Length, officialIds = ids, loader = "PASS", menuPatch = "PASS", topBarPatch = "PASS", mapPatches = "PASS", missingMapIsolation = "PASS", patchRollback = "PASS", operationPatches = "PASS", missingOperationIsolation = "PASS", workspace = "PASS" }));
+            GD.Print($"StartupSurface=PASS;loaderEntry={entry.FullName};godotBinding=PASS;menuPatch=PASS;topBarPatch=PASS;mapPatches=PASS;missingMapIsolation=PASS;patchRollback=PASS;operationPatches=PASS;missingOperationIsolation=PASS;resources={resources.Length};officialIds=PASS;Workspace=PASS");
         }
         finally { canvas.QueueFree(); }
+    }
+
+    internal static Type CheckRegistrations()
+    {
+        var assembly = typeof(ModEntry).Assembly;
+        var entry = assembly.GetTypes().Single(t => t.GetCustomAttribute<ModInitializerAttribute>() is not null);
+        var loader = typeof(ModManager).GetMethod("CallModInitializer", BindingFlags.Static | BindingFlags.NonPublic)!;
+        if (!(bool)loader.Invoke(null, [entry])!) throw new InvalidOperationException("ActualModLoaderEntryFailed");
+        // A capture patch under this owner cannot stand in for the real menu,
+        // TopBar or complete map observer/consumer group.
+        const string startupOwner = "RolltheSpire2.MainMenu";
+        CheckIndependentPatches(startupOwner);
+        CheckMapPatches(startupOwner);
+        CheckOperationPatches();
+        CheckMissingMapIsolation();
+        CheckMissingOperationIsolation();
+        return entry;
     }
 
     private static void CheckIndependentPatches(string owner)
@@ -99,33 +116,76 @@ internal static class StartupSurfaceChecks
 
     private static void CheckMapPatches(string owner)
     {
-        RequirePatch(owner, typeof(RunManager), "EnterMapCoord", [typeof(MapCoord)], typeof(PredictorLiveRunCapture), "BeforeNativeNodeEntry", prefix: true);
+        RequirePatch(owner, typeof(RunManager), "EnterMapCoord", [typeof(MapCoord)], typeof(PredictorLiveRunCapture), "BeforeNativeNodeEntry", kind: HarmonyPatchType.Prefix);
         RequirePatch(owner, typeof(RunManager), "EnterMapCoord", [typeof(MapCoord)], typeof(PredictorLiveRunCapture), "AfterNativeNodeEntry");
         RequirePatch(owner, typeof(NMapScreen), "Initialize", [typeof(RunState)], typeof(InRunMapPredictionPatch), "Initialized");
         RequirePatch(owner, typeof(NMapScreen), "SetMap", [typeof(ActMap), typeof(ulong), typeof(bool)], typeof(InRunMapPredictionPatch), "MapChanged");
         RequirePatch(owner, typeof(NMapScreen), "Open", [typeof(bool)], typeof(InRunMapPredictionPatch), "Opened");
         RequirePatch(owner, typeof(NMapScreen), "Close", [typeof(bool)], typeof(InRunMapPredictionPatch), "Closed");
-        RequirePatch(owner, typeof(NMapScreen), "ProcessMouseDrawingEvent", [typeof(InputEvent)], typeof(InRunMapPredictionPatch), "DrawingDispatch", prefix: true);
+        RequirePatch(owner, typeof(NMapScreen), "ProcessMouseDrawingEvent", [typeof(InputEvent)], typeof(InRunMapPredictionPatch), "DrawingDispatch", kind: HarmonyPatchType.Prefix);
         RequirePatch(owner, typeof(NMapDrawings), "BeginLineLocal", [typeof(Vector2), typeof(DrawingMode?)], typeof(InRunMapPredictionPatch), "LineBegan");
         RequirePatch(owner, typeof(NMapDrawings), "UpdateCurrentLinePositionLocal", [typeof(Vector2)], typeof(InRunMapPredictionPatch), "LineSampled");
         RequirePatch(owner, typeof(NMapDrawings), "StopLineLocal", Type.EmptyTypes, typeof(InRunMapPredictionPatch), "LineEnded");
         RequirePatch(owner, typeof(NMapDrawings), "ClearDrawnLinesLocal", Type.EmptyTypes, typeof(InRunMapPredictionPatch), "LinesCleared");
     }
 
-    private static void RequirePatch(string owner, Type targetType, string name, Type[] parameters,
-        Type callbackType, string callbackName, bool prefix = false)
+    private static void CheckOperationPatches()
     {
-        MethodInfo target = MainMenuPatchInstaller.RequiredMethod(targetType, name, parameters);
-        MethodInfo callback = MainMenuPatchInstaller.RequiredMethod(callbackType, callbackName);
-        if (!HasPatch(owner, target, callback, prefix))
-            throw new InvalidOperationException($"StartupPatchMissing:owner={owner};target={targetType.FullName}.{target};kind={(prefix ? "prefix" : "postfix")};callback={callback}");
+        const string operationOwner = "RolltheSpire2.OperationObservation";
+        Type[] obtainParameters = [typeof(RelicModel), typeof(Player), typeof(int)];
+        RequirePatch(operationOwner, typeof(RelicCmd), nameof(RelicCmd.Obtain),
+            obtainParameters, typeof(PredictorOperationCapture), "BeforeObtain", HarmonyPatchType.Prefix);
+        RequirePatch(operationOwner, typeof(RelicCmd), nameof(RelicCmd.Obtain),
+            obtainParameters, typeof(PredictorOperationCapture), "AfterObtain");
+        RequirePatch(operationOwner, typeof(RelicCmd), nameof(RelicCmd.Obtain),
+            obtainParameters, typeof(PredictorOperationCapture), "FinalizeObtain", HarmonyPatchType.Finalizer);
+        if (MerchantRuntimeBinding.SynchronizedPurchase == null)
+        {
+            RequirePatch(operationOwner, typeof(OneOffSynchronizer), "DoMerchantCardRemoval",
+                [typeof(Player), typeof(int), typeof(bool)], typeof(PredictorOperationCapture), "BeforeLegacyRemoval", HarmonyPatchType.Prefix);
+        }
+        else
+        {
+            MethodInfo purchase = StartupPatchInstallation.RequiredMethod(typeof(MerchantCardRemovalEntry), "OnTryPurchaseInternal",
+                [typeof(MerchantInventory), typeof(bool)]);
+            MethodInfo removalObserver = StartupPatchInstallation.RequiredMethod(typeof(PredictorOperationCapture), "ObserveNativeRemovalCall");
+            if (!HasPatch(operationOwner, AccessTools.AsyncMoveNext(purchase), removalObserver, HarmonyPatchType.Transpiler))
+                throw new InvalidOperationException("StartupShopRemovalTranspilerMissing");
+        }
+
+        const string eventOwner = "RolltheSpire2.OperationEventObservation";
+        RequirePatch(eventOwner, typeof(EventOption), nameof(EventOption.Chosen), Type.EmptyTypes,
+            typeof(PredictorOperationEventCapture), "BeforeEventOption", HarmonyPatchType.Prefix);
+        RequirePatch(eventOwner, typeof(EventOption), nameof(EventOption.Chosen), Type.EmptyTypes,
+            typeof(PredictorOperationEventCapture), "FinalizeEventOption", HarmonyPatchType.Finalizer);
+        const string uiOwner = "RolltheSpire2.NeowOperationUi";
+        RequirePatch(uiOwner, typeof(NEventOptionButton), "OnFocus", null, typeof(NeowOperationPredictionPatch), "Focused");
+        RequirePatch(uiOwner, typeof(NTransformPreview), nameof(NTransformPreview.Initialize), null,
+            typeof(NeowOperationPredictionPatch), "TransformConfirmation", HarmonyPatchType.Prefix);
+        RequirePatch(uiOwner, typeof(NTransformPreview), nameof(NTransformPreview.Initialize), null,
+            typeof(NeowOperationPredictionPatch), "TransformConfirmationFinished");
     }
 
-    private static bool HasPatch(string owner, MethodInfo target, MethodInfo callback, bool prefix = false)
+    private static void RequirePatch(string owner, Type targetType, string name, Type[]? parameters,
+        Type callbackType, string callbackName, HarmonyPatchType kind = HarmonyPatchType.Postfix)
+    {
+        MethodInfo target = StartupPatchInstallation.RequiredMethod(targetType, name, parameters);
+        MethodInfo callback = StartupPatchInstallation.RequiredMethod(callbackType, callbackName);
+        if (!HasPatch(owner, target, callback, kind))
+            throw new InvalidOperationException($"StartupPatchMissing:owner={owner};target={targetType.FullName}.{target};kind={kind};callback={callback}");
+    }
+
+    private static bool HasPatch(string owner, MethodInfo target, MethodInfo callback, HarmonyPatchType kind = HarmonyPatchType.Postfix)
     {
         var patches = Harmony.GetPatchInfo(target);
-        return patches is not null && (prefix ? patches.Prefixes : patches.Postfixes)
-            .Any(patch => patch.owner == owner && patch.PatchMethod == callback);
+        return patches is not null && (kind switch
+        {
+            HarmonyPatchType.Prefix => patches.Prefixes,
+            HarmonyPatchType.Postfix => patches.Postfixes,
+            HarmonyPatchType.Transpiler => patches.Transpilers,
+            HarmonyPatchType.Finalizer => patches.Finalizers,
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        }).Any(patch => patch.owner == owner && patch.PatchMethod == callback);
     }
 
     private static void CheckMissingMapIsolation()
@@ -151,16 +211,29 @@ internal static class StartupSurfaceChecks
                     Harmony.GetPatchInfo(target)?.Owners.Contains(fixture.Id) == true)
                     throw new InvalidOperationException("MissingMapTargetLeftPartialFeature:" + target);
 
-            // Exercise an actual installation failure after a callback was added.
-            MethodInfo close = MainMenuPatchInstaller.RequiredMethod(typeof(NMapScreen), "Close", [typeof(bool)]);
-            MethodInfo probe = MainMenuPatchInstaller.RequiredMethod(typeof(StartupSurfaceChecks), nameof(RollbackProbe));
-            if (MainMenuPatchInstaller.InstallFeature(fixture, "ControlledRollback", () =>
+            MethodInfo close = StartupPatchInstallation.RequiredMethod(typeof(NMapScreen), "Close", [typeof(bool)]);
+            MethodInfo probe = StartupPatchInstallation.RequiredMethod(typeof(StartupSurfaceChecks), nameof(RollbackProbe));
+            if (!StartupPatchInstallation.Install(fixture, "EarlierGroup", group => group.Patch(close, prefix: new(probe))))
+                throw new InvalidOperationException("EarlierGroupDidNotInstall");
+
+            // Add three kinds under the same owner, keeping the earlier prefix.
+            // Reuse the production postfix method under the fixture owner.
+            MethodInfo shared = StartupPatchInstallation.RequiredMethod(typeof(InRunMapPredictionPatch), "Closed");
+            MethodInfo transpiler = StartupPatchInstallation.RequiredMethod(typeof(StartupSurfaceChecks), nameof(RollbackTranspiler));
+            if (StartupPatchInstallation.Install(fixture, "ControlledRollback", group =>
                 {
-                    fixture.Patch(close, postfix: new HarmonyMethod(probe));
+                    group.Patch(close, postfix: new(shared), finalizer: new(probe), transpiler: new(transpiler));
                     throw new InvalidOperationException("ControlledStartupInstallationFailure");
                 }))
                 throw new InvalidOperationException("FailedStartupFeatureReportedSuccess");
-            if (HasPatch(fixture.Id, close, probe)) throw new InvalidOperationException("StartupFeatureRollbackLeftCallback");
+            if (HasPatch(fixture.Id, close, shared) || HasPatch(fixture.Id, close, probe, HarmonyPatchType.Finalizer) ||
+                HasPatch(fixture.Id, close, transpiler, HarmonyPatchType.Transpiler) ||
+                !HasPatch(fixture.Id, close, probe, HarmonyPatchType.Prefix) || !HasPatch("RolltheSpire2.MainMenu", close, shared))
+                throw new InvalidOperationException("StartupFeatureRollbackRemovedWrongCallbacks");
+
+            if (StartupPatchInstallation.Install(fixture, "ControlledOverlap", group => group.Patch(close, prefix: new(probe))) ||
+                !HasPatch(fixture.Id, close, probe, HarmonyPatchType.Prefix))
+                throw new InvalidOperationException("LaterGroupOverwroteInstalledPatchSlot");
             CheckIndependentPatches(fixture.Id);
         }
         finally
@@ -173,7 +246,33 @@ internal static class StartupSurfaceChecks
         CheckMapPatches("RolltheSpire2.MainMenu");
     }
 
+    private static void CheckMissingOperationIsolation()
+    {
+        var fixture = new Harmony("RolltheSpire2.StartupSurface.MissingOperation");
+        try
+        {
+            int missingCalls = 0;
+            if (StartupPatchInstallation.Install(fixture, "NeowOperationUi", group => NeowOperationPredictionPatch.Install(group, (type, name) =>
+                {
+                    if (type == typeof(NTransformPreview) && name == nameof(NTransformPreview.Initialize))
+                    {
+                        if (!Harmony.HasAnyPatches(fixture.Id))
+                            throw new InvalidOperationException("ControlledOperationFailureDidNotExerciseEarlyPatches");
+                        missingCalls++;
+                        return null;
+                    }
+                    return AccessTools.Method(type, name);
+                })))
+                throw new InvalidOperationException("FailedOperationFeatureReportedSuccess");
+            if (missingCalls != 1 || Harmony.HasAnyPatches(fixture.Id))
+                throw new InvalidOperationException("MissingOperationTargetLeftPartialFeature");
+            CheckOperationPatches();
+        }
+        finally { fixture.UnpatchAll(fixture.Id); }
+    }
+
     private static void RollbackProbe() { }
+    private static IEnumerable<CodeInstruction> RollbackTranspiler(IEnumerable<CodeInstruction> instructions) => instructions;
 
     private static string? MigratedResourceName(string oldName)
     {

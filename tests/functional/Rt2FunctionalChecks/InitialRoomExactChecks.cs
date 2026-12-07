@@ -170,6 +170,26 @@ internal static class InitialRoomExactChecks
         Check(Validate(silverQuery with { TreasureRelics = Condition(2, 1, TreasureRelicOrderMode.Ordered, first, null) }, silverDocument)
             .Disposition == SearchDisposition.Match, "Silver Crucible second encounter uses first rarity draw");
 
+        var missingBags = silverDocument with { Relics = null };
+        foreach (var mode in Enum.GetValues<TreasureRelicOrderMode>())
+        {
+            Check(Validate(silverQuery with { TreasureRelics = Condition(1, 1, mode, first, null) }, missingBags)
+                .Disposition == SearchDisposition.NoMatch, "A suppressed first chest needs no shared bag: " + mode);
+            Check(Validate(silverQuery with { TreasureRelics = Condition(1, 1, mode, silverKey, null) }, missingBags)
+                .Disposition == SearchDisposition.Match, "Opening acquisition still satisfies a suppressed chest slot: " + mode);
+            Check(Validate(silverQuery with { TreasureRelics = Condition(2, 1, mode, first, null) }, missingBags)
+                .Disposition == SearchDisposition.Unknown, "Second chest still needs a bag: " + mode);
+        }
+        Check(Validate(silverQuery with {
+            TreasureRelics = Condition(1, 1, TreasureRelicOrderMode.Ordered, silverKey, null),
+            RelicSequenceConstraints = [new(RelicSequenceKind.Common, SearchSequenceRangeMode.FirstN, 1,
+                new([first], [], []))] }, missingBags).Disposition == SearchDisposition.Unknown,
+            "Opening does not confirm a separately requested personal bag");
+        Check(Validate(silverQuery with { TreasureRelics = Condition(1, 2, TreasureRelicOrderMode.Unordered, first, null) }, missingBags)
+            .Disposition == SearchDisposition.Unknown, "One unrestricted target can still be in the second chest");
+        Check(Validate(silverQuery with { TreasureRelics = Condition(1, 2, TreasureRelicOrderMode.Unordered, first, first) }, missingBags)
+            .Disposition == SearchDisposition.NoMatch, "Two unfulfilled targets cannot fit one remaining chest");
+
         // Find a small pure witness where declared Juzu possession changes this
         // prefix's disposition. The typed document's bag is rebuilt for its seed.
         string? juzuSeed = null;

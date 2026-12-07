@@ -4,18 +4,19 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
+using RolltheSpire2.Bootstrap;
 
 namespace RolltheSpire2.Infrastructure.Snapshots;
 
 internal static partial class PredictorOperationCapture
 {
-    private static void InstallShopRemovalObserver(Harmony harmony)
+    internal static void InstallShopRemovalObserver(StartupPatchInstallation group)
     {
         if (MerchantRuntimeBinding.SynchronizedPurchase == null)
         {
             var legacy = AccessTools.DeclaredMethod(typeof(OneOffSynchronizer), "DoMerchantCardRemoval", [typeof(Player), typeof(int), typeof(bool)])
                 ?? throw new MissingMethodException(typeof(OneOffSynchronizer).FullName, "DoMerchantCardRemoval");
-            harmony.Patch(legacy,
+            group.Patch(legacy,
                 prefix: new(typeof(PredictorOperationCapture), nameof(BeforeLegacyRemoval)),
                 postfix: new(typeof(PredictorOperationCapture), nameof(AfterRemoval)));
             return;
@@ -25,7 +26,7 @@ internal static partial class PredictorOperationCapture
             ?? throw new MissingMethodException(typeof(MerchantCardRemovalEntry).FullName, "OnTryPurchaseInternal");
         var moveNext = AccessTools.AsyncMoveNext(purchase)
             ?? throw new MissingMethodException(typeof(MerchantCardRemovalEntry).FullName, "OnTryPurchaseInternal.MoveNext");
-        harmony.Patch(moveNext, transpiler: new(typeof(PredictorOperationCapture), nameof(ObserveNativeRemovalCall)));
+        group.Patch(moveNext, transpiler: new(typeof(PredictorOperationCapture), nameof(ObserveNativeRemovalCall)));
     }
 
     private static readonly MethodInfo? NativeRemoval = AccessTools.DeclaredMethod(typeof(MerchantCardRemovalEntry), "DoCardRemoval", [typeof(Player), typeof(bool)]);

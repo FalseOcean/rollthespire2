@@ -8,9 +8,18 @@ namespace RolltheSpire2.Ui.Pages.Search;
 internal sealed partial class QueryWorkbenchFrame
 {
     private Button? _sidebarSettingsEntry;
+    private CheckButton? _searchFrameRateToggle;
+    private VBoxContainer? _idleSearchSettings;
 
-    private Action BuildRunSettings(VBoxContainer settings)
+    private Action BuildRunSettings(VBoxContainer panel)
     {
+        _searchFrameRateToggle = new CheckButton { Name = "RunLowerFrameRate", Text = _text.Get("settings.search_fps.title") };
+        panel.AddChild(_searchFrameRateToggle);
+        _searchFrameRateToggle.Toggled += _persistence.SetLowerSearchFrameRate;
+        var settings = new VBoxContainer();
+        settings.AddThemeConstantOverride("separation", 10);
+        panel.AddChild(settings);
+        _idleSearchSettings = settings;
         var controls = new HBoxContainer { Name = "SearchSettingsFields" }; controls.AddThemeConstantOverride("separation", 12); settings.AddChild(controls);
         VBoxContainer Field(Container parent, string title)
         {
@@ -30,6 +39,15 @@ internal sealed partial class QueryWorkbenchFrame
             button.AddThemeColorOverride("font_disabled_color", _p.Color(_p.Secondary));
             return button;
         }
+        var environmentField = Field(settings, _text.Get("settings.search_environment.title"));
+        settings.MoveChild(environmentField, 0);
+        var environment = ContextOptions(0, 0, 144);
+        environment.Reparent(environmentField, false);
+        environment.Name = "RunSearchEnvironment";
+        environment.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        environment.CustomMinimumSize = new(0, 38);
+        Components.SeedSearchEnvironmentControls.Bind(environment, _persistence, _text);
+
         var target = Field(controls, _persistence.Preferences.SkipExactValidation ? _text.Get("workflow.candidate_target") : (_language == "zh" ? "结果数量" : "Results"));
         _targetCount = new SpinBox { MinValue = 1, MaxValue = 1000, Value = _target,
             SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new(0, 38) };
@@ -79,7 +97,7 @@ internal sealed partial class QueryWorkbenchFrame
         void UpdateBudget(int? value)
         {
             _persistence.SetSearchWorkerBudget(value);
-            budget.SetValueNoSignal(SearchWorkers);
+            budget.SetValueNoSignal(_persistence.SearchWorkers);
             automatic.SetPressedNoSignal(value is null);
             _analysisKey = "";
         }
@@ -135,8 +153,9 @@ internal sealed partial class QueryWorkbenchFrame
         return () =>
         {
             gpu.Visible = _persistence.Preferences.SearchMode != "CPU";
+            _searchFrameRateToggle.SetPressedNoSignal(_persistence.Preferences.LowerSearchFrameRate);
             batch.Select(batch.GetItemIndex(_persistence.Preferences.GpuRootBatchSize));
-            budget.SetValueNoSignal(SearchWorkers);
+            budget.SetValueNoSignal(_persistence.SearchWorkers);
             automatic.SetPressedNoSignal(_persistence.Preferences.SearchWorkerBudget is null);
             ShowOrigin();
         };

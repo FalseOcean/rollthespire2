@@ -24,8 +24,8 @@ public static class Beta111EventRules
         "EXPERTISE", "CURIOUS", "IMPROVEMENT"
     };
 
-    private static readonly ModelKey[] SortedDolls =
-        EventOpportunityCatalog.Dolls.OrderBy(key => key.Entry, StringComparer.Ordinal).ToArray();
+    internal static IReadOnlyList<ModelKey> DollOfferOrder { get; } =
+        Array.AsReadOnly(EventOpportunityCatalog.Dolls.OrderBy(key => key.Entry, StringComparer.Ordinal).ToArray());
 
     public static ModelKey TrashHeapGrab(Xoshiro256StarStar rng) =>
         Beta111EventResultCatalog.TrashHeapGrabCards[rng.NextInt(Beta111EventResultCatalog.TrashHeapGrabCards.Count)];
@@ -88,7 +88,7 @@ public static class Beta111EventRules
         RngSemanticProfileId semanticProfile = RngSemanticProfileId.Modern110)
     {
         // Native StableShuffle sorts by RelicModel.CompareTo/ModelId before shuffling.
-        var sorted = (ModelKey[])SortedDolls.Clone();
+        var sorted = DollOfferOrder.ToArray();
         rng.UnstableShuffle(sorted, semanticProfile);
         return sorted.Take(count).ToArray();
     }

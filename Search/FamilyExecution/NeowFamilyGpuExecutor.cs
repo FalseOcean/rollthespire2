@@ -36,9 +36,12 @@ internal sealed class NeowDensePairRightFailure : Exception
 internal sealed partial class NeowFamilyGpuExecutor : IDisposable
 {
     private readonly int _rootCapacity, _outputCapacity;
+    private const int CurseRecordBytes = 3 * sizeof(uint);
+    internal static int SingleBonesCheckpointBytesAtBaseWindow(NeowFamilyGpuPlan plan) =>
+        NeowFamilyGpuPlan.CurseCapacity * (CurseRecordBytes + (plan.UseTerminalPair ? 0 : sizeof(uint)));
     private int CheckpointScale => Math.Max(1, _rootCapacity / Capacity);
     private int CurseCapacity => NeowFamilyGpuPlan.CurseCapacity * CheckpointScale;
-    private int PairCapacity => NeowFamilyGpuPlan.PairCapacity * CheckpointScale;
+    private int PairCapacity => _plan.UsesSingleBonesCheckpoint ? CurseCapacity : NeowFamilyGpuPlan.PairCapacity * CheckpointScale;
     internal const int Capacity = FamilyPhysicalExecutionDefaults.DefaultCandidateBatchSize;
     internal const string SmallOutputRevision = ".PrivateSmallHeader8.20261026.v1";
     internal const string DensePairRevision = ".DensePairK2.SharedScratchAndModules.20261027.v2";
@@ -81,10 +84,11 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
     private readonly bool _terminalPair;
     private readonly bool _pairMask;
     private readonly bool _rootOnlyPair;
+    private bool UsesBonesKaleidoscopeDrawGate => _rootOnlyPair && _plan.Meta[NeowKaleidoscopeDrawGate.OffsetIndex] != 0;
     private readonly NeowStaticDrawGateCompiler.Gate? _directFirstDrawGate;
     private readonly bool _densePrefixTable;
     private bool HasSpecializedDense => _optimizations.LeafyLocalPrefix || _densePrefixTable;
-    private int PairScratchBytes => _terminalPair ? sizeof(uint) : PairCapacity * (_rootOnlyPair ? 12 : 48);
+    private int PairScratchBytes => _terminalPair ? sizeof(uint) : PairCapacity * (_plan.UsesSingleBonesCheckpoint ? 4 : _rootOnlyPair ? 12 : 48);
     private readonly NeowFamilyGpuExecutor? _sharedDenseScratch;
     private readonly long _ordinalWorkspaceBytes;
     private Rid _readbackBank;
@@ -96,9 +100,10 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
     internal string Device { get; }
     internal const long WorkspaceBytes = (long)Capacity * sizeof(uint) * 2;
     internal long ResidentBytes => _ordinalWorkspaceBytes + (_readbackBank.IsValid ? PublicPrefixCapacity * 4L + Header().Length * 4L : 0) +
-        (_prefixHashTable.IsValid ? NeowPrefixHashCache.TableWordsFor(_rootCapacity) * 4L : 0) +
+        (_prefixHashTable.IsValid ? PrefixTableWords * 4L : 0) +
         (_stagedBuffers is null || _sharedDenseScratch is not null ? 0 :
-        (long)CurseCapacity * 12 + PairScratchBytes);
+        (long)CurseCapacity * CurseRecordBytes + PairScratchBytes);
+    private int PrefixTableWords => _optimizations.SuffixProducts ? NeowPrefixHashCache.SuffixProducts.Words.Length : NeowPrefixHashCache.TableWordsFor(_rootCapacity);
     internal bool SupportsDensePair => !_privateInput && _composite is null && _modernLocalCapsule is null && _bonesKMode == 0 &&
         _capsulePhysicalMode == 0 && _plan.DirectNestedMode == 0 && _plan.JointTransformMetaOffset < 0;
     internal static string ShaderSource(int stage = 3, bool capsuleComposite = false, bool leafyPreGate = false,
@@ -130,7 +135,7 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
         .Replace("/*__RT2_BONES_K__*/", bonesKMode == 0 ? "" : FamilyGpuComputeUtility.LoadEmbeddedShader("BonesKSameRoute.glsl")
             .Replace("/*__RT2_RFULL_CHECKPOINT_MATCHER__*/", FamilyGpuComputeUtility.LoadEmbeddedShader("RelicFullCapsule.glsl"), StringComparison.Ordinal), StringComparison.Ordinal)
         .Replace("__RT2_CAPSULE_PHYSICAL__", capsulePhysicalMode.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
-        .Replace("__RT2_N_DIRECT_NESTED__", directNestedMode.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
+        .Replace("__RT2_N_DIRECT_NESTED__", (directNestedMode == 50 ? 4 : directNestedMode).ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
         .Replace("__RT2_NR_CAPSULE__", bonesCapsuleComposite || bonesArcaneComposite ? "2" : capsuleComposite ? "1" : "0", StringComparison.Ordinal)
         .Replace("__RT2_N_LEAFY_PRE_GATE__", leafyPreGate ? "1" : "0", StringComparison.Ordinal)
         .Replace("/*__RT2_CAPSULE_COMPOSITE__*/", bonesArcaneComposite ? BonesCapsuleShader(true) : bonesCapsuleComposite ? BonesCapsuleShader() : capsuleComposite ? CapsuleShader() : "", StringComparison.Ordinal)
@@ -140,6 +145,16 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
             multiplayer ? "NeowPartyDonor.glsl" : "NeowSingleplayerDonor.glsl"), StringComparison.Ordinal)
         .Replace("/*__RT2_N_PREFIX_TABLE_HELPERS__*/", FamilyGpuComputeUtility.LoadEmbeddedShader("NeowSeedPrefixTable.glsl"), StringComparison.Ordinal)
         .Replace("__RT2_N_CHILD_SHUFFLE__", childShuffle ? "true" : "false", StringComparison.Ordinal);
+        if (directNestedMode == 50)
+        {
+            // Use the existing full direct Kaleidoscope matcher after the draw gate.
+            // Every other donor retains its byte-identical source and disk cache key.
+            const string entry = "bool matches(uint64_t root) {";
+            if (!source.Contains(entry, StringComparison.Ordinal))
+                throw new InvalidOperationException("N.KaleidoscopeDrawGate.EntryMissing");
+            string gate = FamilyGpuComputeUtility.LoadEmbeddedShader("NeowKaleidoscopeDrawGate.glsl");
+            source = source.Replace(entry, gate + "\n" + entry + "\n    if (!kaleidoscope_draws_allow(root)) return false;", StringComparison.Ordinal);
+        }
         return numericalVariant switch
         {
             NeowGpuNumericalVariant.NativeFloat64 => source,
@@ -202,7 +217,7 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
         if (ordinaryPair && plan.DirectFirstDrawRequested && plan.TryCompileTerminalCurseGate(out var terminal))
             _directFirstDrawGate = terminal;
         _densePrefixTable = _directFirstDrawGate is not null ||
-            ordinaryPair && plan.DensePrefixRequested && plan.CanShareTrackedPositive ||
+            ordinaryPair && plan.DensePrefixRequested && (plan.CanShareTrackedPositive || plan.DirectNestedMode is 31 or 50) ||
             !_privateInput && plan.UsePartyDensePrefix;
         int largestPort = Math.Max(privateInput?.ElementCapacity ?? 0, privateOutput?.ElementCapacity ?? 0);
         _rootCapacity = largestPort == 0 ? GpuRootStorageBudget.Current?.RootCapacity ?? Capacity : largestPort;
@@ -263,6 +278,8 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
         _smallOutput == other._smallOutput && _partySource == other._partySource && _plan.PartyDirectDraw == other._plan.PartyDirectDraw &&
         _plan.NumericalVariant == other._plan.NumericalVariant && _plan.HasAuthoredUpgrades == other._plan.HasAuthoredUpgrades &&
         _plan.CapsuleNicheMetaOffset == other._plan.CapsuleNicheMetaOffset &&
+        _plan.SingleBonesArrivalOffset == other._plan.SingleBonesArrivalOffset &&
+        _plan.FinalCurseFootprintsOffset == other._plan.FinalCurseFootprintsOffset &&
         _plan.ReuseBonesOrder == other._plan.ReuseBonesOrder && _plan.ModernTransformGate == other._plan.ModernTransformGate &&
         _plan.DirectFirstDrawRequested == other._plan.DirectFirstDrawRequested && _plan.BonesDrawUnobserved == other._plan.BonesDrawUnobserved &&
         _plan.EventFirstDraw == other._plan.EventFirstDraw &&
@@ -275,7 +292,8 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
 
     private bool UsesLocalSources(int stage) => (stage == 3 || stage == 2 && _plan.UsesStagedDense) &&
         _composite is null && _bonesKMode == 0 && _capsulePhysicalMode == 0 && _partySource is null &&
-        (_plan.FixedPairLocalSourceMask >= 0 || stage == 3 && _plan.DirectLocalSourceMask >= 0);
+        (_plan.FinalCurseFootprintsOffset >= 0 || _plan.UsesSingleBonesArrival ||
+         _plan.FixedPairLocalSourceMask >= 0 || stage == 3 && _plan.DirectLocalSourceMask >= 0);
 
     private string ModuleSource(int stage, bool specializedDense = false)
     {
@@ -295,12 +313,31 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
             bonesHiddenUpgradeOffset: _bonesHiddenUpgrades?.MetadataOffset ?? 0,
             capsuleNicheMetaOffset: _plan.CapsuleNicheMetaOffset, childShuffle: _plan.UsesChildShuffle,
             capsuleRarityGate: _plan.Meta[NeowCapsuleRarityGate.GpuMetadataIndex] != 0);
+        if (stage == 3 && _partySource is null && _composite is null && _bonesKMode == 0 && _plan.UsesPartySinglePickup)
+        {
+            // This seat has one fixed pickup. Reuse the regular party route, including
+            // its shared-stream arrivals, with the same empty second pickup as Exact.
+            source = source.Replace("/*__PARTY_FIXED_PICKUP__*/",
+                "#define PARTY_FIXED_PICKUP " + _plan.Meta[81].ToString(System.Globalization.CultureInfo.InvariantCulture),
+                StringComparison.Ordinal);
+        }
+        if (stage is 1 or 2 && _plan.UsesSingleBonesCheckpoint)
+            source = source.Replace("#define N_SINGLE_BONES_CHECKPOINT 0", "#define N_SINGLE_BONES_CHECKPOINT 1", StringComparison.Ordinal);
         if (stage == 1 && _terminalPair)
             source = source.Replace("#define N_TERMINAL_PAIR 0", "#define N_TERMINAL_PAIR 1", StringComparison.Ordinal);
         if (stage is 1 or 2 && _rootOnlyPair)
             source = source.Replace("#define N_PAIR_ROOT_ONLY 0", "#define N_PAIR_ROOT_ONLY 1", StringComparison.Ordinal);
         if (stage == 1 && _pairMask)
             source = source.Replace("#define N_PAIR_MASK 0", "#define N_PAIR_MASK 1", StringComparison.Ordinal);
+        if (stage == 1 && UsesBonesKaleidoscopeDrawGate)
+        {
+            const string pair = "if (!pair_identity(root,rewards,a,b)) continue;";
+            if (!source.Contains(pair, StringComparison.Ordinal))
+                throw new InvalidOperationException("N.BonesKaleidoscopeDrawGate.PairCheckpointMissing");
+            source = source.Replace("/*__RT2_N_DIRECT_FIRST_DRAW__*/",
+                    FamilyGpuComputeUtility.LoadEmbeddedShader("NeowBonesKaleidoscopeDrawGate.glsl"), StringComparison.Ordinal)
+                .Replace(pair, "if (!bones_kaleidoscope_draws_allow(rewards)) continue;\n        " + pair, StringComparison.Ordinal);
+        }
         if (stage is 2 or 3 && _modernLocalCapsule is { } local)
             source = source.Replace("/*__RT2_N_MODERN_LOCAL_CAPSULE__*/", local.ShaderSource(stage), StringComparison.Ordinal);
         long sourceMask = _modernLocalCapsule?.SourceMask ??
@@ -309,6 +346,37 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
             source = source.Replace("#define N_LOCAL_SOURCE_MASK -1",
                 "#define N_LOCAL_SOURCE_MASK " + unchecked((int)sourceMask).ToString(System.Globalization.CultureInfo.InvariantCulture),
                 StringComparison.Ordinal);
+        if (_modernLocalCapsule is null && UsesLocalSources(stage) && _plan.UsesSingleBonesArrival)
+        {
+            uint observed = _plan.Meta[85];
+            bool transform = observed is Beta110FastRelicCatalog.LeafyPoultice or Beta110FastRelicCatalog.NewLeaf;
+            string arrival = FamilyGpuComputeUtility.LoadEmbeddedShader(
+                transform
+                    ? "NeowSingleBonesTransformArrival.glsl" : "NeowSingleBonesArrival.glsl")
+                .Replace("__RT2_SOURCE__", FormattableString.Invariant($"{observed}u"), StringComparison.Ordinal)
+                .Replace("__RT2_ARRIVALS__", FormattableString.Invariant($"{_plan.SingleBonesArrivalOffset}u"), StringComparison.Ordinal)
+                .Replace("/*__RT2_OBSERVE__*/", NeowBonesOrderReuse.ObservationCall(_plan, (byte)observed), StringComparison.Ordinal);
+            if (transform && stage == 2 && _plan.UsesSingleBonesCheckpoint && _plan.Meta[67] == 0 &&
+                _plan.Meta[12] == 255 && _plan.Meta[13] == 255)
+            {
+                // Stage 1 already proved the one required identity (no banned partner).
+                // Recover the actual pair only for a hit that depends on its other relic.
+                const string replayPair = "pair_identity(root, rewards, a, b) && local_matches(root, rewards, a, b)";
+                source = source.Replace(replayPair, "local_matches(root, rewards, 255u, 255u)", StringComparison.Ordinal);
+                arrival = "#define N_TRANSFORM_IDENTITY_CHECKPOINT 1\n" + arrival;
+            }
+            // Select one terminal body before SPIR-V generation. An early return
+            // alone can still serialize the entire unreachable generic route.
+            const string localTerminal = "#if N_LEAFY_KALEIDOSCOPE_TERMINAL";
+            source = source.Replace(localTerminal, "#if 1\n" + arrival + "\n#elif N_LEAFY_KALEIDOSCOPE_TERMINAL", StringComparison.Ordinal);
+        }
+        if (stage is 2 or 3 && _plan.FinalCurseFootprintsOffset >= 0 && _modernLocalCapsule is null &&
+            _composite is null && _bonesHiddenUpgrades is null && _bonesKMode == 0 && _capsulePhysicalMode == 0 && _partySource is null)
+        {
+            const string terminal = "#if N_LEAFY_KALEIDOSCOPE_TERMINAL";
+            source = source.Replace(terminal, "#if 1\n" + NeowDynamicBonesCurse.Terminal(_plan.FinalCurseFootprintsOffset) +
+                "\n#elif N_LEAFY_KALEIDOSCOPE_TERMINAL", StringComparison.Ordinal);
+        }
         if (stage == 2 && UsesLocalSources(stage) && _plan.UseStagedLeafyKaleidoscope)
             source = source.Replace("#define N_LEAFY_KALEIDOSCOPE_TERMINAL 0", "#define N_LEAFY_KALEIDOSCOPE_TERMINAL 1", StringComparison.Ordinal);
         if (_modernLocalCapsule is null && UsesLocalSources(stage) && _plan.UsesIndependentBonesOrder(stage))
@@ -341,7 +409,9 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
             if (!source.Contains(ordinalRead, StringComparison.Ordinal)) throw new InvalidOperationException("N.PrivateInputSeamChanged");
             source = source.Replace(ordinalRead, ordinalRead + "\nif(ordinal>=batch.values[2u]) { atomicExchange(header.values[3u],1u); continue; }", StringComparison.Ordinal);
         }
-        if (_rootCapacity > Capacity)
+        // A one-row dispatch has y == 0. Keep the same modules when automatic
+        // sizing grows this checkpoint from one row to several rows.
+        if (_rootCapacity > Capacity || _plan.UsesSingleBonesCheckpoint && stage != 3)
             source = GpuRootWindow.Shader2D(source);
         return source;
     }
@@ -370,11 +440,13 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
                         _sharedDenseScratch._stagedBuffers[_buffers.Length + 1]];
                 }
                 else _stagedBuffers = [.._buffers,
-                        Add(FamilyGpuComputeUtility.AllocateStorageBuffer(_rd, CurseCapacity * 12, "N.CurseSurvivors")),
+                        Add(FamilyGpuComputeUtility.AllocateStorageBuffer(_rd, CurseCapacity * CurseRecordBytes, "N.CurseSurvivors")),
                         Add(FamilyGpuComputeUtility.AllocateStorageBuffer(_rd, PairScratchBytes, "N.PairSurvivors"))];
                 if (checkpointMetadata) _stagedBuffers = [.._stagedBuffers, _projectionMetadata];
                 if (_optimizations.GpuPrefix)
-                    _prefixHashTable = Add(FamilyGpuComputeUtility.AllocateStorageBuffer(_rd, NeowPrefixHashCache.TableWordsFor(_rootCapacity) * 4, "N.PrefixHash"));
+                    _prefixHashTable = Add(_optimizations.SuffixProducts
+                        ? FamilyGpuComputeUtility.CreateStorageBuffer(_rd, FamilyGpuComputeUtility.ToBytesNonEmpty(NeowPrefixHashCache.SuffixProducts.Words), "N.PrefixAndSuffix")
+                        : FamilyGpuComputeUtility.AllocateStorageBuffer(_rd, PrefixTableWords * 4, "N.PrefixHash"));
                 foreach (int stage in _stageOrder)
                 {
                     Rid[] stageBuffers = stage == 0 && _optimizations.GpuPrefix ? [.._stagedBuffers, _prefixHashTable] : _stagedBuffers;
@@ -385,6 +457,7 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
                     if (stage == 2 && UsesLocalSources(stage) && _plan.UseStagedLeafyKaleidoscope)
                         localRevision += NeowFamilyGpuPlan.StagedLeafyKaleidoscopeRevision;
                     if (stage == 1 && _rootOnlyPair) localRevision += ".IndependentBonesOrder.RootCheckpoint.v2";
+                    if (stage == 1 && UsesBonesKaleidoscopeDrawGate) localRevision += ".KaleidoscopeGroupDrawGate.v1";
                     if (stage == 1 && _pairMask) localRevision += NeowFamilyGpuPlan.PairMaskRevision;
                     if (_optimizations != default || localRevision.Length != 0) RolltheSpire2.Bootstrap.RuntimeLog.TryBackgroundInfo($"nOptimizationModule=true;stage={stage};revision={OptimizationRevisionFor(false)}{localRevision};numeric={_plan.NumericalVariant};privateInput={_privateInput};privateOutput={_privateOutput};dispatches={StagedDispatchCount}");
                     // The donor outlives this Dense-only borrower. Modules are

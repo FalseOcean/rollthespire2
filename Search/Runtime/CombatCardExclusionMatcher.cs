@@ -23,7 +23,7 @@ internal static class CombatCardExclusionMatcher
             // This search model always produces a nonempty initial CardReward
             // (three standard options, plus modeled additions). No source contract
             // represents a proven zero-card reward. Empty DTOs are missing evidence.
-            if (cards.Count == 0 || battle.CardRewards.Any(reward => reward.Cards.Count == 0)) unknown = true;
+            if (!battle.CardRewardsComplete || cards.Count == 0 || battle.CardRewards.Any(reward => reward.Cards.Count == 0)) unknown = true;
             // A proven hit disproves the condition even if another member or
             // battle is unavailable. Uncertain options cannot prove absence.
             foreach (var card in cards)

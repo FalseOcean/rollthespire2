@@ -10,7 +10,6 @@ internal sealed partial class AnalysisPage
     private RouteBook? _routeBook;
     private RouteBookKey? _liveRouteKey;
     private bool _hasSpoilsCard;
-    private int[] _playedUnknownCounts = [];
     private string? _liveRouteStamp;
 
     private RouteBook LoadRouteBook()
@@ -90,14 +89,40 @@ internal sealed partial class AnalysisPage
 
     internal void SyncLiveRoute(IRunState run)
     {
-        if (_liveRunPremises is null || LastFacts is null || LastRequest?.OriginalSeed != run.Rng.StringSeed ||
-            run.Map is null or MegaCrit.Sts2.Core.Map.NullActMap) return;
+        if (_liveRunPremises is null || LastFacts is null || LastRequest?.OriginalSeed != run.Rng.StringSeed) return;
+        bool boundShop = !ReferenceEquals(_liveShopRun, run);
+        _liveShopRun = run;
+        if (_wbPage == 3 && !_shopFullQueue && _liveRunPremises.GameMode != "Blitz" && LastRequest.Authority.ProfileId == Compatibility.RuntimeProfileId.Beta111)
+        {
+            if (boundShop || _displayedShopStock is { } current &&
+                ObservePreview("LiveShopStock", () => current.IsCurrent(run, LastRequest.PlayerSlotIndex)) == false)
+                RenderWorkbench();
+        }
         var key = RouteBookKey.ForRun(run);
+        bool changedBinding = key != _liveRouteKey;
+        bool juzuChanged = ReadJuzu(run, _liveRouteKey is not null && changedBinding);
+        var cursor = LiveUnknownRooms.ReadCursor(run);
+        if (run.Map is null or MegaCrit.Sts2.Core.Map.NullActMap)
+        {
+            if (juzuChanged || _liveUnknownRooms?.Act != run.CurrentActIndex + 1 || _liveUnknownRooms.Cursor != cursor)
+            {
+                _liveUnknownRooms = LiveUnknownRooms.Capture(run, cursor);
+                RefreshUnknownRoomPreview();
+            }
+            return;
+        }
         var stamp = $"{run.CurrentActIndex}/{SeenAct.VisitedCoords(run).Count}/{run.CurrentMapCoord}/{run.MapPointHistory.ElementAtOrDefault(run.CurrentActIndex)?.Count}/{run.CurrentMapPointHistoryEntry?.Rooms.Count}";
         bool hasSpoils = run.Players.SelectMany(p => p.Deck.Cards).OfType<MegaCrit.Sts2.Core.Models.Cards.SpoilsMap>().Any(c => c.SpoilsActIndex == 1);
         if (key == _liveRouteKey && stamp == _liveRouteStamp && _hasSpoilsCard == hasSpoils &&
-            ReferenceEquals(_observedNativeMap, run.Map)) return;
-        bool changedBinding = key != _liveRouteKey;
+            ReferenceEquals(_observedNativeMap, run.Map))
+        {
+            if (_liveUnknownRooms is { } observed && (observed.Cursor != cursor || juzuChanged))
+            {
+                _liveUnknownRooms = observed with { Cursor = cursor };
+                RefreshUnknownRoomPreview();
+            }
+            return;
+        }
         if ((changedBinding || run.CurrentActIndex + 1 != _lastSeenAct && _wbPage == _lastSeenAct - 1) &&
             run.CurrentActIndex is > 0 and < 3)
             _wbPage = run.CurrentActIndex;
@@ -117,8 +142,7 @@ internal sealed partial class AnalysisPage
         var seen = SeenAct.Capture(run);
         book.Seen[act] = seen;
         _notebook.Edit(key, b => b.Seen[act] = seen);
-        _playedUnknownCounts = run.MapPointHistory.Take(act - 1).Select(h =>
-            h.Count(p => p.MapPointType == MegaCrit.Sts2.Core.Map.MapPointType.Unknown)).ToArray();
+        _liveUnknownRooms = LiveUnknownRooms.Capture(run, cursor);
         InvalidateRouteMap(act);
         RenderWorkbench();
     }

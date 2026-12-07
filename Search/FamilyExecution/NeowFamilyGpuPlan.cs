@@ -17,6 +17,10 @@ internal sealed record NeowFamilyGpuPlan(uint[] Meta, uint[] PoolMeta, uint[] Ca
         NeowGpuNumericalVariant.IntegerUnitFloat => NumericRequirements.Int64,
         _ => NumericRequirements.Unspecified
     };
+    internal int SingleBonesArrivalOffset { get; init; } = -1;
+    internal int FinalCurseFootprintsOffset { get; init; } = -1;
+    internal bool UsesSingleBonesArrival => SingleBonesArrivalOffset >= 0 && DirectNestedMode == 0 &&
+        JointTransformMetaOffset < 0 && ModernTransformGate is null;
     internal bool HasAuthoredUpgrades { get; init; }
     internal bool DirectFirstDrawRequested { get; init; }
     internal bool BonesDrawUnobserved { get; init; }
@@ -46,6 +50,8 @@ internal sealed record NeowFamilyGpuPlan(uint[] Meta, uint[] PoolMeta, uint[] Ca
     internal const string LeafyCompactRevision = "N.Neow.Gpu.LocalDonor.LeafyPreGate.CompactFullDecode.CanonicalAbi1Ready.20260906.v1";
     internal const string LeafyStagedDenseRevision = "N.Neow.Gpu.LocalDonor.LeafyPreGate.DensePreBonesCarry8.CanonicalAbi1Ready.20260906.v1";
     internal bool UsesStagedDense => Meta[66] != 0;
+    internal bool UsesSingleBonesCheckpoint => Meta[66] == 2 && !IsMultiplayer;
+    internal const string SingleBonesCheckpointRevision = ".SingleBonesIdentityCheckpoint.20261205.v1";
     internal const string DirectFirstDrawRevision = ".DirectFirstDraw.20261119.v1";
     internal const string DenseDirectPrefixRevision = ".DenseBatchPrefix34x4.20261120.v1";
     internal const string DirectFirstDrawVariable = "RT2_N_DIRECT_FIRST_DRAW";
@@ -128,7 +134,11 @@ internal sealed record NeowFamilyGpuPlan(uint[] Meta, uint[] PoolMeta, uint[] Ca
     internal long DirectLocalSourceMask => UsesChildShuffle && !IsMultiplayer && HasLocalResults &&
         (Meta[56] & 2u) == 0 && Meta[81] < 32 && DirectNestedMode == 0 && JointTransformMetaOffset < 0
         ? 1L << (int)Meta[81] : -1;
-    internal string LocalSourceRevision(int stage) => stage == 3 && DirectLocalSourceMask >= 0
+    internal const string PartySinglePickupRevision = ".PartySinglePickup.20261206.v1";
+    internal bool UsesPartySinglePickup => IsMultiplayer && HasLocalResults && DirectNestedMode == 0 &&
+        PartyDirectDraw is null && (Meta[56] & 2u) == 0 && Meta[81] < 255;
+    internal string LocalSourceRevision(int stage) => stage is 2 or 3 && FinalCurseFootprintsOffset >= 0 ? ".FinalCurseFootprints.20261206.v1" :
+        stage is 2 or 3 && UsesSingleBonesArrival ? ".SingleBonesCompanionArrival.20261206.v1" : stage == 3 && DirectLocalSourceMask >= 0
         ? ".DirectLocalSource.20261114.v1" : FixedPairLocalSourceRevision(stage) +
             (UsesIndependentBonesOrder(stage) ? ".IndependentBonesOrder.v2" : "");
     // Bounded N-private scheduling; explicit controls retain the same-build oracle.
@@ -142,6 +152,7 @@ internal sealed record NeowFamilyGpuPlan(uint[] Meta, uint[] PoolMeta, uint[] Ca
         20 => "LeadRareLocal", 21 => "LeadRareReplay", 22 => "LeadIdentityDirect",
         30 => "ArcanePredicateFirst", 31 => "ArcaneIndexFirst", 32 => "ArcaneDirectControl", 33 => "ArcaneIndexLocal",
         40 => "PhialRareReplay", 41 => "PhialRareLocal", 42 => "PhialIdentityDirect",
+        50 => "KaleidoscopeGroupDrawGate",
         100 => "BonesEarlyAcceptControl", 101 => "BonesKaleidoscopeRareLocalControl",
         102 => "BonesIndependentPairLocal",
         103 => "BonesSharedNonCombatPairLocal",

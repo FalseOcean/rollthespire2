@@ -12,35 +12,48 @@ internal static class RelicWorkEstimate
     private const double CompactTrackedUpdate = .01175;
     private const double ShopDraw = .05;
 
-    internal static FamilyPhysicalQuote? ModernShopFirstCapsule(RelicFamilyPlan sequence, ModernCapsuleGpuPlan gpu,
+    internal static FamilyPhysicalQuote? ModernCapsule(RelicFamilyPlan sequence, ModernCapsuleGpuPlan gpu,
         FamilyPhysicalQuoteRequest geometry)
     {
-        if (!geometry.PrivateInput || !geometry.CompactInput || gpu.NumericalVariant != GpuNumericalVariant.NativeFloat64 ||
-            !gpu.UsesShopFirstDraw || !gpu.UsesTrackedRanks || gpu.HasBones || gpu.NeedsPositiveOffer) return null;
-        var pool = sequence.Pool;
-        int bucket = sequence.LastRequiredBucket;
-        int shopLength = pool.BucketLengths[bucket];
-        ushort target = sequence.ShopPredicates[0].TargetIds[0];
-        int targetMass = pool.DenseRelicIds.Skip(pool.BucketOffsets[bucket]).Take(shopLength).Count(id => id == target);
-        double shopReach = 1 - Math.Pow(1 - (double)targetMass / shopLength, 32);
-        var metadata = gpu.Metadata;
-        double shuffle = 0, tracked = 0;
+        if (gpu.NumericalVariant == GpuNumericalVariant.IntegerRne && (geometry.PrivateInput || geometry.PrivateOutput))
+            return null;
+        uint[] m = gpu.Metadata;
+        double entry = geometry.CompactInput ? CompactTrackedBase : .98;
+        double reach = 1;
+        if (gpu.UsesShopFirstDraw)
+        {
+            // The first-Shop kernel draws one eligible position before opening the capsule.
+            var pool = sequence.Pool;
+            int bucket = sequence.LastRequiredBucket;
+            int length = pool.BucketLengths[bucket];
+            ushort target = sequence.ShopPredicates[0].TargetIds[0];
+            int mass = pool.DenseRelicIds.AsSpan(pool.BucketOffsets[bucket], length).Count(target);
+            reach = 1 - Math.Pow(1 - (double)mass / length, 32);
+            entry += CompactShuffleDraw * (bucket + 1) + (length > 1 ? ShopDraw : 0);
+        }
+        else if (!gpu.CapsuleOnly)
+        {
+            if (Ordinary(sequence, geometry, null, false) is not { } ordinary) return null;
+            entry = ordinary.NanosecondsPerInput;
+        }
+        double offer = gpu.NeedsPositiveOffer ? 1.10 : NeowWorkEstimate.DirectGpuDrawNanoseconds;
+        double pair = gpu.HasBones ? .02 * Math.Max(0d, m[25] - 1d) : 0;
+        int orders = gpu.HasBones && m[3] == byte.MaxValue ? 2 : 1;
+        double heads = 0;
         for (int lane = 0; lane < 3; lane++)
         {
-            // The rarity gate may avoid these child writes. Keep the upper work
-            // envelope of reachable lanes once the shop predicate passes.
-            if (metadata[39 + lane * 3] == 0) continue;
-            double draws = Math.Max(0d, metadata[38 + lane * 3] - 1d);
-            shuffle += draws;
-            tracked += draws * (1 + metadata[48 + lane * 3]);
+            int bucket = 37 + lane * 3;
+            uint tracked = m[48 + lane * 3];
+            if (m[bucket + 2] == 0 || !gpu.UsesShopFirstDraw && gpu.IsDirectSingleTarget && tracked == 0) continue;
+            double draws = Math.Max(0d, m[bucket + 1] - 1d);
+            // Once a route reaches a lane, the other pickup order shares its heads.
+            heads += draws * (gpu.UsesTrackedRanks ? CompactShuffleDraw + CompactTrackedUpdate * (1 + tracked) : .008);
         }
-        double ns = CompactTrackedBase + CompactShuffleDraw * (bucket + 1) + (shopLength > 1 ? ShopDraw : 0) +
-            shopReach * (NeowWorkEstimate.DirectGpuDrawNanoseconds + ShopDraw * metadata[7] +
-                CompactShuffleDraw * (metadata[6] + 1 + shuffle) + CompactTrackedUpdate * tracked);
-        return FamilyCoarsePricing.Gpu(RelicFamily.Id, "R.ModernShopFirstTrackedCapsule", ns,
-            RelicFamilyGpuExecutor.Capacity, geometry,
-            FormattableString.Invariant($"CompactTrackedBase={CompactTrackedBase};ShopParentForks={bucket + 1};ShopPool={shopLength};ShopActive32={shopReach:G9};CapsuleRarityDraws={metadata[7]};ReachableLaneShuffleDraws={shuffle:G9};TrackedUpdates={tracked:G9};") +
-            "SharedRootDecodeWithinR;ExistingTrackedAndShopWorkReferences;NoCapsuleRarityReachDiscount;NoNameOrPoolFingerprint;NoNewMeasurement");
+        double ns = entry + reach * (offer + pair + CompactShuffleDraw * (m[6] + 1) + heads + orders * ShopDraw * m[7]);
+        string shape = gpu.UsesShopFirstDraw && gpu.UsesTrackedRanks ? "R.ModernShopFirstTrackedCapsule" :
+            gpu.UsesTrackedRanks ? "R.ModernCapsuleTracked" : "R.ModernCapsuleFullLanes";
+        return FamilyCoarsePricing.Gpu(RelicFamily.Id, shape, ns, RelicFamilyGpuExecutor.Capacity, geometry,
+            FormattableString.Invariant($"CapsuleOnly={gpu.CapsuleOnly};ShopActive32={reach:G9};HeadWorkOnce={heads:G9};MaximumRouteDraws={m[7]};Orders={orders};EligibleLanesUpperEnvelope;SharedRootDecodeWithinR;ExistingRShuffleAndTrackedAnchors;NumericalVariant={gpu.NumericalVariant};NoHostTransport"));
     }
 
     internal static FamilyPhysicalQuote? Ordinary(RelicFamilyPlan plan,

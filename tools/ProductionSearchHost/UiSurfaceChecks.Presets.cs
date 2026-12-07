@@ -26,6 +26,13 @@ using RolltheSpire2.Ui.Shell;
 
 internal static partial class UiSurfaceChecks
 {
+    private static void ShowAllLibraryRecords(SeedLibraryCanvas library)
+    {
+        var picker = (OptionButton)library.FindChild("RecordDisplayRange", true, false);
+        int index = picker.GetItemIndex((int)RecordDisplayRange.All);
+        picker.Select(index);
+        picker.EmitSignal(OptionButton.SignalName.ItemSelected, (long)index);
+    }
     // Rendering-only fixtures: no seed scan, session, planner or compute dispatch.
     internal static async Task RunPresetLibraryAsync(Node host, string output, string pck)
     {
@@ -210,6 +217,13 @@ internal static partial class UiSurfaceChecks
         Check(File.ReadAllText(legacyTemporaryPath) == legacyTemporaryJson, "Legacy temporary fixture reads preserve original bytes");
         frame.RestoreDraft(solo, false);
         Button Action(string name) => (Button)library.FindChild(name, true, false);
+        async Task ShowOriginal(string detailControl)
+        {
+            if (library.FindChild(detailControl, true, false) is not null) return;
+            Action("LibraryOriginalRecord").EmitSignal(BaseButton.SignalName.Pressed);
+            await LibraryReady();
+            Check(library.FindChild(detailControl, true, false) is not null, "Original record reveals " + detailControl);
+        }
         async Task SelectEntry(string id)
         {
             await LibraryReady();
@@ -245,12 +259,14 @@ internal static partial class UiSurfaceChecks
                     .Single(b => b.GetMeta("entry_id").AsString() == soloSaved.Id);
                 Check(presetListItem.FindChildren("PresetRelicIcon*", "TextureRect", true, false).Count == 1,
                     "Personal preset's chosen relic icon is visible in the left list");
-                Check(Action("UpdatePresetEnvironment").GetGlobalRect().Position.Y > Action("UseLibraryPreset").GetGlobalRect().End.Y + 100 &&
-                    Fits(Action("DeleteLibraryPreset")), "Preset management stays apart from primary actions at the bottom");
+                Check(library.FindChild("LibraryConditionSummary", true, false) is SearchConditionSummary &&
+                    library.FindChild("UpdatePresetEnvironment", true, false) is null &&
+                    Fits(Action("DeleteLibraryPreset")), "Preset conditions display by default and environment updates start folded");
                 Check(!library.FindChildren("*", "Label", true, false).OfType<Label>()
                     .Any(l => l.Text.Contains("Best Effort") || l.Text.Contains(history.EnvironmentFingerprint)),
                     "Internal compatibility jargon and environment hashes are hidden");
                 string originalKey = QueryHistoryIdentity.Key(soloSaved.Workbench!);
+                await ShowOriginal("UpdatePresetEnvironment");
                 Action("UpdatePresetEnvironment").EmitSignal(BaseButton.SignalName.Pressed);
                 await LibraryReady();
                 var updated = persistence.Presets.GetAll().Single(p => p.Id == soloSaved.Id);
@@ -272,10 +288,13 @@ internal static partial class UiSurfaceChecks
                 await SelectEntry(saved.Id);
                 await Render("library-party-preset-" + language);
                 await SelectEntry(soloSaved.Id);
+                await ShowOriginal("UpdatePresetEnvironment");
                 library.SearchBusy = () => true; library._Process(1.1);
                 Check(Action("UseLibraryPreset").Disabled && Action("UpdatePresetEnvironment").Disabled,
                     "Active search disables context-changing operations");
                 library.SearchBusy = () => references.HasActiveSearch; library._Process(1.1);
+                Action("LibraryOriginalRecord").EmitSignal(BaseButton.SignalName.Pressed);
+                await LibraryReady();
                 frame.RestoreDraft(solo with { Ascension = 9 }, false);
                 Action("UseLibraryPreset").EmitSignal(BaseButton.SignalName.Pressed);
                 Check(!library.IsVisibleInTree() && frame.CaptureDraft().Ascension == 10 && !frame.HasActiveSearch,
@@ -283,26 +302,33 @@ internal static partial class UiSurfaceChecks
 
                 Call(frame, "OpenPresets"); await SelectEntry(soloSaved.Id);
                 Action("ViewPresetHistory").EmitSignal(BaseButton.SignalName.Pressed);
+                ShowAllLibraryRecords(library);
                 await LibraryReady();
                 Check(library.Section == SeedLibraryCanvas.LibrarySection.History &&
                     library.FindChildren("LibraryItem*", "Button", true, false).Count == 1, "Preset history uses a scoped history view");
                 await Render("library-history-results-" + language);
-                Check(Action("HistoryConditions").GetParent() != Action("ReloadHistory").GetParent(),
-                    "History view tabs are separate from the reload action");
-                Check(library.FindChildren("HistoryResultRow*", "HBoxContainer", true, false).Count == 3,
-                    "Results are displayed inline beside the selected search");
+                Check(library.FindChild("HistoryConditions", true, false) is null &&
+                    library.FindChild("HistoryResults", true, false) is null &&
+                    library.FindChild("LibraryConditionSummary", true, false) is SearchConditionSummary &&
+                    library.FindChildren("HistoryResultRow*", "HBoxContainer", true, false).Count == 3 &&
+                    library.FindChild("HistorySeedCoverage", true, false) is null,
+                    "History displays its conditions and seeds in one view and folds coverage");
                 Check(!library.FindChildren("*", "Button", true, false).OfType<Button>()
                     .Any(b => b.IsVisibleInTree() && b.Text is "删除" or "Delete"), "History offers no delete action");
-                Action("HistoryConditions").EmitSignal(BaseButton.SignalName.Pressed);
-                await LibraryReady();
-                Check(library.FindChild("LibraryConditionSummary", true, false) is SearchConditionSummary,
-                    "Conditions replace results within the right pane");
-                await Render("library-history-conditions-" + language);
+                await ShowOriginal("HistorySeedCoverage");
+                await Render("library-history-original-" + language);
                 Action("ReloadHistory").EmitSignal(BaseButton.SignalName.Pressed);
                 Check(frame.CaptureDraft().Ascension == 10 && !library.IsVisibleInTree() && !frame.HasActiveSearch,
                     "Reload history returns to Search without running it");
 
-                Navigate("Seeds"); library.ShowSection(SeedLibraryCanvas.LibrarySection.Favorites);
+                Navigate("Seeds"); library.ShowSection(SeedLibraryCanvas.LibrarySection.History);
+                ShowAllLibraryRecords(library);
+                await SelectEntry(legacyTemporary.Id!);
+                Check(!string.IsNullOrWhiteSpace(((Label)library.FindChild("LibraryDetailTitle", true, false)).Text) &&
+                    library.FindChild("LibraryConditionSummary", true, false) is not null,
+                    "An unnamed legacy search opens with a readable title and its conditions");
+                library.ShowSection(SeedLibraryCanvas.LibrarySection.Favorites);
+                ShowAllLibraryRecords(library);
                 await SelectEntry(bookmarked.Id);
                 await Render("library-favorites-" + language);
                 Check(new[] { "CopyFavorite", "PredictFavorite", "EditFavorite", "DeleteFavorite" }.All(n => Fits(Action(n))),
@@ -336,6 +362,8 @@ internal static partial class UiSurfaceChecks
                 Field<LineEdit>(library, "_filter").EmitSignal(LineEdit.SignalName.TextChanged, "");
                 await LibraryReady();
                 await Render("library-titled-seed-" + language);
+                Check(library.FindChild("ViewFavoriteSource", true, false) is null, "Favorite source starts folded");
+                await ShowOriginal("ViewFavoriteSource");
                 Action("ViewFavoriteSource").EmitSignal(BaseButton.SignalName.Pressed);
                 await LibraryReady();
                 Check(library.Section == SeedLibraryCanvas.LibrarySection.History &&
@@ -400,7 +428,10 @@ internal static partial class UiSurfaceChecks
             persistence.SetQueryHistoryLimit(1);
             Check(!persistence.RecentQueries.Any(q => q.Id == history.Id) &&
                 persistence.Workspace.QueryHistory.Any(q => q.Id == history.Id), "Fixture source is retained outside recent history");
-            Navigate("Seeds"); library.ShowSection(SeedLibraryCanvas.LibrarySection.Favorites); await SelectEntry(bookmarked.Id);
+            Navigate("Seeds"); library.ShowSection(SeedLibraryCanvas.LibrarySection.Favorites);
+            ShowAllLibraryRecords(library);
+            await SelectEntry(bookmarked.Id);
+            await ShowOriginal("ViewFavoriteSource");
             Action("ViewFavoriteSource").EmitSignal(BaseButton.SignalName.Pressed);
             await LibraryReady();
             Check(Field<string>(library, "_selectedHistory") == history.Id &&

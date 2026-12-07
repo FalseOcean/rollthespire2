@@ -101,19 +101,22 @@ internal static partial class PartyPhase1Checks
         var proxy = (EntryNetProxy)(object)service;
         using var standard = new NCharacterSelectScreen();
         using var custom = new NCustomRunScreen();
-        var standardLobby = new StartRunLobby(GameMode.Standard, service, standard, 4);
-        var customLobby = new StartRunLobby(GameMode.Custom, service, custom, 4);
+        var standardLobby = NativeRunFixture.Lobby(false, service, standard, 4);
+        var customLobby = NativeRunFixture.Lobby(true, service, custom, 4);
         typeof(NCharacterSelectScreen).GetField("_lobby",flags)!.SetValue(standard,standardLobby);
         typeof(NCustomRunScreen).GetField("_lobby",flags)!.SetValue(custom,customLobby);
         foreach (var type in new[] { NetGameType.Host, NetGameType.Client })
         {
             proxy.Type = type;
-            Check(!LobbyUnlockReadout.IsCustomMultiplayerLobby(standard), "standard lobby hidden");
-            Check(LobbyUnlockReadout.IsCustomMultiplayerLobby(custom), "custom lobby shown");
+            Check(ReferenceEquals(LobbyUnlockReadout.ConnectedLobby(standard), standardLobby) &&
+                !LobbyUnlockReadout.IsCustomMultiplayerLobby(standard), "ordinary lobby is an entry without custom configuration");
+            Check(ReferenceEquals(LobbyUnlockReadout.ConnectedLobby(custom), customLobby) &&
+                LobbyUnlockReadout.IsCustomMultiplayerLobby(custom), "custom lobby is an entry even with zero modifiers");
             Check(ReferenceEquals(LobbyUnlockReadout.Find(custom),customLobby), "custom lobby context readable");
         }
         proxy.Connected = false;
-        Check(!LobbyUnlockReadout.IsCustomMultiplayerLobby(custom), "disconnected lobby hidden");
+        Check(LobbyUnlockReadout.ConnectedLobby(custom) is null && LobbyUnlockReadout.ConnectedLobby(standard) is null,
+            "disconnected lobbies are not entries");
         proxy.Connected = true; proxy.Type = NetGameType.Singleplayer;
         Check(!LobbyUnlockReadout.IsCustomMultiplayerLobby(custom), "solo custom lobby remains unchanged");
 
@@ -125,7 +128,7 @@ internal static partial class PartyPhase1Checks
         await MeasureMenuShellComponents(host, output, runtime, Check);
         var players = new[] { "DEFECT", "IRONCLAD" }.Select((name,slot) => Player.CreateForNewRun(
             ModelDb.AllCharacters.Single(c => c.Id.Entry == name), slot == 0 ? UnlockState.all : UnlockState.none, (ulong)(slot+10))).ToArray();
-        var run = RunState.CreateForTest(players, gameMode:GameMode.Custom, ascensionLevel:10, seed:"R93FXJN77VRC");
+        var run = NativeRunFixture.CustomRun(players, 10, "R93FXJN77VRC");
         LocalContext.NetId = players[1].NetId;
         var saved = new PredictorContextDocument { Seed = "R93FXT6SM6K5", PartySeed = "R93FXT6SM6K5" };
         string Signature() => JsonSerializer.Serialize(new { run.Rng.StringSeed, rng = run.Rng.ToSerializable(),

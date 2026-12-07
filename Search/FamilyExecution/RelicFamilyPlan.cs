@@ -86,6 +86,15 @@ internal static class RelicFamilyPlanCompiler
             return false;
         }
 
+        if ((shopConditions.Length > 0 || laneConditions.Any(c => c.Lane == RelicSequenceKind.Shop)) &&
+            request.Authority.WorldAuthority?.Beta109Generation?.PlayerRelicBuckets.Any(bucket =>
+                ParseBucketKind(bucket.BucketId) == 4 && bucket.OrderedEntries.Any(entry =>
+                    !entry.ShopEligibilityExact || entry.IsAllowedInShops && entry.UnmodeledRunEligibility)) == true)
+        {
+            issue = "RelicFamilyShopRunEligibilityUnknown";
+            return false;
+        }
+
         if (!TryCompilePool(request, out RelicFamilyPool pool, out Dictionary<ModelKey, ushort> denseByKey,
                 out Dictionary<ushort, ushort>[] lanePositions, out issue))
             return false;

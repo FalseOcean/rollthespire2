@@ -1,3 +1,4 @@
+using RolltheSpire2.Search.Contracts;
 using System.Reflection;
 using System.Text.Json;
 using Godot;
@@ -45,7 +46,7 @@ internal static partial class UiSurfaceChecks
                     Check(notes.IsPresentationReady && !notes.HasPresentationFailure && notes.SelectedChapterId == chapter,
                         "actual About chapter renders " + locale + "/" + chapter);
                     await Shot("about-" + chapter + "-" + locale);
-                    if (!aboutOnly) continue;
+                    if (!aboutOnly || chapter != "archive") continue;
                     var renderer = Field<DeveloperNotesArticleRenderer>(notes, "_renderer");
                     var buttons = Field<List<Button>>(notes, "_sectionButtons");
                     int manual = renderer.Sections.ToList().FindIndex(section => section.Title.Contains("家族", StringComparison.Ordinal) ||
@@ -63,7 +64,7 @@ internal static partial class UiSurfaceChecks
         }
         if (aboutOnly)
         {
-            await RenderAbout(["release"]);
+            await RenderAbout(["release", "archive"]);
             File.WriteAllText(Path.Combine(output, "release-copy-ui.json"), JsonSerializer.Serialize(
                 new { Passed = true, Checks = checks, Screenshots = screenshots }, new JsonSerializerOptions { WriteIndented = true }));
             GD.Print("RELEASE_COPY_UI_PASS checks=" + checks);
@@ -117,7 +118,8 @@ internal static partial class UiSurfaceChecks
         store.RecordPresentationFailure(new IOException("unrelated-result-display-failure"), "ResultPresentation");
         Call(frame, "UpdateDraftStatus");
         Check(store.Workspace.AuxiliaryIssues.Count == 2, "successful capture cannot resolve genuine admission or result-display failures");
-        string path = Path.Combine(state, "query_workbench.json");
+        string path = Path.Combine(state, store.SearchEnvironment == SeedSearchEnvironment.Ordinary
+            ? "query_workbench.ordinary.json" : "query_workbench.json");
         using (var locked = new FileStream(path, FileMode.Open, System.IO.FileAccess.Read, FileShare.Read))
         {
             Set(frame, "_lastSaved", ""); Set(frame, "_restoredCaptureStamp", null);

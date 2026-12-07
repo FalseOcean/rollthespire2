@@ -12,7 +12,8 @@ public enum GameContentKind
     Encounter,
     Ancient,
     Act,
-    Enchantment
+    Enchantment,
+    Modifier
 }
 
 public interface IGameContentNameResolver

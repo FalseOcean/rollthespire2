@@ -16,21 +16,34 @@ internal sealed record HextechRuneRerollSnapshot(string Fingerprint, ModelKey So
 }
 internal sealed record HextechRuneRerollResult(string Fingerprint, int Slot, bool Enemy,
     bool Multiplayer, ImmutableArray<ModelKey> CurrentPanel, ImmutableArray<ModelKey> NextPanel,
-    HextechRuneRerollOutcome Outcome, string? Issue);
+    HextechRuneRerollOutcome Outcome, string? Issue)
+{
+    internal bool KnownPoolOnly { get; init; }
+    internal ImmutableArray<ModelKey> UnverifiedAlternatives { get; init; } = [];
+}
 
 internal sealed record HextechRuneRerollOption(ModelKey Key, int Rarity, bool Upgrade,
     bool Guaranteed, int NativeValue = -1);
 internal sealed record HextechRuneRerollPoolCandidate(HextechRuneRerollOption Option, int TagWeight, bool IsCharacter);
 internal sealed record HextechRuneRerollPool(int Rarity,
-    ImmutableArray<HextechRuneRerollPoolCandidate> Candidates, string? Issue = null);
+    ImmutableArray<HextechRuneRerollPoolCandidate> Candidates, string? Issue = null)
+{
+    internal ImmutableArray<HextechRuneRerollOption> Unverified { get; init; } = [];
+}
 internal sealed record HextechRuneRerollState(ImmutableArray<HextechRuneRerollOption> Panel,
     ImmutableArray<int> Counts, int Limit, ImmutableHashSet<ModelKey> Seen,
     int CharacterWeight, bool HasCharacterPool, ImmutableArray<HextechRuneRerollPool> Pools,
     PredictorStreamState? Niche, int Ordinal, bool Golden, int GoldenRarity, int? NoiseSlot,
-    bool CanAct, int? StageRarity, bool Chaos);
+    bool CanAct, int? StageRarity, bool Chaos)
+{
+    internal bool KnownPoolOnly { get; init; }
+}
 internal sealed record HextechRuneRerollStep(HextechRuneRerollState State, HextechRuneRerollResult Result, bool Legal);
 internal sealed record HextechRuneRerollPrepared(HextechRuneRerollState State, int Rarity,
-    ImmutableArray<HextechRuneRerollPoolCandidate> Pool, ImmutableArray<HextechRuneRerollCandidate> Candidates, string? Issue);
+    ImmutableArray<HextechRuneRerollPoolCandidate> Pool, ImmutableArray<HextechRuneRerollCandidate> Candidates, string? Issue)
+{
+    internal ImmutableArray<ModelKey> Unverified { get; init; } = [];
+}
 
 // The same detached transition owns both next-click and routed prediction.
 internal static class HextechRuneRerollPrediction
@@ -48,16 +61,17 @@ internal static class HextechRuneRerollPrediction
         token.ThrowIfCancellationRequested();
         var before = state.Panel.Select(option => option.Key).ToImmutableArray();
         HextechRuneRerollStep Result(HextechRuneRerollState next, HextechRuneRerollOutcome outcome,
-            string? issue = null, bool legal = true) => new(next,
+            string? issue = null, bool legal = true, ImmutableArray<ModelKey> alternatives = default) => new(next,
                 new(snapshot.Fingerprint, slot, snapshot.Enemy, snapshot.Multiplayer, before,
-                    outcome == HextechRuneRerollOutcome.Unknown ? [] : next.Panel.Select(option => option.Key).ToImmutableArray(), outcome, issue), legal);
+                    outcome == HextechRuneRerollOutcome.Unknown ? [] : next.Panel.Select(option => option.Key).ToImmutableArray(), outcome, issue)
+                { KnownPoolOnly = next.KnownPoolOnly, UnverifiedAlternatives = alternatives.IsDefault ? [] : alternatives }, legal);
         if (!IsLegal(snapshot, state, slot)) return Result(state, HextechRuneRerollOutcome.Unavailable, legal: false);
         if (!snapshot.Enemy && state.NoiseSlot == slot)
             return Result(state with { NoiseSlot = null }, HextechRuneRerollOutcome.NoiseRestored);
         var prepared = Prepare(snapshot, state, slot, token);
         var next = prepared.State;
         if (prepared.Issue != null) return Result(next, HextechRuneRerollOutcome.Unknown, prepared.Issue);
-        if (prepared.Candidates.IsEmpty) return Result(next, HextechRuneRerollOutcome.Unchanged);
+        if (prepared.Candidates.IsEmpty) return Result(next, HextechRuneRerollOutcome.Unchanged, alternatives: prepared.Unverified);
         if (!snapshot.Enemy && state.Chaos) return Result(next, HextechRuneRerollOutcome.Unknown, "HextechRuneRerollChaosUnknown");
         int index;
         if (snapshot.Enemy)
@@ -112,6 +126,7 @@ internal static class HextechRuneRerollPrediction
             ?? throw new InvalidOperationException("HextechRuneRerollPoolNotCaptured:" + rarity);
         if (source.Issue != null) return new(state, rarity, [], [], source.Issue);
         var pool = source.Candidates;
+        ImmutableArray<ModelKey> unverified = [];
         if (snapshot.Enemy)
         {
             state = state with { Seen = state.Seen.Add(state.Panel[slot].Key) };
@@ -128,13 +143,20 @@ internal static class HextechRuneRerollPrediction
             bool upgrade = state.Panel.Where((_, i) => i != slot).Any(option => option.Upgrade);
             var eligible = pool.Where(c => !current.Contains(c.Option.Key) && (!upgrade || !c.Option.Upgrade));
             var filtered = eligible.Where(c => !state.Seen.Contains(c.Option.Key)).ToImmutableArray();
+            var uncertain = source.Unverified.Where(option => !current.Contains(option.Key) && (!upgrade || !option.Upgrade));
+            // A fresh unknown option prevents the native seen-history reset.
+            // Otherwise, seen unknowns can matter only if no fresh option exists.
+            unverified = uncertain.Where(option => filtered.IsEmpty || !state.Seen.Contains(option.Key))
+                .Select(option => option.Key).ToImmutableArray();
+            if (!unverified.IsEmpty) state = state with { KnownPoolOnly = true };
             if (filtered.IsEmpty && !state.Seen.IsEmpty)
             { state = state with { Seen = ImmutableHashSet<ModelKey>.Empty }; filtered = eligible.ToImmutableArray(); }
             pool = snapshot.Multiplayer ? filtered.OrderBy(c => c.Option.Key.Entry, StringComparer.Ordinal).ToImmutableArray() : filtered;
         }
         var weights = pool.Select(c => snapshot.Enemy ? 1 : checked(c.TagWeight * (c.IsCharacter ? state.CharacterWeight : 100))).ToArray();
         if (weights.Sum() <= 0) weights = pool.Select(c => c.TagWeight).ToArray();
-        return new(state, rarity, pool, pool.Select((c, i) => new HextechRuneRerollCandidate(c.Option.Key, weights[i], c.Option.NativeValue)).ToImmutableArray(), null);
+        return new(state, rarity, pool, pool.Select((c, i) => new HextechRuneRerollCandidate(c.Option.Key, weights[i], c.Option.NativeValue)).ToImmutableArray(), null)
+            { Unverified = unverified };
     }
 
     private static int StableIndex(int count, params string[] parts)

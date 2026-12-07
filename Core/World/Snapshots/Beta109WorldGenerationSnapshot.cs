@@ -455,6 +455,10 @@ public sealed record Beta109WorldGenerationSnapshot(
         Array.Empty<IReadOnlyList<Beta109RelicBucketSnapshot>>();
     public IReadOnlyDictionary<string, ModelKey> PartyBossDiscoveryOverrides { get; init; } = new Dictionary<string, ModelKey>();
     public bool PartyBossDiscoveryExact { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CustomRunSkipsDiscovery { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ModelKey>? RemovedOpeningBagRelics { get; init; }
     public bool? PartyHasFirstRunIronclad { get; init; }
     public bool HasExactPartyRoster => GameMode == WorldGameMode.Multiplayer && IsMultiplayer &&
         PlayerCount >= 2 && LobbyPlayers.Count == PlayerCount &&

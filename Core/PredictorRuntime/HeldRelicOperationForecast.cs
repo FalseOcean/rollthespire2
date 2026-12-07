@@ -11,7 +11,7 @@ internal sealed record HeldRelicOperationObservation(PredictorContext Context, P
 }
 
 internal sealed record HeldRelicOperationResult(ImmutableArray<PredictorCard> Cards,
-    int OrdinaryBattlesRemaining, bool ThisBattle, PredictorCard? FinalReturn = null, bool NoUpgradeTarget = false);
+    int OrdinaryBattlesRemaining, bool ThisBattle, PredictorCard? FinalReturn = null, bool NoUpgradeTarget = false, Exception? TargetIssue = null);
 
 internal static class HeldRelicOperationForecast
 {
@@ -38,20 +38,29 @@ internal static class HeldRelicOperationForecast
             source.Key.Entry == "PAELS_TOOTH" && combat == HeldRelicCombat.Monster;
         // 0.111 shares Niche. Earlier players' hooks consume it first, while
         // their reward streams and deck changes remain personal.
-        foreach (var peer in observation.PriorSharedStreamPlayers)
+        PredictorCard? obtained = null;
+        try
         {
-            var shared = state.Streams.Single(stream => stream.Stream == PredictorStream.Niche);
-            var peerEntry = peer.WithRng(PredictorStream.Niche, shared.Restore());
-            var after = ApplyHooks(context, peerEntry, 0, elite, monster).State;
-            var advanced = after.Streams.Single(stream => stream.Stream == PredictorStream.Niche);
-            state = state.WithRng(PredictorStream.Niche, advanced.Restore());
+            foreach (var peer in observation.PriorSharedStreamPlayers)
+            {
+                var shared = state.Streams.Single(stream => stream.Stream == PredictorStream.Niche);
+                var peerEntry = peer.WithRng(PredictorStream.Niche, shared.Restore());
+                var after = ApplyHooks(context, peerEntry, 0, elite, monster).State;
+                var advanced = after.Streams.Single(stream => stream.Stream == PredictorStream.Niche);
+                state = state.WithRng(PredictorStream.Niche, advanced.Restore());
+            }
+            var (_, cards, final) = ApplyHooks(context, state, sourceId, elite, monster, card => obtained = card);
+            return new(cards, remaining, thisBattle, final, remaining > 0 && cards.IsEmpty);
         }
-        var (_, cards, final) = ApplyHooks(context, state, sourceId, elite, monster);
-        return new(cards, remaining, thisBattle, final, remaining > 0 && cards.IsEmpty);
+        catch (Exception error) when (error is not OperationCanceledException && (obtained != null || remaining > 0))
+        {
+            return new(obtained == null ? [] : [obtained], remaining, thisBattle, TargetIssue: error);
+        }
     }
 
     private static (PredictorState State, ImmutableArray<PredictorCard> Cards, PredictorCard? FinalReturn)
-        ApplyHooks(PredictorContext context, PredictorState state, long sourceId, bool elite, bool monster)
+        ApplyHooks(PredictorContext context, PredictorState state, long sourceId, bool elite, bool monster,
+            Action<PredictorCard>? onReturn = null)
     {
         PredictorCard? sourceReturn = null;
         var activeAtEnd = state.Relics.Where(relic => !relic.Melted).Select(relic => relic.Id).ToArray();
@@ -71,7 +80,11 @@ internal static class HeldRelicOperationForecast
                 case "PAELS_TOOTH" when !relic.StoredCards.IsEmpty:
                     var returned = PredictorCombatRelicUpgrade.PaelsToothReturn(context, state, relic);
                     state = returned.State;
-                    if (relicId == sourceId) sourceReturn = returned.Card;
+                    if (relicId == sourceId)
+                    {
+                        sourceReturn = returned.Card;
+                        onReturn?.Invoke(returned.Card);
+                    }
                     break;
             }
         }
@@ -86,7 +99,7 @@ internal static class HeldRelicOperationForecast
         if (elite)
             foreach (var relic in state.Relics.Where(relic => !relic.Melted && relic.Key.Entry == "WAR_HAMMER").ToArray())
             {
-                var upgraded = PredictorCombatRelicUpgrade.WarHammerVictory(context, state);
+                var upgraded = PredictorCombatRelicUpgrade.WarHammerVictory(context, state, allowUnordered: true);
                 state = upgraded.State;
                 if (relic.Id == sourceId) return (state, upgraded.CardIds.Select(state.Card).ToImmutableArray(), null);
             }

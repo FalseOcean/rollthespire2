@@ -74,7 +74,12 @@ internal sealed partial class NeowFamily
                 (int Niche, int Potions)[]? arrivals = [(0, 0)];
                 foreach (var player in request.CompiledSearch.NormalizedQuery.Players)
                 {
-                    if (!HasConditions(player)) continue; // Unselected N is a neutral shared prefix.
+                    if (!HasConditions(player))
+                    {
+                        if (request.CompiledSearch.PlayerSearches[player.Slot].ResolvedRouteSemantics.CombatReward.Kind ==
+                            ResolvedCombatRewardRouteKind.AnyRealOpeningRoute) arrivals = null;
+                        continue;
+                    }
                     // Initial offers are independent. Result sieves below union possible
                     // arrivals; only whole-table Exact selects a joint witness.
                     var route = player.Conditions.OpeningRoute ?? (player.SelectedOption is { } selected ? new(selected.Option) : null);
@@ -130,7 +135,8 @@ internal sealed partial class NeowFamily
                         _remainders.AddRange(effectPlan.ExactOnly.Select(reason => $"slot={player.Slot};{reason};ProductionExactOnly"));
                         RuntimeLog.TryBackgroundInfo($"partyNeowEffectRemainder=true;slot={player.Slot};reason={string.Join(',', effectPlan.ExactOnly)};owner=WholeTableExact");
                     }
-                    var advances = SharedAdvanceOptions(personal, effectPlan);
+                    var advances = personal.CombatRewardRoutePolicy.ExactPolicy == CombatRewardExactRoutePolicy.UnpinnedVerifyAnyRealRoute
+                        ? null : SharedAdvanceOptions(personal, effectPlan);
                     arrivals = arrivals is null || advances is null ? null : arrivals.SelectMany(a => advances.Select(b =>
                         (Niche: a.Niche + b.Niche, Potions: a.Potions + b.Potions))).Distinct().OrderBy(x => x.Niche).ThenBy(x => x.Potions).ToArray();
                     if (arrivals?.Length > 4096) arrivals = null;
@@ -259,7 +265,7 @@ internal sealed partial class NeowFamily
                 .SelectMany(keys => keys).All(k => k == BaseGameModelKeys.OrdinaryRelics.Whetstone ||
                     k == BaseGameModelKeys.OrdinaryRelics.WarPaint ||
                     request.Authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113 &&
-                        NeowCapsuleNonCombatContinuation.HasZeroAdvance(request.Authority, k) ||
+                        NeowCapsuleNonCombatContinuation.HasAuditedPartyPickup(request.Authority, k) ||
                     relics.Any(r => r.RelicKey == k &&
                         r.NestedClassificationExact && r.NestedEffectKind == NestedRelicEffectKind.NoTrackedImmediateEffect));
         }
@@ -404,6 +410,7 @@ internal sealed partial class NeowFamily
             new(FamilyId, "N.Neow.PartyEffects.Gpu.v6." + (UsesFused ? "Fused." : UsesPrivate ? "PrivateOrdinal." : "Public.") + (compact ? "CompactAbi1" : "Dense") +
                 (UsesPrivate && compact ? ".DirectCompactCast.20261016.v1" : "") + (HasOrderedKBody ? PartyOrderedKRevision : "") +
                 (UsesDirectGpu ? NeowPartyDirectDraw.Revision : "") +
+                (!UsesFused && _gpuStages.Any(s => s.Gpu?.UsesPartySinglePickup == true) ? NeowFamilyGpuPlan.PartySinglePickupRevision : "") +
                 (!compact && (UsesFused ? _gpuStages[0].Gpu!.DensePrefixRequested : _gpuStages[0].Gpu?.UsePartyDensePrefix == true)
                     ? NeowFamilyGpuPlan.DenseDirectPrefixRevision : "") +
                 (string.Equals(Environment.GetEnvironmentVariable("RT2_N_OBSERVE_LOCAL"), "off", StringComparison.OrdinalIgnoreCase) ? "" : ".PartyLocalObservations.20261114.v1") +

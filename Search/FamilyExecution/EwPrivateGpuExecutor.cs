@@ -13,7 +13,7 @@ internal sealed class EwPrivateGpuExecutor : IDisposable
     internal const int MaxRoots = PrivateOrdinalBuffer.Capacity;
     private readonly RenderingDevice _rd;
     private readonly List<Rid> _owned = [];
-    private readonly Rid _batch, _header, _output, _pipeline, _uniforms;
+    private readonly Rid _batch, _header, _output, _pipeline, _uniforms, _prefixTable;
     private readonly WorldFamilyGpuExecutor _world;
     private readonly PrivateOrdinalBuffer _ordinals;
     private readonly EventResultFamilyGpuExecutor? _referenceE;
@@ -35,12 +35,13 @@ internal sealed class EwPrivateGpuExecutor : IDisposable
         Rid Data(uint[] a) => Add(FamilyGpuComputeUtility.CreateStorageBuffer(rd, FamilyGpuComputeUtility.ToBytesNonEmpty(a)));
         try
         {
-            var buffers = new Rid[6];
+            var buffers = new Rid[7];
             buffers[0] = _batch = Data(new uint[8]);
             buffers[1] = Data(e.Buffers[0]); buffers[2] = Data(e.Buffers[1]);
             buffers[3] = Data([0]); buffers[4] = _header = Data(Header());
             _ordinals = new PrivateOrdinalBuffer(rd);
             buffers[5] = _output = _ordinals.Buffer;
+            buffers[6] = _prefixTable = Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd, GpuSeedOrdinalPrefix.Bytes(MaxRoots)));
             string shaderSource = e.ShaderSource();
             Rid shader = Add(FamilyGpuComputeUtility.CompileShader(rd, shaderSource, "E.Y1Private"));
             _pipeline = Add(FamilyGpuComputeUtility.CreateComputePipeline(rd, shader, "EW.EventResult"));
@@ -70,6 +71,7 @@ internal sealed class EwPrivateGpuExecutor : IDisposable
         token.ThrowIfCancellationRequested();
         var timer = Stopwatch.StartNew(); double dispatchMs = 0;
         FamilyGpuComputeUtility.UpdateBytes(_rd, _header, _headerResetBytes, "EW.EHeader");
+        bool usePrefix = GpuSeedOrdinalPrefix.TryUpload(_rd, _prefixTable, input.Batch, input.Count, MaxRoots);
         int dispatches = 0;
         for (int offset = 0; offset < input.Count; offset += _capacity)
         {
@@ -77,7 +79,7 @@ internal sealed class EwPrivateGpuExecutor : IDisposable
             Span<uint> batch = FamilyGpuComputeUtility.UInt32Span(_batchBytes);
             batch[0] = (uint)input.Batch.BatchBase; batch[1] = (uint)(input.Batch.BatchBase >> 32);
             batch[2] = (uint)input.Count; batch[3] = (uint)count; batch[4] = 0; batch[5] = MaxRoots;
-            batch[6] = (uint)offset; batch[7] = 0;
+            batch[6] = (uint)offset; batch[7] = usePrefix ? 1u : 0u;
             FamilyGpuComputeUtility.UpdateBytes(_rd, _batch, _batchBytes, "EW.EBatch");
             double start = timer.Elapsed.TotalMilliseconds;
             long list = _rd.ComputeListBegin();

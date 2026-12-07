@@ -24,8 +24,9 @@ internal static partial class PredictorOperationCapture
         Player detached;
         try
         {
+            // Operation previews roll the observed candidates under the modeled reward rules.
+            // A post-roll listener does not invalidate the candidate pool or its native order.
             detached = KaleidoscopeCardCreationCapture.CreateDetachedPlayer(player);
-            KaleidoscopeCardCreationCapture.CheckRewardResultHooks(detached);
         }
         catch (Exception ex)
         {

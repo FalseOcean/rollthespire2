@@ -11,8 +11,10 @@ internal static partial class AncientOptionFamily
         bool numericalRoots = profile.ProfileId == RuntimeProfileId.Beta111;
         var costs = FamilyAuxiliaryEvidence.Read<CpuCostSnapshot?>(Id, "CpuCostSnapshot", CpuCostCalibration.Capture, null);
         FamilyPhysicalQuote? Raw(FamilyPhysicalQuoteRequest geometry) => AncientOptionPhysicalPricing.QuoteCpu(pricing, plan, geometry, workers);
+        var smallTail = plan.HasOnlyNumericalRows ? CreateMatcher(plan) : null;
         return new(preparation, revision, profile.ProfileId) {
             InputIdentity = identity, PlayersCount = pricing.Authority.PlayersCount,
+            SmallTailCpuMatcher = smallTail,
             WindowCapacity = 65536, CpuChunkCapacity = CpuFilterExecution.Capacity, CpuWorkers = workers,
             PerformanceProjection = compact => CpuFilterExecution.Describe(Id, revision, workers, 65536, numericalRoots, false, compact),
             Cost = new() {
@@ -24,7 +26,7 @@ internal static partial class AncientOptionFamily
                     (Raw(geometry) is { } raw ? costs?.Local(raw,
                         selected.ResolveConditionPerformance(geometry.CompactInput).PhysicalImplementationRevision, workers, geometry.CompactInput) ?? raw : null)
             },
-            CreateExecution = (selected, _) => new CpuFilterExecution(selected, profile, CreateMatcher(plan), numericalRoots)
+            CreateExecution = (selected, _) => new CpuFilterExecution(selected, profile, smallTail ?? CreateMatcher(plan), numericalRoots)
         };
     }
 }

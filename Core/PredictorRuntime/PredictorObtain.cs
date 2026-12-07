@@ -84,6 +84,30 @@ internal sealed partial class PredictorRun
         PredictorObtainReturn destination, long sourceId, CancellationToken token = default,
         PredictorRelic? prepared = null, int? insertIndex = null)
     {
+        // Capture only completed obtains whose parent can still fail in the
+        // same input. Materialize their ordinary projection only on failure.
+        if (Context.Operation?.KnownResults is not { } known || key.Entry == "LARGE_CAPSULE" ||
+            destination is not (PredictorObtainReturn.Shop or PredictorObtainReturn.Rest or PredictorObtainReturn.InternalLargeCapsule))
+            return ApplyObtainRelic(key, existingInstanceId, destination, sourceId, token, prepared, insertIndex);
+        var before = ObtainReceipt();
+        bool completed = ApplyObtainRelic(key, existingInstanceId, destination, sourceId, token, prepared, insertIndex);
+        if (completed)
+        {
+            var after = ObtainReceipt();
+            known.CompletedObtains.Add(() => RelicOperationForecast.ObserveResult(Context, before.State, before, after, key));
+        }
+        return completed;
+    }
+
+    // These immutable fields are the obtain projection's inputs. Constructing
+    // this receipt never inspects a suspended shop or asks for the next choice.
+    private PredictorOperationResult ObtainReceipt() => new("", PredictorInputResult.Accepted, Working, 0, 0,
+        new(Phase, new(null, null, 0, []), [], [], []), Rewards, CompletedChildRewards, _inputs, [])
+        { RandomUpgrades = _operationRandomUpgrades };
+
+    private bool ApplyObtainRelic(ModelKey key, long? existingInstanceId, PredictorObtainReturn destination,
+        long sourceId, CancellationToken token, PredictorRelic? prepared, int? insertIndex)
+    {
         token.ThrowIfCancellationRequested();
         if (key.Category != "RELIC" || !key.IsValid) throw new ArgumentException("PredictorObtainKeyInvalid");
         if (destination is PredictorObtainReturn.Opening or PredictorObtainReturn.Ancient)
@@ -606,7 +630,8 @@ internal sealed partial class PredictorRun
         if (array.Length == 0) return true;
         if (Phase != PredictorPhase.RestSite) throw new InvalidOperationException("PredictorRestHealRewardPhaseInvalid");
         PushChild(new("RELIC", "REST_HEAL_REWARDS"), PredictorObtainReturn.RestHeal,
-            sourceId, false, PredictorRewardGeneration.Generate(Context, Working, array, cancellationToken: token));
+            sourceId, false, PredictorRewardGeneration.Generate(Context, Working, array, cancellationToken: token,
+                observeOriginal: Context.Operation?.KnownResults is { } known ? known.RecordRestReward : null));
         return false;
     }
 
@@ -617,7 +642,8 @@ internal sealed partial class PredictorRun
         if (array.Length == 0) return true;
         if (Phase != PredictorPhase.EventChoice) throw new InvalidOperationException("PredictorMimicHealRewardPhaseInvalid");
         PushChild(new("RELIC", "MIMIC_REST_HEAL_REWARDS"), PredictorObtainReturn.EventRestHeal,
-            sourceId, false, PredictorRewardGeneration.Generate(Context, Working, array, cancellationToken: token));
+            sourceId, false, PredictorRewardGeneration.Generate(Context, Working, array, cancellationToken: token,
+                observeOriginal: Context.Operation?.KnownResults is { } known ? known.RecordRestReward : null));
         return false;
     }
 
@@ -671,6 +697,7 @@ internal sealed partial class PredictorRun
             }
             var state = Working;
             var key = PredictorRewardGeneration.PullRelic(Context, ref state);
+            Context.Operation?.KnownResults?.RecordModel(frame.Relic, OperationOutcomeAction.ObtainRelic, key);
             Working = state;
             _obtainFrames = _obtainFrames.SetItem(_obtainFrames.Length - 1, frame with { Stage = frame.Stage + 1 });
             if (!BeginObtainRelic(key, null, PredictorObtainReturn.InternalLargeCapsule, frame.SourceId, token)) return false;
@@ -1263,12 +1290,11 @@ internal static partial class PredictorObtainSources
     }
 
     internal static (PredictorState State, ImmutableArray<long> CardIds) FragrantMushroom(
-        PredictorContext context, PredictorState entry, int count = 2)
+        PredictorContext context, PredictorState entry, int count = 2, bool allowUnordered = false)
     {
         var candidates = entry.Deck.Select(entry.Card)
             .Where(c => c.UpgradeLevel < c.MaxUpgradeLevel).ToList();
-        PredictorCardStableOrder.Sort(candidates, context);
-        var state = entry.Shuffle(context, PredictorStream.Niche, candidates);
+        var state = PredictorCardStableOrder.ShuffleUpgradeTargets(entry, context, candidates, count, allowUnordered);
         var selected = candidates.Take(count).ToArray();
         foreach (var card in selected) state = state.WithCard(PredictorCardLevelEffects.Reconcile(context,
             card with { UpgradeLevel = card.UpgradeLevel + 1 }));
@@ -1322,6 +1348,9 @@ internal static partial class PredictorObtainSources
             .Select(g => g.ToImmutableArray()).ToList();
         if (pools.Count < 3) throw new InvalidOperationException("PredictorKaleidoscopePoolsMissing");
         var generated = new List<PredictorCard[]>();
+        var known = context.Operation?.KnownResults;
+        int firstGroup = known?.Sections.Count ?? 0;
+        var source = new ModelKey("RELIC", "KALEIDOSCOPE");
         for (int n = 0; n < 2; n++)
         {
             token.ThrowIfCancellationRequested();
@@ -1336,6 +1365,16 @@ internal static partial class PredictorObtainSources
                     pools[pool].Where(c => context.Operation?.PlayerCount > 1 || !c.IsMultiplayerOnly).ToImmutableArray();
                 var rawCard = PredictorRewardGeneration.GenerateCard(context, ref state,
                     new(PredictorRewardKind.Card, Odds: PredictorCardOdds.Regular), options);
+                // Both lists precede reward modifiers. At this boundary only
+                // identity is final, so don't manufacture a finished card face.
+                if (known != null)
+                {
+                    var identities = cards.Select(card => card.Key).Append(rawCard.Key).ToImmutableArray();
+                    var section = new OperationOutcomeSource(source,
+                        [new(OperationOutcomeAction.Choose, identities, [], false) { Kind = "KaleidoscopeGroup:" + (n + 1) }], []);
+                    if (known.Sections.Count == firstGroup + n) known.Sections.Add(section);
+                    else known.Sections[firstGroup + n] = section;
+                }
                 cards.Add(PredictorRewardGeneration.ModifyManualCardRewardOptions(context, ref state, [rawCard], isCardReward: false)[0]);
             }
             generated.Add(cards.ToArray());
@@ -1346,6 +1385,9 @@ internal static partial class PredictorObtainSources
         foreach (var raw in generated)
         {
             var modified = PredictorRewardGeneration.ModifyManualCardRewardOptions(context, ref state, raw, true, out var nicheScope);
+            if (known != null)
+                known.Sections[firstGroup + rewards.Count] = new(source, [],
+                    [new(-1 - rewards.Count, modified, 1, 1, true, false) { Kind = "KaleidoscopeGroup:" + (rewards.Count + 1) }]);
             rewards.Add(new(0, PredictorRewardKind.Card, PredictorRewardOrigin.Event, default, modified)
             {
                 ManuallySetCards = true,

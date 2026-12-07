@@ -22,6 +22,8 @@ internal sealed class EventResultFamilyPlan
     internal bool GpuSupported { get; }
     internal GpuNumericalVariant NumericalVariant { get; }
     internal bool UsesPreparedGroups { get; }
+    internal double? TransformIntervalSecondDrawReach { get; }
+    internal bool UsesTransformIntervals => TransformIntervalSecondDrawReach.HasValue;
     internal GpuNumericRequirements GpuNumericRequirements => GpuSupported
         ? GpuIntegerNumerics.Requirements(NumericalVariant) : GpuNumericRequirements.None;
     internal string GpuPreparationFailureDetail { get; } = "";
@@ -71,11 +73,18 @@ internal sealed class EventResultFamilyPlan
              Authority.ColorfulPoolAuthorityExact && Authority.OwnerCharacterKey.IsValid);
         NumericalSupported = numericalSupported;
         Buffers = [];
-        if (prepareGpu && numericalSupported && !HasLocalOpportunities)
+        if (prepareGpu && numericalSupported)
         {
             try
             {
                 var meta = EventResultGpuPacking.PackForFamily(Conditions, Authority, PlayerSlot, out var colors);
+                if (Conditions.Length == 1 && _morphic is [{ Prefix: 0 } sole] &&
+                    TryPackTransformIntervals(sole, out var intervals))
+                {
+                    colors = intervals;
+                    double firstHit = (double)sole.TargetPositions.Count(mask => mask != 0) / sole.TargetPositions.Length;
+                    TransformIntervalSecondDrawReach = sole.DrawCount == 1 ? 0 : sole.RequiresPair ? firstHit : 1 - firstHit;
+                }
                 Buffers = [meta, colors];
                 GpuSupported = true;
             }
@@ -174,8 +183,14 @@ internal sealed class EventResultFamilyPlan
     {
         string donor = FamilyGpuComputeUtility.LoadEmbeddedShader("Beta111GpuEventResult.comp.glsl");
         string numerical = donor[donor.IndexOf("uint64_t s0;", StringComparison.Ordinal)..donor.IndexOf("void append_output", StringComparison.Ordinal)];
+        if (HasLocalOpportunities) numerical = "#define RT2_E_LOCAL_OPPORTUNITIES\n" + numerical;
         if (Authority.UsesChildShuffle) numerical = "#define RT2_E_CHILD_SHUFFLE\n" + numerical;
         if (UsesPreparedGroups) numerical = "#define RT2_E_PREPARED_GROUPS\n" + numerical;
+        if (UsesTransformIntervals)
+        {
+            int evaluator = numerical.IndexOf("bool evaluate_event_results(", StringComparison.Ordinal);
+            numerical = numerical[..evaluator] + FamilyGpuComputeUtility.LoadEmbeddedShader("EventTransformInterval.glsl");
+        }
         string source = FamilyGpuComputeUtility.LoadEmbeddedShader("EventResultFamily.comp.glsl").Replace("/*__DONOR__*/", numerical, StringComparison.Ordinal);
         if (NumericalVariant == GpuNumericalVariant.NativeFloat64) return source;
         if (NumericalVariant != GpuNumericalVariant.IntegerRne) throw new InvalidOperationException("E.UnknownGpuNumericalVariant");
@@ -189,5 +204,24 @@ internal sealed class EventResultFamilyPlan
             "    return rt2_next_int_rne_raw32(uint(draw), uint(draw >> 32u), bound);\n}";
         source = GpuIntegerNumerics.ReplaceUnique(source, native, integer, "E");
         return GpuIntegerNumerics.RequireNoFloat64(GpuIntegerNumerics.RemoveFloat64Extension(source, "E"), "E");
+    }
+
+    private static bool TryPackTransformIntervals(MorphicGroveContainsPlan plan, out uint[] words)
+    {
+        words = new uint[8];
+        for (int target = 0; target < (plan.RequiresPair ? 2 : 1); target++)
+        {
+            uint bit = 1u << target;
+            if (!NeowStaticDrawGateCompiler.TryCompileRanks(plan.TargetPositions.Length,
+                    i => (plan.TargetPositions[i] & bit) != 0, 1, out var gate, binary64: true) ||
+                gate!.Intervals is not [var rank]) return false;
+            int word = 4 * target;
+            ulong width = rank.UpperExclusive - rank.LowerInclusive;
+            words[word] = (uint)rank.LowerInclusive;
+            words[word + 1] = (uint)(rank.LowerInclusive >> 32);
+            words[word + 2] = (uint)width;
+            words[word + 3] = (uint)(width >> 32);
+        }
+        return true;
     }
 }

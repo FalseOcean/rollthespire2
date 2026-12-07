@@ -87,7 +87,7 @@ internal static class BonesOutcomePresentationBuilder
             .Distinct(StringComparer.Ordinal)
             .ToArray();
 
-        RouteProjectionStatus routeStatus = EffectiveRouteStatus(route);
+        RouteProjectionStatus routeStatus = route.EffectiveRouteStatus;
         string[] approvedRouteWarnings = route.WarningCodes
             .Where(PlayerWarningPresentationPolicy.IsPlayerFacing)
             .Select(code => uiText.Get(UiTextKey.Warning(code)))
@@ -275,27 +275,6 @@ internal static class BonesOutcomePresentationBuilder
 
         string pattern = string.Join(" + ", levels.Select(level => level > 0 ? $"+{level}" : "+0"));
         return label + " · " + uiText.Format(Ui1TextKey.PlayerChoiceUpgradedVariant, pattern);
-    }
-
-    private static RouteProjectionStatus EffectiveRouteStatus(BonesAcquisitionRouteResult route)
-    {
-        if (route.RouteProjectionStatus != RouteProjectionStatus.Unknown)
-        {
-            return route.RouteProjectionStatus;
-        }
-
-        return route.ProductRelevantProjectionStatus switch
-        {
-            ProductRelevantProjectionStatus.NotEvaluatedByPolicy => RouteProjectionStatus.NotEvaluatedByPolicy,
-            ProductRelevantProjectionStatus.Unsupported => RouteProjectionStatus.Unsupported,
-            ProductRelevantProjectionStatus.Unknown => RouteProjectionStatus.Unknown,
-            ProductRelevantProjectionStatus.Evaluated
-                when route.ProductRelevantProjectionPrecision == PredictionPrecision.Exact &&
-                     route.SharedContinuation.FinalCursePrecision == PredictionPrecision.Exact =>
-                RouteProjectionStatus.Exact,
-            ProductRelevantProjectionStatus.Evaluated => RouteProjectionStatus.Partial,
-            _ => RouteProjectionStatus.Unknown
-        };
     }
 
     private static string ImpactLabel(AcquisitionOrderImpact impact, IUiTextProvider uiText) =>

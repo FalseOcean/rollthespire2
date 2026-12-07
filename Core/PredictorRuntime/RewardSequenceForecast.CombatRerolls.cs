@@ -60,7 +60,7 @@ internal static partial class RewardSequenceForecast
             var faults = ImmutableArray.CreateBuilder<OperationForecastFault>();
             var families = new List<CombatRerollFamily>();
             bool excluded = false;
-            bool ambiguousIcons = false;
+            var ambiguousIcons = new HashSet<ModelKey>();
             var room = ((PredictorOperationRewardsScene)snapshot.Scene).CombatKind!.Value;
             foreach (var reward in before.Rewards.Where(r => r.Id != target.Id && CanReroll(r)))
             {
@@ -73,7 +73,7 @@ internal static partial class RewardSequenceForecast
                     { excluded = true; continue; }
                     if (icon == targetIcon && !SameRecipe(snapshot, target, reward) ||
                         families.Any(f => f.Icon == icon && !SameRecipe(snapshot, f.Rewards[0], reward)))
-                        ambiguousIcons = true;
+                        ambiguousIcons.Add(icon);
                     int family = families.FindIndex(f => f.Icon == icon && f.Rewards[0].CanSkip == reward.CanSkip &&
                         SameRecipe(snapshot, f.Rewards[0], reward));
                     if (family < 0) families.Add(new(icon, [reward]));
@@ -88,11 +88,13 @@ internal static partial class RewardSequenceForecast
 
             // The three vanilla icons identify recipe classes, not reward IDs.
             // A captured non-equivalent recipe sharing an icon cannot be named
-            // unambiguously by this vocabulary. Retain the direct observation.
-            if (ambiguousIcons)
-                return new(source, [], [], false,
-                    [new([], [new(source, [], groups.ToImmutable())], [], 1, false)], [])
-                    { OptionKey = "REROLL", Faults = faults.ToImmutable(), Notices = ["RewardRerollCombatRecipes"] };
+            // unambiguously as a predecessor. The final reward is always the
+            // hovered one, so other named predecessors still have exact routes.
+            if (ambiguousIcons.Count > 0)
+            {
+                families.RemoveAll(family => ambiguousIcons.Contains(family.Icon));
+                excluded = true;
+            }
             bool complete = !excluded && faults.Count == 0;
             int examined = 1;
             int otherCount = families.Sum(f => f.Rewards.Length);

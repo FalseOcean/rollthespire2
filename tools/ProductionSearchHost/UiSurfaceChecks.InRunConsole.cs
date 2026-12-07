@@ -122,7 +122,8 @@ internal static partial class UiSurfaceChecks
             _consoleSubmitted.Clear();
             fixture.Patch(AccessTools.Method(typeof(ConsoleActions), "SubmitAsync"),
                 prefix: new HarmonyMethod(typeof(UiSurfaceChecks), nameof(ConsoleCaptureSubmission)));
-            InRunConsolePresencePatch.Install(fixture);
+            if (!StartupPatchInstallation.Install(fixture, "InRunConsolePresence", InRunConsolePresencePatch.Install))
+                throw new InvalidOperationException("FixturePatchGroupUnavailable:InRunConsolePresence");
             // Stock Godot host has no FMOD runtime; leave native gold state and
             // hooks intact while bypassing only its unrelated sound playback.
             fixture.Patch(AccessTools.Method(typeof(SfxCmd), nameof(SfxCmd.Play), [typeof(string), typeof(float)]),
@@ -172,8 +173,9 @@ internal static partial class UiSurfaceChecks
             var deckBefore = player.Deck.Cards.ToArray();
             var relicsBefore = player.Relics.ToArray();
             var potionsBefore = player.PotionSlots.ToArray();
-            InRunConsoleLauncher.EnsureAttached(topbar, run, runtime);
-            InRunConsoleLauncher.EnsureAttached(topbar, run, runtime);
+            var launcherPreferences = SearchWorkspace.ReadInRunLauncherPreferences(OS.GetUserDataDir());
+            InRunConsoleLauncher.EnsureAttached(topbar, run, runtime, launcherPreferences);
+            InRunConsoleLauncher.EnsureAttached(topbar, run, runtime, launcherPreferences);
             Check(Descendants(global).OfType<InRunConsoleLauncher>().Count() == 1,
                 "repeated native initialization attaches exactly one launcher");
             var launcher = Descendants(global).OfType<InRunConsoleLauncher>().Single();
@@ -188,6 +190,25 @@ internal static partial class UiSurfaceChecks
                 "entry opens the product console through the native overlay stack");
             var overlay = (InRunConsoleOverlay)stack.Peek()!;
             var panel = PanelFor(overlay);
+            if (OS.GetCmdlineUserArgs().Contains("--in-run-console-errors-only"))
+            {
+                Func<Task<ConsoleActionResult>> staleSelection = () => ConsoleActions.RemovePotionAsync(-1,
+                    player.PotionSlots.First(potion => potion is not null)!);
+                typeof(InRunConsolePanel).GetMethod("Execute", members)!.Invoke(panel, [staleSelection, false]);
+                await Frames();
+                var consoleText = (RolltheSpire2.Presentation.Localization.IUiTextProvider)Field(panel, "_uiText");
+                Check(((Label)Field(panel, "_status")).Text == consoleText.Get("console.not.completed"),
+                    "a stale selection shows localized feedback without the exception");
+                using (var log = new FileStream(RuntimeLog.CurrentLogPath, FileMode.Open, System.IO.FileAccess.Read, FileShare.ReadWrite))
+                using (var reader = new StreamReader(log))
+                    Check(reader.ReadToEnd().Contains("Potion slot selection has changed.", StringComparison.Ordinal),
+                        "the operational log retains the original stale selection cause");
+                Check(_consoleSubmitted.Count == 0 && Signature() == before,
+                    "a rejected stale selection neither dispatches a command nor changes the run");
+                File.WriteAllText(receipt, JsonSerializer.Serialize(new { passed = true, checks }));
+                GD.Print($"IN_RUN_CONSOLE_ERRORS checks={checks};failures=0");
+                return;
+            }
             Check(entryHiddenImmediately, "opening the rail immediately hides its entry without a polling overlap");
             Check(((IDictionary)Field(hotkeys, "_blockingScreens")).Contains(overlay),
                 "visible console registers native hotkey blocking");

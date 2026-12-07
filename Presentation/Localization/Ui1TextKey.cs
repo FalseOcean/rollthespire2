@@ -822,6 +822,7 @@ public static class Ui1TextKey
     public const string SaveStatusSemanticVerified = "ui1.save_status.semantic.verified";
     public const string SaveStatusSemanticCrossVersionMatch = "ui1.save_status.semantic.cross_version_match";
     public const string SaveStatusSemanticMismatchSameVersion = "ui1.save_status.semantic.mismatch_same_version";
+    public const string SaveStatusSemanticMismatchAllBaselines = "ui1.save_status.semantic.mismatch_all_baselines";
     public const string SaveStatusSemanticMismatchUnknownVersion = "ui1.save_status.semantic.mismatch_unknown_version";
     public const string SaveStatusSemanticFingerprintIncomplete = "ui1.save_status.semantic.fingerprint_incomplete";
     public const string SaveStatusSemanticAwaitingBaseline = "ui1.save_status.semantic.awaiting_baseline";

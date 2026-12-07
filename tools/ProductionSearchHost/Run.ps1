@@ -105,6 +105,10 @@ if (-not $nativeOnly) {
     $workloadPath = (Resolve-Path -LiteralPath $Workload).Path
 }
 $godotPath = (Resolve-Path -LiteralPath $Godot).Path
+$uiHost = $UiSurfaceChecks -or $CardCollectionFlow -or $CardCollectionEditorUi
+if ($uiHost -and [IO.Path]::GetFileName($godotPath) -ieq 'SlayTheSpire2.exe') {
+    throw 'UI checks require the Godot .NET editor executable. Supply game resources through -GamePck.'
+}
 $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
 New-Item -ItemType Directory -Path $outputPath -Force | Out-Null
 if (-not $SkipBuild) {
@@ -192,7 +196,18 @@ $previousNcExperiment = $env:RT2_NC_EXPERIMENT
 $previousNwaeExperiment = $env:RT2_NWAE_EXPERIMENT
 $previousCandidate = $env:RT2_PRIVATE_ORDINAL_SELECTION
 $previousCpuEvidence = $env:RT2_CPU_COST_EVIDENCE_PATH
+$previousUiPaths = @{}
 try {
+    if ($uiHost) {
+        # NGame reads engine arguments before initializing Steam or selecting a save store.
+        $arguments = @('--force-steam=off') + $arguments
+        $profileDirs = @{ APPDATA = 'roaming'; LOCALAPPDATA = 'local'; TEMP = 'temp'; TMP = 'temp' }
+        foreach ($key in $profileDirs.Keys) {
+            $dir = [IO.Directory]::CreateDirectory((Join-Path $outputPath $profileDirs[$key]))
+            $previousUiPaths[$key] = [Environment]::GetEnvironmentVariable($key)
+            [Environment]::SetEnvironmentVariable($key, $dir.FullName)
+        }
+    }
     # Isolate standalone allocation from the Owner's game selection file.
     $env:RT2_PRIVATE_ORDINAL_SELECTION = Join-Path $outputPath 'private-ordinal-candidate.json'
     if ($CpuFamilyWorkers) {
@@ -250,5 +265,16 @@ try {
         }
         Write-Output "Card collection production/restart flow passed: create PID $($created.ProcessId), reuse PID $($reused.ProcessId); $outputPath"
     } else { Write-Output "Standalone completed: $outputPath" }
-} finally { $env:RT2_CPU_COST_EVIDENCE_PATH = $previousCpuEvidence; $env:RT2_PRIVATE_SERIAL_EXPERIMENT = $previousPrivateSerialExperiment; $env:RT2_RSW_EXPERIMENT = $previousRswExperiment; $env:RT2_EW_EXPERIMENT = $previousExperiment; $env:RT2_NC_EXPERIMENT = $previousNcExperiment; $env:RT2_NWAE_EXPERIMENT = $previousNwaeExperiment; $env:RT2_PRIVATE_ORDINAL_SELECTION = $previousCandidate }
+} finally {
+    foreach ($key in $previousUiPaths.Keys) {
+        Set-Item -LiteralPath "Env:$key" -Value $previousUiPaths[$key]
+    }
+    $env:RT2_CPU_COST_EVIDENCE_PATH = $previousCpuEvidence
+    $env:RT2_PRIVATE_SERIAL_EXPERIMENT = $previousPrivateSerialExperiment
+    $env:RT2_RSW_EXPERIMENT = $previousRswExperiment
+    $env:RT2_EW_EXPERIMENT = $previousExperiment
+    $env:RT2_NC_EXPERIMENT = $previousNcExperiment
+    $env:RT2_NWAE_EXPERIMENT = $previousNwaeExperiment
+    $env:RT2_PRIVATE_ORDINAL_SELECTION = $previousCandidate
+}
 exit 0

@@ -8,7 +8,8 @@ internal static class EncyclopediaEditionChecks
     internal static int Run()
     {
         var detection = NativeWorkbenchCheckEnvironment.Initialize("EncyclopediaEditions").Detection;
-        var modern = detection with { RawVersion = "0.113.1", NormalizedVersion = "0.113.1" };
+        GameVersionDetection Version(string value) => detection with { RawVersion = value, NormalizedVersion = value };
+        var modern = Version("0.113.1");
         var canvas = new EncyclopediaCanvas();
         ((SceneTree)Engine.GetMainLoop()).Root.AddChild(canvas);
         int checks = 0;
@@ -48,6 +49,15 @@ internal static class EncyclopediaEditionChecks
                 Check(Shows("0.113"), "RestoreAuto." + language);
                 canvas.Open("neow-bones-curse");
                 Check(Body() == current, "RestoredDocument." + language);
+                canvas.Refresh(language, Version("0.114.0"));
+                Check(Picker().Selected == 0 && Picker().Text.Contains("0.114.0") &&
+                    Shows("0.113") && Body().Contains("NonCombatGeneration"), "AdaptedBetaUsesReferenceEdition." + language);
+                Select("0.111");
+                Check(Shows("0.111.0") && Body().Contains("Niche"), "Manual111OnAdaptedBeta." + language);
+                Select(Picker().GetItemText(0));
+                canvas.Refresh(language, Version("0.115.0"));
+                Check(Shows("0.111.0") && !Picker().Text.Contains("0.115"), "NoAutomaticEditionForProvisionalSeries." + language);
+                canvas.Refresh(language, modern);
                 canvas.Open(null);
                 var search = canvas.GetChildren().OfType<LineEdit>().Single();
                 search.Text = "Hash";
@@ -60,6 +70,10 @@ internal static class EncyclopediaEditionChecks
                     .Contains($"RolltheSpire2.Texts.{language}.Encyclopedia.v113.seed_history.md");
                 Check(Shows(hasModernHistory ? "0.113" : "0.111.0"), "ArticleShowsActualSource." + language);
                 Select(auto);
+                canvas.Refresh(language, Version("0.111.1"));
+                canvas.Open("neow-bones-curse");
+                Check(Picker().Text.Contains("0.111.1") && Shows("0.111.0") && Body().Contains("Niche"),
+                    "AdaptedStableUsesReferenceEdition." + language);
                 canvas.Refresh(language, detection);
                 canvas.Open("neow-bones-curse");
                 Check(Shows("0.111.0") && Picker().Text.Contains("0.111.0"), "Automatic111." + language);

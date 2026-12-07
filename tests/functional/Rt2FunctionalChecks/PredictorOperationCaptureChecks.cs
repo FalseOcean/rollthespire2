@@ -6,15 +6,20 @@ using MegaCrit.Sts2.Core.CardSelection;
 using MegaCrit.Sts2.Core.Entities.Ascension;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Relics;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Cards;
 using MegaCrit.Sts2.Core.Models.Characters;
 using MegaCrit.Sts2.Core.Models.RelicPools;
 using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Rewards;
+using MegaCrit.Sts2.Core.Random;
+using MegaCrit.Sts2.Core.Factories;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Unlocks;
+using RolltheSpire2.Bootstrap;
+using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Ui.InRunOperations;
@@ -23,8 +28,12 @@ using HarmonyLib;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.CardRewardAlternatives;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.RestSite;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
+using MegaCrit.Sts2.Core.Multiplayer;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
+using RolltheSpire2.Ui.Settings;
 
 internal static class PredictorOperationCaptureChecks
 {
@@ -74,14 +83,12 @@ internal static class PredictorOperationCaptureChecks
             native.AddCard(second, player); player.Deck.AddInternal(second);
             var wing = (PaelsWing)ModelDb.Relic<PaelsWing>().ToMutable();
             wing.RewardsSacrificed = 1; player.AddRelicInternal(wing);
+            ScopedDig(native, player);
             var inventory = new MerchantInventory(player);
             var relicEntry = new MerchantRelicEntry(ModelDb.Relic<Whetstone>().ToMutable(), player);
             PredictorOperationCapture.Read<List<MerchantRelicEntry>>(inventory, "_relicEntries").Add(relicEntry);
             var room = new MerchantRoom();
-            NativeGameFixture.SetRoomInventory(native, room, inventory);
-            // Legacy rooms owned the run; Modern113's synchronizer (bound by
-            // SetRoomInventory above) owns it and the room has no such field.
-            typeof(MerchantRoom).GetField("_runState", members)?.SetValue(room, native);
+            using var roomInventory = NativeGameFixture.UseRoomInventory(native, room, inventory);
             native.PushRoom(room);
 
             string before = Native(native);
@@ -299,6 +306,209 @@ internal static class PredictorOperationCaptureChecks
     // Uses the existing game's TestSupport selector only to suspend its real
     // purchase/AfterObtained coroutine at a native picker task. This is a native
     // controlled fixture, not a claim of owner acceptance in the game UI.
+    private static void ScopedDig(RunState native, Player player)
+    {
+        var shovel = ModelDb.Relic<Shovel>().ToMutable();
+        var originalPersonal = player.RelicGrabBag.ToSerializable();
+        var originalShared = native.SharedRelicGrabBag.ToSerializable();
+        var originalRewards = player.PlayerRng.Rewards.ToSerializable();
+        var room = new RestSiteRoom();
+        var network = new NetSingleplayerGameService();
+        using var sync = new RestSiteSynchronizer(new RunLocationTargetedMessageBuffer(network), network, native, player.NetId, null);
+        player.AddRelicInternal(shovel, silent: true);
+        native.PushRoom(room);
+        try
+        {
+            sync.BeginRestSite();
+            typeof(RestSiteRoom).GetField("_synchronizer", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(room, sync);
+            var digOption = room.Options.Single(value => value.OptionId == "DIG");
+            long option = PredictorLiveRunCapture.Id(digOption);
+            string version = NativeGameFixture.GameVersionOr("0.111.0");
+            var cursor = new Rng(originalRewards);
+            var common = originalRewards;
+            for (int attempt = 0; ; attempt++)
+            {
+                if (attempt == 128) throw new InvalidOperationException("Rest fixture could not find a Common draw");
+                common = cursor.ToSerializable();
+                if (RelicFactory.RollRarity(cursor) == RelicRarity.Common) break;
+            }
+
+            void PutAtFront(RelicModel model)
+            {
+                var bag = player.RelicGrabBag.ToSerializable();
+                var pool = bag.RelicIdLists[RelicRarity.Common];
+                pool.RemoveAll(key => key == model.Id);
+                pool.Insert(0, model.Id);
+                player.RelicGrabBag.LoadFromSerializable(bag);
+                player.PlayerRng.Rewards.LoadFromSerializable(common);
+            }
+
+            ModelKey NativePull()
+            {
+                var personal = player.RelicGrabBag.ToSerializable();
+                var shared = native.SharedRelicGrabBag.ToSerializable();
+                var rewards = player.PlayerRng.Rewards.ToSerializable();
+                try { return PredictorLiveRunCapture.Key(NativeGameFixture.PullRewardRelic(player)); }
+                finally
+                {
+                    player.RelicGrabBag.LoadFromSerializable(personal);
+                    native.SharedRelicGrabBag.LoadFromSerializable(shared);
+                    player.PlayerRng.Rewards.LoadFromSerializable(rewards);
+                }
+            }
+
+            PutAtFront(ModelDb.Relic<Anchor>());
+            var oracle = NativePull();
+            string before = Native(native);
+            var scoped = PredictorOperationCapture.CapturePassiveDig(native, option, null)
+                ?? throw new InvalidOperationException("OPERATION_CAPTURE native Anchor should have a passive Dig observation");
+            var full = PredictorOperationCapture.Capture(native, version, null, new());
+            var scopedPreview = OperationForecastProjection.Project(SurfaceOperationForecast.BuildPassiveDig(scoped.Relic));
+            var fullPreview = SurfaceOperationPreview.BuildRest(full, PredictorRestAction.Dig);
+            Check(oracle.Entry == "ANCHOR" && oracle == scoped.Relic &&
+                JsonSerializer.Serialize(scopedPreview) == JsonSerializer.Serialize(fullPreview) && before == Native(native),
+                "passive Dig matches the native pull and the complete preview, without changing the game");
+
+            native.SharedRelicGrabBag.Remove(ModelDb.Relic<Anchor>());
+            Check(scoped == PredictorOperationCapture.CapturePassiveDig(native, option, null),
+                "Dig reads the player's bag; removing the same relic from the shared bag does not change the result");
+            Check(PredictorOperationCapture.CapturePassiveDig(native, option + 100_000, null) is null,
+                "A different native option cannot reuse this identity");
+            PutAtFront(ModelDb.Relic<PenNib>());
+            Check(NativePull().Entry == "PEN_NIB" && PredictorOperationCapture.CapturePassiveDig(native, option, null)?.Stamp != scoped.Stamp,
+                "The next reveal rechecks the current personal bag before publication");
+            CheckDigHoverPublication(digOption, version,
+                changed => PutAtFront(changed ? ModelDb.Relic<PenNib>() : ModelDb.Relic<Anchor>()));
+
+            PutAtFront(ModelDb.Relic<Whetstone>());
+            before = Native(native);
+            Check(PredictorOperationCapture.CapturePassiveDig(native, option, null) is null,
+                "Whetstone preserves the full pickup and card projection");
+            var upgrades = SurfaceOperationPreview.BuildRest(PredictorOperationCapture.Capture(native, version, null, new()),
+                PredictorRestAction.Dig).Branches.SelectMany(branch => branch.Sections).SelectMany(section => section.Rows).ToArray();
+            Check(upgrades.Any(row => row.Models.Any(key => key.Entry == "WHETSTONE")) &&
+                upgrades.Any(row => row.Action == OperationPreviewAction.UpgradeCard && row.Cards.Length == 2) && before == Native(native),
+                "Active Dig keeps both the revealed relic and its native deck-dependent pickup");
+        }
+        finally
+        {
+            native.PopCurrentRoom();
+            player.RemoveRelicInternal(shovel, silent: true);
+            player.RelicGrabBag.LoadFromSerializable(originalPersonal);
+            native.SharedRelicGrabBag.LoadFromSerializable(originalShared);
+            player.PlayerRng.Rewards.LoadFromSerializable(originalRewards);
+        }
+    }
+
+    private static NRestSiteButton? _digFixtureButton;
+    private static bool _rfRestPrediction;
+
+    private static bool SkipDigButtonReady(NRestSiteButton __instance) => !ReferenceEquals(__instance, _digFixtureButton);
+
+    private static bool CaptureDigRfSettings(ref RandomForeseerSnapshot __result)
+    {
+        int active = 1 << (int)RfSwitch.MultiplayerPredictionEnabled;
+        int rest = 1 << (int)RfSwitch.RestSitePredictionEnabled;
+        __result = new(RandomForeseerStatus.Known, "fixture", "ControllableSettings")
+        { Features = new(active | rest, _rfRestPrediction ? active | rest : active, NetGameType.Host) };
+        return false;
+    }
+
+    private static void CheckDigHoverPublication(MegaCrit.Sts2.Core.Entities.RestSite.RestSiteOption option,
+        string version, Action<bool> setRelic)
+    {
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        var tree = (SceneTree)Engine.GetMainLoop();
+        var host = tree.CurrentScene ?? tree.Root.GetChildren().Last(node => node.IsInsideTree());
+        var nativeGame = new NGame();
+        var rootScenes = new NSceneContainer();
+        var instanceProperty = typeof(NGame).GetProperty(nameof(NGame.Instance), members)!;
+        var priorGame = NGame.Instance;
+        var hoverTips = new Control();
+        var button = new NRestSiteButton { Option = option, Position = new(320, 256), Size = new(180, 48) };
+        var harmony = new Harmony("rt2.operation.dig.hover.fixture." + Guid.NewGuid().ToString("N"));
+        string directory = Path.Combine(OS.GetUserDataDir(), "RolltheSpire2", "state");
+        bool enabled = InRunFeaturePreferences.OperationPredictionEnabled;
+        var mode = InRunFeaturePreferences.GetOperationMode("relic:SHOVEL");
+        try
+        {
+            _digFixtureButton = button;
+            _rfRestPrediction = false;
+            harmony.Patch(AccessTools.Method(typeof(NRestSiteButton), nameof(NRestSiteButton._Ready)),
+                prefix: new(typeof(PredictorOperationCaptureChecks), nameof(SkipDigButtonReady)));
+            harmony.Patch(AccessTools.Method(typeof(RandomForeseerCompatibility), nameof(RandomForeseerCompatibility.Capture)),
+                prefix: new(typeof(PredictorOperationCaptureChecks), nameof(CaptureDigRfSettings)));
+            typeof(NGame).GetProperty(nameof(NGame.HoverTipsContainer), members)!.SetValue(nativeGame, hoverTips);
+            typeof(NGame).GetProperty(nameof(NGame.RootSceneContainer), members)!.SetValue(nativeGame, rootScenes);
+            host.AddChild(hoverTips);
+            host.AddChild(button);
+            instanceProperty.SetValue(null, nativeGame);
+            InRunFeaturePreferences.SetOperation(directory, true);
+            InRunFeaturePreferences.SetOperationMode(directory, "relic:SHOVEL", OperationPredictionMode.Auto);
+
+            setRelic(false);
+            NeowOperationHoverController.Focus(button, version);
+            var controller = hoverTips.GetNode<NeowOperationHoverController>(NeowOperationHoverController.NodeName);
+            var layoutFrame = typeof(NeowOperationHoverController).GetField("_viewLayoutFrame", members)!;
+
+            NeowOperationOverlay Prepare()
+            {
+                controller._Process(0);
+                var work = PredictorOperationCapture.Read<Task<OperationPreview>>(controller, "_work");
+                Check(work.Wait(TimeSpan.FromSeconds(5)), "Dig hover worker completes in the fixture");
+                controller._Process(0);
+                var view = PredictorOperationCapture.Read<NeowOperationOverlay>(controller, "_view");
+                Check(view.Modulate.A == 0 && layoutFrame.GetValue(controller) is ulong &&
+                    PredictorOperationCapture.ReadNullable(controller, "_preparedPreview") is OperationPreview,
+                    "Dig view remains prepared and transparent during its layout frame");
+                return view;
+            }
+
+            // This synchronous check is inside one Godot frame. Advance the
+            // layout marker, while leaving both observation polls untouched.
+            void Reveal()
+            {
+                layoutFrame.SetValue(controller, null);
+                controller._Process(0);
+            }
+
+            var stalePolicy = Prepare();
+            _rfRestPrediction = true;
+            Reveal();
+            Check(stalePolicy.Modulate.A == 0 && PredictorOperationCapture.ReadNullable(controller, "_view") is null,
+                "RF gaining rest-site coverage blocks the prepared Auto view immediately at publication");
+
+            _rfRestPrediction = false;
+            var staleBag = Prepare();
+            setRelic(true);
+            Reveal();
+            Check(staleBag.Modulate.A == 0 && PredictorOperationCapture.ReadNullable(controller, "_view") is null,
+                "a Dig input change during layout blocks the prepared earlier relic");
+
+            var current = Prepare();
+            Reveal();
+            var preview = PredictorOperationCapture.Read<OperationPreview>(current, "_preview");
+            Check(current.Modulate.A == 1 && preview.Branches.SelectMany(branch => branch.Sections)
+                .SelectMany(section => section.Rows).Any(row => row.Models.Any(key => key.Entry == "PEN_NIB")),
+                "the same native hover republishes the current relic after refreshing");
+            Console.WriteLine("DIG_HOVER_PUBLICATION rfAutoRechecked=True;bagRechecked=True;current=RELIC:PEN_NIB");
+        }
+        finally
+        {
+            NeowOperationHoverController.Leave(button);
+            InRunFeaturePreferences.SetOperationMode(directory, "relic:SHOVEL", mode);
+            InRunFeaturePreferences.SetOperation(directory, enabled);
+            instanceProperty.SetValue(null, priorGame);
+            hoverTips.GetParent()?.RemoveChild(hoverTips); hoverTips.Free();
+            button.GetParent()?.RemoveChild(button); button.Free();
+            rootScenes.Free();
+            nativeGame.Free();
+            harmony.UnpatchAll(harmony.Id);
+            _digFixtureButton = null;
+            _rfRestPrediction = false;
+        }
+    }
+
     private static void SuspendedNativePurchase(RunState native, MerchantInventory inventory)
     {
         var player = inventory.Player;
@@ -314,11 +524,16 @@ internal static class PredictorOperationCaptureChecks
         var screen = new NDeckCardSelectScreen();
         var tree = (SceneTree)Engine.GetMainLoop();
         var harmony = new Harmony("rt2.operation.capture.fixture." + Guid.NewGuid().ToString("N"));
+        var eventHarmony = new Harmony(harmony.Id + ".event");
         Task<bool>? purchase = null;
         try
         {
-            PredictorOperationCapture.Install(harmony);
-            PredictorOperationEventCapture.Install(harmony);
+            Check(StartupPatchInstallation.Install(harmony, "OperationObservation", PredictorOperationCapture.Install),
+                "installed OperationObservation group");
+            Check(StartupPatchInstallation.Install(harmony, "OperationShopRemoval", PredictorOperationCapture.InstallShopRemovalObserver),
+                "installed OperationShopRemoval group");
+            Check(StartupPatchInstallation.Install(eventHarmony, "OperationEventObservation", PredictorOperationEventCapture.Install),
+                "installed OperationEventObservation group");
             _suspendedFixtureScreen = screen;
             harmony.Patch(AccessTools.Method(typeof(NDeckCardSelectScreen), nameof(NDeckCardSelectScreen._Ready)),
                 prefix: new(typeof(PredictorOperationCaptureChecks), nameof(SkipFixtureScreenReady)));
@@ -350,6 +565,7 @@ internal static class PredictorOperationCaptureChecks
             // original call through cancellation; it cannot remove real cards
             // or execute a post-obtain purchase a second time.
             PredictorOperationCapture.Read<TaskCompletionSource<IEnumerable<CardModel>>>(screen, "_completionSource").TrySetCanceled();
+            eventHarmony.UnpatchAll(eventHarmony.Id);
             harmony.UnpatchAll(harmony.Id);
             _suspendedFixtureScreen = null;
             screen.GetParent()?.RemoveChild(screen); screen.Free();
@@ -393,7 +609,10 @@ internal static class PredictorOperationCaptureChecks
         Task<bool>? child = null;
         try
         {
-            PredictorOperationCapture.Install(harmony);
+            Check(StartupPatchInstallation.Install(harmony, "OperationObservation", PredictorOperationCapture.Install),
+                "installed OperationObservation group");
+            Check(StartupPatchInstallation.Install(harmony, "OperationShopRemoval", PredictorOperationCapture.InstallShopRemovalObserver),
+                "installed OperationShopRemoval group");
             _suspendedFixtureScreen = screen;
             harmony.Patch(AccessTools.Method(typeof(NDeckCardSelectScreen), nameof(NDeckCardSelectScreen._Ready)),
                 prefix: new(typeof(PredictorOperationCaptureChecks), nameof(SkipFixtureScreenReady)));

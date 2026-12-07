@@ -96,7 +96,7 @@ internal sealed partial class NeowOperationHoverController
             }
             case Kind.Event:
             {
-                bool transformRoot = OperationPredictionPolicy.IsEventTransform(request.Source.Entry, request.Option);
+                bool transformRoot = TransformSelectionForecast.IsRandomEventTransform(request.Source.Entry, request.Option);
                 transformSource = transformRoot;
                 bool transformExtra = transformRoot && transformEffects && HasTransformExtras(player);
                 bool later = eventContinuation && HasEventContinuation(request.Source.Entry, request.Option);
@@ -125,7 +125,10 @@ internal sealed partial class NeowOperationHoverController
                     OperationSurfaceHoverCapture.MayDisplayRelicObtain(item) && sourceEnabled &&
                     (Basic(primary) || composite && chain || transformExtra);
                 chainOnly = origin && !Basic(primary) && composite && chain && !transformExtra;
-                showPrimary = origin; transforms = origin;
+                bool drink = _owner is NMerchantPotion && sourceEnabled && PotionOperationForecast.SupportsShopUse(request.Source);
+                Show(primary, drink);
+                origin |= drink;
+                showPrimary = origin; transforms = relicSlot && origin;
                 bool hasRestock = courier || request.Source.Entry == "THE_COURIER";
                 basicRestock = hasRestock && Basic("shop:restock");
                 whetstone = hasRestock && relicSlot && Extra("extra:restock-whetstone");
@@ -173,7 +176,7 @@ internal sealed partial class NeowOperationHoverController
                 transforms = origin;
                 showPrimary = origin || progress;
                 may = alternative || sequence || progress || conditional || whetstone;
-                if (progress && !alternative && !sequence && !conditional && !whetstone)
+                if (progress)
                     publicProgress = player.Relics.OfType<PaelsWing>().Single(r => !r.IsMelted).RewardsSacrificed % 2;
                 Show(primary, alternative);
                 Show(sequenceFeature, sequence || progress);

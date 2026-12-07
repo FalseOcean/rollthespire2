@@ -158,6 +158,11 @@ internal sealed partial class PredictorRun
         ImmutableArray<PredictorCombatPendingCause> For(PredictorCombatDomain domain) =>
             causes.Where(c => (c.AffectedDomains & domain) != 0).ToImmutableArray();
         var rewards = ImmutableArray.CreateBuilder<PredictorCombatRewardKnowledge>();
+        var enchantmentStream = supplied == null ? PredictorStream.Niche : PredictorCardRewardRelicHooks.WingCharmStream(Context);
+        var enchantmentDomain = StreamKnowledgeDomain(enchantmentStream);
+        var enchantmentCauses = PredictorRouteCauseEvidence.Normalize(For(enchantmentDomain)
+            .AddRange(_preview.Partial?.StreamCauses(enchantmentStream) ?? (Context.Live?.PendingCauses ?? [])
+                .Where(cause => (cause.AffectedDomains & enchantmentDomain) != 0).ToImmutableArray()));
         for (int rewardIndex = 0; rewardIndex < scratch.Rewards.Length; rewardIndex++)
         {
             var reward = scratch.Rewards[rewardIndex];
@@ -184,9 +189,7 @@ internal sealed partial class PredictorRun
                 Cards = reward.Cards.Select(c => c with { Id = 0 }).ToImmutableArray()
             } : null;
             var observation = reward.Kind == PredictorRewardKind.Card
-                ? CardRewardKnowledge(reward, relevant, PredictorRouteCauseEvidence.Normalize(For(PredictorCombatDomain.NicheRng)
-                    .AddRange(_preview.Partial?.StreamCauses(PredictorStream.Niche) ?? (Context.Live?.PendingCauses ?? [])
-                        .Where(cause => (cause.AffectedDomains & PredictorCombatDomain.NicheRng) != 0).ToImmutableArray())))
+                ? CardRewardKnowledge(reward, relevant, enchantmentCauses)
                 : new PredictorCombatRewardKnowledge(reward.Kind, value, relevant,
                     UnknownMultiplicity: reward.Kind == PredictorRewardKind.Potion && !dropCauses.IsEmpty);
             rewards.Add(observation with

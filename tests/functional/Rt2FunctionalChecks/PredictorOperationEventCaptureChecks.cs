@@ -15,6 +15,7 @@ using MegaCrit.Sts2.Core.TestSupport;
 using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Ui.InRunOperations;
+using RolltheSpire2.Ui.Settings;
 
 internal static class PredictorOperationEventCaptureChecks
 {
@@ -94,6 +95,11 @@ internal static class PredictorOperationEventCaptureChecks
                             parts[0] + " original current enabled option rejected: " + option.Key + "/" + result.Disposition);
                         Require(Stamp(native, ev) == before, parts[0] + " detached action changed native fixture");
                     }
+                    Require(OperationPredictionCatalog.ById.TryGetValue(
+                        OperationPredictionCatalog.ForSource(scene.Event), out var setting) &&
+                        setting.Source == scene.Event && setting.Category == OperationPredictionCategory.EventOption,
+                        "Each admitted operation event must have its own settings entry: " + scene.Event);
+                    if (ev is MorphicGrove) CheckRandomTransformBranch(ev);
                     CheckLiveProjection(baseline with { Scene = scene }, ev);
                     Require(Stamp(native, ev) == before, parts[0] + " projection changed native fixture");
                     Progressed(native, ev, catalog, scene);
@@ -110,6 +116,26 @@ internal static class PredictorOperationEventCaptureChecks
             TestMode.IsOn = previousTestMode;
         }
         Console.WriteLine("OPERATION_EVENT_CAPTURE original 34 initial pages + Ranwid/Trader/Mushroom/Lantern projection + Bridge/Tablet/Conveyor/Tinker/Trial/Future stages PASS (isolated native fixtures)");
+    }
+
+    private static void CheckRandomTransformBranch(EventModel ev)
+    {
+        var options = ev.CurrentOptions;
+        var chosen = typeof(EventOption).GetField("<WasChosen>k__BackingField", Members)!;
+        Require(PredictorOperationEventCapture.ReadHoverOptions(ev, options, selectingCards: true) is null,
+            "Morphic Grove's event identity alone does not establish a chosen transformation");
+        foreach (var option in options)
+        {
+            string branch = PredictorOperationEventCapture.Option(ev, option).Key;
+            chosen.SetValue(option, true);
+            try
+            {
+                var source = PredictorOperationEventCapture.ReadHoverOptions(ev, options, selectingCards: true);
+                Require(branch == "GROUP" ? source?.Branch == branch : source is null,
+                    "Morphic Grove's random target capture must follow the actual chosen branch: " + branch);
+            }
+            finally { chosen.SetValue(option, false); }
+        }
     }
 
     private static void BeginTrader(Player player, EventModel ev, EventCombatSynchronizer synchronizer)
@@ -394,6 +420,14 @@ internal static class PredictorOperationEventCaptureChecks
                     initial.FuturePotionRarities.Count == initial.FuturePotionTypes.Count &&
                     initial.Options.All(o => o.PotionId is { } id && initial.FuturePotionTypes[id] == o.CardType),
                     "Future actual per-instance mapping missing");
+                var unrelated = new EventOption(ev, () => Task.CompletedTask, ev.CurrentOptions[0].TextKey,
+                    disableOnChosen: true, isProceed: false);
+                var mixedPage = PredictorOperationEventCapture.ReadHoverOptions(ev,
+                    ev.CurrentOptions.Prepend(unrelated).ToArray(), selectingCards: false);
+                Require(mixedPage != null && mixedPage.Offers.Select(offer => offer.Option.PotionId)
+                        .SequenceEqual(initial.Options.Select(option => option.PotionId)) &&
+                    !PredictorOperationEventCapture.Option(ev, unrelated).Enabled,
+                    "An opaque sibling button hid the other Future potion trades");
                 break;
             case "WAR_HISTORIAN_REPY":
                 var owner = ev.Owner!;

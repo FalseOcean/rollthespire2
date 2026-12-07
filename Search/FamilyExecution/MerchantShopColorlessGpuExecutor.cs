@@ -59,6 +59,7 @@ internal readonly record struct MerchantShopColorlessGpuBatchMetrics(
 /// </summary>
 internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
 {
+    internal const string PrivateCompactPrefixHashRevision = ".CompactPrefixHash.20261206.v1";
     internal const int WorkgroupSize = 64;
     internal const int SeedsPerInvocation = 8;
     internal const int Capacity = FamilyPhysicalExecutionDefaults.DefaultCandidateBatchSize;
@@ -81,6 +82,7 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
     private readonly Rid _pipeline;
     private readonly Rid _batchMeta;
     private readonly Rid _inputOrdinals;
+    private readonly Rid _compactPrefixHashTable;
     private readonly Rid _outputHeader;
     private readonly Rid _outputOrdinals;
     private readonly Rid _uniformSet;
@@ -108,6 +110,7 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
         Rid pipeline,
         Rid batchMeta,
         Rid inputOrdinals,
+        Rid compactPrefixHashTable,
         Rid outputHeader,
         Rid outputOrdinals,
         Rid uniformSet,
@@ -129,6 +132,7 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
         _pipeline = pipeline;
         _batchMeta = batchMeta;
         _inputOrdinals = inputOrdinals;
+        _compactPrefixHashTable = compactPrefixHashTable;
         _outputHeader = outputHeader;
         _outputOrdinals = outputOrdinals;
         _uniformSet = uniformSet;
@@ -280,6 +284,7 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
             Rid Add(Rid rid) { owned.Add(rid); return rid; }
             bool stableEnabled = compactionPath == MerchantShopColorlessCompactionPath.StableOrderedCompaction;
             string performanceSuffix = request.PerformanceSuffix;
+            if (privateInput is not null) performanceSuffix += PrivateCompactPrefixHashRevision;
             uint[] plan = request.Plan, targets = request.Targets;
             string identityDefines = request.IdentityDefines;
             uint planTag = StableTag(
@@ -303,9 +308,17 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
             string source = FamilyGpuComputeUtility.LoadFamilyShaderWithVisibleSeedRootHash(ShaderSuffix);
             source = ConfigureEarlyRejection(source, request.EarlyRejection);
             if (identityDefines.Length != 0) source = source.Insert("#version 450".Length, identityDefines);
-            // Addressing/emission only; reuse the existing merchant predicate and RNG body.
+            Rid compactPrefixHashTable = default;
+            // The private compact path already carries root-window-relative ordinals.
+            // Reconstruct the same roots from a small per-window xxHash prefix table.
+            // The ordinary dense and public ABI1 bodies keep their existing codec.
+            // All paths reuse the same merchant predicate and RNG body.
             if (privateInput is not null)
             {
+                int rootCapacity = GpuRootStorageBudget.Current?.RootCapacity ?? Capacity;
+                compactPrefixHashTable = Add(FamilyGpuComputeUtility.AllocateStorageBuffer(
+                    rd, NeowPrefixHashCache.TableWordsFor(rootCapacity) * sizeof(uint)));
+                source = ConfigureCompactPrefixHash(source);
                 const string read = "make_u64(compact_input.values[input_index * 2u], compact_input.values[input_index * 2u + 1u])";
                 if (!source.Contains(read, StringComparison.Ordinal)) throw new InvalidOperationException("S.PrivateInputSeamChanged");
                 string address = large ? "input_index + batch_meta.values[6u]" : "input_index";
@@ -327,10 +340,9 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
             Rid pipeline = Add(FamilyGpuComputeUtility.CreateComputePipeline(rd, shader, "S.MerchantShopColorless"));
             if (!rd.ComputePipelineIsValid(pipeline))
                 throw new InvalidOperationException("SFamilyGpuPipelineInvalid");
-            Rid uniformSet = Add(FamilyGpuComputeUtility.CreateUniformSet(rd, shader, new[]
-            {
-                batchMeta, inputOrdinals, planBuffer, targetBuffer, outputHeader, outputOrdinals
-            }));
+            Rid[] buffers = [batchMeta, inputOrdinals, planBuffer, targetBuffer, outputHeader, outputOrdinals];
+            Rid uniformSet = Add(FamilyGpuComputeUtility.CreateUniformSet(rd, shader,
+                compactPrefixHashTable.IsValid ? [.. buffers, compactPrefixHashTable] : buffers));
 
             Rid stablePhase1Pipeline = default;
             Rid stablePhase1UniformSet = default;
@@ -371,7 +383,7 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
 
             timer.Stop();
             var result = new MerchantShopColorlessGpuExecutor(
-                rd, pipeline, batchMeta, inputOrdinals, outputHeader, outputOrdinals,
+                rd, pipeline, batchMeta, inputOrdinals, compactPrefixHashTable, outputHeader, outputOrdinals,
                 uniformSet, stableEnabled, stablePhase1Pipeline, stablePhase1UniformSet,
                 stableScatterPipeline, stableScatterUniformSet, stableKeepMasks, stableBlockCounts,
                 stableBlockOffsets, planTag, Thread.CurrentThread.ManagedThreadId,
@@ -441,6 +453,11 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
         meta[6] = (uint)privateInputOffset;
         FamilyGpuComputeUtility.UpdateBytes(_rd, _batchMeta, _metadataBytes, "SFamilyBatchMeta");
         FamilyGpuComputeUtility.UpdateBytes(_rd, _outputHeader, _headerResetBytes, "SFamilyOutputHeader");
+        if (_compactPrefixHashTable.IsValid)
+        {
+            uint[] words = NeowPrefixHashCache.BuildTable(input.Batch.BatchBase, input.Batch.BatchCandidateCount, _rootCapacity);
+            FamilyGpuComputeUtility.UpdateBytes(_rd, _compactPrefixHashTable, FamilyGpuComputeUtility.ToBytes(words), "S.CompactPrefixHash");
+        }
         if (!input.IsDense && _privateInput is null)
         {
             ReadOnlySpan<ulong> ordinals = input.ExportAbi1().Span;
@@ -725,6 +742,21 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
 
     private static uint[] CreateHeader(uint planTag) =>
         [HeaderMagic, HeaderAbi, 0u, 0u, 0u, planTag, 0u, 0u];
+
+    private static string ConfigureCompactPrefixHash(string source)
+    {
+        const string candidateFunction = "void process_candidate(uint input_index)";
+        const string rootHash = "uint64_t global_ordinal = make_u64(batch_meta.values[0u], batch_meta.values[1u]) + logical_ordinal;";
+        const string evaluate = "evaluate_merchant_colorless(root_hash_for_ordinal(global_ordinal))";
+        if (!source.Contains(candidateFunction, StringComparison.Ordinal) ||
+            !source.Contains(rootHash, StringComparison.Ordinal) || !source.Contains(evaluate, StringComparison.Ordinal))
+            throw new InvalidOperationException("S.CompactPrefixHashShaderSeamChanged");
+        string prefix = FamilyGpuComputeUtility.LoadEmbeddedShader("MerchantShopColorlessCompactPrefix.glsl")
+            .Replace("/*__RT2_SEED_PREFIX_TABLE__*/", FamilyGpuComputeUtility.LoadEmbeddedShader("NeowSeedPrefixTable.glsl"), StringComparison.Ordinal);
+        return source.Replace(candidateFunction, prefix + "\n" + candidateFunction, StringComparison.Ordinal)
+            .Replace(rootHash, "uint64_t root; if (!load_compact_root(uint(logical_ordinal), root)) return;", StringComparison.Ordinal)
+            .Replace(evaluate, "evaluate_merchant_colorless(root)", StringComparison.Ordinal);
+    }
 
     private static string EnableStableOrderedCompaction(string source)
     {

@@ -153,7 +153,7 @@ internal static partial class PredictorCrystalAssistantChecks
                 try
                 {
                     state.SetValue(RunManager.Instance, run);
-                    ascension.SetValue(RunManager.Instance, new MegaCrit.Sts2.Core.Entities.Ascension.AscensionManager(10));
+                    ascension.SetValue(RunManager.Instance, NativeGameFixture.StandardAscension(10));
                     LocalContext.NetId = player.NetId;
                     foreach (string relic in fixture.Inventory.Split('+', StringSplitOptions.RemoveEmptyEntries))
                     {
@@ -437,7 +437,7 @@ internal static partial class PredictorCrystalAssistantChecks
         try
         {
             stateProperty.SetValue(RunManager.Instance, run);
-            ascensionProperty.SetValue(RunManager.Instance, new MegaCrit.Sts2.Core.Entities.Ascension.AscensionManager(10));
+            ascensionProperty.SetValue(RunManager.Instance, NativeGameFixture.StandardAscension(10));
             LocalContext.NetId = player.NetId;
             foreach (string relic in fixture.Inventory.Split('+', StringSplitOptions.RemoveEmptyEntries))
             {

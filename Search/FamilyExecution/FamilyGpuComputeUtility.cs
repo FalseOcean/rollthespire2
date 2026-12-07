@@ -59,7 +59,7 @@ internal static class FamilyGpuComputeUtility
         }
     }
 
-    public static Rid CompileShader(RenderingDevice rd, string sourceText, string name)
+    public static Rid CompileShader(RenderingDevice rd, string sourceText, string name, bool persistAcrossRuns = true)
     {
         var reuse = _shaderReuse is { } current && current.Applies(rd) ? current : null;
         if (reuse is not null && reuse.TryBorrow(sourceText, out var cached))
@@ -71,23 +71,30 @@ internal static class FamilyGpuComputeUtility
         byte[] sourceBytes = System.Text.Encoding.UTF8.GetBytes(sourceText);
         string sourceHash=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(sourceBytes));
         FamilyShaderBinaryCache.Key? binaryKey = null;
-        try { binaryKey = FamilyShaderBinaryCache.Identity(rd, sourceText); }
+        try { binaryKey = FamilyShaderBinaryCache.Identity(rd, sourceHash); }
         catch (Exception cacheError)
         {
             RuntimeLog.TryBackgroundWarning($"shaderBinaryCacheUnavailable=true;name={Sanitize(name)};failure={Sanitize(cacheError.ToString())};creation=NormalEnginePath");
         }
-        if (binaryKey is { } hitKey && FamilyShaderBinaryCache.TryGet(hitKey, out var binary))
+        if (binaryKey is { } hitKey && FamilyShaderBinaryCache.TryGet(hitKey, persistAcrossRuns, out var binary, out string origin))
         {
-            Rid restored;
+            Rid restored = default;
             try
             {
                 restored = rd.ShaderCreateFromBytecode(binary);
                 if (!restored.IsValid) throw CreationFailure("ShaderModule", name, "CachedBinaryEmptyRid;seeGodotNativeLog=true");
             }
-            catch { FamilyShaderBinaryCache.Remove(hitKey); throw; }
-            RuntimeLog.TryBackgroundInfo($"searchStartup=true;phase=ShaderModuleReady;name={Sanitize(name)};stage=Compute;ownerThreadId={System.Environment.CurrentManagedThreadId};sourceSha256={sourceHash};binaryBytes={binary.Length};moduleMs={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F4};cache=ProcessDriverBinary;engineCacheHit=Unknown");
-            reuse?.Add(sourceText, restored);
-            return restored;
+            catch (Exception restoreError)
+            {
+                FamilyShaderBinaryCache.Remove(hitKey, persistAcrossRuns);
+                RuntimeLog.TryBackgroundWarning($"shaderBinaryRestoreRejected=true;name={Sanitize(name)};cache={origin};exceptionJson={RuntimeLog.SafeJson(restoreError.ToString())}");
+            }
+            if (restored.IsValid)
+            {
+                RuntimeLog.TryBackgroundInfo($"searchStartup=true;phase=ShaderModuleReady;name={Sanitize(name)};stage=Compute;ownerThreadId={System.Environment.CurrentManagedThreadId};sourceSha256={sourceHash};binaryBytes={binary.Length};moduleMs={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F4};cache={origin};engineCacheHit=Unknown");
+                reuse?.Add(sourceText, restored);
+                return restored;
+            }
         }
         RuntimeLog.TryBackgroundInfo($"searchStartup=true;phase=ShaderCompileStarted;name={Sanitize(name)};stage=Compute;ownerThreadId={System.Environment.CurrentManagedThreadId};sourceSha256={sourceHash};sourceBytes={sourceBytes.Length};allowCache=true;engineCacheHit=Unknown");
         using var source = new RDShaderSource { SourceCompute = sourceText };
@@ -103,11 +110,13 @@ internal static class FamilyGpuComputeUtility
         RuntimeLog.TryBackgroundInfo($"searchStartup=true;phase=ShaderModuleCreateStarted;name={Sanitize(name)};stage=Compute;ownerThreadId={System.Environment.CurrentManagedThreadId};sourceSha256={sourceHash};spirvSha256={spirvHash};spirvBytes={bytecode.Length};compileSpirvMs={compileMs:F4}");
         started=System.Diagnostics.Stopwatch.GetTimestamp();
         byte[]? compiledBinary = null;
+        double? driverCompileMs = null;
         if (binaryKey.HasValue)
         {
             try
             {
                 compiledBinary = rd.ShaderCompileBinaryFromSpirV(spirV, name);
+                driverCompileMs = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 if (compiledBinary.Length == 0) throw CreationFailure("ShaderBinaryCompile", name, "EmptyBinary");
             }
             catch (Exception cacheError)
@@ -118,12 +127,14 @@ internal static class FamilyGpuComputeUtility
                 compiledBinary = null;
             }
         }
+        long createStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         Rid shader=compiledBinary is null ? rd.ShaderCreateFromSpirV(spirV, name) : rd.ShaderCreateFromBytecode(compiledBinary);
+        double shaderCreateMs = System.Diagnostics.Stopwatch.GetElapsedTime(createStarted).TotalMilliseconds;
         // The creation API returns an empty RID on failure. IsValid only tests
         // that fresh result; it must never be used to prove a RID is still owned.
         if (!shader.IsValid) throw CreationFailure("ShaderModule", name, "EmptyRid;seeGodotNativeLog=true");
-        if (compiledBinary is not null && binaryKey is { } storeKey) FamilyShaderBinaryCache.Add(storeKey, compiledBinary);
-        RuntimeLog.TryBackgroundInfo($"searchStartup=true;phase=ShaderModuleReady;name={Sanitize(name)};stage=Compute;ownerThreadId={System.Environment.CurrentManagedThreadId};sourceSha256={sourceHash};spirvSha256={spirvHash};compileSpirvMs={compileMs:F4};moduleMs={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F4};allowCache=true;engineCacheHit=Unknown");
+        if (compiledBinary is not null && binaryKey is { } storeKey) FamilyShaderBinaryCache.Add(storeKey, compiledBinary, persistAcrossRuns);
+        RuntimeLog.TryBackgroundInfo($"searchStartup=true;phase=ShaderModuleReady;name={Sanitize(name)};stage=Compute;ownerThreadId={System.Environment.CurrentManagedThreadId};sourceSha256={sourceHash};spirvSha256={spirvHash};compileSpirvMs={compileMs:F4};moduleMs={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F4};driverCompileMs={driverCompileMs:F4};shaderCreateMs={shaderCreateMs:F4};allowCache=true;engineCacheHit=Unknown");
         reuse?.Add(sourceText, shader);
         return shader;
     }
@@ -226,6 +237,9 @@ internal static class FamilyGpuComputeUtility
         if (source.Contains(GpuRngRotation.SourceMarker, StringComparison.Ordinal))
             source = source.Replace(GpuRngRotation.SourceMarker,
                 LoadEmbeddedShader(GpuRngRotation.ShaderResourceSuffix), StringComparison.Ordinal);
+        const string prefixLookup = "/*__RT2_ORDINAL_PREFIX_LOOKUP__*/";
+        if (source.Contains(prefixLookup, StringComparison.Ordinal))
+            source = source.Replace(prefixLookup, LoadEmbeddedShader("SeedOrdinalPrefixLookup.glsl").TrimEnd('\r', '\n'), StringComparison.Ordinal);
         if (source.Contains(NeowIdentityShaderFacts.SourceMarker, StringComparison.Ordinal))
             source = source.Replace(NeowIdentityShaderFacts.SourceMarker,
                 NeowIdentityShaderFacts.Source, StringComparison.Ordinal);

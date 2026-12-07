@@ -13,6 +13,8 @@ internal sealed partial class AnchoredTooltipHost : Control
     private const float ShortTextTooltipWidth = 180f;
     private const float TooltipPanelMargin = 12f;
 
+    internal bool PreferVerticalPlacement { get; init; }
+
     private readonly IRelicTooltipResolver _relicResolver;
     private readonly IPotionTooltipResolver _potionResolver;
     private readonly ICardTooltipResolver _cardResolver;
@@ -207,8 +209,18 @@ internal sealed partial class AnchoredTooltipHost : Control
         ShowResolvedCard(anchor, snapshot);
     }
 
-    public void ShowText(Control anchor, string title, string description = "") =>
-        ShowResolved(anchor, title, string.Empty, description, ShortTextTooltipWidth);
+    public void ShowText(Control anchor, string title, string description = "")
+    {
+        float width = ShortTextTooltipWidth;
+        if (string.IsNullOrWhiteSpace(description))
+        {
+            var font = _title.GetThemeFont("font");
+            int size = _title.GetThemeFontSize("font_size");
+            float textWidth = title.Split('\n').Max(line => font.GetStringSize(line, fontSize: size).X);
+            width = Math.Clamp(Mathf.Ceil(textWidth) + TooltipPanelMargin * 2f, 72f, 320f);
+        }
+        ShowResolved(anchor, title, string.Empty, description, width);
+    }
 
     /// <summary>
     /// Shows the project-standard anchored tooltip with a title, a short metadata/section line,
@@ -431,15 +443,23 @@ internal sealed partial class AnchoredTooltipHost : Control
         float visibleBottom = Math.Min(viewportRect.End.Y, hostRect.End.Y);
         float rightX = anchorRect.End.X + AnchorGap;
         float leftX = anchorRect.Position.X - AnchorGap - tooltipSize.X;
-        float x = rightX + tooltipSize.X <= visibleRight - ViewportMargin
-            ? rightX
-            : leftX;
-        float y = anchorRect.Position.Y + (anchorRect.Size.Y - tooltipSize.Y) * 0.5f;
-
         float minX = visibleLeft + ViewportMargin;
         float minY = visibleTop + ViewportMargin;
         float maxX = Math.Max(minX, visibleRight - tooltipSize.X - ViewportMargin);
         float maxY = Math.Max(minY, visibleBottom - tooltipSize.Y - ViewportMargin);
+
+        float x = rightX <= maxX ? rightX : leftX;
+        float y = anchorRect.Position.Y + (anchorRect.Size.Y - tooltipSize.Y) * 0.5f;
+        if (PreferVerticalPlacement || (rightX > maxX && leftX < minX))
+        {
+            float below = anchorRect.End.Y + AnchorGap;
+            float above = anchorRect.Position.Y - AnchorGap - tooltipSize.Y;
+            if (below <= maxY || above >= minY)
+            {
+                x = anchorRect.GetCenter().X - tooltipSize.X * 0.5f;
+                y = below <= maxY ? below : above;
+            }
+        }
         _panel.GlobalPosition = new Vector2(
             Math.Clamp(x, minX, maxX),
             Math.Clamp(y, minY, maxY));

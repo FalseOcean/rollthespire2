@@ -61,7 +61,7 @@ internal sealed partial class AnalysisPageController
 
     internal void SetPartyDraft(WorkbenchSearchDraft? draft, string? seed = null, PartySeedInformation? witness = null)
     {
-        if (HasLiveRunPredictionBinding) ClearSeedLibraryOverrides();
+        if (HasLiveRunPredictionBinding || _usingCustomLobby) ClearSeedLibraryOverrides();
         string sourceKey = System.Text.Json.JsonSerializer.Serialize(draft);
         bool changed = _sourcePartyDraftKey != sourceKey || witness is not null || (draft is null) != (_partyDraft is null);
         _sourcePartyDraftKey = sourceKey;
@@ -106,6 +106,9 @@ internal sealed partial class AnalysisPageController
         var party = Infrastructure.Snapshots.PartyRuntimeAuthorityCapture.Capture(_runtime.Profile, draft.RawSeed,
             players.Select(p => p.Character).ToArray(), players.Select(p => p.RequireUnlocks()).ToArray(), draft.Ascension,
             _runtime.Detection.NormalizedVersion, players.Select(p => p.UnlockSource).ToArray());
+        if (_page.OpeningConfiguration?.Has("CHARACTER_CARDS") == true && _page.HasCustomOpeningCards)
+            party = new(party.Players.Select((p, i) => BindOpeningCardPools(p, players[i].RequireUnlocks())).ToArray(),
+                party.UnlockProvenance, party.World, party.UnlockSources);
         if (!ProfileSeedRules.TryCanonicalizePredictionSeed(_runtime.Profile, draft.RawSeed, out var canonical, out var issue))
             throw new InvalidOperationException(issue);
         var root = _runtime.Profile.ComputeRootSeed(canonical);
@@ -165,6 +168,8 @@ internal sealed partial class AnalysisPageController
             if (slot == draft.PlayerSlotIndex)
             {
                 request!.PartyOpeningChoices = choices;
+                RecordInputs(request, party, new { configured.Query,
+                    Seats = _partySelections.OrderBy(p => p.Key).Select(p => new { Slot = p.Key, p.Value.Choice, p.Value.Route }).ToArray() });
                 var facts = RuntimeProfileRegistry.Observe(_runtime.Detection, request);
                 if (openingFailure is not null)
                 {
@@ -186,9 +191,10 @@ internal sealed partial class AnalysisPageController
                 {
                     _page.SetPredictorContext(owner.Character.CharacterKey, owner.Ascension, owner.PlayersCount, slot,
                         draft.AncientOptionConditions, continuation?.Route.RouteId ?? selection.Route ?? "", choice?.SlotIndex ?? selection.Choice, "", false);
-                    _page.ShowFacts(request, facts, players[slot].Unlocks);
+                    _page.ShowFacts(request, facts, players[slot].Unlocks, party);
                 }
                 finally { _bindingPartyDocument = false; }
+                if (_page.HasCustomOpeningCards) selectedRelics.Clear();
                 _page.SetPartyOpeningChoices(selectedRelics);
                 RefreshResultOrigin();
                 SetAnalysisResultStatus(facts);

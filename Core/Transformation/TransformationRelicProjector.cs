@@ -53,7 +53,7 @@ internal sealed class TransformationRelicProjector
     private TransformationRelicProjector(NeowEffectCardSnapshot[] orderedCandidates) =>
         _orderedCandidates = orderedCandidates;
 
-    internal static TransformationRelicProjector? Capture(NeowEffectAuthoritySnapshot? authority)
+    internal static TransformationRelicProjector? Capture(NeowEffectAuthoritySnapshot? authority, bool assumeAuthoredBasics = false)
     {
         if (authority is not { HasExactTransformPool: true }) return null;
         var candidates = authority.TransformPool!
@@ -67,7 +67,7 @@ internal sealed class TransformationRelicProjector
         // use the captured character pool. Decline a mixed or conflicting capture.
         string poolId = candidates[0].PoolId;
         if (candidates.Any(card => card.PoolId != poolId)) return null;
-        if (authority.OrderedDeck is { } deck && deck.Any(card =>
+        if (!assumeAuthoredBasics && authority.OrderedDeck is { } deck && deck.Any(card =>
                 OpeningTransformationContinuation.IsBasicTarget(card) &&
                 (card.PoolId != poolId || candidates.Any(candidate => candidate.CardKey == card.CardKey)))) return null;
         return new(candidates);

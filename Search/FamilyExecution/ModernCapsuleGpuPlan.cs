@@ -40,7 +40,7 @@ internal sealed record ModernCapsuleGpuPlan(uint[] Metadata, GpuNumericalVariant
         (IsDirectSingleTarget ? ".SingleTarget" : "") +
         (NeedsPositiveOffer ? ".PositiveOfferPositions.20261121.v1" : "") +
         (NumericalVariant == GpuNumericalVariant.IntegerRne ? ".IntegerRne" : ".NativeFloat64") +
-        (compact ? ".CompactAbi1" : ".DenseCarry8");
+        (compact ? ".CompactAbi1" : ".DenseCarry8") + FamilyPhysicalImplementationRevisions.RelicEntryRevision;
 
     internal string ShaderSource(int localStateCapacity)
     {

@@ -11,16 +11,16 @@ namespace RolltheSpire2.Bootstrap;
 // above map/deck screens; later overlay choices and native modal priorities win.
 internal static class InRunConsolePresencePatch
 {
-    internal static void Install(Harmony harmony)
+    internal static void Install(StartupPatchInstallation group)
     {
-        var hide = MainMenuPatchInstaller.RequiredMethod(typeof(NOverlayStack), nameof(NOverlayStack.HideOverlays), Type.EmptyTypes);
-        var push = MainMenuPatchInstaller.RequiredMethod(typeof(NOverlayStack), nameof(NOverlayStack.Push), [typeof(IOverlayScreen)]);
-        var screen = MainMenuPatchInstaller.RequiredMethod(typeof(ActiveScreenContext), nameof(ActiveScreenContext.GetCurrentScreen), Type.EmptyTypes);
-        var restore = new HarmonyMethod(MainMenuPatchInstaller.RequiredMethod(typeof(InRunConsolePresencePatch), nameof(RestoreConsole)));
-        var current = new HarmonyMethod(MainMenuPatchInstaller.RequiredMethod(typeof(InRunConsolePresencePatch), nameof(CurrentScreen)));
-        harmony.Patch(hide, postfix: restore);
-        harmony.Patch(push, postfix: restore);
-        harmony.Patch(screen, postfix: current);
+        var hide = StartupPatchInstallation.RequiredMethod(typeof(NOverlayStack), nameof(NOverlayStack.HideOverlays), Type.EmptyTypes);
+        var push = StartupPatchInstallation.RequiredMethod(typeof(NOverlayStack), nameof(NOverlayStack.Push), [typeof(IOverlayScreen)]);
+        var screen = StartupPatchInstallation.RequiredMethod(typeof(ActiveScreenContext), nameof(ActiveScreenContext.GetCurrentScreen), Type.EmptyTypes);
+        var restore = new HarmonyMethod(StartupPatchInstallation.RequiredMethod(typeof(InRunConsolePresencePatch), nameof(RestoreConsole)));
+        var current = new HarmonyMethod(StartupPatchInstallation.RequiredMethod(typeof(InRunConsolePresencePatch), nameof(CurrentScreen)));
+        group.Patch(hide, postfix: restore);
+        group.Patch(push, postfix: restore);
+        group.Patch(screen, postfix: current);
     }
 
     private static void RestoreConsole(NOverlayStack __instance) =>

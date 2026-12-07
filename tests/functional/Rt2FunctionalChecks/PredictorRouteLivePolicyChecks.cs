@@ -37,8 +37,59 @@ internal static class PredictorRouteLivePolicyChecks
             result.Nodes[1].Rewards.Any(r => r.Kind == PredictorRewardKind.Card && r.IsKnown) &&
             drawing.Context.Live!.PendingCauses.Single() == unknown && drawing.Context.DrawingUnmodeledRelics == null,
             "An unmodeled held relic is named alongside subsequent card offers in drawing only");
+        CheckExternalHookPremise(template);
         Console.WriteLine($"RUNTIME_ROUTE_LIVE_POLICY_PASS checks={_checks}; actual W/WP receipts; independent rewards/bags; fresh facts; exact/operation scope; Fragrant event; preserved pickup tiers; no blanket RandomDeck cutoff");
         return 0;
+    }
+
+    private static void CheckExternalHookPremise(PredictorRun template)
+    {
+        var external = new ModelKey[] { new("CARD", "FIXTURE_MOD_CARD"), new("CHARACTER", "FIXTURE_MOD_CHARACTER"),
+            new("ENCHANTMENT", "FIXTURE_MOD_ENCHANTMENT"), new("MODIFIER", "FIXTURE_MOD_MODIFIER") };
+        var boundary = template.Checkpoints[0].State;
+        var observed = boundary.Card(boundary.Deck[0]) with { Key = external[0], Enchantment = external[2] };
+        boundary = boundary.WithCard(observed);
+        var context = template.Context with { Character = external[1] };
+        var ignored = external.Select(source => new PredictorCombatPendingCause("LiveSourceHooksPending:" + source.Serialized,
+            "No detached implementation", PredictorCombatDomain.CardRewards | PredictorCombatDomain.RewardsRng)
+            { UnmodeledExternalHookSource = source }).ToImmutableArray();
+
+        PredictorRun NewRun(ImmutableArray<PredictorCombatPendingCause> pending)
+        {
+            var run = new PredictorRun(context with { Live = new(2, true, pending) }, boundary);
+            run.SetRoute(2, template.Routes.Single(route => route.Act == 2).Points);
+            return run;
+        }
+
+        var reference = Preview(template, [], count: 2);
+        var sourceRun = NewRun(ignored);
+        var drawing = Preview(sourceRun, [], count: 2);
+        bool strictKeptGuard = false;
+        try { Preview(sourceRun, [], count: 2, policy: PredictorRoutePreviewPolicy.AuthoredChoices); }
+        catch (NotImplementedException error) when (error.Message.Contains("Predictor card hooks pending", StringComparison.Ordinal))
+        { strictKeptGuard = true; }
+        Check(drawing.Nodes.Length == 2 && drawing.Nodes.All(node => node.UnmodeledExternalSources.SequenceEqual(external)) &&
+            JsonSerializer.Serialize(drawing.Nodes[1].Rewards.Where(r => r.Kind == PredictorRewardKind.Card && r.IsKnown)) ==
+            JsonSerializer.Serialize(reference.Nodes[1].Rewards.Where(r => r.Kind == PredictorRewardKind.Card && r.IsKnown)) &&
+            drawing.Nodes[1].Rewards.Any(r => r.Kind == PredictorRewardKind.Card && r.IsKnown),
+            "Live drawing records the omitted external hooks and keeps independent combat card rewards");
+        Check(strictKeptGuard &&
+            sourceRun.Context.Live!.PendingCauses.SequenceEqual(ignored) && sourceRun.Working.Card(observed.Id) == observed,
+            "Authored prediction keeps external dependencies and both forecasts retain captured state");
+
+        // The code family alone is insufficient: a native unimplemented
+        // modifier and an independently failed stream read stay unresolved.
+        var native = new PredictorCombatPendingCause("LiveSourceHooksPending:MODIFIER:NATIVE_FIXTURE",
+            "Native dependency", PredictorCombatDomain.NicheRng);
+        var missing = PredictorRouteCauseEvidence.CreateExplicit("CaptureRewardsMissing", "capture:rewards",
+            PredictorCombatDomain.RewardsRng | PredictorCombatDomain.CardRewards,
+            PredictorPendingReasonKind.MissingObservation, "The current Rewards cursor was not read.", ["rng.Rewards.state"]);
+        var partial = Preview(NewRun(ignored.Add(native).Add(missing)), [], count: 2);
+        Check(partial.Nodes.SelectMany(node => node.PendingCauses).Any(cause => cause.Code == missing.Code) &&
+            partial.Nodes.SelectMany(node => node.PendingCauses).Any(cause => cause.Code == native.Code) &&
+            partial.Nodes[1].Rewards.All(r => r.Kind != PredictorRewardKind.Card || !r.IsKnown) &&
+            partial.Nodes[1].Model == drawing.Nodes[1].Model,
+            "A native hook or failed stream read stays uncertain without hiding the independent encounter");
     }
 
     private static PredictorRun Route(PredictorRun captured, string relic, bool eventNode = false,

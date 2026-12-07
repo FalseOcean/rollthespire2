@@ -6,6 +6,7 @@ using RolltheSpire2.Core.World.Beta109;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Search.Compilation;
 using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Selectivity;
 using RolltheSpire2.Search.Semantics;
@@ -26,7 +27,8 @@ internal sealed class AncientOptionFamilyPlan
     private readonly NeowSearchFilter _filter;
     private readonly ActBinding[] _acts;
     private sealed record NumericalRow(ushort AncientId, WorldFastActPlan Fast);
-    private sealed record ActBinding(int Act, ModelKey[] Keys, bool Exact, NumericalRow[] NumericalRows);
+    private sealed record ActBinding(int Act, ModelKey[] Keys, bool CoversPossibleOwners, bool Exact, NumericalRow[] NumericalRows);
+    internal bool HasUsableAct => _acts.Any(act => act.CoversPossibleOwners && act.Keys.Length != 0);
     // Request-local static row inputs only; root-bound predictions are never cached.
     private readonly FrozenDictionary<(int Act, ModelKey Key), ReferenceRowBinding> _referenceRows;
     private sealed record ReferenceRowBinding(Beta109AncientEventContextSnapshot? Context,
@@ -84,6 +86,13 @@ internal sealed class AncientOptionFamilyPlan
             bool legacy = e.AncientOptionFilters.Any(f => f.Act == act && !f.IsEmpty) || e.AncientSeaGlassTargetFilters.Any(f => f.Act == act && !f.IsEmpty);
             ModelKey[] possible = _generation.AncientEventContexts.Where(c => c.Act == act).Select(c => c.AncientKey).Distinct().ToArray();
             ModelKey[] keys = branches.Length > 0 ? branches.Select(b => b.AncientKey).Distinct().ToArray() : possible;
+            if (branches.Length == 0 && !CoversPossibleOwners(_generation, act, possible))
+            {
+                // An unobserved owner could offer the requested item. Other acts
+                // still compile their CPU and GPU predicates independently.
+                compiled.Add(new(act, keys, false, false, []));
+                continue;
+            }
             foreach (var key in keys.Concat(possible)) Add(key);
             var c = Beta110AncientOptionFastPlanCompiler.Compile(_generation, _filter, act, keys, Add, _ids, request.Authority.PlayerSlotIndex);
             var fast = new WorldFastActPlan(act, 0, 0, 0, 0, [], 0, [], [], [], [], [], [], [], [], [], [], [],
@@ -102,7 +111,7 @@ internal sealed class AncientOptionFamilyPlan
                     AncientBranchOptionPredicates = fast.AncientBranchOptionPredicates.Where(p => p.AncientId == id).ToArray()
                 });
             }).ToArray() : [];
-            compiled.Add(new(act, keys, numerical, rows));
+            compiled.Add(new(act, keys, true, numerical, rows));
             gpu &= exact;
             foreach (var key in keys)
             {
@@ -124,8 +133,7 @@ internal sealed class AncientOptionFamilyPlan
             foreach (var key in act.Keys)
             {
                 var branches = _filter.AncientBranchConditions.Where(b => b.Act == act.Act && b.AncientKey == key).ToImmutableArray();
-                var context = _generation.AncientEventContexts.FirstOrDefault(c => c.Act == act.Act && c.AncientKey == key && c.PlayerSlot == _playerSlot)
-                    ?? _generation.AncientEventContexts.FirstOrDefault(c => c.Act == act.Act && c.AncientKey == key && c.IsShared);
+                var context = MenuFor(_generation, act.Act, key, _playerSlot);
                 referenceRows.Add((act.Act, key), new(context, branches, optionFilters, seaFilters,
                     branches.Any(b => b is { OptionAny.Count: 0, SeaGlassTargetAny.Count: 0 }) && !hasOptions && !hasSea, hasSea));
             }
@@ -160,6 +168,57 @@ internal sealed class AncientOptionFamilyPlan
             out var meta, out var gm, out var plans, out var pools, out var poolIds, out var others, out var bp, out var bi);
         return [meta, gm, plans, pools, poolIds, others, bp, bi];
     }
+    // A menu's RNG and draw order are local. To reject an unscoped option we
+    // only need an upper bound on who may arrive, independent of assignment,
+    // draw order, encounter history, or whether the identity itself is known.
+    private static bool CoversPossibleOwners(Beta109WorldGenerationSnapshot generation, int act, ModelKey[] observed)
+    {
+        if (act == 1) return observed.Contains(new ModelKey("EVENT", "NEOW"));
+        var shared = generation.SharedAncientCatalogExact ? generation.SharedAncients :
+            generation.AllSharedAncientCatalogExact ? generation.AllSharedAncients : null;
+        if (shared is null || !shared.All(observed.Contains)) return false;
+        var group = generation.ActSelectionGroups.FirstOrDefault(g => g.Act == act);
+        if (group is not { EligibilityAndOrderExact: true, EligibleActsInSourceOrder.Count: > 0 }) return false;
+        foreach (var variant in group.EligibleActsInSourceOrder)
+        {
+            var catalog = generation.OrderedActCatalog.FirstOrDefault(row => row.Act == act && row.ActKey == variant);
+            if (catalog is null || !(catalog.UnlockedAncientOrderExact ?? catalog.UnlockFilteringExact) ||
+                !catalog.OrderedAncients.All(observed.Contains)) return false;
+        }
+        return true;
+    }
+
+    internal static bool CouldPreviouslyRejectIncompleteAncientSet(SearchModel model)
+    {
+        if (model.CompiledSearch.Context.Party is { } party)
+            return model.CompiledSearch.PlayerSearches.Take(party.Players.Count)
+                .Where(player => player.NormalizedQuery.LegacyWorld.AncientOptionFilters.Count != 0 ||
+                    player.NormalizedQuery.LegacyWorld.AncientSeaGlassTargetFilters.Count != 0)
+                .Any(player => CouldPreviouslyRejectIncompleteAncientSet(SearchPreparationCompiler.ForPlayer(model, player)));
+        if (model.Authority.WorldAuthority?.Beta109Generation is not { } generation) return false;
+        var evaluation = model.Evaluation;
+        return evaluation.AncientOptionFilters.Concat(evaluation.AncientSeaGlassTargetFilters)
+            .Where(row => !row.IsEmpty).Select(row => row.Act).Distinct().Any(act =>
+            {
+                if (evaluation.AncientBranchConditions.Any(branch => branch.Act == act)) return false;
+                var observed = generation.AncientEventContexts.Where(row => row.Act == act).Select(row => row.AncientKey).Distinct().ToArray();
+                if (observed.Length == 0 || CoversPossibleOwners(generation, act, observed)) return false;
+                // Sea Glass refines an offer only when it is present. A non-Orobas
+                // alternative already kept a target-only request. A missing slot's
+                // menu likewise retained the old CPU row and disabled legacy GPU.
+                if (!evaluation.AncientOptionFilters.Any(row => row.Act == act && !row.IsEmpty) &&
+                    observed.Any(key => key != new ModelKey("EVENT", "OROBAS"))) return false;
+                return observed.All(key => MenuFor(generation, act, key, model.Authority.PlayerSlotIndex) is
+                    { Catalog: not null, EventIdEntry.Length: > 0, EventRngRootExact: true,
+                        HookDecision: not Beta109HookDecision.Unknown });
+            });
+    }
+
+    private static Beta109AncientEventContextSnapshot? MenuFor(Beta109WorldGenerationSnapshot generation,
+        int act, ModelKey key, int slot) =>
+        generation.AncientEventContexts.FirstOrDefault(c => c.Act == act && c.AncientKey == key && c.PlayerSlot == slot)
+        ?? generation.AncientEventContexts.FirstOrDefault(c => c.Act == act && c.AncientKey == key && c.IsShared);
+
     private bool CanUseLegacyOptions(int act, ModelKey[] keys, WorldFastActPlan fast)
     {
         int optionCount = _filter.AncientOptionFilters.Count(f => f.Act == act && !f.IsEmpty);
@@ -170,8 +229,7 @@ internal sealed class AncientOptionFamilyPlan
             _filter.AncientBranchConditions.Any(b => b.Act == act && b.SeaGlassTargetAny.Count > 0)) return false;
         foreach (var key in keys)
         {
-            var context = _generation.AncientEventContexts.FirstOrDefault(c => c.Act == act && c.AncientKey == key && c.PlayerSlot == _playerSlot)
-                ?? _generation.AncientEventContexts.FirstOrDefault(c => c.Act == act && c.AncientKey == key && c.IsShared);
+            var context = MenuFor(_generation, act, key, _playerSlot);
             // These provider checks precede generation and identity precision.
             // The existing compiler separately proves generator/catalog/pool,
             // hook, modifier, context and RNG-root authority for the same row.
@@ -187,6 +245,11 @@ internal sealed class AncientOptionFamilyPlan
     {
         foreach (var act in _acts)
         {
+            if (!act.CoversPossibleOwners)
+            {
+                ReferenceUnresolved(act.Act, null, "A.AncientCandidateSetIncomplete", onUnresolved);
+                continue;
+            }
             if (act.Keys.Length == 0)
             {
                 ReferenceUnresolved(act.Act, null, "A.ReferenceActContextsMissing", onUnresolved: onUnresolved);
@@ -227,7 +290,7 @@ internal sealed class AncientOptionFamilyPlan
                 if (disposition == SearchDisposition.Match) { matched = true; break; }
                 rowUnresolved |= disposition != SearchDisposition.NoMatch;
             }
-            if (!matched && !rowUnresolved) return SearchDisposition.NoMatch;
+            if (!matched && !rowUnresolved && act.CoversPossibleOwners) return SearchDisposition.NoMatch;
             unresolved |= !matched;
         }
         return unresolved ? SearchDisposition.Unknown : SearchDisposition.Match;

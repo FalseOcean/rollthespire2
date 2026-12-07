@@ -12,6 +12,7 @@ using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Rewards;
 using RolltheSpire2.Core.Rng;
 using RolltheSpire2.Search.Runtime;
+using RolltheSpire2.Tests.FastSearch;
 
 internal static class NeowIdentityCpuChecks
 {
@@ -23,7 +24,7 @@ internal static class NeowIdentityCpuChecks
         var plan = NeowReplayPlan.Compile(request.Model, false);
         var pool = plan.Authority.BonesEligibleRelicIds;
         int checks = CheckEmptyExclusionSelection() + CheckDirectLocalPlans() + CheckMinimalObservationPlans() + CheckRoundedRarityEndpoint() +
-            CheckPositivePositionPlans(), kept = 0;
+            CheckPositivePositionPlans() + CheckKaleidoscopeDrawGate(), kept = 0;
         // All possible pair identities: this is a compiled pair shape, not a
         // Small/Large identity special case. Variants also confront Any/Ban/order.
         var random = new Random(20260912);
@@ -400,21 +401,21 @@ internal static class NeowIdentityCpuChecks
                 var minimal = new Beta110FastRng(root);
                 if (p.Selected == Beta110FastRelicCatalog.LostCoffer)
                 {
-                    if (!NeowLocalOperators.GenerateNormalCardOffer(c.CharacterRewardPool, p.Authority.Ascension, ref original, originalOffers[..3]))
+                    if (!OpeningRewardDraws.GenerateNormalCardOffer(c.CharacterRewardPool, p.Authority.Ascension, ref original, originalOffers[..3]))
                         throw new InvalidDataException("N minimal card-burn fixture must always generate");
                     NeowSingleplayerLocalCpuPlan.BurnLostCofferCards(ref minimal);
                     if (original.CaptureCheckpoint() != minimal.CaptureCheckpoint()) throw new InvalidDataException("N Lost three-card burn checkpoint");
-                    ushort potion = NeowLocalOperators.RollPotion(c.PotionPool, [], ref original);
-                    ushort burnedPotion = NeowLocalOperators.RollPotion(c.PotionPool, [], ref minimal);
+                    ushort potion = OpeningRewardDraws.RollPotion(c.PotionPool, [], ref original);
+                    ushort burnedPotion = OpeningRewardDraws.RollPotion(c.PotionPool, [], ref minimal);
                     if (potion != burnedPotion || original.CaptureCheckpoint() != minimal.CaptureCheckpoint()) throw new InvalidDataException("N Lost potion continuation checkpoint");
                 }
                 else
                 {
                     var originalNiche = new Beta110FastRng(root + 17);
                     var splitNiche = new Beta110FastRng(root + 17);
-                    if (!NeowLocalOperators.GenerateKaleidoscopeOffers(p.Authority.Ascension, c, ref original, ref originalNiche, originalOffers) ||
-                        !NeowLocalOperators.GenerateKaleidoscopeOffers(p.Authority.Ascension, c, ref minimal, ref splitNiche, splitOffers[..3], groups: 1) ||
-                        !NeowLocalOperators.GenerateKaleidoscopeOffers(p.Authority.Ascension, c, ref minimal, ref splitNiche, splitOffers[3..], groups: 1))
+                    if (!OpeningRewardDraws.GenerateKaleidoscopeOffers(p.Authority.Ascension, c, ref original, ref originalNiche, originalOffers) ||
+                        !OpeningRewardDraws.GenerateKaleidoscopeOffers(p.Authority.Ascension, c, ref minimal, ref splitNiche, splitOffers[..3], groups: 1) ||
+                        !OpeningRewardDraws.GenerateKaleidoscopeOffers(p.Authority.Ascension, c, ref minimal, ref splitNiche, splitOffers[3..], groups: 1))
                         throw new InvalidDataException("N K group fixture must always generate");
                     if (!originalOffers.SequenceEqual(splitOffers) || original.CaptureCheckpoint() != minimal.CaptureCheckpoint() ||
                         originalNiche.CaptureCheckpoint() != splitNiche.CaptureCheckpoint()) throw new InvalidDataException("N K two single-groups changed outputs/checkpoints");
@@ -479,6 +480,68 @@ internal static class NeowIdentityCpuChecks
         }
         Console.WriteLine($"N_MINIMAL_OBSERVATION PASS checks={checks};soloOnly=true;cardBurnCheckpoint=true;crossGroupAndRepeatedTargets=true");
         return checks;
+    }
+
+    private static int CheckKaleidoscopeDrawGate()
+    {
+        const string version = "0.113.1";
+        var character = BaseGameModelKeys.Characters.Ironclad;
+        var authority = Beta110FastSearchFixtureAuthority.CreateBeta111(character, 10, 0, 1, version);
+        var context = SearchContextFactory.From(RuntimeProfileId.Beta111, character, 10, authority,
+            new(version, version, "beta", "CPU Kaleidoscope draw groups", true, ""),
+            RolltheSpire2.Core.World.AncientOptionConditionProfile.BroadDefault);
+        var kaleidoscope = BaseGameModelKeys.Relics.Kaleidoscope;
+        var bones = BaseGameModelKeys.Relics.NeowsBones;
+        var a = new ModelKey("CARD", "BENCH_OTHER_0_0");
+        var b = new ModelKey("CARD", "BENCH_OTHER_1_3");
+        int cases = 0;
+        foreach (var (ordered, slots) in new (bool, ModelKey?[])[] {
+            (false, [a]), (false, [a, b]), (false, [b, b]), (true, [null, b]),
+            (true, [a, null]), (true, [b, a])
+        })
+        {
+            var condition = new NeowStructuredEffectSearchCondition(kaleidoscope,
+                NeowStructuredConditionKind.IndependentOfferGroupTargets, NeowStructuredEffectScope.SelectableOfferGroups,
+                NeowStructuredOutputKind.Card, slots.OfType<ModelKey>().ToArray(), AllowDuplicateOutputs: true,
+                KaleidoscopeGroupOrder: ordered ? KaleidoscopeGroupOrderMode.ExactOrder : KaleidoscopeGroupOrderMode.AnyOrder)
+                { KaleidoscopePositionalSlots = ordered ? slots : [] };
+            foreach (ModelKey? companion in new ModelKey?[] { null, BaseGameModelKeys.Relics.SilkenTress, BaseGameModelKeys.Relics.ArcaneScroll })
+            {
+                var query = SearchQuery.Empty with {
+                    OpeningRoute = new(companion is null ? kaleidoscope : bones),
+                    OpeningRouteRelicRequirement = companion is { } other ? new(bones, [kaleidoscope, other]) : null,
+                    StructuredOpeningEffects = [condition]
+                };
+                var request = SearchPreparationCompiler.Compile(SearchCompiler.Compile(query, context), new("000000000000", 64, 1, 1));
+                var plan = NeowReplayPlan.Compile((request.Plan ?? throw new InvalidDataException(request.Issue)).Model, false);
+                var local = NeowSingleplayerLocalCpuPlan.TryCompile(plan) ?? throw new InvalidDataException("CPU Kaleidoscope shape missing");
+                if (local.Revision.Contains(".KaleidoscopeGroupDraws.v1") != (companion != BaseGameModelKeys.Relics.ArcaneScroll))
+                    throw new InvalidDataException("CPU Kaleidoscope gate used the wrong Rewards arrival");
+                var gate = NeowCpuKaleidoscopeDrawGate.TryCompile(plan)!;
+                if (local.DrawGate is { } selectedGate)
+                {
+                    var work = selectedGate.EstimateWork();
+                    if (work.Draws is < 1 or > 18 || work.ReplayReach is <= 0 or > 1)
+                        throw new InvalidDataException("Kaleidoscope group work outside the compiled observation window");
+                }
+                int positive = 0;
+                for (ulong root = 0; root < 4096; root++)
+                {
+                    var rewards = new Beta110FastRng(unchecked(root + NeowSingleplayerReplay.RewardsHash));
+                    if (NeowSingleplayerReplay.Route(root, plan, Beta110FastRelicCatalog.Kaleidoscope, Beta110FastRelicCatalog.InvalidId, rewards))
+                    {
+                        positive++;
+                        if (!gate.Allows(root)) throw new InvalidDataException("CPU Kaleidoscope gate lost an observed group");
+                    }
+                    if (local.Matches(root) != NeowSingleplayerReplay.Matches(root, plan))
+                        throw new InvalidDataException("CPU Kaleidoscope complete root mismatch");
+                }
+                if (positive == 0) throw new InvalidDataException("CPU Kaleidoscope positive group missing");
+                cases++;
+            }
+        }
+        Console.WriteLine($"N_KALEIDOSCOPE_DRAW_GROUPS PASS cases={cases};rootsPerCase=4096");
+        return cases * 4096;
     }
 
     private static int CheckDirectLocalPlans()
@@ -560,7 +623,7 @@ internal static class NeowIdentityCpuChecks
                 _ = actualRng.NextDouble();
             }
             ushort expected = OriginalSelectUnused(source, used, ref expectedRng);
-            ushort actual = NeowLocalOperators.SelectUnused(source, used, ref actualRng);
+            ushort actual = OpeningRewardDraws.SelectUnused(source, used, ref actualRng);
             if (actual != expected) throw new InvalidDataException($"N unused selection mismatch root={root};source={string.Join(',', source)};used={string.Join(',', used)}");
             checks++;
             if (actualRng.CaptureCheckpoint() != expectedRng.CaptureCheckpoint())

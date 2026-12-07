@@ -48,7 +48,8 @@ internal static partial class UiSurfaceChecks
             "provided game PCK has modern release metadata for the native NonCombatGeneration oracle");
         var runtimeProperty = typeof(ModRuntime).GetProperty(nameof(ModRuntime.Snapshot))!;
         var originalRuntime = ModRuntime.Snapshot;
-        var nativeRng = player.PlayerRng.NonCombatGeneration;
+        var nativeRng = (Rng?)typeof(PlayerRngSet).GetProperty("NonCombatGeneration")?.GetValue(player.PlayerRng)
+            ?? throw new MissingMemberException(typeof(PlayerRngSet).FullName, "NonCombatGeneration");
         var originalRng = nativeRng.ToSerializable();
         var originalInventory = global.RelicInventory;
         var originalCapstone = global.CapstoneContainer;
@@ -175,6 +176,15 @@ internal static partial class UiSurfaceChecks
             await Verify("war-hammer", hammer, OperationPreviewAction.UpgradeCard, ["HeldRelicEliteVictory"],
                 [uiText.Get("operation.heldRelic.eliteVictory")], Upgradable().ToList().StableShuffle(new Rng(nativeRng.ToSerializable()))
                     .Take(hammer.DynamicVars.Cards.IntValue).ToArray(), compareIds: true);
+            long rodId = PredictorLiveRunCapture.Id(rod);
+            var rodSnapshot = PredictorLiveRunCapture.CaptureHeldRelic(run, detection.NormalizedVersion, rodId, null);
+            var missingStream = rodSnapshot with { State = rodSnapshot.State with { Streams = [] } };
+            var partialRod = HeldRelicOperationPreview.Build(PredictorLiveRunCapture.Key(rod), missingStream);
+            var knownTiming = PredictorLiveRunCapture.FishingRodProgress(run, rodId);
+            Check(knownTiming.Remaining == 2 && !partialRod.Faults.IsEmpty &&
+                partialRod.Branches.Single().Sections.Single() is
+                    { Label: "HeldRelicFishingWait:2", EmptyReason: "UiText:operation.heldRelic.targetUnavailable" },
+                "an unreadable target stream retains the observed fishing count without claiming an empty deck");
             await Verify("fishing-rod-wait", rod, OperationPreviewAction.UpgradeCard, ["HeldRelicFishingWait:2"],
                 [uiText.Format("operation.heldRelic.fishingWait", 2)], [FishingChoice()], compareIds: true);
             var previousView = View();
@@ -208,7 +218,7 @@ internal static partial class UiSurfaceChecks
             await Leave();
 
             run.PushRoom(orobas);
-            var dagger = ModelDb.Card<DingyDagger>().ToMutable();
+            var dagger = ModelDb.GetById<CardModel>(new("CARD", "DINGY_DAGGER")).ToMutable();
             for (int i = 0; i < 8; i++) { dagger.UpgradeInternal(); dagger.FinalizeUpgradeInternal(); }
             var guilty = (Guilty)ModelDb.Card<Guilty>().ToMutable();
             guilty.CombatsSeen = 2;
@@ -222,7 +232,7 @@ internal static partial class UiSurfaceChecks
             await Verify("fishing-rod-orobas-dagger", rod, OperationPreviewAction.UpgradeCard, ["HeldRelicFishingWait:1"],
                 [uiText.Format("operation.heldRelic.fishingWait", 1)], [FishingChoice()], compareIds: true);
             var daggerPreview = ((OperationPreview)Field(View()!, "_preview")!).Branches.Single().Sections.Single().Rows.Single().Cards.Single();
-            var nativeUpgrade = (DingyDagger)CardModel.FromSerializable(dagger.ToSerializable());
+            var nativeUpgrade = CardModel.FromSerializable(dagger.ToSerializable());
             nativeUpgrade.UpgradeInternal(); nativeUpgrade.FinalizeUpgradeInternal();
             Check(daggerPreview.PermanentCostOverride == null && OperationNativeCardDisplay.CardName(daggerPreview) == nativeUpgrade.Title,
                 "high-level dagger retains canonical cost and the game's upgraded title");

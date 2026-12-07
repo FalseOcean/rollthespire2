@@ -71,8 +71,18 @@ internal static partial class UiSurfaceChecks
         await Render("gpu-initialization-failed");
         var button = zh.GetNode<Button>("RetryGpuInitialization");
         Require(!button.Disabled && button.Text == "重试 GPU 初始化", "Chinese retry action available");
-        Require(en.GetNode<Label>("GpuInitializationState").Text.Contains("creation failed"), "English failure state");
-        Require(zh.GetNode<Label>("GpuInitializationDetails").Text.Contains("CreateLocalRenderingDevice"), "visible failure stage");
+        string englishFailure = en.GetNode<Label>("GpuInitializationState").Text;
+        Require(englishFailure.Contains("GPU") && englishFailure.Contains("failed", StringComparison.OrdinalIgnoreCase),
+            "English status identifies the GPU failure");
+        Require(zh.GetNode<Label>("GpuInitializationDetails").Text.Contains("CPU") &&
+            !zh.GetNode<Label>("GpuInitializationDetails").Text.Contains("CreateLocalRenderingDevice") &&
+            !en.GetNode<Label>("GpuInitializationDetails").Text.Contains("CreateLocalRenderingDevice"),
+            "failure explains the fallback without native error identifiers in either language");
+        var copy = zh.GetNode<Button>("CopyGpuInitializationDiagnostics");
+        Require(copy.Visible, "diagnostics are available on demand");
+        copy.EmitSignal(Button.SignalName.Pressed);
+        Require(DisplayServer.ClipboardGet().Contains("CreateLocalRenderingDevice"),
+            "explicitly copied diagnostics retain the original failure stage");
         busy = true;
         button.EmitSignal(Button.SignalName.Pressed);
         Require(creations == 1 && tracker.Capture().State == FamilyGpuInitializationState.Failed, "busy search refuses retry");

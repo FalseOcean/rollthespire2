@@ -21,6 +21,11 @@ public enum PredictionGameModeAuthority
 /// </summary>
 public sealed class RuntimeContextAuthoritySnapshot
 {
+    // Projections can change the effective pools. Their original capture still owns
+    // the observation used by diagnostics, including the order before projection.
+    private readonly RuntimeContextAuthoritySnapshot? _captureOrigin;
+    internal RuntimeContextAuthoritySnapshot CaptureOrigin => _captureOrigin ?? this;
+
     public RuntimeContextAuthoritySnapshot(
         CharacterIdentity character,
         int ascension,
@@ -165,6 +170,7 @@ public sealed class RuntimeContextAuthoritySnapshot
         IReadOnlyList<ModelKey>? availableCardIdentities = null, bool replaceCardIdentities = false,
         bool assumeStandardOpening = false)
     {
+        _captureOrigin = source.CaptureOrigin;
         AvailableCardIdentities = replaceCardIdentities ? CopyCardIdentities(availableCardIdentities) : source.AvailableCardIdentities;
         Character = source.Character;
         Ascension = source.Ascension;

@@ -40,6 +40,7 @@ internal static partial class SearchFailureContinuationChecks
         var (continuation, compacted) = await CheckPendingAndAcknowledgement(plan);
         await CheckResume(plan, continuation, failsAgain: false);
         await CheckResume(plan, continuation, failsAgain: true);
+        await CheckLiveExactCheckpoint(plan);
         await CheckTwiceResumedUnacknowledgedRetry(plan, compacted);
         await CheckSkippedValidation(plan, continuation);
         await CheckRecompiledPersistenceResume(plan);
@@ -53,6 +54,37 @@ internal static partial class SearchFailureContinuationChecks
         await CheckManualEventSourceRecapture(plan);
         Console.WriteLine($"SEARCH_FAILURE_CONTINUATION_PASS checks={_checks};gpu=false;liveRun=false;pendingNotDisposition=true");
         return 0;
+    }
+
+    private static async Task CheckLiveExactCheckpoint(PreparedSearch original)
+    {
+        var plan = Recompile(original, new(Seed(0), 1024, 10, 1));
+        var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        ProductionExactSearchResult Evaluate(SearchModel request, TrustedRootHashInput input)
+        {
+            ulong ordinal = Ordinal(input.CanonicalSeed);
+            if (ordinal == 512)
+            {
+                reached.SetResult();
+                if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Exact checkpoint test paused");
+            }
+            return ordinal == 3 ? Match(request, input) : Reject(request);
+        }
+        await using var session = Start(plan, Evaluate, window: 1024);
+        try
+        {
+            await reached.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Check(session.GetSafeNextOrdinal() == 512 && Snapshot(session).NextOrdinal == 3,
+                "a live Exact prefix advances inside a batch and preserves the unacknowledged result");
+            var output = Drain(session).Single();
+            session.AcknowledgeCandidate(output.Seed);
+            Check(Snapshot(session).NextOrdinal == 512,
+                "after receipt the live checkpoint starts at the first unfinished candidate");
+        }
+        finally { release.Set(); }
+        await Finish(session);
+        Check(Snapshot(session).NextOrdinal == 1024, "the remainder completes from the in-batch frontier");
     }
 
     private static async Task<(SearchContinuationSnapshot Partial, SearchContinuationSnapshot Compacted)>
@@ -305,6 +337,9 @@ internal static partial class SearchFailureContinuationChecks
 
     private static async Task CheckUntrustedFamilyOutput(PreparedSearch original)
     {
+        string state = Path.Combine(Path.GetTempPath(), "rt2-checkpoint-notice-" + Guid.NewGuid().ToString("N"));
+        var store = new SearchWorkspace(state, initializeSearchCursor: false);
+        var issues = RolltheSpire2.Infrastructure.Diagnostics.RuntimeIssueLedger.Current;
         var allowFault = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var family = new FixtureFamily(untrustedSecondBatch: allowFault.Task);
         var plan = original with { ResolvedScanCount = 2 };
@@ -314,6 +349,26 @@ internal static partial class SearchFailureContinuationChecks
             var first = await ReadOne(session);
             Check(first.Seed == Seed(0), "first batch actually published before the later Family identity fault");
             session.AcknowledgeCandidate(first.Seed);
+            store.Runtime.InstallStartedSession(session, plan.Model.CompiledSearch.SemanticFingerprint);
+            Checkpoint(store, session, complete: false);
+            store.FlushWorkspace();
+            string file = Path.Combine(state, "RolltheSpire2", "state", "search_workspace.json");
+            var before = issues.Snapshot().Select(issue => issue.Id).ToHashSet();
+            using (var locked = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Checkpoint(store, session, complete: false);
+                store.FlushWorkspace();
+                Check(store.HasUnsavedSearchState && session.GetProgress().State == SearchRunState.Running,
+                    "a failed checkpoint leaves the active session running");
+            }
+            var saveIssue = issues.Snapshot().First(issue => !before.Contains(issue.Id) &&
+                issue.MessageKey == "issues.progress_save_continues");
+            Check(saveIssue.RecoveredUtc is null && saveIssue.HasException,
+                "a failed active checkpoint records an unresolved player notice and the actual exception");
+            store.FlushWorkspace();
+            Check(!store.HasUnsavedSearchState && issues.Snapshot().Single(issue => issue.Id == saveIssue.Id)
+                    is { RecoveredUtc: not null, HasException: true },
+                "successful checkpoint updates the same notice without erasing the exception");
             allowFault.TrySetResult();
             await Finish(session);
             var progress = session.GetProgress();

@@ -87,6 +87,30 @@ internal static partial class PredictorOperationEventChecks
             science.All(c => c.TinkerTimeRider != PredictorMadScienceRider.None) &&
             science.GroupBy(c => c.TinkerTimeType).Count() == 2,
             "Tinker did not preserve two types with two rider results each");
+        var catalog = context.Catalog!;
+        var missingScience = tinker with { Context = context with { Catalog = catalog with {
+            CardDefinitions = catalog.CardDefinitions.Where(def => def.Prototype.Key.Entry != "MAD_SCIENCE").ToImmutableArray() } } };
+        var partialScience = EventOperationPreview.Build(missingScience, "CHOOSE_CARD_TYPE");
+        Require(!partialScience.Faults.IsEmpty &&
+            partialScience.Branches.SelectMany(branch => branch.Sections).Select(section => section.EmptyReason)
+                .Order().SequenceEqual(tinkerPreview.Branches.Select(branch => branch.Label).Order()),
+            "Missing final Tinker card hid the already generated types and riders");
+
+        var pool = catalog.CharacterPools.First(p => p.PoolKey.HasValue && p.Character == context.Character);
+        var commonAndUncommon = catalog.CharacterCards.Where(card => card.Rarity is
+            RolltheSpire2.Core.Effects.Snapshots.EffectCardRarity.Common or
+            RolltheSpire2.Core.Effects.Snapshots.EffectCardRarity.Uncommon).Select(card => card.CardKey).ToHashSet();
+        var choice = new PredictorEventOption(pool.Character.Entry) { OfferedCardPool = pool.PoolKey };
+        var philosophers = Snapshot("COLORFUL_PHILOSOPHERS", choice);
+        var completeColors = EventOperationPreview.Build(philosophers, choice.Key);
+        var shortPool = pool with { Cards = pool.Cards.Where(commonAndUncommon.Contains).ToImmutableArray() };
+        var partialColors = EventOperationPreview.Build(philosophers with { Context = context with { Catalog = catalog with {
+            CharacterPools = catalog.CharacterPools.Replace(pool, shortPool) } } }, choice.Key);
+        Require(!partialColors.Faults.IsEmpty && Groups(completeColors).Count() == 3 && Groups(partialColors).Count() == 2 &&
+            Groups(partialColors).SelectMany(group => group.Cards).Select(card => card with { Id = 0 })
+                .SequenceEqual(Groups(completeColors).Take(2).SelectMany(group => group.Cards).Select(card => card with { Id = 0 })),
+            $"Empty rare pool erased or changed the earlier Philosophers rewards: full={Groups(completeColors).Count()}, " +
+            $"partial={Groups(partialColors).Count()}, errors={string.Join(';', partialColors.Faults.Select(f => f.Exception.Message))}");
         var tinkerTypes = PredictorOperation.Preview(tinker, new ChooseEventOption("CHOOSE_CARD_TYPE"));
         var tinkerTypeScene = (PredictorOperationEventScene)tinker.Scene;
         var typeSnapshot = tinker with { Scene = tinkerTypeScene with { Options = tinkerTypes.Waiting.EventOptions } };
@@ -159,6 +183,22 @@ internal static partial class PredictorOperationEventChecks
         foreach (var definition in rankDefinitions)
             rankedState = PredictorObtainSources.AddCard(context, rankedState, definition.Prototype);
         rankedState = rankedState with { Deck = rankedState.Deck.Reverse().ToImmutableArray() };
+        var brokenPool = rankDefinitions[0].TransformationPool;
+        var missingPoolContext = context with { Catalog = catalog with { TransformationPools = catalog.TransformationPools
+            .Where(existing => existing.Key != brokenPool).ToImmutableArray() } };
+        var partialMorphic = Snapshot("MORPHIC_GROVE", new PredictorEventOption("GROUP")) with
+            { State = rankedState, Context = missingPoolContext };
+        var partialOverview = EventOperationPreview.Build(partialMorphic, "GROUP");
+        Require(!partialOverview.Faults.IsEmpty && Groups(partialOverview).Count(group => !group.Cards.IsEmpty) == 2,
+            "One missing source pool erased successful event transform alternatives in both slots");
+        long missingTarget = rankedState.Deck.First(id => rankedState.Card(id).Key == rankDefinitions[0].Prototype.Key);
+        var rankedPicker = ((PredictorOperationEventScene)morphic.Scene) with { CardCandidates = rankedState.Deck };
+        var mixedTargets = ImmutableArray.Create(targets[0], missingTarget);
+        var completeOrder = EventOperationPreview.BuildSelected(partialMorphic with { Scene = rankedPicker, Context = context }, mixedTargets);
+        var missingSecond = EventOperationPreview.BuildSelected(partialMorphic with { Scene = rankedPicker }, mixedTargets);
+        Require(!missingSecond.Faults.IsEmpty && Groups(missingSecond).Single().Label == "1" &&
+            Groups(missingSecond).Single().Cards.SequenceEqual(Groups(completeOrder).First().Cards),
+            "Second missing transform erased the finished first target on event confirmation");
         CheckTransformSourceRanks(Snapshot("MORPHIC_GROVE", new PredictorEventOption("GROUP")) with { State = rankedState }, "GROUP", true);
         var largeState = rankedState;
         while (largeState.Deck.Count(id => largeState.Card(id).Removable) < 28)
@@ -291,6 +331,21 @@ internal static partial class PredictorOperationEventChecks
         Require(denseExpected.Rewards.Any(r => r.Kind == PredictorRewardKind.Card) &&
             denseExpected.Rewards.Any(r => r.Kind == PredictorRewardKind.Potion), "Dense expected stable relic rewards fixture empty");
         CheckBattleRewards(dense, denseExpected);
+        var failedDreamCatcher = EventOperationPreview.Build(denseSnapshot with { Context = context with {
+            Catalog = catalog with { CharacterCards = [] } } }, "REST");
+        Require(!failedDreamCatcher.Faults.IsEmpty && failedDreamCatcher.Branches.Single().Sections.All(s =>
+                s.Label == "EventRestRewards" && s.Source.Entry == "TINY_MAILBOX") &&
+            Rows(failedDreamCatcher).SelectMany(row => row.Models).SequenceEqual(restRows.SelectMany(row => row.Models)) &&
+            !Groups(failedDreamCatcher).Any(),
+            "A failed Dream Catcher group in the rest step erased the previously generated Mailbox potions");
+        var failedFight = EventOperationPreview.Build(denseSnapshot with { Context = context with {
+            Catalog = catalog with { Encounters = catalog.Encounters.Where(encounter =>
+                encounter.Key.Entry != "DENSE_VEGETATION_EVENT_ENCOUNTER").ToImmutableArray() } } }, "REST");
+        Require(!failedFight.Faults.IsEmpty && failedFight.Branches.Single().Sections.All(s => s.Label == "EventRestRewards") &&
+            Rows(failedFight).SelectMany(row => row.Models).SequenceEqual(restRows.SelectMany(row => row.Models)) &&
+            Groups(failedFight).SelectMany(group => group.Cards).SequenceEqual(dense.Branches.SelectMany(branch => branch.Sections)
+                .Where(section => section.Label == "EventRestRewards").SelectMany(section => section.CardGroups).SelectMany(group => group.Cards)),
+            "A later encounter capture failure hid already generated Dense rest rewards");
         var punchSnapshot = Snapshot("PUNCH_OFF", new PredictorEventOption("I_CAN_TAKE_THEM")) with
         { Scene = new PredictorOperationEventScene(new("EVENT", "PUNCH_OFF"), rng,
             [new("I_CAN_TAKE_THEM")], new(60, 80)) { LayoutEncounter = new("ENCOUNTER", "PUNCH_OFF_EVENT_ENCOUNTER") } };
@@ -495,6 +550,26 @@ internal static partial class PredictorOperationEventChecks
         Require(independent.Faults.IsEmpty && independent.Branches.All(b => b.PendingReasons.IsEmpty) &&
             !Groups(independent).Any(g => g.Cards.IsEmpty),
             "Unknown healing or gold deduction incorrectly blocked independent reward identities");
+        var punchEncounter = catalog.Encounters.Single(e => e.Key.Entry == "PUNCH_OFF_EVENT_ENCOUNTER");
+        var summonerCatalog = catalog with { Encounters = catalog.Encounters.Replace(punchEncounter, punchEncounter with {
+            EnemyCreationSources = [PredictorEnemyCreationSource.FabricatorBots] }) };
+        var wingState = independentState with { Relics = independentState.Relics.Add(
+            new(independentState.NextInstanceId, new("RELIC", "WING_CHARM"), 1)), NextInstanceId = independentState.NextInstanceId + 1 };
+        foreach (string version in new[] { "0.111.0", "0.114.0" })
+        {
+            var streams = wingState.Streams.Where(stream => stream.Stream != PredictorStream.NonCombatGeneration).ToImmutableArray();
+            if (version == "0.114.0") streams = streams.Add(rng with { Stream = PredictorStream.NonCombatGeneration });
+            var forecast = EventOperationForecast.Build(independentSnapshot with { State = wingState with { Streams = streams }, Context = context with
+                { Catalog = summonerCatalog, GameVersion = version, SealOfGoldFixedDeduction = null } }, "I_CAN_TAKE_THEM");
+            var offers = forecast.CombatEvaluations.Single().Rewards.Rewards.Where(r => r.Kind == PredictorRewardKind.Card).ToArray();
+            var projected = forecast.Branches.SelectMany(b => b.Sections).SelectMany(s => s.CardGroups).ToArray();
+            Require(offers.Length > 0 && projected.Length == offers.Length &&
+                projected.SelectMany(g => g.Cards).SequenceEqual(offers.SelectMany(r => r.CardOptions).Select(option => option.Value)),
+                "Unknown enemy creation count hid known reward cards or lost known faces on " + version);
+            Require(version == "0.111.0" ? projected.Any(g => g.Kind == "UiText:operation.pending.cardRewardEnchantment") :
+                offers.All(r => r.IsKnown) && projected.All(g => g.Kind == null),
+                "Wing Charm enchantment uncertainty followed the wrong stream on " + version);
+        }
         // Both sides of the only conditional healing threshold and materially
         // different budget deductions must leave every displayed identity equal.
         foreach (int hp in new[] { 1, 80 })
@@ -514,6 +589,39 @@ internal static partial class PredictorOperationEventChecks
             var expectedDummy = PredictorOperation.Preview(dummy,
                 [new ChooseEventOption(setting), new ResolveCombat(NoExtraActions(state), false)]);
             CheckBattleRewards(predicted, expectedDummy);
+            var unknown = dummy with { State = independentState, Context = independentSnapshot.Context };
+            var knownPrizes = EventOperationPreview.Build(unknown, setting);
+            if (setting == "SETTING_2")
+            {
+                var meatOnly = unknown with { State = unknown.State with
+                    { Relics = unknown.State.Relics.Where(r => r.Key.Entry == "MEAT_ON_THE_BONE").ToImmutableArray() } };
+                var hover = EventOperationPreview.Build(meatOnly, setting);
+                var dummyTargets = Rows(hover).Where(row => row.Action == OperationPreviewAction.UpgradeCard)
+                    .SelectMany(row => row.Cards).ToArray();
+                Require(hover.Faults.IsEmpty && dummyTargets.Select(card => card.Id).Distinct().Count() == 2 && dummyTargets.Length == 2,
+                    "Meat on the Bone must leave both dummy upgrade targets visible before victory HP is known");
+                foreach (int hp in new[] { 40, 41 })
+                {
+                    var victory = PredictorOperation.Preview(meatOnly, [new ChooseEventOption(setting),
+                        new ResolveCombat(NoExtraActions(meatOnly.State) with { VictoryHealth = new(hp, 80) }, false)]);
+                    Require(dummyTargets.Select(card => card.Id).SequenceEqual(victory.Effects
+                        .Where(effect => effect.Action == "BattlewornDummyUpgrade").SelectMany(effect => effect.Targets)),
+                        "Dummy hover targets differ from victory on either side of the healing threshold");
+                }
+                Console.WriteLine($"DUMMY_MEAT_ON_THE_BONE setting=2 victoryHP=40/80,41/80 upgrades={string.Join(",", dummyTargets.Select(c => $"{c.Key.Entry}#{c.Id}"))} PASS");
+            }
+            foreach (var (hp, deduction) in new[] { (1, 137), (80, 0) })
+            {
+                var explicitPrizes = PredictorOperation.Preview(unknown with
+                    { Context = context with { SealOfGoldFixedDeduction = deduction } },
+                    [new ChooseEventOption(setting), new ResolveCombat(NoExtraActions(independentState) with
+                        { VictoryHealth = new(hp, 80) }, false)]);
+                CheckBattleRewards(knownPrizes, explicitPrizes);
+                if (setting == "SETTING_2") Require(Rows(knownPrizes).Where(row => row.Action == OperationPreviewAction.UpgradeCard)
+                    .SelectMany(row => row.Cards).Select(card => card.Id).SequenceEqual(explicitPrizes.Effects
+                        .Where(effect => effect.Action == "BattlewornDummyUpgrade").SelectMany(effect => effect.Targets)),
+                    "Unrelated victory health or Seal budget erased dummy upgrades");
+            }
             if (setting == "SETTING_2") Require(Rows(predicted).Where(r => r.Action == OperationPreviewAction.UpgradeCard)
                 .SelectMany(r => r.Cards).Select(c => c.Id).SequenceEqual(expectedDummy.Effects
                     .Where(e => e.Action == "BattlewornDummyUpgrade").SelectMany(e => e.Targets)),

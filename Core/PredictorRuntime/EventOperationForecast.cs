@@ -12,6 +12,25 @@ internal static class EventOperationForecast
 {
     private const int MaximumAlternatives = 256;
 
+    // These are the authored events with an in-run operation adapter. Both
+    // native admission and the settings list consume the same identities.
+    internal static ImmutableArray<string> InteractiveSources { get; } =
+    [
+        "BRAIN_LEECH", "COLORFUL_PHILOSOPHERS", "INFESTED_AUTOMATON", "ROOM_FULL_OF_CHEESE",
+        "THE_FUTURE_OF_POTIONS", "TINKER_TIME", "DOLL_ROOM", "LUMINOUS_CHOIR", "POTION_COURIER",
+        "RANWID_THE_ELDER", "ROUND_TEA_PARTY", "THE_LEGENDS_WERE_TRUE", "THIS_OR_THAT", "TRASH_HEAP",
+        "UNREST_SITE", "WAR_HISTORIAN_REPY", "WELLSPRING", "DOORS_OF_LIGHT_AND_DARK", "REFLECTIONS",
+        "TABLET_OF_TRUTH", "SLIPPERY_BRIDGE", "AROMA_OF_CHAOS", "MORPHIC_GROVE", "SYMBIOTE",
+        "WHISPERING_HOLLOW", "ENDLESS_CONVEYOR", "TRIAL", "WELCOME_TO_WONGOS", "DENSE_VEGETATION",
+        "BATTLEWORN_DUMMY", "PUNCH_OFF", "RELIC_TRADER", "HUNGRY_FOR_MUSHROOMS", "THE_LANTERN_KEY",
+        "MUSEUM_OF_TORTURE", "WATERFALL_OF_OBVIOUS_SECRETS", "WUPPY_IN_TROUBLE", "THERMAE_NONUPEIPE"
+    ];
+
+    private static readonly ImmutableHashSet<string> InteractiveSourceSet =
+        InteractiveSources.ToImmutableHashSet(StringComparer.Ordinal);
+
+    internal static bool SupportsInteractiveSource(string entry) => InteractiveSourceSet.Contains(entry);
+
     internal static OperationForecast Build(PredictorOperationSnapshot snapshot, string optionKey,
         CancellationToken token = default, bool playRoyalties = false, bool includeContinuation = true,
         bool includeCombat = true)
@@ -85,7 +104,9 @@ internal static class EventOperationForecast
                     ? "EventCombatRoyaltiesPlayed" : "EventCombatRoyaltiesNotPlayed") : ImmutableArray<string>.Empty)
         };
 
-        private PredictorOperationResult? Query(ImmutableArray<PredictorInput> inputs)
+        private PredictorOperationResult? Query(ImmutableArray<PredictorInput> inputs,
+            ImmutableArray<OperationOutcomeSource> prefix = default, string? label = null,
+            Action<ImmutableDictionary<long, PredictorCard>>? failedTargets = null)
         {
             token.ThrowIfCancellationRequested();
             _evaluations++;
@@ -96,7 +117,36 @@ internal static class EventOperationForecast
                 _pending.Add("EventInput:" + result.Disposition);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
-            { _faults.Add(new("EventProjection:" + scene.Event.Entry, inputs, ex)); }
+            {
+                _faults.Add(new("EventProjection:" + scene.Event.Entry, inputs, ex));
+                if (ex is OperationForecastInterrupted interrupted)
+                {
+                    if (failedTargets != null)
+                    {
+                        failedTargets(interrupted.Transformations);
+                        return null;
+                    }
+                    var sections = scene.Event.Entry == "DENSE_VEGETATION" && optionKey == "REST" &&
+                        inputs is [ChooseEventOption]
+                        ? interrupted.Sections.Select(section => section with { Kind = "EventRestRewards" })
+                        : interrupted.Sections;
+                    prefix = (prefix.IsDefault ? [] : prefix).AddRange(sections);
+                    if (!selectedTargets.IsDefault && !interrupted.Transformations.IsEmpty)
+                    {
+                        var groups = selectedTargets.Select((id, slot) => (id, slot))
+                            .Where(item => interrupted.Transformations.ContainsKey(item.id))
+                            .Select(item => new OperationOutcomeChoices(-1 - item.slot, [interrupted.Transformations[item.id]],
+                                1, 1, false, false) { Kind = (item.slot + 1).ToString() }).ToImmutableArray();
+                        if (!groups.IsEmpty) prefix = prefix.Add(new(scene.Event, [], groups) { Category = OperationOutcomeCategory.CardTransform });
+                    }
+                }
+            }
+            if (scene.Event.Entry == "TINKER_TIME" && label != null)
+            {
+                // The path names come from the successfully generated options on the parent page.
+                Add((prefix.IsDefault ? [] : prefix).Add(new(scene.Event, [], []) { EmptyReason = label }));
+            }
+            else if (!prefix.IsDefaultOrEmpty) Add(prefix, label);
             return null;
         }
 
@@ -122,9 +172,10 @@ internal static class EventOperationForecast
                 foreach (var option in result.Waiting.EventOptions.Where(o => o.Enabled))
                 {
                     var nextInputs = inputs.Add(new ChooseEventOption(option.Key));
-                    if (Query(nextInputs) is not { } next) continue;
+                    string path = label == null ? option.Key : label + "/" + option.Key;
+                    if (Query(nextInputs, sections, path) is not { } next) continue;
                     Explore(nextInputs, next, sections.AddRange(Observe(result, next)),
-                        label == null ? option.Key : label + "/" + option.Key, depth + 1);
+                        path, depth + 1);
                 }
                 return;
             }
@@ -133,7 +184,7 @@ internal static class EventOperationForecast
             {
                 if (!includeContinuation) { Add(sections, label); return; }
                 var nextInputs = inputs.Add(new ChooseEventOption("CONTINUE_FIGHT"));
-                if (Query(nextInputs) is { } next)
+                if (Query(nextInputs, sections, label) is { } next)
                     Explore(nextInputs, next, sections.AddRange(Observe(result, next)), label, depth + 1);
                 return;
             }
@@ -142,7 +193,7 @@ internal static class EventOperationForecast
             {
                 if (!includeCombat) { Add(sections, label); return; }
                 var nextInputs = inputs.Add(new ChooseEventOption("FIGHT"));
-                if (Query(nextInputs) is { } next) Explore(nextInputs, next, sections, label, depth + 1);
+                if (Query(nextInputs, sections, label) is { } next) Explore(nextInputs, next, sections, label, depth + 1);
                 return;
             }
             if (scene.Event.Entry == "DOLL_ROOM" && result.Waiting.EventOptions.Any(o => o.OfferedRelic != null))
@@ -172,14 +223,22 @@ internal static class EventOperationForecast
                     // The option already consumed any opening draws and added
                     // cards required before showing the picker (e.g. Trial).
                     // This overview only displays the primary transforms.
-                    var groups = PredictorCardChanges.ProjectReplacementSlots(snapshot.Context, result.State, candidates,
-                        selection.RequiredCardCount, Xoshiro256StarStar.FromState(rng.S0, rng.S1, rng.S2, rng.S3, rng.Calls),
-                        upgradeBeforeAdd: false, token, out int projected);
-                    if (!groups.IsDefault)
+                    try
                     {
-                        _evaluations += projected;
-                        AddTransformAlternatives(groups, true);
-                        return;
+                        var groups = PredictorCardChanges.ProjectReplacementSlots(snapshot.Context, result.State, candidates,
+                            selection.RequiredCardCount, Xoshiro256StarStar.FromState(rng.S0, rng.S1, rng.S2, rng.S3, rng.Calls),
+                            upgradeBeforeAdd: false, token, out int projected);
+                        if (!groups.IsDefault)
+                        {
+                            _evaluations += projected;
+                            AddTransformAlternatives(groups, true);
+                            return;
+                        }
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        // The shared shortcut needs all candidate pools. Replay actual selections below;
+                        // each failure then has its own target order and completed prefix.
                     }
                 }
 
@@ -192,7 +251,13 @@ internal static class EventOperationForecast
                     if (examined++ >= MaximumAlternatives)
                     { _pending.Add("EventTargetAlternativesLimit:256"); complete = false; break; }
                     var nextInputs = inputs.Add(new SelectEventCards(ids));
-                    if (Query(nextInputs) is not { } next) { complete = false; continue; }
+                    if (Query(nextInputs, failedTargets: known =>
+                        {
+                            for (int slot = 0; slot < ids.Length; slot++)
+                                if (known.TryGetValue(ids[slot], out var card))
+                                    slots[slot].Add((card, result.State.Deck.IndexOf(ids[slot])));
+                        }) is not { } next)
+                    { complete = false; continue; }
                     var changes = next.Effects.Skip(result.Effects.Length).SelectMany(e => e.Transformations).ToArray();
                     for (int slot = 0; slot < slots.Length; slot++)
                     {
@@ -214,7 +279,7 @@ internal static class EventOperationForecast
                 {
                     _transformAlternatives = true;
                     var groups = cardsBySlot.Select((cards, slot) => new OperationOutcomeChoices(-1 - slot, cards, 1, 1, false, true)
-                        { Kind = (slot + 1).ToString(), OrderedAlternatives = true }).ToImmutableArray();
+                        { Kind = (slot + 1).ToString(), OrderedAlternatives = true }).Where(group => !group.Cards.IsEmpty).ToImmutableArray();
                     _branches.Add(new([], sections.Add(new(scene.Event, [], groups)
                         { Category = OperationOutcomeCategory.CardTransform }), [], _evaluations, finished));
                 }
@@ -230,14 +295,14 @@ internal static class EventOperationForecast
                     // streams, so skipping cannot rewind the rest rewards.
                     _skippedRestRewardClaims = true;
                     var skipInputs = inputs.Add(new LeaveRewards());
-                    if (Query(skipInputs) is { } skipped)
+                    if (Query(skipInputs, sections, label) is { } skipped)
                         Explore(skipInputs, skipped, sections, label, depth + 1);
                     return;
                 }
                 if (result.Waiting.EventOptions.Any(o => o.Key == "FIGHT"))
                 {
                     var fightInputs = inputs.Add(new ChooseEventOption("FIGHT"));
-                    if (Query(fightInputs) is { } fighting)
+                    if (Query(fightInputs, sections, label) is { } fighting)
                         Explore(fightInputs, fighting, sections, label, depth + 1);
                     return;
                 }
@@ -288,11 +353,10 @@ internal static class EventOperationForecast
             bool unknownHealth = state.Relics.Any(r => !r.Melted && r.Key.Entry == "MEAT_ON_THE_BONE");
             bool unknownBudget = state.Relics.Any(r => !r.Melted && r.Key.Entry == "SEAL_OF_GOLD") && snapshot.Context.SealOfGoldFixedDeduction == null;
             bool masked = unknownHealth || unknownBudget;
-            if (masked && scene.Event.Entry == "BATTLEWORN_DUMMY")
-            { Add(sections, label, unknownHealth ? "EventCombatVictoryHealthRequired" : "EventCombatSealBudgetRequired"); return; }
             bool lamp = state.Relics.Any(r => !r.Melted && r.Key.Entry == "LAVA_LAMP");
             bool bone = state.Relics.Any(r => !r.Melted && r.Key.Entry == "BONE_TEA" && r.CombatsLeft > 0);
             var seen = new HashSet<string>(StringComparer.Ordinal);
+            int branchesBeforeCombat = _branches.Count;
             foreach (bool damage in lamp ? new[] { false, true } : new[] { false })
             foreach (bool firstTurn in bone ? new[] { false, true } : new[] { false })
             {
@@ -327,6 +391,7 @@ internal static class EventOperationForecast
                         : []
                 });
             }
+            if (_branches.Count == branchesBeforeCombat && !sections.IsEmpty) Add(sections, label);
         }
 
         private sealed record CombatObservation(ImmutableArray<OperationOutcomeSource> Sections, bool Complete = true);
@@ -334,10 +399,37 @@ internal static class EventOperationForecast
         private CombatObservation? ObserveCombat(ImmutableArray<PredictorInput> inputs, PredictorOperationResult boundary,
             PredictorCombatFacts facts, bool masked)
         {
-            if (masked) return MaskedCombat(inputs, facts);
-            var nextInputs = inputs.Add(new ResolveCombat(facts, scene.Event.Entry == "BATTLEWORN_DUMMY" ? false : null));
-            if (Query(nextInputs) is not { } settled) return null;
-            return new(Observe(boundary, settled).Select(s => s with { Kind = "EventCombatRewards" }).ToImmutableArray());
+            bool dummy = scene.Event.Entry == "BATTLEWORN_DUMMY";
+            if (masked && !dummy) return MaskedCombat(inputs, facts);
+
+            // Victory HP only settles healing, and the Seal deduction only settles gold.
+            // Neither selects or modifies the dummy's prizes. Keep numerical witnesses
+            // out of all exported receipts and error paths.
+            var source = snapshot;
+            if (masked)
+            {
+                source = snapshot with { Context = snapshot.Context with
+                    { SealOfGoldFixedDeduction = snapshot.Context.SealOfGoldFixedDeduction ?? 0 } };
+                if (boundary.State.Relics.Any(r => !r.Melted && r.Key.Entry == "MEAT_ON_THE_BONE"))
+                    facts = facts with { VictoryHealth = new(1, snapshot.MaximumHp) };
+            }
+            var nextInputs = inputs.Add(new ResolveCombat(facts, dummy ? false : null));
+            try
+            {
+                _evaluations++;
+                var prizes = masked ? PredictorOperation.Preview(source, nextInputs, token, keepKnown: true)
+                    : execution.Evaluate(nextInputs, token);
+                if (prizes.Disposition == PredictorInputResult.Accepted)
+                    return new(Observe(boundary, prizes).Select(s => s with { Kind = "EventCombatRewards" }).ToImmutableArray());
+                _pending.Add("EventInput:" + prizes.Disposition);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _faults.Add(new("EventCombatVictory:" + scene.Event.Entry, masked ? inputs : nextInputs, ex));
+                if (ex is OperationForecastInterrupted interrupted && !interrupted.Sections.IsEmpty)
+                    return new(interrupted.Sections.Select(s => s with { Kind = "EventCombatRewards" }).ToImmutableArray(), false);
+            }
+            return null;
         }
 
         private static ImmutableArray<OperationOutcomeSource> Conditional(ImmutableArray<OperationOutcomeSource> sections,
@@ -475,6 +567,10 @@ internal static class EventOperationForecast
                     {
                         if (reward.Kind is PredictorRewardKind.Card or PredictorRewardKind.Potion or PredictorRewardKind.Relic)
                             foreach (var cause in reward.PendingCauses) _pending.Add("EventCombatRewardPending:" + cause.Code);
+                        if (reward.Kind == PredictorRewardKind.Card && !reward.CardOptions.IsEmpty &&
+                            reward.PartialOfferBinding is { } offer)
+                            groups.Add(new(groups.Count, reward.CardOptions.Select(card => card.Value).ToImmutableArray(),
+                                1, 1, offer.Value.CanSkip, false) { Kind = "UiText:operation.pending.cardRewardEnchantment" });
                         continue;
                     }
                     var value = reward.Value!;

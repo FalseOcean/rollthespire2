@@ -6,6 +6,7 @@ using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Ui.Tooltips;
+using RolltheSpire2.Presentation.ContentNames;
 
 namespace RolltheSpire2.Infrastructure.ContentNames;
 
@@ -39,14 +40,12 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private readonly Assembly? _gameAssembly;
-    private readonly Type? _modelIdType;
+    private readonly RuntimeContentModels? _models;
     private readonly Type? _cardModelType;
     private readonly Type? _pileType;
     private readonly Type? _creatureType;
     private readonly Type? _characterModelType;
     private readonly Type? _cardPoolModelType;
-    private readonly ConstructorInfo? _modelIdConstructor;
-    private readonly MethodInfo? _getCardById;
     private readonly MethodInfo? _getDescriptionForPile;
     private readonly MethodInfo? _cardTypeToLocString;
     private readonly MethodInfo? _cardRarityToLocString;
@@ -71,18 +70,9 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
                     assembly.GetName().Name,
                     "sts2",
                     StringComparison.OrdinalIgnoreCase));
-            Type? modelDbType = _gameAssembly?.GetType(
-                "MegaCrit.Sts2.Core.Models.ModelDb",
-                throwOnError: false,
-                ignoreCase: false);
-            _modelIdType = _gameAssembly?.GetType(
-                "MegaCrit.Sts2.Core.Models.ModelId",
-                throwOnError: false,
-                ignoreCase: false);
-            _cardModelType = _gameAssembly?.GetType(
-                "MegaCrit.Sts2.Core.Models.CardModel",
-                throwOnError: false,
-                ignoreCase: false);
+            _models = RuntimeContentModels.For(_gameAssembly);
+            Type? modelDbType = _models?.Database;
+            _cardModelType = _models?.ModelType(GameContentKind.Card);
             _pileType = _gameAssembly?.GetType(
                 "MegaCrit.Sts2.Core.Entities.Cards.PileType",
                 throwOnError: false,
@@ -99,9 +89,6 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
                 "MegaCrit.Sts2.Core.Models.CardPoolModel",
                 throwOnError: false,
                 ignoreCase: false);
-
-            _modelIdConstructor = _modelIdType?.GetConstructor(new[] { typeof(string), typeof(string) });
-            _getCardById = FindExactGenericModelLookup(modelDbType, _modelIdType, _cardModelType);
 
             _titleProperty = _cardModelType?.GetProperty("Title", PublicInstance);
             _cardTypeProperty = _cardModelType?.GetProperty("Type", PublicInstance);
@@ -173,8 +160,7 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
         {
             return Missing(cardKey, fallback, "RuntimeCardTooltipInvalidModelKey");
         }
-        if (_modelIdConstructor is null ||
-            _getCardById is null ||
+        if (_models?.CanLookUp(GameContentKind.Card) != true ||
             _cardModelType is null)
         {
             return Missing(cardKey, fallback, "RuntimeCardTooltipAbiUnavailable");
@@ -182,8 +168,7 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
 
         try
         {
-            object modelId = _modelIdConstructor.Invoke(new object[] { cardKey.Category, cardKey.Entry });
-            object? card = _getCardById.Invoke(null, new[] { modelId });
+            object? card = _models.GetById(cardKey, GameContentKind.Card);
             if (card is null || !_cardModelType.IsInstanceOfType(card))
             {
                 return Missing(cardKey, fallback, "RuntimeCardTooltipModelNotFound");
@@ -388,34 +373,6 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
         }
 
         return ToPlainOfficialRules(formatted.Invoke(value, null) as string ?? string.Empty).Trim();
-    }
-
-    private static MethodInfo? FindExactGenericModelLookup(
-        Type? modelDbType,
-        Type? modelIdType,
-        Type? modelType)
-    {
-        if (modelDbType is null || modelIdType is null || modelType is null)
-        {
-            return null;
-        }
-
-        MethodInfo[] candidates = modelDbType
-            .GetMethods(PublicStatic)
-            .Where(method =>
-            {
-                if (!string.Equals(method.Name, "GetByIdOrNull", StringComparison.Ordinal) ||
-                    !method.IsGenericMethodDefinition ||
-                    method.GetGenericArguments().Length != 1)
-                {
-                    return false;
-                }
-
-                ParameterInfo[] parameters = method.GetParameters();
-                return parameters.Length == 1 && parameters[0].ParameterType == modelIdType;
-            })
-            .ToArray();
-        return candidates.Length == 1 ? candidates[0].MakeGenericMethod(modelType) : null;
     }
 
     private static MethodInfo? FindExactInstanceMethod(

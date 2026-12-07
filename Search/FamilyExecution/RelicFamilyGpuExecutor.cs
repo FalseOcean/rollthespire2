@@ -232,6 +232,13 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
                 ShaderSource(fullPlan is not null, fullPlan?.UsesBonesKBoundary == true, bonesKRouteMask,
                 fullPlan?.GenericReplay == true, plan.LocalStateCapacity, numerical,
                 fullPlan?.UsesOpeningPrefix == true, plan.Pool.UsesChildShuffle, shopFirstTail);
+            if (fullPlan is null && modernCapsule is null)
+            {
+                bool ranks = plan.Predicates.Any(p => p.Lane != 3);
+                bool shop = plan.ShopPredicates.Length != 0 || plan.Predicates.Any(p => p.Lane == 3);
+                if (ranks != shop) source = source.Replace("#version 450", ranks
+                    ? "#version 450\n#define RT2_R_ONLY_RANKS" : "#version 450\n#define RT2_R_ONLY_SHOP", StringComparison.Ordinal);
+            }
             if (populationCapacity > Capacity) source = GpuRootWindow.Shader2D(source);
             if (smallHeader)
                 source = source.Replace("#version 450", $"#version 450\n#define RT2_R_SMALL_HEADER_CAPACITY {SmallCandidateExactPolicy.MaximumCandidates}u\n#define RT2_R_SMALL_HEADER_OFFSET {HeaderUIntCount}u", StringComparison.Ordinal);

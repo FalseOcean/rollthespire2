@@ -403,21 +403,13 @@ internal static partial class UiSurfaceChecks
                 { NeowRelics = new([], [BaseGameModelKeys.Relics.LeafyPoultice], []) } };
             Restore(ancientQuery, "ancient");
             var ancient = Field<AncientSearchEditor>(frame, "_ancientEditor");
-            ancient.AdvancedOpen = true; Call(ancient, "Render"); string advancedQuery = QueryText();
-            ((Button)ancient.FindChild("AncientAdvancedDisclosure", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
-            Check(QueryText() == advancedQuery && ancient.FindChild("AncientAdvancedSummary", true, false) is not null &&
-                ancient.FindChild("AncientModeGroup", true, false) is null,
-                "closing Ancient advanced input preserves active query and shows its mode summary");
-            await Snapshot("authoring-zh-ancient-active-collapsed", frame);
-            ((Button)ancient.FindChild("AncientAdvancedDisclosure", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
-            ((Button)ancient.FindChild("AncientModeAny", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
-            Check(frame.CaptureDraft().Query.LegacyNeow.NeowRelics.IsEmpty && ancient.AdvancedOpen &&
-                ancient.FindChild("AncientModeGroup", true, false) is Button,
-                "new Ancient mode starts with its own draft and keeps manually expanded advanced configuration visible");
-            ((Button)ancient.FindChild("AncientModeGroup", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
-            Check(QueryText() == advancedQuery && ancient.AdvancedOpen && ancient.FindChild("AncientModeAny", true, false) is Button,
-                "switching Ancient modes restores the authored offered-together requirement without collapsing advanced configuration");
-            await Snapshot("authoring-zh-ancient-active-expanded", frame);
+            string authoredNeow = QueryText();
+            foreach (string mode in new[] { "Any", "Group", "Basic" })
+            {
+                ((Button)ancient.FindChild("AncientMode" + mode, true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+                Check(QueryText() == authoredNeow, "later Ancient mode preserves the independent Neow condition: " + mode);
+            }
+            await Snapshot("authoring-zh-ancient-matching", frame);
 
             Restore(SearchQuery.Empty with { EventSequenceConstraints =
                 [new(1, null, SearchSequenceRangeMode.FirstN, 3, new([new ModelKey("EVENT", "TRASH_HEAP")], [], [])),
@@ -518,6 +510,12 @@ internal static partial class UiSurfaceChecks
         try
         {
             shell.Open(); await Frames(12);
+            if (OS.GetCmdlineUserArgs().Contains("--analysis-scroll-ui"))
+            {
+                Navigate("Analysis");
+                await CheckAnalysisScroll(root, host, shell, runtime, output);
+                return;
+            }
             if (OS.GetCmdlineUserArgs().Contains("--product-review-ui"))
             {
                 var metrics = new List<object>();
@@ -618,19 +616,19 @@ internal static partial class UiSurfaceChecks
                         { NeowRelics = new([], [BaseGameModelKeys.Relics.LeafyPoultice], []) } };
                     frame.RestoreDraft(empty with { Query = authored }); frame.Refresh(locale, text); Call(frame, "SelectDomain", "ancient");
                     var ancient = Field<AncientSearchEditor>(frame, "_ancientEditor");
-                    ancient.AdvancedOpen = false; Call(ancient, "Render"); await Frames();
-                    ((Button)ancient.FindChild("AncientAdvancedDisclosure", true, false)).EmitSignal(BaseButton.SignalName.Pressed); await Frames();
-                    Check(ancient.AdvancedOpen, "manual Ancient expansion opens advanced controls");
                     string beforeMode = JsonSerializer.Serialize(frame.CaptureDraft().Query);
-                    ((Button)ancient.FindChild("AncientModeAny", true, false)).EmitSignal(BaseButton.SignalName.Pressed); await Frames();
-                    Check(ancient.AdvancedOpen && ancient.FindChild("AncientModeGroup", true, false) is Button,
-                        "offered-any keeps advanced controls open");
-                    ((Button)ancient.FindChild("AncientModeGroup", true, false)).EmitSignal(BaseButton.SignalName.Pressed); await Frames();
-                    Check(ancient.AdvancedOpen && beforeMode == JsonSerializer.Serialize(frame.CaptureDraft().Query),
-                        "offered-together restores authored condition and keeps advanced controls open");
+                    foreach (string name in new[] { "Any", "Group" })
+                    {
+                        ((Button)ancient.FindChild("AncientMode" + name, true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+                        await Frames();
+                        Check(beforeMode == JsonSerializer.Serialize(frame.CaptureDraft().Query),
+                            "changing the later Ancient mode retains the authored Neow condition");
+                    }
                     frame.Refresh(locale, text); Call(frame, "SelectDomain", "ancient"); await Frames();
-                    Check(ancient.AdvancedOpen, "full frame refresh retains Ancient expansion");
-                    await Snapshot($"ancient-expanded-{locale}-{size.X}", frame);
+                    Check(ancient.FindChild("AncientModeGroup", true, false) is Button &&
+                          beforeMode == JsonSerializer.Serialize(frame.CaptureDraft().Query),
+                        "refresh retains visible Ancient mode controls and the independent Neow requirement");
+                    await Snapshot($"ancient-matching-{locale}-{size.X}", frame);
 
                     frame.RestoreDraft(empty); frame.Refresh(locale, text); Call(frame, "SelectDomain", "boss"); await Frames();
                     var bosses = Field<Control>(frame, "_actInformationEditor");
@@ -776,7 +774,6 @@ internal static partial class UiSurfaceChecks
                         await Snapshot("items-zh-boss-candidates", frame);
                         ItemRestore(SearchQuery.Empty, "ancient"); await Frames();
                         var ancient = Field<AncientSearchEditor>(frame, "_ancientEditor");
-                        ancient.AdvancedOpen = false; Call(ancient, "Render"); await Frames();
                         CheckCandidateSurface(ancient);
                         CandidateButtons(ancient).First().EmitSignal(BaseButton.SignalName.Pressed); await Frames();
                         Check(CandidateButtons(ancient).Any(IsGoldCandidate), "selected Ancient identity keeps its gold condition semantics");
@@ -936,23 +933,20 @@ internal static partial class UiSurfaceChecks
                                 NeowStructuredOutputKind.Card, [new ModelKey("CARD", "DARK_EMBRACE"), new ModelKey("CARD", "OFFERING")], AllowDuplicateOutputs: true)]
                         }, "neow");
                         await CompactSnapshot("intent-zh-neow-bones-complex"); CheckNeowBottoms();
-                        CompactRestore(SearchQuery.Empty, "ancient"); ancient.AdvancedOpen = false; Call(ancient, "Render");
+                        CompactRestore(SearchQuery.Empty, "ancient");
                         await CompactSnapshot("intent-zh-ancient-default");
                         var eligibility = Nodes(ancient).OfType<Button>().Single(button => button.Text == compactText.Get("query.ancient.eligibility.edit"));
-                        var parameters = (Button)ancient.FindChild("AncientAdvancedDisclosure", true, false);
-                        Check(eligibility.GetGlobalRect().Position.X < parameters.GetGlobalRect().Position.X &&
-                            Math.Abs(eligibility.GetGlobalRect().Position.Y - parameters.GetGlobalRect().Position.Y) < 1 &&
-                            ((Control)ancient.FindChild("AncientMatchingSettings", true, false)).Size.Y <= 96,
-                            "Ancient eligibility sits upper-left with a compact upper-right parameter entry");
+                        var basic = (Button)ancient.FindChild("AncientModeBasic", true, false);
+                        Check(eligibility.GetGlobalRect().Position.Y >= basic.GetGlobalRect().End.Y,
+                            "Ancient eligibility follows the matching modes");
                     }
                     if (locale != "zh" || !remainingOnly)
                     {
                         CompactRestore(SearchQuery.Empty with { LegacyNeow = SearchQuery.Empty.LegacyNeow with
                             { NeowRelics = new([], [BaseGameModelKeys.Relics.LeafyPoultice], []) } }, "ancient");
-                        ancient.AdvancedOpen = true; Call(ancient, "Render"); string authoredAncient = CompactQuery();
-                        ((Button)ancient.FindChild("AncientAdvancedDisclosure", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
-                        Check(CompactQuery() == authoredAncient, "Ancient parameter disclosure leaves its active requirement intact");
-                        ((Button)ancient.FindChild("AncientAdvancedDisclosure", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+                        string authoredAncient = CompactQuery();
+                        ((Button)ancient.FindChild("AncientModeAny", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+                        Check(CompactQuery() == authoredAncient, "Ancient mode leaves the separate Neow requirement intact");
                         Check(new[] { "AncientModeBasic", "AncientModeAny", "AncientModeGroup" }.All(name => ancient.FindChild(name, true, false) is Button),
                             "all three Ancient matching modes remain available");
                         await CompactSnapshot("intent-" + locale + "-ancient-parameters");
@@ -1320,8 +1314,6 @@ internal static partial class UiSurfaceChecks
                     frame.RestoreDraft(empty); frame.Refresh(locale, JsonUiTextProvider.CreateUi13(locale));
                     foreach (string simpleDomain in new[] { "shop", "relics", "combat", "ancient", "boss", "events" })
                     {
-                        if (simpleDomain == "ancient")
-                        { var editor = Field<AncientSearchEditor>(frame, "_ancientEditor"); editor.AdvancedOpen = false; Call(editor, "Render"); }
                         if (simpleDomain == "events")
                         { var editor = Field<EventSearchEditor>(frame, "_eventEditor"); editor.AdvancedOpen = false; Call(editor, "Render"); }
                         if (simpleDomain == "relics")
@@ -1378,7 +1370,6 @@ internal static partial class UiSurfaceChecks
                     if (frameOnly && locale == "zh" && domain == "ancient")
                     {
                         var ancient = Field<AncientSearchEditor>(frame, "_ancientEditor");
-                        ancient.AdvancedOpen = true;
                         Call(ancient, "SelectMode", 1);
                         await Snapshot($"mainpanel-{locale}-{size.X}-ancient-advanced", frame);
                         Call(ancient, "SelectMode", 0);

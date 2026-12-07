@@ -38,6 +38,18 @@ internal static class SearchFeedbackChecks
             store.Runtime.InstallStartedSession(session, compiled.SemanticFingerprint, prepared);
         using (var active = Read(store))
             Require(active.RootElement.GetProperty("LatestAttemptIsExecuting").GetBoolean(), "actual receiving execution is labelled");
+        var captured = store.SearchInputsForExport().Read();
+        Require(captured.CorrelationId == start.BatchId && captured.Status == "partial", "actual batch with replay-only authority");
+        using (var partial = JsonDocument.Parse(captured.Json!))
+        {
+            var root = partial.RootElement;
+            Require(root.GetProperty("Seats")[0].GetProperty("Derived").ValueKind == JsonValueKind.Object &&
+                root.GetProperty("Seats")[0].GetProperty("Observed").ValueKind == JsonValueKind.Null &&
+                root.GetProperty("Missing").EnumerateArray().Any(x =>
+                    x.GetProperty("Field").GetString() == "Seats[0].Observed" &&
+                    x.GetProperty("Reason").GetString() == "RawSeatObservationNotRetained"),
+                "a deserialized authority cannot invent a native observation");
+        }
         store.Runtime.Tick();
 
         // Select an unrelated saved observation. It must not borrow the active attempt's start, query or evidence.
@@ -46,6 +58,10 @@ internal static class SearchFeedbackChecks
         store.AppendResult(candidates[0], "older-fingerprint", other.History, other.Batch);
         store.FlushAll();
         store = new SearchWorkspace(directory, initializeSearchCursor: false);
+        Require(store.SearchInputsForExport().Read() == captured,
+            "reopening on a different history retains identical search input bytes and correlation");
+        Require(store.SearchInputs.ForExport("unrelated-batch").Read() is { Status: "not-observed", Json: null },
+            "a different batch cannot borrow the last saved input");
         using var persisted = Read(store);
         var document = persisted.RootElement;
         var attempt = document.GetProperty("LatestAttempt");

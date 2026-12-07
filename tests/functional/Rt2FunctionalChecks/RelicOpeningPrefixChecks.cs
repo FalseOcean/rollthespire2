@@ -57,7 +57,7 @@ internal static partial class FamilyNeowChecks
                     RequiredBonesCombination = fixedPair ? pair : [], RequiredBonesAcquisitionOrder = order,
                     StructuredNeowEffects = conditions,
                     RelicSequenceConditions = sequence ? [new(RelicSequenceKind.Common, SearchSequenceRangeMode.FirstN, 2,
-                        new([], [Key(1)], []))] : [],
+                        new([], [Key(1, 1)], []))] : [],
                     RelicShopSequenceConditions = shop ? [new(2, CombatRewardSequenceOrderMode.Unordered, [Key(4), null])] : []
                 }, ctx, source.RunOptions);
             }
@@ -114,7 +114,7 @@ internal static partial class FamilyNeowChecks
 
             // Fixed consumption is proved by each predecessor's own pool rules.
             // Include pinned predecessor first, Capsule first and Any policy;
-            // ordinary/shop observe the initial bag, before Capsule consumption.
+            // The ordinary lane follows the declared Capsule pickup. The shop lane stays independent.
             foreach (ModelKey predecessor in new[] { BaseGameModelKeys.Relics.Kaleidoscope, BaseGameModelKeys.Relics.ArcaneScroll,
                          BaseGameModelKeys.Relics.HeftyTablet, BaseGameModelKeys.Relics.LeadPaperweight, BaseGameModelKeys.Relics.LostCoffer,
                          BaseGameModelKeys.Relics.ScrollBoxes })
@@ -160,7 +160,7 @@ internal static partial class FamilyNeowChecks
                 if (!observation.IdentityPass) continue;
                 var rewards = observation.RewardsAfterBones;
                 ushort[] cards = new ushort[6]; byte[] sizes = new byte[2], claws = new byte[2];
-                if (!NeowLocalOperators.GenerateScrollBoxes(defectRoute.Authority.EffectCatalog, true, ref rewards, cards, sizes, claws))
+                if (!OpeningRewardDraws.GenerateScrollBoxes(defectRoute.Authority.EffectCatalog, true, ref rewards, cards, sizes, claws))
                     throw new Exception("OpeningPrefixDefectOriginalDonorFailed");
                 if (!claws.Any(c => c != 0)) continue;
                 bool expected = new CapsuleRelicReplay(defectQuery.Model, defectRoute).Matches(root);

@@ -1,4 +1,7 @@
+using System.IO.Compression;
 using System.Reflection;
+using System.Text.Json;
+using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Merchant;
 using RolltheSpire2.Infrastructure.Snapshots;
@@ -7,6 +10,7 @@ using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Search.Semantics;
+using RolltheSpire2.Tests.FastSearch;
 using RolltheSpire2.Ui.Pages.Search;
 
 internal static class EtaCostClosureChecks
@@ -236,22 +240,7 @@ internal static class EtaCostClosureChecks
                     execution.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 }
             }
-            var relic = ProductionSearchReplay.Read<ProductionSearchReplayWorkload>(
-                "tools/ProductionSearchHost/Corpus/cpu-main-v1/R-shop-three.json").Query;
-            var tiny = Request(relic, 128, workers: 16);
-            var tinyPlan = FamilyExecutionCoordinator.Plan(tiny, gpuAvailable: false);
-            var tinyEta = Project(tiny, tinyPlan, liveExactMsPerAttempt: .01);
-            var tinyFamily = tinyPlan.OrderedFamilies.Single();
-            var fullReference = tinyFamily.QuotePhysicalWork(new(false, false, 65536));
-            Check(tinyPlan.Stages.Single().PerInputTimeMs is > 0 && FamilyCanonicalMeasuredCost.IsCanonicalQuote(fullReference),
-                "the actual configured CPU body has an existing canonical full-unit reference");
-            Check(FamilyCoarsePricing.IsEstimate(tinyFamily.QuotePhysicalWork(new(false, false, 128))) &&
-                FamilyCanonicalMeasuredCost.TryQuote(tinyFamily, new(false, false, 128), 128) is null,
-                "tiny CPU input has an honest work estimate without manufacturing a new canonical knot");
-            Check(tinyEta.Status == FamilySearchEtaStatus.Ready && tinyEta.TargetStages.Single().CostEvidence.Contains(
-                "FamilyComputationMs=", StringComparison.Ordinal) && tinyEta.TargetStages.Single().CostEvidence.Contains(
-                "PriceQuality=Estimate", StringComparison.Ordinal),
-                "tiny CPU ETA uses that same body's explicit work estimate without inventing a measured knot");
+            CheckRelicShopQuotes(context, Check);
 
             var ns = shop with { LegacyNeow = LegacyNeowSemanticConstraints.Empty with {
                 NeowRelics = new([new("RELIC", "GOLDEN_PEARL")], [], []) } };
@@ -367,6 +356,105 @@ internal static class EtaCostClosureChecks
         }
         Console.WriteLine($"EtaCostClosure checks={checks};PASS");
         return 0;
+    }
+
+    private static void CheckRelicShopQuotes(SearchContext historicalContext, Action<bool, string> check)
+    {
+        const int window = 65536;
+        const string prefixHashRevision = ".Dense.PrefixHash.v1.CanonicalAbi1Ready";
+        const string modernVersion = "0.114.0";
+        var relic = ProductionSearchReplay.Read<ProductionSearchReplayWorkload>(
+            "tools/ProductionSearchHost/Corpus/cpu-main-v1/R-shop-three.json").Query;
+        var world = historicalContext.Authority.WorldAuthority!;
+        // Hold the captured bags fixed while switching the shuffle rule. The
+        // native 0.114.0 search replay separately covers its actual pools.
+        var modernAuthority = Beta110FastSearchFixtureAuthority.CreateBeta111(
+            historicalContext.CharacterKey, historicalContext.Ascension, 0, 1, modernVersion)
+            .WithWorldAuthority(world with { Beta109Generation = world.Beta109Generation! with
+                { RngSemantics = RngSemanticProfileId.Modern113 } });
+        var modernContext = historicalContext with { Authority = modernAuthority,
+            Detection = new(modernVersion, modernVersion, "beta", "EtaFixture", true, "") };
+        PreparedSearch Request(SearchQuery query, SearchContext context, int roots, int workers) =>
+            SearchPreparationCompiler.Compile(SearchCompiler.Compile(query, context),
+                new("000000000000", roots, int.MaxValue, workers)).Plan
+            ?? throw new InvalidDataException("EtaCostClosure.RelicCompile");
+        using var stream = typeof(FamilyCanonicalMeasuredCost).Assembly.GetManifestResourceStream(
+            FamilyCanonicalMeasuredCost.CompressedResourceName)
+            ?? throw new InvalidDataException("EtaCostClosure.EmbeddedReferenceMissing");
+        using var gzip = new GZipStream(stream, CompressionMode.Decompress);
+        var reference = JsonSerializer.Deserialize<FamilyCanonicalCostReference>(gzip)
+            ?? throw new InvalidDataException("EtaCostClosure.EmbeddedReferenceEmpty");
+        var frozen = new FamilyCanonicalCostSnapshot(reference.Rows, reference.CompleteCallCurves);
+        var curves = reference.CompleteCallCurves?.Deserialize<FamilyCompleteCallCurve[]>() ?? [];
+        foreach (int workers in new[] { 1, 16 })
+        {
+            foreach (var context in new[] { historicalContext, modernContext })
+            foreach (int roots in new[] { 128, window })
+            {
+                var request = Request(relic, context, roots, workers);
+                var plan = FamilyExecutionCoordinator.Plan(request, gpuAvailable: false);
+                var family = plan.OrderedFamilies.Single();
+                var geometry = new FamilyPhysicalQuoteRequest(false, false, roots);
+                var key = FamilyCanonicalCostShape.Describe(family, false, roots)!;
+                string scenario = $"{context.Detection.DisplayVersion}/P{workers}/N{roots}";
+                check(family.FamilyId == RelicFamily.Id && !family.UsesGpu && key.ConfiguredWorkers == workers &&
+                    key.PhysicalRevision.EndsWith(prefixHashRevision, StringComparison.Ordinal) &&
+                    key.PhysicalRevision.Contains(".Modern113.", StringComparison.Ordinal) == (context == modernContext),
+                    "actual shop CPU shuffle and dense execution identity " + scenario);
+                if (context == historicalContext && roots == window)
+                {
+                    var row = reference.Rows.Single(row => row.Key.ConfiguredWorkers == workers &&
+                        row.Key.ExecutionClass == "CPU" && row.TrainingCases.Contains("tr08-r-shop"));
+                    var quote = frozen.Quote(row.Key, geometry);
+                    check((key with { PhysicalRevision = key.PhysicalRevision.Replace(prefixHashRevision,
+                            ".Dense.CanonicalAbi1Ready", StringComparison.Ordinal) }) == row.Key &&
+                        FamilyCanonicalMeasuredCost.IsCanonicalQuote(quote) &&
+                        Math.Abs(quote!.NanosecondsPerInput * window / 1e6 -
+                            (row.InterceptMilliseconds + row.NanosecondsPerInput * window / 1e6)) < 1e-9 &&
+                        quote.Evidence.Contains("TrainingRowsSha256=" + row.TrainingRowsSha256, StringComparison.Ordinal) &&
+                        frozen.Quote(key, geometry) is null,
+                        "exact historical shop key keeps the measured full call under its original revision " + scenario);
+                }
+                var current = family.QuotePhysicalWork(geometry);
+                check(plan.Stages.Single().PerInputTimeMs is > 0 && current is { NanosecondsPerInput: > 0 } &&
+                    FamilyCoarsePricing.IsEstimate(current) &&
+                    !FamilyCanonicalMeasuredCost.IsCanonicalQuote(current) &&
+                    FamilyCanonicalMeasuredCost.TryQuote(family, geometry, roots) is null,
+                    "current dense shop quote is an estimate at the actual family population " + scenario);
+                var eta = Project(request, plan, liveExactMsPerAttempt: .01);
+                check(eta.Status == FamilySearchEtaStatus.Ready && eta.TargetStages.Single() is { SteadyStateMs: double ms } stage &&
+                    stage.InputPopulation == roots && stage.PhysicalImplementationRevision == key.PhysicalRevision &&
+                    Math.Abs(ms - current!.NanosecondsPerInput * roots / 1e6) < 1e-9 &&
+                    stage.CostEvidence.Contains("FamilyComputationMs=", StringComparison.Ordinal) &&
+                    stage.CostEvidence.Contains("PriceQuality=Estimate", StringComparison.Ordinal) &&
+                    !stage.CostEvidence.Contains("TrainingRowsSha256=", StringComparison.Ordinal),
+                    "ETA displays the dense shop estimate with its source and the supplied Exact timing " + scenario);
+            }
+
+            // The same family still has a current Compact reference for the
+            // measured four-position shop shape with the second slot free.
+            var slots = relic.RelicShopSequenceConditions.Single().Slots;
+            var withHole = relic with { RelicShopSequenceConditions =
+                [new(4, CombatRewardSequenceOrderMode.Ordered, [slots[0], null, slots[1], slots[2]])] };
+            var compactRequest = Request(withHole, historicalContext, window, workers);
+            var compactBody = FamilyExecutionCoordinator.Plan(compactRequest, gpuAvailable: false).OrderedFamilies.Single();
+            var compactKey = FamilyCanonicalCostShape.Describe(compactBody, true, window)!;
+            var curve = curves.Single(curve => curve.Key == compactKey && curve.TrainingCases.Contains("r43t-r-shop-four-hole"));
+            const int inputs = window / 4;
+            var knot = curve.Points.Single(point => point.N == inputs);
+            var estimatePrefix = new Unit("Eta.Prefix", .25, 10);
+            var compactPlan = FamilyPlanner.InOrder([estimatePrefix, compactBody]);
+            var compactEta = Project(compactRequest, compactPlan, liveExactMsPerAttempt: .01);
+            var compactStage = compactEta.TargetStages.Single(stage => stage.FamilyId == RelicFamily.Id);
+            check(compactEta.Status == FamilySearchEtaStatus.Ready && compactStage.CompactAbi1Input &&
+                compactStage.InputPopulation == inputs && compactStage.SteadyStateMs is double milliseconds &&
+                Math.Abs(milliseconds - knot.CallMilliseconds) < 1e-9 &&
+                compactStage.CostEvidence.Contains("CanonicalAssetSource=Embedded:", StringComparison.Ordinal) &&
+                compactStage.CostEvidence.Contains("ActualCompleteCallKnots", StringComparison.Ordinal) &&
+                compactStage.CostEvidence.Contains("TrainingRowsSha256=" + curve.TrainingRowsSha256, StringComparison.Ordinal) &&
+                estimatePrefix.Calls == 0,
+                "current compact shop ETA consumes the exact embedded knot without running either body P" + workers);
+        }
     }
 
     // Timing/population fixture only: it throws if the estimate attempts to run

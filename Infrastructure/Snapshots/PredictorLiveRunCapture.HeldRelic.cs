@@ -79,6 +79,18 @@ internal static partial class PredictorLiveRunCapture
             HeldRelicCombatPhase(run), modern);
     }
 
+    internal static (int Remaining, HeldRelicCombat Combat, string Stamp) FishingRodProgress(RunState run, long sourceId)
+    {
+        RuntimeSnapshotThreadGuard.RequireMainThread();
+        var player = HeldRelicPlayer(run, sourceId);
+        var rod = player.Relics.Single(relic => Id(relic) == sourceId && relic.Id.Entry == "FISHING_ROD" && !relic.IsMelted);
+        int remaining = 3 - Property<int>(rod, "CombatsSeen") % 3;
+        var combat = HeldRelicCombatPhase(run);
+        return (remaining, combat, Hash(new { player.NetId, sourceId, remaining, combat,
+            Deck = player.Deck.Cards.Select(card => new { Id = Id(card), card.CurrentUpgradeLevel }).ToArray(),
+            Relics = player.Relics.Select(relic => Id(relic)).ToArray() }));
+    }
+
     private static Player HeldRelicPlayer(RunState run, long sourceId)
     {
         var player = LocalContext.GetMe(run);

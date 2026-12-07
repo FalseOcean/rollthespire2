@@ -1,9 +1,9 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using RolltheSpire2.Core.Collections;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Infrastructure.Diagnostics;
-using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Ui.Persistence;
 
@@ -13,7 +13,7 @@ internal sealed class DrawingCardCollectionPreferenceStore
     internal const string FileName = "drawing_card_collection.json";
     private const int SchemaVersion = 1;
     private readonly string _path;
-    private readonly JsonSerializerOptions _json = CreateJsonOptions();
+    private readonly JsonSerializerOptions _json = UserDocumentJson.StrictOptions();
 
     internal DrawingCardCollectionPreferenceStore(string stateDirectory)
     {
@@ -75,7 +75,7 @@ internal sealed class DrawingCardCollectionPreferenceStore
                     Cards = captured.Cards.ToArray(), UpdatedAtUtc = captured.UpdatedAtUtc
                 }
             }, _json);
-            SearchPersistenceFile.WriteAtomic(_path, bytes);
+            AtomicFile.WriteAllBytes(_path, bytes);
         }
         catch (Exception exception)
         {
@@ -108,17 +108,6 @@ internal sealed class DrawingCardCollectionPreferenceStore
                 nameof(DrawingCardCollectionPreferenceStore), stage, "issues.capture_failed", correlationId: _path);
         }
         catch { /* Diagnostics cannot replace the original persistence failure. */ }
-    }
-
-    private static JsonSerializerOptions CreateJsonOptions()
-    {
-        var json = new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
-        };
-        json.Converters.Add(new SearchWorkspace.ModelKeyJsonConverter());
-        return json;
     }
 
     private sealed class Document

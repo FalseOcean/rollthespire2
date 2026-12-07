@@ -123,7 +123,7 @@ internal sealed partial class QueryWorkbenchFrame
         }
         _executionOrderError!.Visible = _executionOrderIssue.Length > 0;
         _executionOrderError.Text = _executionOrderIssue.Contains("DenseOnlyUnitMustBeFirst", StringComparison.Ordinal)
-            ? OrderText("dense_first") : _executionOrderIssue;
+            ? OrderText("dense_first") : _text.Get("issues.estimate_failed");
     }
 
     private void MoveExecutionOrder(int index, int offset)

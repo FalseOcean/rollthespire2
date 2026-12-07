@@ -129,10 +129,11 @@ internal static partial class UiSurfaceChecks
             // host's accumulated current deque still contains them.
             shopBag.RemoveAll(relic => relic.Id.Entry == "CAULDRON"); shopBag.Add(cauldron);
             commonBag.RemoveAll(relic => relic.Id.Entry == "WHETSTONE"); commonBag.Insert(0, whetstone);
-            merchant = new MerchantRoom(); run.PushRoom(merchant); set(merchant, "_runState", run);
+            merchant = new MerchantRoom(); run.PushRoom(merchant);
             run.AppendToMapPointHistory(MapPointType.Shop, RoomType.Shop, null);
             player.Gold = 999;
-            var inventory = MerchantInventory.CreateForNormalMerchant(player); merchant.Inventories.Add(inventory);
+            var inventory = MerchantInventory.CreateForNormalMerchant(player);
+            using var mountedInventory = NativeGameFixture.UseRoomInventory(run, merchant, inventory);
             var entry = inventory.RelicEntries[2];
             check(entry.Model is Cauldron && inventory.RelicEntries.All(item => item.Model is not Whetstone),
                 "normal native inventory supplies Cauldron without blacklisting Whetstone in another slot");
@@ -207,7 +208,7 @@ internal static partial class UiSurfaceChecks
                     }, false);
             }
             finally { overlays.MouseFilter = mouse; }
-            purchase = entry.OnTryPurchaseWrapper(inventory);
+            purchase = NativeRunFixture.Purchase(entry, inventory);
             await Until(() => overlays.Peek() is NRewardsScreen || purchase.IsCompleted, "original Cauldron purchase opens its potion rewards");
             if (purchase.IsFaulted) throw new InvalidOperationException("Original Cauldron purchase failed", purchase.Exception);
             check(!purchase.IsCompleted && overlays.Peek() is NRewardsScreen, "actual Cauldron purchase suspends before restock");

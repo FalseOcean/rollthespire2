@@ -4,10 +4,10 @@ namespace RolltheSpire2.Search.FamilyExecution;
 // Independently adapted from the
 // methods in shion0528 (Egoistic今宵) resource.17, commit da82f7f9023c3d3598d50b8642e93f2801c37ccc.
 internal readonly record struct NeowGpuOptimizations(bool LeafyLazy = false, bool DrawIntervals = false,
-    bool GpuPrefix = false, bool CurseFirst = false, bool LeafyLocalPrefix = false)
+    bool GpuPrefix = false, bool CurseFirst = false, bool LeafyLocalPrefix = false, bool SuffixProducts = false)
 {
     // Owner's current local trial must be available through normal Steam launch.
-    internal static NeowGpuOptimizations Production => new(true, true, true, true, LeafyLocalPrefix: true);
+    internal static NeowGpuOptimizations Production => new(true, true, true, true, LeafyLocalPrefix: true, SuffixProducts: true);
     internal static NeowGpuOptimizations Capture() => Parse(Environment.GetEnvironmentVariable("RT2_SHION_GPU_TRIAL"));
     internal static NeowGpuOptimizations Parse(string? value)
     {
@@ -17,6 +17,7 @@ internal readonly record struct NeowGpuOptimizations(bool LeafyLazy = false, boo
             result = token switch {
                 "off" => result,
                 "on" => Production,
+                "no-suffix-products" => result with { SuffixProducts = false },
                 "leafy-lazy" => result with { LeafyLazy = true },
                 "draw-intervals" => result with { DrawIntervals = true },
                 "gpu-prefix" => result with { GpuPrefix = true },
@@ -32,6 +33,7 @@ internal readonly record struct NeowGpuOptimizations(bool LeafyLazy = false, boo
             LeafyLazy = LeafyLazy && NeowFamilyGpuExecutor.SupportsLeafyLazy(plan),
             DrawIntervals = DrawIntervals && NeowFamilyGpuExecutor.SupportsDrawIntervals(plan, compact),
             GpuPrefix = GpuPrefix && !compact && plan.UsesStagedDense,
+            SuffixProducts = SuffixProducts && GpuPrefix && !compact && plan.UsesStagedDense && plan.UsesChildShuffle,
             CurseFirst = CurseFirst && !compact && NeowInternalFilterOrder.Compile(plan).Enabled,
             LeafyLocalPrefix = LeafyLocalPrefix && !compact && plan.UsesLeafyPreGate && !plan.UsesStagedDense
         };
@@ -39,10 +41,10 @@ internal readonly record struct NeowGpuOptimizations(bool LeafyLazy = false, boo
     internal NeowGpuOptimizations ForStagedSharedPhial(NeowFamilyGpuPlan plan, bool compact) =>
         compact || !plan.UsesStagedDense ? default : new(
             DrawIntervals: DrawIntervals && NeowFamilyGpuExecutor.SupportsDrawIntervals(plan, compact: false),
-            GpuPrefix: GpuPrefix);
+            GpuPrefix: GpuPrefix, SuffixProducts: SuffixProducts && GpuPrefix && plan.UsesChildShuffle);
     internal string Revision => (LeafyLazy ? ".ShionLeafyLazy.v1" : "") +
         (DrawIntervals ? ".ShionDrawIntervals53.v1" : "") + (GpuPrefix ? ".ShionGpuPrefix.v1" : "") +
-        (CurseFirst ? ".ShionCurseFirst.v2" : "") +
+        (CurseFirst ? ".ShionCurseFirst.v2" : "") + (SuffixProducts ? ".DenseSuffixProducts.20261207.v1" : "") +
         (LeafyLocalPrefix ? ".LeafyDenseLocalPrefix.20261027.v1" : "");
 
     // Generated operation structure, not target IDs or bucket positions. Old

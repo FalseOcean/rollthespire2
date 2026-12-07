@@ -135,7 +135,7 @@ internal sealed partial class AncientSearchEditor
     internal void ImportQuery(SearchQuery q, AncientOptionConditionProfile premises,
         AncientEditorStateSnapshot? saved = null)
     {
-        _draft.Eligibility = premises;
+        _draft.Eligibility = premises with { DarvAllowPandorasBoxRelicSet = true };
         ImportTransformationEditorState(_draft, saved?.Transformations);
         foreach (ModeDraft mode in _draft.Modes)
         {

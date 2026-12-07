@@ -147,7 +147,7 @@ internal static partial class PredictorCrystalAssistantChecks
                 var ascensionProperty = typeof(RunManager).GetProperty("AscensionManager", bind)!;
                 var oldRun = stateProperty.GetValue(RunManager.Instance); var oldAscension = ascensionProperty.GetValue(RunManager.Instance);
                 stateProperty.SetValue(RunManager.Instance, run);
-                ascensionProperty.SetValue(RunManager.Instance, new MegaCrit.Sts2.Core.Entities.Ascension.AscensionManager(10));
+                ascensionProperty.SetValue(RunManager.Instance, NativeGameFixture.StandardAscension(10));
                 LocalContext.NetId = player.NetId;
                 try
                 {

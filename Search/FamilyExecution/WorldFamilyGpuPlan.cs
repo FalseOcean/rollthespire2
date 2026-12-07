@@ -1,4 +1,4 @@
-using RolltheSpire2.Search.FamilyExecution;
+using System.Numerics;
 
 namespace RolltheSpire2.Search.FamilyExecution;
 
@@ -24,7 +24,9 @@ internal sealed class WorldFamilyGpuPlan
     private readonly bool _childShuffle;
     private readonly bool _needsSharedAncientIds;
     private readonly bool _trimmedEventScratch;
-    private readonly bool _usesEventPair;
+    private readonly Dictionary<WorldFastActPlan, double> _eventPairReach = new();
+    internal double? EventPairPassBound(WorldFastActPlan act) =>
+        _eventPairReach.TryGetValue(act, out double reach) ? reach : null;
     internal bool UsesEncounterRankMask { get; }
     internal long ScratchBytes => Math.Max(4, Capacity * ScratchWords * 4L);
     internal long WorkspaceBytes => Capacity * 8L + ScratchBytes + 64 + GroupingWorkspaceBytes +
@@ -38,7 +40,7 @@ internal sealed class WorldFamilyGpuPlan
         (UsesSharedAncientCountOnly ? ".SharedAncientsCountOnly.20261114.v1" : "") +
         (_trimmedEventScratch ? ".ObservedEventScratch.20261115.v1" : "") +
         (UsesEncounterRankMask ? ".EncounterRankMask.20261115.v1" : "") +
-        (_usesEventPair ? ".EffectiveEventPair.20261119.v1" : "") + GpuRngRotation.Revision;
+        (_eventPairReach.Count > 0 ? ".EffectiveEventPair.20261119.v1" : "") + GpuRngRotation.Revision;
     internal bool VariantOnly { get; }
     internal bool UsesSharedAncientCountOnly => _childShuffle && !VariantOnly && !_needsSharedAncientIds;
     internal WorldFamilyGpuPlan(WorldFamilyReplay replay, bool specializeSolo = false,
@@ -80,7 +82,11 @@ internal sealed class WorldFamilyGpuPlan
                 // A tagged offset refers to the three-word descriptor. Plain offsets
                 // retain the original per-event packed table for all other acts.
                 events = Store(pair) | 0x80000000u;
-                _usesEventPair = true;
+                // Eligible identities have uniform shuffled order. Skipping raw
+                // slot zero can only remove a possible ordered pair.
+                int count = BitOperations.PopCount(pair[0]);
+                _eventPairReach[act] = pair[1] == uint.MaxValue || pair[2] == uint.MaxValue
+                    ? 0 : 1d / (count * (count - 1));
             }
             else
             {
@@ -174,7 +180,7 @@ internal sealed class WorldFamilyGpuPlan
         string numerical = donor[donor.IndexOf("bool encounter_eligible",StringComparison.Ordinal)..donor.IndexOf("void main()",StringComparison.Ordinal)];
         string body=FamilyGpuComputeUtility.LoadFamilyShaderWithVisibleSeedRootHash("WorldFamily.comp.glsl")
             .Replace("/*__W_DONOR__*/",rng+numerical,StringComparison.Ordinal)
-            .Replace("/*__W_EVENT_PAIR__*/", _usesEventPair
+            .Replace("/*__W_EVENT_PAIR__*/", _eventPairReach.Count > 0
                 ? FamilyGpuComputeUtility.LoadEmbeddedShader("WorldEffectiveEventPair.glsl") : "", StringComparison.Ordinal)
             .Replace("#define RT2_W_CHILD_SHUFFLE 0", "#define RT2_W_CHILD_SHUFFLE " + (_childShuffle ? "1" : "0"), StringComparison.Ordinal)
             .Replace("#define RT2_W_SHARED_ANCIENT_IDS 1", "#define RT2_W_SHARED_ANCIENT_IDS " +

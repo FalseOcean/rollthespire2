@@ -282,10 +282,20 @@ internal static class SeedLibraryPersistenceChecks
             RequestSupportEvidence.Unknown, "0.111.0", "UnderDeclaredPlayerOperations");
         var oldMatch = new SeedQueryAssociation("query-a", SeedQueryAssociationKind.VerifiedFromSearch, "environment-a", "record-a");
         var match = new SeedLibraryResultProvenance(false, false, SearchDisposition.Match, "", scope, "query-a", "record-a")
-            { TreasureSources = [new("RELIC:JUZU_BRACELET", 1, null, true), new("RELIC:GOLDEN_PEARL", 2, 2, false)] };
+            {
+                RecordedEnvironment = new() { GameVersionIdentity = "0.111.0", Fingerprint = "environment-a" },
+                TreasureSources = [new("RELIC:JUZU_BRACELET", 1, null, true), new("RELIC:GOLDEN_PEARL", 2, 2, false)]
+            };
         var saved = store.Save("111111111111", context, "confirmed old observation", association: oldMatch, resultProvenance: match);
         check(new SeedLibraryStore(path, []).GetAll().Single().ResultProvenance!.TreasureSources.SequenceEqual(match.TreasureSources),
             "Favorite save/reload retains both opening and encountered-chest target receipts");
+        var recheck = new SeedLibraryResultProvenance(false, false, SearchDisposition.Match, "", scope, "query-a", "");
+        store.Save(saved.Seed, context, "re-saved after checking", resultProvenance: recheck);
+        var resaved = new SeedLibraryStore(path, []).GetAll().Single();
+        check(resaved.Id == saved.Id && resaved.ResultProvenance is
+            { SearchRecordId: "record-a", RecordedEnvironment.Fingerprint: "environment-a" } &&
+            resaved.QueryAssociations.Contains(oldMatch) && resaved.ResultProvenance.TreasureSources.SequenceEqual(match.TreasureSources),
+            "Saving the same favorite from a current recheck preserves the recorded source and its witnesses");
         foreach (var disposition in new[] { SearchDisposition.NoMatch, SearchDisposition.Unknown, SearchDisposition.Unsupported,
                      SearchDisposition.Cancelled, SearchDisposition.NotEvaluatedByPolicy })
         {

@@ -80,7 +80,8 @@ internal sealed partial class SearchWorkspace
         var frozen = FreezeResult(result);
         var context = frozen.Context ?? (live?.Start.Context is { } original ? SeedLibraryStore.CloneContext(original) : null);
         frozen.Context = context;
-        var association = frozen.SourceAssociation ?? (history is null ? null : AssociationFor(history, frozen));
+        var association = PresentedAssociation(history, frozen, frozen.SourceAssociation ??
+            (history is null ? null : AssociationFor(history, frozen)));
         frozen.SourceAssociation = association;
         return new(live?.Start.BatchId ?? "", association?.SearchRecordId ?? history?.Id ?? sourceId ?? "", frozen,
             (live?.Start.Draft ?? batch?.Draft ?? history?.Draft) is { } draft ? FreezeDraft(draft) : null,

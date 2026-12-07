@@ -1,4 +1,4 @@
-using Godot;
+using RolltheSpire2.Core.World.Beta109;
 using RolltheSpire2.Core.Events;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Seed;
@@ -30,8 +30,7 @@ internal static class EventResultGpuPacking
         var output = new List<uint> { 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
         foreach (EventResultSearchCondition condition in conditions)
         {
-            if (EventOpportunitySemantics.IsEventLocalOpportunity(condition.Kind) ||
-                condition.Kind == EventResultConditionKind.CrystalSphereRewards)
+            if (condition.Kind == EventResultConditionKind.CrystalSphereRewards)
                 throw new NotSupportedException("E.GpuPredicateUnavailable:" + condition.Kind);
             int target = condition.Kind switch
             {
@@ -83,6 +82,12 @@ internal static class EventResultGpuPacking
         // input/output remains ordinal-only, including private execution.
         for (int i = 0; i < conditions.Count; i++)
         {
+            if (EventOpportunitySemantics.IsEventLocalOpportunity(conditions[i].Kind))
+            {
+                output[10 + i * 2] = (uint)output.Count;
+                output[9 + i * 2] = PackOpportunity(output, conditions[i], playerSlot);
+                continue;
+            }
             if (conditions[i].Kind is EventResultConditionKind.TrialCase or EventResultConditionKind.TinkerTimeTypeAndRider)
             {
                 uint value = output[10 + i * 2];
@@ -120,6 +125,46 @@ internal static class EventResultGpuPacking
         colorfulPool = colors.ToArray();
         return output.ToArray();
     }
+
+    private static uint PackOpportunity(List<uint> words, EventResultSearchCondition row, int slot)
+    {
+        if (!EventOpportunitySemantics.TryGetEventKey(row, out var eventKey))
+            throw new InvalidOperationException("E.UnknownLocalOpportunity:" + row.Kind);
+        ulong offset = Beta109WorldRng.DeriveEventLocalSeed(0, slot,
+            row.RelicRarityBranch == EventRelicRarityBranch.Setting3 && row.Kind == EventResultConditionKind.EventRelicRarityRoll, eventKey.Entry);
+        words.Add((uint)offset);
+        words.Add((uint)(offset >> 32));
+        if (row.Kind != EventResultConditionKind.EventRelicRarityRoll)
+        {
+            bool chooseTwo = row.Kind == EventResultConditionKind.DollRoomTakeSomeTimeRelic;
+            var pool = chooseTwo ? Beta111EventRules.DollOfferOrder : EventOpportunitySemantics.RelicTargets(row.Kind);
+            int target = IndexOf(pool, row.TargetKey);
+            if (target < 0) throw new InvalidOperationException("E.UnknownOpportunityTarget:" + row.TargetKey);
+            words.Add((uint)pool.Count);
+            words.Add((uint)target);
+            return chooseTwo ? 10u : 9u;
+        }
+
+        var opportunity = EventOpportunitySemantics.FindRarityOpportunity(row)
+            ?? throw new InvalidOperationException("E.UnknownRarityBranch");
+        uint selected = row.RelicRaritySelection switch {
+            EventRelicRaritySelection.First => 1u, EventRelicRaritySelection.Second => 2u,
+            EventRelicRaritySelection.Third => 4u, _ => (1u << opportunity.RollCount) - 1u
+        };
+        words.AddRange([(uint)EventRelicRarityProjector.PrefixDraws(opportunity.Branch),
+            opportunity.Branch == EventRelicRarityBranch.MerchantGuilty ? 1u : 0u,
+            selected, row.RelicRaritySelection == EventRelicRaritySelection.All ? 1u : 0u, (uint)row.RelicRarity!.Value]);
+        foreach (ulong cutoff in RelicRarityCutoffs)
+        {
+            words.Add((uint)cutoff);
+            words.Add((uint)(cutoff >> 32));
+        }
+        return 11u;
+    }
+
+    // Compare the same 53-bit mantissa as NextFloat, including binary32 tie rounding.
+    private static readonly ulong[] RelicRarityCutoffs = [Beta110GpuCombatRewardHotLoopCompiler.FindNextFloatCutoff(0.5f, false),
+        Beta110GpuCombatRewardHotLoopCompiler.FindNextFloatCutoff(0.83f, false)];
 
     // The packed E predicate owns the stream offset, bounded draw and target
     // mapping. A preceding family may inline it only when this draw completes E.
@@ -165,7 +210,8 @@ internal static class EventResultGpuPacking
         }
 
         ulong offset = unchecked((((ulong)words[hashIndex + 1] << 32) | words[hashIndex]) + slot);
-        return FamilyFirstDraw.Compile(group, offset, count, accepts);
+        return FamilyFirstDraw.Compile(group, offset, count, accepts) is { } draw
+            ? draw with { UsesStandaloneTransformInterval = plan.UsesTransformIntervals } : null;
     }
 
     // The unchanged shader has fixed scratch sizes and derives Dive by Grab/2.

@@ -65,7 +65,7 @@ internal static class VariantOpeningFamily
         var cpus = Enumerable.Range(1, workers).Select(n => new FilterBodyDescription(prepared, cpuRevision, profileId)
         {
             WindowCapacity = 65536, PreferredRootWindowSize = players > 1 ? CpuFilterExecution.Capacity : null,
-            CpuWorkers = n, PlayersCount = players, InputIdentity = identity,
+            CpuWorkers = n, PlayersCount = players, InputIdentity = identity, SmallTailCpuMatcher = plan.Matches,
             PerformanceProjection = compact => CpuFilterExecution.Describe(Id, cpuRevision, n, 65536, numericalRoots, false, compact),
             Cost = new() { Quote = (_, geometry, passed) => Quote(plan, geometry, false, n, numericalVariant),
                 CalibrationQuote = geometry => Quote(plan, geometry, false, n, numericalVariant) },
@@ -80,7 +80,7 @@ internal static class VariantOpeningFamily
             FirstDraw = numericalVariant == GpuNumericalVariant.NativeFloat64 &&
                 model.Evaluation.FirstActUnknownEventPrefixCount == 0 && model.Evaluation.FirstActUnknownMonsterPrefixCount == 0
                 ? FamilyAuxiliaryEvidence.Read<FamilyFirstDraw?>(Id, "FirstDraw", plan.CompileFirstDraw, null, identity) : null,
-            CpuAlternatives = cpus,
+            CpuAlternatives = cpus, SmallTailCpuMatcher = plan.Matches,
             PerformanceProjection = compact => new(Id, gpu.Revision(compact), "V.Neutral.20261028.v1", 1,
                 "ActualNecessaryVariantAndAdmittedOrdinaryUnknown;CanonicalAbi1Ready;EstimateOnly", true),
             Cost = new() { MinimumComparableInput = _ => gpu.Capacity * gpu.GroupingK,

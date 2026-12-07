@@ -50,6 +50,12 @@ internal sealed partial class WorkspaceShell
             players[0] = players[0] with { AncientPremises = saved.AncientOptionConditions,
                 Selection = new(saved.PreferredOpeningChoiceSlotIndex >= 0 ? saved.PreferredOpeningChoiceSlotIndex : null,
                     saved.PreferredOpeningRouteId, true) };
-        return new(version, profile, mode, run.AscensionLevel, players, selected);
+        string baseMode = run.GameMode.ToString();
+        return new(version, profile, mode, run.AscensionLevel, players, selected)
+        {
+            CustomRun = run.Modifiers.Any(m => Core.PredictorRuntime.OpeningCardAction.For(m.Id.Entry) != null) ? new(
+                baseMode == "Custom" ? "Standard" : baseMode,
+                run.Modifiers.Select(LobbyUnlockReadout.SearchModifier).ToArray()) : null
+        };
     }
 }

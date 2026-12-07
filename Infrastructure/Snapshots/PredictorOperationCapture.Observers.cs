@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using Godot;
-using HarmonyLib;
 using MegaCrit.Sts2.Core.CardSelection;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Merchant;
@@ -57,31 +56,30 @@ internal static partial class PredictorOperationCapture
 
     // Postfixes only retain task identity. Task completion is inspected later on
     // the main thread; no continuation reads game or Godot objects.
-    internal static void Install(Harmony harmony)
+    internal static void Install(StartupPatchInstallation group)
     {
-        harmony.Patch(AccessTools.Method(typeof(RelicCmd), nameof(RelicCmd.Obtain), [typeof(RelicModel), typeof(Player), typeof(int)]),
+        group.Patch(StartupPatchInstallation.RequiredMethod(typeof(RelicCmd), nameof(RelicCmd.Obtain), [typeof(RelicModel), typeof(Player), typeof(int)]),
             prefix: new(typeof(PredictorOperationCapture), nameof(BeforeObtain)),
             postfix: new(typeof(PredictorOperationCapture), nameof(AfterObtain)),
             finalizer: new(typeof(PredictorOperationCapture), nameof(FinalizeObtain)));
         foreach (var type in new[] { typeof(NCardGridSelectionScreen), typeof(NChooseACardSelectionScreen), typeof(NChooseABundleSelectionScreen) })
-            harmony.Patch(AccessTools.Method(type, "CardsSelected"),
+            group.Patch(StartupPatchInstallation.RequiredMethod(type, "CardsSelected"),
                 prefix: new(typeof(PredictorOperationCapture), nameof(BeforeSelection)));
-        harmony.Patch(AccessTools.Method(typeof(Reward), nameof(Reward.SelectUnsynchronized)),
+        group.Patch(StartupPatchInstallation.RequiredMethod(typeof(Reward), nameof(Reward.SelectUnsynchronized)),
             prefix: new(typeof(PredictorOperationCapture), nameof(BeforeReward)),
             postfix: new(typeof(PredictorOperationCapture), nameof(AfterReward)),
             finalizer: new(typeof(PredictorOperationCapture), nameof(FinalizeReward)));
-        harmony.Patch(AccessTools.Method(typeof(RewardsSetSynchronizer), nameof(RewardsSetSynchronizer.BeginRewardsSet)),
+        group.Patch(StartupPatchInstallation.RequiredMethod(typeof(RewardsSetSynchronizer), nameof(RewardsSetSynchronizer.BeginRewardsSet)),
             prefix: new(typeof(PredictorOperationCapture), nameof(BeforeRewardsSet)));
-        harmony.Patch(AccessTools.Method(typeof(RestSiteSynchronizer), "ChooseOption"),
+        group.Patch(StartupPatchInstallation.RequiredMethod(typeof(RestSiteSynchronizer), "ChooseOption"),
             prefix: new(typeof(PredictorOperationCapture), nameof(BeforeRest)),
             postfix: new(typeof(PredictorOperationCapture), nameof(AfterRest)),
             finalizer: new(typeof(PredictorOperationCapture), nameof(FinalizeRest)));
-        harmony.Patch(AccessTools.Method(typeof(NTreasureRoom), "OpenChest"),
+        group.Patch(StartupPatchInstallation.RequiredMethod(typeof(NTreasureRoom), "OpenChest"),
             postfix: new(typeof(PredictorOperationCapture), nameof(AfterChestOpening)));
-        harmony.Patch(MerchantRuntimeBinding.Purchase,
+        group.Patch(MerchantRuntimeBinding.Purchase,
             prefix: new(typeof(PredictorOperationCapture), nameof(BeforePurchase)),
             postfix: new(typeof(PredictorOperationCapture), nameof(AfterPurchase)));
-        InstallShopRemovalObserver(harmony);
     }
 
     private static void BeforePurchase(MerchantEntry __instance, bool ignoreCost, out PurchaseObservation? __state)

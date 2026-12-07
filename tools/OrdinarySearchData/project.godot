@@ -1,0 +1,9 @@
+config_version=5
+[application]
+config/name="RT2 Ordinary Search Data"
+run/main_scene="res://Runner.tscn"
+config/features=PackedStringArray("4.5", "C#")
+[dotnet]
+project/assembly_name="OrdinarySearchDataGenerator"
+[rendering]
+renderer/rendering_method="gl_compatibility"

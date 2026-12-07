@@ -212,7 +212,8 @@ internal static partial class UiSurfaceChecks
                 game.AddChild(global); global.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
                 global.AddChild(debug); global.AddChild(topBar); global.AddChild(stack);
                 stack.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-                InRunPredictionLauncher.EnsureAttached(topBar, run, runtime);
+                var launcherPreferences = SearchWorkspace.ReadInRunLauncherPreferences(OS.GetUserDataDir());
+                InRunPredictionLauncher.EnsureAttached(topBar, run, runtime, launcherPreferences);
                 launcher = global.GetNode<InRunPredictionLauncher>("RolltheSpire2_RunPrediction");
                 shell = () => PanelOpenField(launcher, "_surface") is { } surface
                     ? (WorkspaceShell?)PanelOpenField(surface, "_shell") : null;

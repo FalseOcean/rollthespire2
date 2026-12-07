@@ -54,6 +54,8 @@ internal static class QueryHistoryIdentity
     internal static string EnvironmentKey(WorkbenchSearchDraft draft, SearchEnvironmentSignature signature)
     {
         string key = EnvironmentKey(draft, signature.Fingerprint);
+        if (draft.Environment is { } environment)
+            key = Hash(new { SearchEnvironment = environment, Snapshot = key });
         return UsesRevisedTreasureClaims(draft, signature.GameVersionIdentity)
             ? key + TreasureRelicSearchCondition.ClaimSequenceRevision : key;
     }

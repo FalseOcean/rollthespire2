@@ -18,6 +18,8 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Runs;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Infrastructure.Snapshots;
+using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Ui.Settings;
 
 namespace RolltheSpire2.Ui.InRunConsole;
 
@@ -26,6 +28,8 @@ internal sealed record ConsoleActionResult(bool Success, string Message, bool Qu
 /// <summary>Explicit live-game mutations. Call only from the Godot main thread.</summary>
 internal static class ConsoleActions
 {
+    internal static event Action<RunState>? RunInputsChanged;
+
     private static readonly JsonSerializerOptions Json = new() { IncludeFields = true };
     private static readonly FieldInfo ConsoleField = typeof(NDevConsole).GetField("_devConsole", BindingFlags.Instance | BindingFlags.NonPublic)!;
     private static readonly FieldInfo ConsoleInstanceField = typeof(NDevConsole).GetField("_instance", BindingFlags.Static | BindingFlags.NonPublic)!;
@@ -137,7 +141,7 @@ internal static class ConsoleActions
             RequireConsoleSupport();
             var request = create();
             if (request.Models.Length == 0 && request.Operation is not ("potion-remove" or "potion-replace" or "gold-adjust"))
-                return new(false, "Select at least one item.");
+                return new(false, "");
             string payload = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(request, Json)));
             return await SubmitAsync("rt2_action " + payload);
         }
@@ -159,7 +163,11 @@ internal static class ConsoleActions
     {
         RequireConsoleSupport();
         var result = NativeConsole.ProcessCommand(command);
-        if (!result.success) return new(false, result.msg);
+        if (!result.success)
+        {
+            RuntimeLog.Warn("inRunConsoleRejected=true;detail=" + RuntimeLog.SafeJson(result.msg));
+            return new(false, "");
+        }
         if (result.task != null) await result.task;
         return new(true, result.msg);
     }
@@ -221,7 +229,7 @@ internal static class ConsoleActions
         catch (Exception ex)
         {
             RuntimeLog.Fault("inRunConsole;stage=command-decode", ex);
-            return new(false, ex.Message);
+            return new(false, JsonUiTextProvider.CreateUi13(UiLanguagePreferences.LanguageCode).Get("console.action.failed"));
         }
     }
 
@@ -245,6 +253,7 @@ internal static class ConsoleActions
     private static async Task ExecuteCustomAsync(Player player, ConsoleActionRequest request)
     {
         int completed = 0;
+        bool frozenRunInputMayHaveChanged = false;
         try
         {
             switch (request.Operation)
@@ -253,6 +262,7 @@ internal static class ConsoleActions
                     ValidateRun(player, request);
                     // Native `gold -N` is a no-op: GainGold discards nonpositive amounts.
                     // Use the native loss API for an explicit negative adjustment.
+                    frozenRunInputMayHaveChanged = request.GoldDelta != 0;
                     if (request.GoldDelta > 0) await PlayerCmd.GainGold(request.GoldDelta, player);
                     else if (request.GoldDelta < 0) await PlayerCmd.LoseGold(-(decimal)request.GoldDelta, player);
                     RequireConsoleSupport();
@@ -262,6 +272,7 @@ internal static class ConsoleActions
                     foreach (string id in request.Models)
                     {
                         ValidateRun(player, request);
+                        frozenRunInputMayHaveChanged = true;
                         var obtained = await RelicCmd.Obtain(ModelDb.GetById<RelicModel>(ModelId.Deserialize(id)).ToMutable(), player);
                         RequireConsoleSupport();
                         if (!player.Relics.Contains(obtained)) throw new InvalidOperationException("The obtained relic is no longer in the player's inventory.");
@@ -275,6 +286,7 @@ internal static class ConsoleActions
                     {
                         ValidateRun(player, request);
                         if (!player.Relics.Contains(relic)) throw new InvalidOperationException("A selected relic is no longer owned.");
+                        frozenRunInputMayHaveChanged = true;
                         await RelicCmd.Remove(relic);
                         RequireConsoleSupport();
                         completed++;
@@ -295,6 +307,7 @@ internal static class ConsoleActions
                             throw new InvalidOperationException("The selected card cannot be upgraded: " + model.Id);
                         ICardScope scope = request.Pile == PileType.Deck ? player.RunState :
                             CombatManager.Instance.DebugOnlyGetState() ?? throw new InvalidOperationException("The active combat state is unavailable.");
+                        frozenRunInputMayHaveChanged = true;
                         var card = scope.CreateCard(model, player);
                         if (request.Upgraded)
                         {
@@ -318,6 +331,7 @@ internal static class ConsoleActions
                     {
                         ValidateRun(player, request);
                         if (!GetCards(player, request.Pile).Contains(card)) throw new InvalidOperationException("A selected card left the chosen pile.");
+                        frozenRunInputMayHaveChanged = true;
                         if (request.Pile == PileType.Deck) await CardPileCmd.RemoveFromDeck(card);
                         else await CardPileCmd.RemoveFromCombat(card);
                         RequireConsoleSupport();
@@ -371,6 +385,24 @@ internal static class ConsoleActions
             RuntimeLog.Fault($"inRunConsole;request={request.RequestId};action={request.Operation};player={player.NetId};completed={completed}", ex);
             throw new InvalidOperationException($"{request.Operation}: completed {completed}; {ex.Message}", ex);
         }
+        finally
+        {
+            // An awaited native hook can fail after mutating part of the run.
+            // Potion-only actions already refresh the present belt through native inventory signals.
+            if (frozenRunInputMayHaveChanged && player.RunState is RunState run)
+                NotifyRunInputsChanged(run);
+        }
+    }
+
+    private static void NotifyRunInputsChanged(RunState run)
+    {
+        PredictorLiveRunCapture.InvalidateCurrentNodeEntry(run);
+        if (RunInputsChanged is not { } changed) return;
+        foreach (Action<RunState> observer in changed.GetInvocationList())
+        {
+            try { observer(run); }
+            catch (Exception error) { RuntimeLog.WarnException("inRunConsoleInputObserverFailed=true", error); }
+        }
     }
 
     private static T[] ResolveIndices<T>(IReadOnlyList<T> inventory, ConsoleActionRequest request) where T : AbstractModel
@@ -384,7 +416,7 @@ internal static class ConsoleActions
     private static ConsoleActionResult Failure(string stage, Exception exception)
     {
         RuntimeLog.Fault("inRunConsole;stage=" + stage, exception);
-        return new(false, exception.Message);
+        return new(false, "");
     }
 }
 

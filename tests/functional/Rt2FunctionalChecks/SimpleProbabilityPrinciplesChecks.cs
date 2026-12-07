@@ -45,6 +45,7 @@ internal static class SimpleProbabilityPrinciplesChecks
         var suppressed = Treasure(1, 1, TreasureRelicOrderMode.Ordered, a) with { OpeningRoute = new(new("RELIC", "SILVER_CRUCIBLE")) };
         Near(Chest(suppressed), 0, "explicit first-treasure suppression");
         var missing = tiny with { Authority = tiny.Authority.WithWorldAuthority(tiny.Authority.WorldAuthority! with { Beta109Generation = null }) };
+        Near(Chest(suppressed, missing), 0, "A suppressed first chest is impossible before reading the shared bags");
         Check(Chest(Treasure(1, 1, TreasureRelicOrderMode.Ordered, a), missing) is null, "missing shared bags remain Unknown");
         var acquiredA = Treasure(1, 1, TreasureRelicOrderMode.Ordered, a) with {
             OpeningRoute = new(BaseGameModelKeys.Relics.SmallCapsule), StructuredOpeningEffects = [new(
@@ -148,17 +149,28 @@ internal static class SimpleProbabilityPrinciplesChecks
             new("000000000000", 1, 1, 1), "000000000000", 1, compiledCompanion.SemanticFingerprint);
         var numerical = new TransformationAggregateNumericalPlan(request.Model);
         var companionProbability = TransformationAggregateProbability.Build(numerical);
-        Check(!numerical.Closed && numerical.ProbabilityClosed && companionProbability.QueryHitProbability.HasValue,
-            "unspecified companion permits declared marginal probability while runtime continuation proof remains unchanged");
-        Check(companionProbability.StageSurvival is null && companionProbability.Evidence.Contains("RuntimeSurvivalUnmodeled", StringComparison.Ordinal),
-            "query marginal does not claim the conservative runtime's population");
+        Check(numerical.Closed && numerical.ProbabilityClosed && companionProbability.QueryHitProbability.HasValue,
+            "a declared Leafy pickup and captured output pools determine both transform draws");
+        Near(companionProbability.StageSurvival, companionProbability.QueryHitProbability!.Value,
+            "the numerical gate observes the declared transform draws");
         if (!TransformationAggregateFamily.TryCreate(request.Model, FilterExecutionPreferences.From(request.RunOptions), out var companionFamily, preferGpu: false) || companionFamily is null)
             throw new Exception("Companion family preparation");
-        Check(!companionFamily!.Survival.IsResolved && !companionFamily.ResolveSurvival(new HashSet<string> { "N.Neow" }).IsResolved,
-            "neither unconditional nor given-N physical survival can recover the query marginal");
+        Near(companionFamily.Survival.SurvivalProbability, companionProbability.QueryHitProbability.Value,
+            "the family prices the complete opening and transform condition");
+        Near(companionFamily.ResolveSurvival(new HashSet<string> { "N.Neow" }).SurvivalProbability,
+            companionProbability.QueryHitProbability.Value / companionProbability.IdentityProbability,
+            "once the required Bones pair passed, only the conditional transform probability remains");
         Check(companionProbability.QueryHitProbability is double companionQ && companionQ > 0 && companionQ < companionProbability.IdentityProbability &&
             Enumerable.Range(0, 8192).Select(i => (ulong)i).Any(numerical.MatchesCollected),
-            "the real conservative collector admits a witness while the declared marginal includes a nontrivial transform factor");
+            "the collector admits a witness while the transform condition reduces survival");
+        var incomplete = captured with { Authority = captured.Authority.WithEffectAuthority(
+            captured.Authority.EffectAuthority! with { TransformPool = null }) };
+        var noPools = SearchCompiler.Compile(companionQuery, incomplete);
+        var unobserved = new TransformationAggregateNumericalPlan(new SearchModel(noPools,
+            CompiledSearchEvaluationProjector.Project(noPools).Evaluation, CombatRewardRoutePolicyContract.None, noPools.SemanticFingerprint));
+        var unknown = TransformationAggregateProbability.Build(unobserved);
+        Check(!unobserved.Closed && !unobserved.ProbabilityClosed && unknown.StageSurvival is null && unknown.QueryHitProbability is null,
+            "missing transform pools cannot establish survival or rarity");
         Console.WriteLine($"SimpleProbabilityPrinciples checks={checks};PASS");
         return 0;
     }

@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using System.Text.Json;
 using Godot;
 using RolltheSpire2.Core.Authority.Runtime;
@@ -141,8 +142,6 @@ internal static class RuntimeAuthorityBaselineCandidateWriter
                 if (existing.Exists && existing.Length == _lastLength && existing.LastWriteTimeUtc == _lastWriteTimeUtc)
                     return path;
             }
-            Directory.CreateDirectory(directory);
-            string temp = path + ".tmp";
             var export = new BaselineCandidateExport
             {
                 GameVersion = snapshot.GameVersion,
@@ -158,9 +157,8 @@ internal static class RuntimeAuthorityBaselineCandidateWriter
                 CapturedAtUtc = snapshot.CapturedAtUtc,
                 CaptureIssues = snapshot.CaptureIssues.ToArray()
             };
-            string json = JsonSerializer.Serialize(export, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(temp, json);
-            File.Move(temp, path, overwrite: true);
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(export, new JsonSerializerOptions { WriteIndented = true });
+            AtomicFile.WriteAllBytes(path, payload, flushToDisk: false);
             var written = new FileInfo(path);
             _lastExport = export;
             _lastPath = path;

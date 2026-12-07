@@ -106,6 +106,23 @@ through `-Godot`; `Run.ps1` and `RunCorpus.ps1` build Release with deployment di
 the editor's Debug lookup directory. `-UiSurfaceChecks` uses real rendering for page
 screenshots; it is not a managed or GPU-free smoke.
 
+For a visual UI check, run the editor host from the repository root. For example,
+set `$godot` to the Godot .NET console executable and `$pck` to the matching
+game resource pack, then exercise the map editor with mouse input:
+
+```powershell
+$out = Join-Path ([IO.Path]::GetTempPath()) ("rt2-ui-" + [guid]::NewGuid().ToString("N"))
+./tools/ProductionSearchHost/Run.ps1 -Godot $godot -GamePck $pck -MapEditorUi -Output $out
+```
+
+UI runs set `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` under `-Output` and
+pass `--force-steam=off` before the editor starts. Screenshots and logs are in
+that output directory. Reuse it when testing a reopen with the same profile.
+For tests requiring the packaged 0.114 game itself, the game reads
+`--force-steam=off` before selecting its save store. Changing AppData alone
+leaves Steam Remote Storage available. The [in-game map measurement launcher](tools/ProductionSearchHost/RunInGameMapMeasurement.ps1)
+shows the offline startup arguments for that specific test.
+
 `--workbench-contract`, `--object-picker-context`, and `--authored-morphic` require
 `tools/AuthoredEventChecks` to initialize Godot before calling the managed test
 entry. Merely setting `RT2_AUTHORED_GODOT_RUNNER=1` does not supply that initialization.

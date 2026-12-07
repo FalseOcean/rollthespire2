@@ -31,6 +31,9 @@ internal sealed class SearchResultBatch(string id, string historyId, WorkbenchSe
     internal Dictionary<string, SearchLiveResult> LiveResults { get; } = new(StringComparer.Ordinal);
 }
 
+// The order and membership belong to the source list the player opened.
+internal sealed record SearchResultBrowse<T>(T Selected, int Index, IReadOnlyList<string> Seeds);
+
 // An action transports the original row and its source, rather than looking up
 // today's active history, editor or batch after the button is pressed.
 internal sealed record SearchResultAction(string BatchId, string HistoryId, PersistedSearchResult Result,

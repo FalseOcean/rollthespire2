@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using RolltheSpire2.Bootstrap;
@@ -307,11 +308,8 @@ internal static class SearchPredictabilityVerificationStore
     {
         try
         {
-            string path = StorePath;
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            string temp = path + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(_document, new JsonSerializerOptions { WriteIndented = true }));
-            File.Move(temp, path, overwrite: true);
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(_document, new JsonSerializerOptions { WriteIndented = true });
+            AtomicFile.WriteAllBytes(StorePath, payload, flushToDisk: false);
             _dirty = false;
             _lastSaveEvidence = $"PredictabilityVerificationStoreSaved_entries={_document.Entries.Count}";
         }

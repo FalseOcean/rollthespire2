@@ -211,7 +211,6 @@ internal sealed partial class WorkspaceShell
         if (_feedbackReceipt is not null)
         {
             _feedbackReceipt.Text = _feedbackMessage.Length > 0 ? text.Get(_feedbackMessage) : "";
-            if (_feedbackError.Length > 0) _feedbackReceipt.Text += " (" + _feedbackError + ")";
             _feedbackReceipt.AddThemeColorOverride("font_color", _feedbackMessage.Contains("failed", StringComparison.Ordinal) ? _palette.Warning : _palette.Color(_palette.Text));
         }
         if (_feedbackDetailsToggle is not null) _feedbackDetailsToggle.Text = (_feedbackDetails?.Visible == true ? "⌄  " : "›  ") + text.Get("feedback.details");

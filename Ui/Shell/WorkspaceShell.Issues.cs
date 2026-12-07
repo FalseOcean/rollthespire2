@@ -19,9 +19,10 @@ internal sealed partial class WorkspaceShell
     private readonly Dictionary<Guid, IssueRowView> _issuesRowViews = new();
     private long _issuesRevision = -1;
     private string _issuesLanguage = "";
+    private bool _issuesSearchReceiving;
 
     private sealed record IssueRowView(VBoxContainer Row, Label Heading, Label Metadata,
-        Button Expand, Button Copy, TextEdit Details);
+        Button Expand, Button Copy, Label Details);
 
     private void InitializeIssues()
     {
@@ -61,17 +62,22 @@ internal sealed partial class WorkspaceShell
     {
         if (_issuesEntry is null) return;
         long revision = RuntimeIssueLedger.Current.Revision;
-        if (_issuesRevision == revision && _issuesLanguage == _languageCode) return;
+        bool receiving = _persistence?.Runtime.Receiving == true;
+        if (_issuesRevision == revision && _issuesLanguage == _languageCode && _issuesSearchReceiving == receiving) return;
         _issuesRevision = revision;
         _issuesLanguage = _languageCode;
+        _issuesSearchReceiving = receiving;
         var issues = RuntimeIssueLedger.Current.Snapshot();
         var text = JsonUiTextProvider.CreateUi13(_languageCode);
         _issuesEntry.Visible = issues.Count > 0;
         _issuesEntry.Text = issues.Count == 0 ? "" : text.Format("issues.entry", issues.Count);
         if (issues.Count > 0)
+        {
+            var color = issues.Any(issue => issue.RecoveredUtc is null && issue.Severity == RuntimeIssueSeverity.Error)
+                ? _palette.Error : issues.Any(issue => issue.RecoveredUtc is null) ? _palette.Warning : _palette.Confirmed;
             foreach (string state in new[] { "font_color", "font_hover_color", "font_pressed_color", "font_focus_color" })
-                _issuesEntry.AddThemeColorOverride(state,
-                    issues[0].Severity == RuntimeIssueSeverity.Error ? _palette.Error : _palette.Warning);
+                _issuesEntry.AddThemeColorOverride(state, color);
+        }
         if (_issuesPanel is not null) ShowIssues();
     }
 
@@ -118,14 +124,22 @@ internal sealed partial class WorkspaceShell
         {
             if (!_issuesRowViews.TryGetValue(issue.Id, out var view))
             {
-                view = CreateIssueRow(issue);
+                view = CreateIssueRow(issue.Id);
                 rows.AddChild(view.Row);
                 _issuesRowViews.Add(issue.Id, view);
             }
-            view.Heading.Text = text.Get(issue.MessageKey);
+            string key = issue.RecoveredUtc is not null ? "issues.progress_save_recovered" : issue.MessageKey;
+            if (key == "issues.progress_save_continues" && !_issuesSearchReceiving)
+                key = "issues.progress_save_failed";
+            view.Heading.Text = PlayerIssueText.Notice(text, key);
+            view.Heading.AddThemeColorOverride("font_color", issue.RecoveredUtc is not null ? _palette.Confirmed :
+                issue.Severity == RuntimeIssueSeverity.Error ? _palette.Error : _palette.Warning);
+            view.Details.Text = PlayerIssueText.NoticeDetail(text, key);
             view.Metadata.Text = text.Format("issues.metadata", issue.LastOccurredUtc.ToLocalTime().ToString("HH:mm:ss"),
                 issue.OccurrenceCount);
-            view.Expand.Text = text.Get("issues.details");
+            if (issue.RecoveredUtc is { } recovered)
+                view.Metadata.Text += " · " + text.Format("issues.recovered_at", recovered.ToLocalTime().ToString("HH:mm:ss"));
+            view.Expand.Text = text.Get(view.Details.Visible ? "issues.hide_details" : "issues.details");
             view.Copy.Text = text.Get("issues.copy");
         }
         // Ledger capacity can evict rows above the viewport. Anchor to a surviving
@@ -172,28 +186,32 @@ internal sealed partial class WorkspaceShell
         rows.AddThemeConstantOverride("separation", 18); scroll.AddChild(rows);
     }
 
-    private IssueRowView CreateIssueRow(RuntimeIssue issue)
+    private IssueRowView CreateIssueRow(Guid issueId)
     {
         var row = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         var heading = _palette.Label("", 18);
         heading.AutowrapMode = TextServer.AutowrapMode.WordSmart; row.AddChild(heading);
-        heading.AddThemeColorOverride("font_color", issue.Severity == RuntimeIssueSeverity.Error ? _palette.Error : _palette.Warning);
         var meta = _palette.Label("", 16);
         meta.AutowrapMode = TextServer.AutowrapMode.WordSmart; row.AddChild(meta);
         var controls = new HBoxContainer(); row.AddChild(controls);
-        var details = new TextEdit
-        {
-            Text = $"{issue.Code}\n{issue.Source}/{issue.Stage}\n{issue.CorrelationId}\n{issue.ExceptionDetail}",
-            Editable = false, Visible = false, CustomMinimumSize = new(0, 190),
-            SizeFlagsHorizontal = SizeFlags.ExpandFill
-        };
-        details.AddThemeFontSizeOverride("font_size", 16);
-        MainPanelTheme.SetColor(details, "font_readonly_color", _palette.Text);
+        var details = _palette.Label("", 16);
+        details.Name = "RuntimeIssueDetails";
+        details.Visible = false;
+        details.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         var expand = _palette.Button("");
-        expand.Pressed += () => details.Visible = !details.Visible; controls.AddChild(expand);
+        expand.Pressed += () =>
+        {
+            details.Visible = !details.Visible;
+            expand.Text = JsonUiTextProvider.CreateUi13(_languageCode)
+                .Get(details.Visible ? "issues.hide_details" : "issues.details");
+        };
+        controls.AddChild(expand);
         var copy = _palette.Button("");
-        copy.Pressed += () => DisplayServer.ClipboardSet(
-            $"{issue.Code}\n{issue.Source}/{issue.Stage}\n{issue.CorrelationId}\n{issue.ExceptionDetail}");
+        copy.Pressed += () =>
+        {
+            if (RuntimeIssueLedger.Current.Snapshot().FirstOrDefault(issue => issue.Id == issueId) is { } issue)
+                DisplayServer.ClipboardSet(issue.CopyableEvidence());
+        };
         controls.AddChild(copy); row.AddChild(details);
         row.AddChild(new HSeparator());
         return new(row, heading, meta, expand, copy, details);

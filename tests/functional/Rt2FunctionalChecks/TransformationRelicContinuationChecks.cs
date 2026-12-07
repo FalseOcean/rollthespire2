@@ -191,6 +191,56 @@ internal static class TransformationRelicContinuationChecks
             [context.Authority.EffectAuthority.CharacterRewardPool![0].CardKey]) });
         var reward = ProductionExactSearchEvaluator.Evaluate(combatProbe.Model, root).Facts!.CombatRewards!;
         var combatTarget = reward.Routes[0].Battles[0].Cards[0].CardKey;
+        var leafyOutputs = Cards(routes[0].RelicScopedResults.Where(s => s.SourceRelicKey == leafy).SelectMany(s => s.EffectGroups));
+        var unpinned = positive with { OpeningRouteRelicRequirement = new(bones, [leafy]),
+            TransformationAggregate = positive.TransformationAggregate! with { Opening = TransformationOpening.BonesLeafyAnyCompanion,
+                TargetMultiset = leafyOutputs }, CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [combatTarget]) };
+        var wildPlan = Compile(unpinned);
+        var wild = ProductionExactSearchEvaluator.Evaluate(wildPlan.Model, root);
+        Check(wild.IsMatch && wild.Evaluation.Witnesses.Any(w => w.AcquisitionOrder.Contains(leafy) && w.AcquisitionOrder.Contains(leaf)),
+            "Unpinned Poultice retains the actual partner and one joint transform/reward/bag witness: " + wild.FailureCode);
+        using var eventCapture = JsonDocument.Parse(File.ReadAllText("docs/source_audits/AUTHORED_MORPHIC_20260913.evidence.json"));
+        var targets = eventCapture.RootElement.GetProperty("Evidence")[0].GetProperty("Targets")
+            .Deserialize<RolltheSpire2.Core.Events.MorphicGroveTarget[]>(ProductionSearchReplay.JsonOptions)!
+            .Select((t, i) => t with { InstanceId = "basic:" + i }).ToArray();
+        var scenario = new MorphicGroveScenario(context.Authority,
+            new("Authored Morphic Grove initial basics", true, false, null), targets);
+        void VerifyAggregate(string sample, IReadOnlyList<BonesAcquisitionRouteResult> observations)
+        {
+            var input = TrustedRootHashInput.FromCanonicalSeed(profile, sample);
+            var events = TransformationAggregateValidator.ProjectEvent(input.RootHash,
+                EventResultConditionKind.MorphicGroveGroupInitialBasicsContains, scenario)!.Select(c => c!.CardKey).ToArray();
+            var route = observations.First();
+            var outputs = Cards(route.RelicScopedResults.Single(s => s.SourceRelicKey == leafy).EffectGroups);
+            var q = unpinned with { CombatCardRewards = null, RelicShopSequenceConditions = [],
+                TransformationAggregate = unpinned.TransformationAggregate with { MorphicGrove = true, EventScenario = scenario,
+                    TargetMultiset = [..outputs, ..events] } };
+            var restored = JsonSerializer.Deserialize<SearchQuery>(JsonSerializer.Serialize(q, ProductionSearchReplay.JsonOptions),
+                ProductionSearchReplay.JsonOptions)!;
+            var checkedResult = ProductionExactSearchEvaluator.Evaluate(Compile(restored).Model, input);
+            Check(checkedResult.IsMatch && checkedResult.Evaluation.Evidence.Any(e => e.Code == "TransformationAggregateMatched" &&
+                e.AcquisitionOrder?.SequenceEqual(route.AcquisitionOrder) == true),
+                "Saved unpinned Poultice plus event outputs and observed order: " + sample + ":" + checkedResult.FailureCode);
+            Console.WriteLine($"POULTICE_EVENT seed={sample};order={string.Join(',', route.AcquisitionOrder)};cards={string.Join(',',outputs.Concat(events))}");
+        }
+        VerifyAggregate(seed, routes);
+        bool otherFound = false;
+        for (int i = 0; i < 4096 && !otherFound; i++)
+        {
+            string sample = i.ToString("D12");
+            ulong hash = profile.ComputeRootSeed(sample);
+            if (!ModernNeowIdentityPredictor.PredictModernCore(hash, context.Authority, profile, true).RelicKeys.Contains(bones)) continue;
+            var projected = new NeowEffectProjectionEngine(profile, "PoulticePartner", hash, context.Authority).Project(bones);
+            if (projected.BonesOutcome is not { } actual || !actual.OfferedRelics.Contains(leafy) || actual.OfferedRelics.Contains(leaf) ||
+                actual.OriginalRoutes.Count == 0) continue;
+            VerifyAggregate(sample, actual.OriginalRoutes);
+            otherFound = true;
+        }
+        Check(otherFound, "Second naturally rolled Poultice partner");
+        var impossible = unpinned with { TransformationAggregate = unpinned.TransformationAggregate with {
+            TargetMultiset = [new("CARD", "IMPOSSIBLE")] } };
+        Check(ProductionExactSearchEvaluator.Evaluate(Compile(impossible).Model, root).Evaluation.Disposition == SearchDisposition.NoMatch,
+            "The partner does not supply a third requested Poultice card");
         foreach (bool withR in new[] { false, true })
         {
             var q = positive with { RelicShopSequenceConditions = withR ? positive.RelicShopSequenceConditions : [],

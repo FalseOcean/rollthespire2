@@ -28,6 +28,7 @@ internal sealed partial class TransformationSearchEditor : Control
     private IReadOnlyList<ModelKey> _openingRelics = [];
     private int? _startingStrikeDefendCount;
     private int _seat;
+    internal Func<bool>? StarterDeckReplaced { get; set; }
     private bool _guideExpanded;
 
     private class GroupDraft
@@ -89,6 +90,12 @@ internal sealed partial class TransformationSearchEditor : Control
         _presentation.Begin();
         Clear(_body);
         _body.Size = Size;
+        if (StarterDeckReplaced?.Invoke() == true)
+        {
+            Text(_body, _text.Get("query.custom.starter_targets_paused"), 16, 16, Size.X - 32, 17, true);
+            _presentation.Finish();
+            return;
+        }
         var guide = SearchEditorGuide.Build(_body, _p, Size.X - 20, _text.Get("query.transform.guide.title"),
             _text.Get("query.transform.guide.summary"),
             [_text.Get("query.transform.guide.usage"), _text.Get("query.transform.guide.boundary"),
@@ -393,7 +400,7 @@ internal sealed partial class TransformationSearchEditor : Control
         "N.LeafyPoultice" => new(id, BaseGameModelKeys.Relics.LeafyPoultice, 2),
         "N.NewLeaf" => new(id, BaseGameModelKeys.Relics.NewLeaf, 1),
         "N.BonesLeafyNewLeaf" => new(id, BaseGameModelKeys.Relics.NeowsBones, 3),
-        "N.BonesLeafyOther" => new(id, BaseGameModelKeys.Relics.NeowsBones, 2),
+        "N.BonesLeafyOther" or "N.BonesLeafyAnyCompanion" => new(id, BaseGameModelKeys.Relics.NeowsBones, 2),
         TransformationSearchSource.AstrolabeId => new(id, new("RELIC", "ASTROLABE"), 3),
         TransformationSearchSource.PandoraId => new(id, new("RELIC", "PANDORAS_BOX"), 0),
         _ => new(id, new ModelKey("EVENT", id.StartsWith("E.", StringComparison.Ordinal) ? id[2..] : id),
@@ -406,6 +413,9 @@ internal sealed partial class TransformationSearchEditor : Control
             return _names.Resolve(BaseGameModelKeys.Relics.NeowsBones, GameContentKind.Relic) + " · " +
                 _names.Resolve(BaseGameModelKeys.Relics.LeafyPoultice, GameContentKind.Relic) + " + " +
                 _names.Resolve(BaseGameModelKeys.Relics.NewLeaf, GameContentKind.Relic);
+        if (source.Id == "N.BonesLeafyAnyCompanion")
+            return _names.Resolve(BaseGameModelKeys.Relics.NeowsBones, GameContentKind.Relic) + " · " +
+                _names.Resolve(BaseGameModelKeys.Relics.LeafyPoultice, GameContentKind.Relic);
         if (source.Id == "N.BonesLeafyOther")
             return _names.Resolve(BaseGameModelKeys.Relics.NeowsBones, GameContentKind.Relic) + " · " +
                 _names.Resolve(BaseGameModelKeys.Relics.LeafyPoultice, GameContentKind.Relic) + " + " +

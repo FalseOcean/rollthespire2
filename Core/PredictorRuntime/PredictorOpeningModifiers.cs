@@ -6,6 +6,24 @@ namespace RolltheSpire2.Core.PredictorRuntime;
 internal sealed record ActivateOpeningModifier(int ModifierOrdinal) : PredictorInput;
 internal sealed record SelectOpeningModifierCards(ImmutableArray<long> CardIds) : PredictorInput;
 
+// One native activation either presents one group or generates one independent award.
+// Number of groups, picks and copies are distinct (Specialized draws once).
+internal sealed record OpeningCardAction(PredictorRewardPlan Recipe, int Groups, int Picks, int Copies)
+{
+    internal bool OffersSelection => Picks > 0;
+    internal static OpeningCardAction? For(string source) => source switch
+    {
+        "DRAFT" => new(new(PredictorRewardKind.Card, CardCount: 3, NoUpgradeRoll: true), 10, 1, 1),
+        "SEALED_DECK" => new(new(PredictorRewardKind.Card, CardCount: 30, NoUpgradeRoll: true,
+            ForceRarityOddsChange: true), 1, 10, 1),
+        "SPECIALIZED" or "INSANITY" or "ALL_STAR" => new(new(PredictorRewardKind.Card, CardCount: 1,
+            Odds: PredictorCardOdds.Uniform, Colorless: source == "ALL_STAR", NoUpgradeRoll: true,
+            NoCardPoolModifications: source == "ALL_STAR", NoRarityModification: true),
+            source == "INSANITY" ? 30 : source == "ALL_STAR" ? 5 : 1, 0, source == "SPECIALIZED" ? 5 : 1),
+        _ => null
+    };
+}
+
 internal sealed partial class PredictorRun
 {
     private int _openingModifierOrdinal;
@@ -13,7 +31,7 @@ internal sealed partial class PredictorRun
     internal ImmutableArray<PredictorCard> OpeningModifierCards { get; private set; } = [];
     internal int OpeningModifierCardsRequired { get; private set; }
     internal int? OpeningModifierOrdinal => Phase is PredictorPhase.OpeningModifier or PredictorPhase.OpeningModifierCards ? _openingModifierOrdinal : null;
-    private static bool HasOpeningAction(PredictorRunModifier m) => m.Key.Entry is "ALL_STAR" or "DRAFT" or "INSANITY" or "SEALED_DECK" or "SPECIALIZED";
+    private static bool HasOpeningAction(PredictorRunModifier m) => OpeningCardAction.For(m.Key.Entry) is not null;
 
     private void BeginModifierOpening()
     {
@@ -38,6 +56,7 @@ internal sealed partial class PredictorRun
     private PredictorInputResult SubmitModifierOpening(PredictorInput input)
     {
         string source = Context.Modifiers[_openingModifierOrdinal].Key.Entry;
+        var actionSpec = OpeningCardAction.For(source)!;
         if (Phase == PredictorPhase.OpeningModifierCards)
         {
             if (input is not SelectOpeningModifierCards select || select.CardIds.IsDefault ||
@@ -50,23 +69,20 @@ internal sealed partial class PredictorRun
                 Working = PredictorObtainSources.AddExistingCard(Context, Working, card);
             }
             Accept(new("OpeningModifierSelect:" + source, _openingModifierOrdinal, select.CardIds, null, null));
-            if (source == "DRAFT" && ++_draftPicks < 10) GenerateModifierGrid(source);
+            if (source == "DRAFT" && ++_draftPicks < actionSpec.Groups) GenerateModifierGrid(actionSpec);
             else { RemovePandorasBoxFromBags(); ContinueModifierOpening(); }
             return PredictorInputResult.Accepted;
         }
         if (input is not ActivateOpeningModifier action || action.ModifierOrdinal != _openingModifierOrdinal) return PredictorInputResult.Invalid;
         Accept(new("OpeningModifier:" + source, _openingModifierOrdinal, [], null, null));
-        if (source is "DRAFT" or "SEALED_DECK")
-        { _draftPicks = 0; GenerateModifierGrid(source); return PredictorInputResult.Accepted; }
+        if (actionSpec.OffersSelection)
+        { _draftPicks = 0; GenerateModifierGrid(actionSpec); return PredictorInputResult.Accepted; }
         var state = Working;
-        int count = source == "INSANITY" ? 30 : source == "ALL_STAR" ? 5 : 1;
-        for (int i = 0; i < count; i++)
+        for (int i = 0; i < actionSpec.Groups; i++)
         {
-            var cards = PredictorRewardGeneration.GenerateCards(Context, ref state,
-                new(PredictorRewardKind.Card, CardCount: 1, Odds: PredictorCardOdds.Uniform, Colorless: source == "ALL_STAR",
-                    NoUpgradeRoll: true, NoCardPoolModifications: source == "ALL_STAR", NoRarityModification: true), isCardReward: false);
+            var cards = PredictorRewardGeneration.GenerateCards(Context, ref state, actionSpec.Recipe, isCardReward: false);
             if (source == "SPECIALIZED")
-                for (int copy = 0; copy < 5; copy++) state = PredictorObtainSources.CloneCardToDeck(Context, state, cards[0] with { FloorAdded = state.Position.Floor });
+                for (int copy = 0; copy < actionSpec.Copies; copy++) state = PredictorObtainSources.CloneCardToDeck(Context, state, cards[0] with { FloorAdded = state.Position.Floor });
             else state = PredictorObtainSources.AddCard(Context, state, cards[0]);
         }
         Working = state;
@@ -75,17 +91,15 @@ internal sealed partial class PredictorRun
         return PredictorInputResult.Accepted;
     }
 
-    private void GenerateModifierGrid(string source)
+    private void GenerateModifierGrid(OpeningCardAction action)
     {
         var state = Working;
-        var cards = PredictorRewardGeneration.GenerateCards(Context, ref state,
-            new(PredictorRewardKind.Card, CardCount: source == "DRAFT" ? 3 : 30, NoUpgradeRoll: true,
-                ForceRarityOddsChange: source == "SEALED_DECK"), isCardReward: true);
+        var cards = PredictorRewardGeneration.GenerateCards(Context, ref state, action.Recipe, isCardReward: true);
         long nextId = state.NextInstanceId;
         OpeningModifierCards = cards.Select(c => c with { Id = nextId++, FloorAdded = state.Position.Floor }).ToImmutableArray();
         state = state with { NextInstanceId = nextId };
         Working = state;
-        OpeningModifierCardsRequired = source == "DRAFT" ? 1 : 10;
+        OpeningModifierCardsRequired = action.Picks;
         Phase = PredictorPhase.OpeningModifierCards; _requestId++;
     }
 

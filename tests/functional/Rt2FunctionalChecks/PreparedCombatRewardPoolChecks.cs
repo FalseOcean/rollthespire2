@@ -27,6 +27,7 @@ internal static class PreparedCombatRewardPoolChecks
         var world = context.Authority.WorldAuthority;
         var profile = RuntimeProfileRegistry.Select(context.Detection);
         CheckRewardPrefix(context, Check);
+        CheckFirstDrop(context, Check);
         string? old = Environment.GetEnvironmentVariable("RT2_C_PREPARED_REWARD_POOLS");
         try
         {
@@ -204,6 +205,58 @@ internal static class PreparedCombatRewardPoolChecks
         return 0;
     }
 
+    private static void CheckFirstDrop(SearchContext context, Action<bool, string> check)
+    {
+        var source = context.Authority.EffectAuthority!;
+        var profile = RuntimeProfileRegistry.Select(context.Detection);
+        for (ulong ordinal = 0; ordinal < 128; ordinal++)
+        {
+            string seed = VisibleSeedCandidateCodec.FormatOrdinal(profile, ordinal);
+            var input = TrustedRootHashInput.FromCanonicalSeed(profile, seed);
+            if (!SeedPredictionRequest.TryCreateFromRootHash(input, context.Authority.Character, context.Ascension, 1, 0,
+                context.Authority, null, SeedPredictionDomainSelection.Neow | SeedPredictionDomainSelection.NormalCombatRewards,
+                10, false, out var request, out _)) throw new InvalidOperationException("FirstDrop.Request");
+            var original = RuntimeProfileRegistry.ObserveFromRootHash(context.Detection, request!, input);
+            var route = original.CombatRewards!.Routes.FirstOrDefault(r => r.Battles.FirstOrDefault()?.Potion.PotionKey is not null &&
+                r.EquivalentRoutes.Any(d => d.RootRelicKey != BaseGameModelKeys.Relics.NeowsBones));
+            if (route is null) continue;
+            var pinned = route.EquivalentRoutes.First(d => d.RootRelicKey != BaseGameModelKeys.Relics.NeowsBones).RootRelicKey;
+            var scoped = context with { Authority = context.Authority.WithEffectAuthority(source with { PotionPoolExact = false }) };
+            SearchQueryEvaluation Exact(SearchQuery query)
+            {
+                var prepared = SearchPreparationCompiler.Compile(SearchCompiler.Compile(query with { OpeningRoute = new(pinned) },
+                    scoped), new(seed, 1, 1, 1));
+                return ProductionExactSearchEvaluator.Evaluate((prepared.Plan ?? throw new InvalidOperationException(prepared.Issue)).Model,
+                    input).Evaluation;
+            }
+            var drop = new CombatPotionRewardSlotSearchCondition(CombatPotionSlotRequirement.DropAny, null);
+            var none = new CombatPotionRewardSlotSearchCondition(CombatPotionSlotRequirement.NoDrop, null);
+            var specific = new CombatPotionRewardSlotSearchCondition(CombatPotionSlotRequirement.DropSpecific, route.Battles[0].Potion.PotionKey);
+            SearchQuery Potions(params CombatPotionRewardSlotSearchCondition[] slots) =>
+                SearchQuery.Empty with { CombatPotionRewards = new(slots.Length, CombatRewardSequenceOrderMode.Ordered, slots) };
+            var result = Exact(Potions(drop));
+            check(result.Disposition == SearchDisposition.Match && result.Witnesses.Count > 0 &&
+                Exact(Potions(none)).Disposition == SearchDisposition.NoMatch &&
+                Exact(Potions(specific)).Disposition == SearchDisposition.Unknown &&
+                Exact(Potions(drop, drop)).Disposition == SearchDisposition.Unknown,
+                "An offered first-fight route retains its drop witness without identifying the bottle or continuing another fight");
+            var key = route.Battles[0].Cards[0].CardKey;
+            var cards = new ModelKeySetFilter([key], [], []);
+            SearchQuery Combined(NormalCombatPotionRequirement potion, int? minGold = null) => SearchQuery.Empty with
+            {
+                LegacyCombatRewardConstraints = [new(1, cards, potion, ModelKeySetFilter.Empty, minGold, null)]
+            };
+            check(Exact(Combined(NormalCombatPotionRequirement.MustDrop)).Disposition == SearchDisposition.Unknown &&
+                Exact(Combined(NormalCombatPotionRequirement.MustNotDrop)).Disposition == SearchDisposition.NoMatch &&
+                Exact(Combined(NormalCombatPotionRequirement.MustDrop, route.Battles[0].Gold + 1)).Disposition == SearchDisposition.NoMatch &&
+                Exact(SearchQuery.Empty with { CombatCardExclusion = new(1, [key]) }).Disposition == SearchDisposition.Unknown,
+                "Missing cards cannot hide known gate/gold contradictions or prove their exclusion");
+            Console.WriteLine($"PartialFirstDrop seed={seed};opening={pinned};gate={result.Disposition};specific=Unknown;second=Unknown");
+            return;
+        }
+        throw new InvalidOperationException("Expected an offered first-drop route in the captured reward fixture");
+    }
+
     private static void CheckRewardPrefix(SearchContext context, Action<bool, string> check)
     {
         var profile = RuntimeProfileRegistry.Select(context.Detection);
@@ -234,7 +287,10 @@ internal static class PreparedCombatRewardPoolChecks
                 context.Ascension, original.Neow!.Choices, effects, partialWorld,
                 new(NormalCombatRewardProjectionScope.SearchExact, NormalCombatRewardRouteSelectionMode.PinnedRealRoute, pinned));
             var prefix = projection.Routes.Single();
-            check(prefix.Battles.Count == 2 && prefix.Battles.All(b => !b.Potion.Generated) &&
+            check(prefix.Battles.Count == 3 && prefix.Battles.Take(2).All(b => !b.Potion.Generated) &&
+                prefix.Battles[2] is { Potion: { Generated: true, PotionKey: null }, CardRewardsComplete: false,
+                    RngCallCountAfter: null, CardRarityOffsetAfter: null } &&
+                prefix.Battles[2].Gold == route.Battles[2].Gold &&
                 prefix.IssueCode.StartsWith("PotionPoolEmptyForRolledRarity:Battle3:", StringComparison.Ordinal),
                 "A third-fight empty rarity preserves both completed fights and the actual failure");
             if (!SeedPredictionRequest.TryCreate(seed, scoped.Authority.Character, context.Ascension, 1, 0,
@@ -260,13 +316,22 @@ internal static class PreparedCombatRewardPoolChecks
             var neutral = new CombatPotionRewardSlotSearchCondition(CombatPotionSlotRequirement.Neutral, null);
             check(Exact(CombatRewardSequenceOrderMode.Ordered, noDrop) == SearchDisposition.Match,
                 "Exact evaluates a first-fight filter with partial world data");
-            check(Exact(CombatRewardSequenceOrderMode.Ordered, noDrop, noDrop, drop) == SearchDisposition.Unknown,
-                "A missing third potion never confirms all three fights");
+            check(Exact(CombatRewardSequenceOrderMode.Ordered, noDrop, noDrop, drop) == SearchDisposition.Match &&
+                Exact(CombatRewardSequenceOrderMode.Ordered, noDrop, noDrop,
+                    new(CombatPotionSlotRequirement.DropSpecific, effects.PotionPool![0].PotionKey)) == SearchDisposition.Unknown,
+                "A known third drop settles the three gates; its specific identity is unresolved");
             check(Exact(CombatRewardSequenceOrderMode.Ordered, drop, neutral, noDrop) == SearchDisposition.NoMatch,
                 "A missing third fight does not hide a first-fight contradiction");
             check(Exact(CombatRewardSequenceOrderMode.Unordered, noDrop, noDrop, neutral) == SearchDisposition.Match &&
                   Exact(CombatRewardSequenceOrderMode.Unordered, drop, drop, neutral) == SearchDisposition.NoMatch,
                 "Two known no-drops already prove the unordered pair, and one unknown fight cannot supply two drops");
+            var withoutCards = source with { CharacterRewardPool = null };
+            var partial = NormalCombatRewardSequencePredictor.PredictFromRootHash(profile, input.RootHash, seed, 0,
+                context.Ascension, original.Neow!.Choices, withoutCards, world,
+                new(NormalCombatRewardProjectionScope.SearchExact, NormalCombatRewardRouteSelectionMode.PinnedRealRoute, pinned)).Routes.Single();
+            check(partial.Battles.Single() is { CardRewardsComplete: false, Potion.Generated: false } &&
+                partial.Battles[0].Gold == route.Battles[0].Gold && partial.IssueCode == "MissingCharacterRewardPool",
+                "An unavailable card catalogue preserves the first gate and gold without advancing another fight");
             return;
         }
         throw new InvalidOperationException("Expected a two-no-drop opening in the captured reward fixture");

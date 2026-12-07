@@ -95,7 +95,7 @@ internal static class NeowPhysicalPricing
         uint allCurseOrdinals = (1u << p.Authority.EligibleCurseRelicIds.Length) - 1u;
         bool firstDrawResolved = ((gpu.Meta[68] | gpu.Meta[69]) & allCurseOrdinals) == allCurseOrdinals;
         int row = gpu.UsesLeafyPreGate ? 2 : gpu.DirectNestedMode switch {
-            3 or 40 => 0,
+            3 or 40 or 50 => 0,
             6 or 7 => 3,
             21 or 31 => 4,
             11 => 5,

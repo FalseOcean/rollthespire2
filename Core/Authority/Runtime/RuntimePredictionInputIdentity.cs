@@ -16,12 +16,21 @@ internal static class RuntimePredictionInputIdentity
         "RelicBagFingerprint", "PotionPoolFingerprint", "ContextFingerprint",
         "CaptureEvidence", "EvidenceCode", "AuthorityEvidenceCode", "EventIsSharedAuthorityEvidence",
         "EncounterAuthorityEvidenceCode", "VerifiedRealGameFixtureIds", "ModInspectionEvidence",
-        "LoadedModsInspected", "LoadedOtherMods"
+        "LoadedModsInspected", "LoadedOtherMods",
+        // Capsule resume binds the new facts on the bags it can actually consume.
+        "UsesDefaultDropEligibility", "ModStackable"
     };
 
-    internal static JsonNode? AuthorityPayload(RuntimeContextAuthoritySnapshot authority)
+    internal static JsonNode? AuthorityPayload(RuntimeContextAuthoritySnapshot authority, bool customRun = false)
     {
         var payload = JsonSerializer.SerializeToNode(authority);
+        // These facts are consumed only by custom searches. Ordinary saved cursors
+        // predate their capture and still describe the same computation.
+        if (!customRun && payload?["EffectAuthority"] is JsonObject effects)
+        {
+            effects.Remove("StartingRelics");
+            effects.Remove("CustomCharacterCardPools");
+        }
         // Search saves contain a hash of this payload. Preserve the original
         // shape for runs already using the ordinary Ancient generator. A save
         // that actually suspended the generator hashed different values.

@@ -69,32 +69,36 @@ internal static class HextechShopForgeCapture
                 throw new NotSupportedException("HextechForgeRarityContractChanged: " + name);
         object byRarity = Read<object>(registry, "ForgeTypesByRarity");
         var available = new Dictionary<Type, ModelKey?>();
+        var assumedAvailable = ImmutableArray.CreateBuilder<ModelKey>();
         ModelKey? Available(Type type)
         {
             if (available.TryGetValue(type, out var found)) return found;
             var id = ModelDb.GetId(type);
             if (disabled.Contains(id.Entry)) { available[type] = null; return null; }
             var model = ModelDb.GetById<RelicModel>(id);
-            // Catalog calls this callback after the virtual predicate. Unknown
-            // code must never receive the real Player merely to obtain a preview.
+            // Catalog applies the virtual rule before the external callback.
+            // Retain an unchecked candidate as a premise for draws from its pool.
             var callback = Method(external, "GetPlayerRuneAvailability", [typeof(ModelId)])
                 .Invoke(null, [id]);
-            if (callback != null) throw new NotSupportedException("HextechForgeAvailabilityCallbackNotAudited: " + type.FullName);
+            bool assumed = callback != null;
             if (baseRelic.IsAssignableFrom(type))
             {
                 var predicate = Method(type, "IsAvailableForPlayer", [typeof(Player)]);
                 var declaring = predicate.DeclaringType!;
                 string[] audited = ["HextechRelicBase", "HextechFocusForgeBase", "ForgingForge", "NecrobinderForge",
-                    "OrbSlotForge", "SilverOrbForge", "SilverStarsForge", "StarsForge", "SummonForge"];
+                    "OrbSlotForge", "SilverOrbForge", "SilverStarsForge", "StarsForge", "SummonForge",
+                    "AimForge", "StretchForge", "ArrowForge"];
                 if (declaring.Assembly != assembly || !audited.Contains(declaring.Name, StringComparer.Ordinal))
-                    throw new NotSupportedException("HextechForgeAvailabilityOverrideNotAudited: " + declaring.FullName);
-                if (!(bool)predicate.Invoke(model, [player])!) { available[type] = null; return null; }
+                    assumed = true;
+                else if (!(bool)predicate.Invoke(model, [player])!) { available[type] = null; return null; }
             }
             // Non-HextechRelicBase forge types pass Catalog's rune-only check;
             // use the actual catalog for that metadata disposition, not a guess.
-            else if (!(bool)Invoke(catalog, "IsAvailableForPlayer", [typeof(RelicModel), typeof(Player)], null, model, player))
+            else if (!assumed && !(bool)Invoke(catalog, "IsAvailableForPlayer", [typeof(RelicModel), typeof(Player)], null, model, player))
             { available[type] = null; return null; }
-            return available[type] = new ModelKey(id.Category, id.Entry);
+            var key = new ModelKey(id.Category, id.Entry);
+            if (assumed) assumedAvailable.Add(key);
+            return available[type] = key;
         }
         ImmutableArray<ModelKey> Pool(IEnumerable types) => types.Cast<Type>().Select(Available)
             .Where(k => k.HasValue).Select(k => k!.Value).ToImmutableArray();
@@ -110,7 +114,7 @@ internal static class HextechShopForgeCapture
         string playerKey = player.NetId != 0 ? $"net:{player.NetId}" : $"slot:{run.GetPlayerSlotIndex(player)}";
         var snapshot = new HextechShopForgeSnapshot("", new(shopRelic.Id.Category, shopRelic.Id.Entry),
             run.Rng.StringSeed, run.CurrentActIndex, run.TotalFloor, playerKey, ordinal, player.Relics.Count,
-            weights, directGrant, silver, gold, prismatic, all);
+            weights, directGrant, silver, gold, prismatic, all) { AssumedAvailable = assumedAvailable.ToImmutable() };
         try
         {
             var builtIn = ((IEnumerable)Read<object>(ModType("HextechForgeRegistry"), "Registrations"))

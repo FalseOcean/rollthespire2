@@ -5,13 +5,15 @@ namespace RolltheSpire2.Search.FamilyExecution;
 internal static partial class WorldFamily
 {
     private static FilterBodyDescription PrepareCpu(PreparedFilter prepared, WorldFamilyReplay replay,
-        WorldFamilyGpuPlan? gpu, IRuntimeProfile profile, FilterPricingAuthority authority, string identity, int workers)
+        WorldFamilyGpuPlan? gpu, IRuntimeProfile profile, FilterPricingAuthority authority, string identity, int workers,
+        Func<ulong, bool>? smallTail)
     {
         bool numericalRoots = profile.ProfileId == RuntimeProfileId.Beta111;
         string revision = CpuRevision + (replay.Plan.Acts.Any(a => a.HasEncounterPredicate) ? ".EncounterQueues.20261105.v1" : "");
         if (replay.Plan.UsesChildShuffle) revision += ".Modern113";
         return new(prepared, revision, profile.ProfileId)
         {
+            SmallTailCpuMatcher = smallTail,
             WindowCapacity = 65536, CpuWorkers = workers, PlayersCount = authority.PlayersCount, InputIdentity = identity,
             PerformanceProjection = compact => CpuFilterExecution.Describe(Id, revision, workers, 65536, numericalRoots, false, compact),
             Cost = new()

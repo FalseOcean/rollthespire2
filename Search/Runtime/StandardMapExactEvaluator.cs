@@ -7,6 +7,9 @@ namespace RolltheSpire2.Search.Runtime;
 
 internal static class StandardMapExactEvaluator
 {
+    internal const string FlightTravelPolicy = "MapTravel.Flight";
+    internal const string RouteEvidenceCode = "StandardActMap.RouteSequence.Final";
+
     internal static SearchQueryEvaluation Evaluate(SearchModel request, string seed, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
@@ -16,22 +19,26 @@ internal static class StandardMapExactEvaluator
         if (conditions.Count == 0 && routes.Count == 0 && research is null) return SearchQueryEvaluation.Match();
         if (request.ProfileId != RolltheSpire2.Compatibility.RuntimeProfileId.Beta111)
             return SearchQueryEvaluation.Unsupported("StandardMap.Beta111Required");
+        var config = request.CompiledSearch.Context.AppliedCustomRun;
+        bool bigGame = config?.Has("BIG_GAME_HUNTER") == true;
+        bool flight = config?.Has("FLIGHT") == true;
         var values = new Dictionary<int,MapOutcomeSignature>();
-        var maps = new Dictionary<int,GeneratedStandardMap>();
-        GeneratedStandardMap Observe(int act)
+        var travel = new Dictionary<int, (MapNode Start, MapNode Boss)>();
+        (MapNode Start, MapNode Boss) Travel(int act)
         {
-            if (maps.TryGetValue(act, out var map)) return map;
-            // Independent source-faithful graph; never a numerical workspace snapshot.
-            map = Beta111StandardMapGenerator.GenerateStandardMap(seed, StandardMapFamily.Context(act,request.Ascension,
+            if (travel.TryGetValue(act, out var graph)) return graph;
+            var map = Beta111StandardMapGenerator.GenerateSearchMap(seed, StandardMapFamily.Context(act, request.Ascension,
                 request.Authority.VersionResolution.SemanticProfileId)
-                with { IsMultiplayer = request.Authority.PlayersCount > 1 }, token);
-            maps.Add(act, map);
-            return map;
+                with { IsMultiplayer = request.Authority.PlayersCount > 1 }, bigGame, token);
+            graph = map.TravelGraph(flight);
+            travel.Add(act, graph);
+            return graph;
         }
         bool match = StandardMapFamily.Matches(conditions,act =>
         {
             if (values.TryGetValue(act,out var value)) return value;
-            value=MapBasisScalars.Evaluate(Observe(act)); values.Add(act,value); return value;
+            var graph = Travel(act);
+            value=MapBasisScalars.Evaluate(graph.Start, graph.Boss); values.Add(act,value); return value;
         });
         if (!match) return SearchQueryEvaluation.NoMatch("StandardMap.PredicateRejected");
         var evidence = new List<SearchMatchEvidence>();
@@ -40,9 +47,10 @@ internal static class StandardMapExactEvaluator
         static string Positions(IEnumerable<MapPosition> path) => string.Join(">", path.Select(p => $"r{p.Row}:c{p.Column}"));
         if (research is not null)
         {
+            var start = Travel(1).Start;
             var result = research.Mode == ElitePrefixResearchMode.FloorSeven
-                ? ElitePrefixResearchEvaluator.EvaluateFloorSeven(Observe(1), token)
-                : ElitePrefixResearchEvaluator.Evaluate(Observe(1), research.ExtraMonsters, research.Unknowns, token);
+                ? ElitePrefixResearchEvaluator.EvaluateFloorSeven(start, token)
+                : ElitePrefixResearchEvaluator.Evaluate(start, research.ExtraMonsters, research.Unknowns, token);
             if (!result.Matches) return SearchQueryEvaluation.NoMatch("ElitePrefixResearch.AllPathsRejected");
             // This certifies the universal graph predicate, not a single route witness.
             evidence.Add(new("StandardActMap.ElitePrefixResearch.AllPaths.Final", Act:1, StreamDomain:"act_map",
@@ -54,11 +62,14 @@ internal static class StandardMapExactEvaluator
         }
         foreach (var route in routes)
         {
-            var result = MapRouteSequenceEvaluator.Evaluate(Observe(route.Act), route.ToSequenceQuery(), token);
+            var graph = Travel(route.Act);
+            var result = MapRouteSequenceEvaluator.Evaluate(graph.Start, graph.Boss, route.ToSequenceQuery(), token);
             if (!result.Matches) return SearchQueryEvaluation.NoMatch("StandardMap.RouteSequenceRejected");
             // Map path identity is evidence local to this Act graph, never an opening
             // choice or a commitment to follow this path in the real game.
-            evidence.Add(new("StandardActMap.RouteSequence.Final", Act:route.Act, StreamDomain:"act_map",
+            evidence.Add(new(RouteEvidenceCode, Act:route.Act, StreamDomain:"act_map",
+                ChoicePolicyId: flight ? FlightTravelPolicy : null,
+                EvidenceCode: bigGame ? new RolltheSpire2.Core.Prediction.EvidenceCode("search.map.big-game-hunter") : default,
                 ConditionId:$"M.StandardMap.RouteSequence.Act{route.Act}",
                 RouteId:$"act-{route.Act}:" + Positions(result.Path),
                 OutcomeId:string.Join("|", result.MatchedGroups.Select(group => "[" + Positions(group) + "]"))));

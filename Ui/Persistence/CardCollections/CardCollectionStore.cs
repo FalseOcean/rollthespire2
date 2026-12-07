@@ -1,9 +1,9 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using RolltheSpire2.Core.Collections;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Infrastructure.Diagnostics;
-using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Ui.Persistence;
 
@@ -15,7 +15,7 @@ internal sealed class CardCollectionStore
 {
     internal const int SchemaVersion = 1;
     private readonly string _directory;
-    private readonly JsonSerializerOptions _json = CreateJsonOptions();
+    private readonly JsonSerializerOptions _json = UserDocumentJson.StrictOptions();
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private readonly List<string> _loadIssues = [];
     private sealed record Entry(CardCollectionSnapshot Snapshot, string Path, byte[] Bytes);
@@ -97,7 +97,7 @@ internal sealed class CardCollectionStore
                 SchemaVersion = SchemaVersion, Id = saved.Id, Name = saved.Name,
                 Revision = saved.Revision, Cards = detached, UpdatedAtUtc = saved.UpdatedAtUtc
             }, _json);
-            SearchPersistenceFile.WriteAtomic(path, bytes);
+            AtomicFile.WriteAllBytes(path, bytes);
             _entries[saved.Id] = new(saved, path, bytes);
         }
         catch (Exception exception)
@@ -183,21 +183,16 @@ internal sealed class CardCollectionStore
     {
         try
         {
+            string messageKey = stage switch
+            {
+                "Load" => "issues.collection_load_failed",
+                "Save" => "issues.library_save_failed",
+                _ => "issues.library_failed"
+            };
             RuntimeIssueLedger.Current.Record(exception, "CardCollectionPersistenceFailed",
-                nameof(CardCollectionStore), stage, "issues.capture_failed", correlationId: path);
+                nameof(CardCollectionStore), stage, messageKey, correlationId: path);
         }
         catch { /* Diagnostics cannot replace the original persistence failure. */ }
-    }
-
-    private static JsonSerializerOptions CreateJsonOptions()
-    {
-        var json = new JsonSerializerOptions
-        {
-            WriteIndented = true,
-            UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
-        };
-        json.Converters.Add(new SearchWorkspace.ModelKeyJsonConverter());
-        return json;
     }
 
     private sealed class Document

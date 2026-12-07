@@ -13,11 +13,15 @@ public sealed record Beta111NormalMerchantProjection(
     Beta109RngStateSnapshot IncomingShopsState,
     Beta109RngStateSnapshot OutgoingShopsState,
     int UncommonAbsoluteCall,
-    int RareAbsoluteCall);
+    int RareAbsoluteCall)
+{
+    internal double UncommonPriceRoll { get; init; }
+    internal double RarePriceRoll { get; init; }
+}
 
 /// <summary>
 /// Versioned Shops continuation for the first five successful initial normal
-/// merchant inventories. Only the colorless identity calls consume draw values.
+/// merchant inventories, including each colorless identity and its initial price roll.
 /// </summary>
 public static class Beta111NormalMerchantShopsContinuation
 {
@@ -27,13 +31,13 @@ public static class Beta111NormalMerchantShopsContinuation
 
     // 0.113 constructs relics/potions first (14), then five character
     // cards (rarity, identity, upgrade, price each), U/R and the sale.
-    internal readonly record struct Calls(int Total, int Uncommon, int Rare)
+    internal readonly record struct Calls(int Total, int Uncommon, int Rare, int UpgradeCallsOnShops)
     {
         internal int At(int ordinal, bool uncommon) => (ordinal - 1) * Total + (uncommon ? Uncommon : Rare);
     }
 
-    internal static Calls For(bool modern) => modern ? new(42, 35, 38) :
-        new(CallsPerMerchant, UncommonCallWithinMerchant, RareCallWithinMerchant);
+    internal static Calls For(bool modern) => modern ? new(42, 35, 38, 1) :
+        new(CallsPerMerchant, UncommonCallWithinMerchant, RareCallWithinMerchant, 0);
 
     internal static bool HasUnconditionalPotionStock(IReadOnlyList<NeowEffectPotionSnapshot>? stock) =>
         stock != null && new[] { EffectPotionRarity.Common, EffectPotionRarity.Uncommon, EffectPotionRarity.Rare }
@@ -83,10 +87,12 @@ public static class Beta111NormalMerchantShopsContinuation
 
         Burn(shops, calls.Uncommon - 1, merchantOrdinal, "pre-colorless");
         ModelKey uncommon = shops.NextModelKey(uncommonPool, $"merchant-{merchantOrdinal}:colorless-uncommon");
-        Burn(shops, calls.Rare - calls.Uncommon - 1, merchantOrdinal, "between-colorless");
+        Burn(shops, calls.UpgradeCallsOnShops, merchantOrdinal, "uncommon-upgrade");
+        double uncommonPrice = shops.NextDouble($"merchant-{merchantOrdinal}:uncommon-price");
         ModelKey rare = shops.NextModelKey(rarePool, $"merchant-{merchantOrdinal}:colorless-rare");
-
-        Burn(shops, calls.Total - calls.Rare, merchantOrdinal, "post-colorless");
+        Burn(shops, calls.UpgradeCallsOnShops, merchantOrdinal, "rare-upgrade");
+        double rarePrice = shops.NextDouble($"merchant-{merchantOrdinal}:rare-price");
+        Burn(shops, calls.Total - calls.Rare - calls.UpgradeCallsOnShops - 1, merchantOrdinal, "post-colorless");
 
         if (shops.CallCount - baseCall != calls.Total)
             throw new InvalidOperationException("MerchantShopsContinuationCallCountInvariant");
@@ -98,7 +104,8 @@ public static class Beta111NormalMerchantShopsContinuation
             incoming,
             shops.CaptureState(),
             baseCall + calls.Uncommon,
-            baseCall + calls.Rare);
+            baseCall + calls.Rare)
+        { UncommonPriceRoll = uncommonPrice, RarePriceRoll = rarePrice };
     }
 
     private static void Burn(Beta109WorldRng shops, int count, int ordinal, string stage)

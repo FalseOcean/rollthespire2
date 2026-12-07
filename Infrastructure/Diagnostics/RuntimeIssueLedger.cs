@@ -12,6 +12,10 @@ internal sealed record RuntimeIssue(
     DateTimeOffset LastOccurredUtc, long OccurrenceCount, string ExceptionDetail)
 {
     public bool HasException { get; init; }
+    public DateTimeOffset? RecoveredUtc { get; init; }
+
+    internal string CopyableEvidence() =>
+        $"{Code}\n{Source}/{Stage}\n{CorrelationId}\n{ExceptionDetail}";
 }
 
 /// <summary>
@@ -45,6 +49,21 @@ internal sealed class RuntimeIssueLedger
     public IReadOnlyList<RuntimeIssue> Snapshot()
     {
         lock (_sync) return _recent.Reverse().ToArray();
+    }
+
+    internal void MarkRecovered(string code, string source, string stage, string correlationId)
+    {
+        lock (_sync)
+        {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var (key, node) in _groups)
+            {
+                if (key.Code != code || key.Source != source || key.Stage != stage ||
+                    key.CorrelationId != correlationId || node.Value.RecoveredUtc is not null) continue;
+                node.Value = node.Value with { RecoveredUtc = now };
+                if (_revision < long.MaxValue) _revision++;
+            }
+        }
     }
 
     // A repeated observation of the same thrown instance is not a new occurrence.
@@ -101,7 +120,7 @@ internal sealed class RuntimeIssueLedger
         }
         else
         {
-            issue = node!.Value with { LastOccurredUtc = now,
+            issue = node!.Value with { LastOccurredUtc = now, RecoveredUtc = null,
                 OccurrenceCount = node.Value.OccurrenceCount == long.MaxValue ? long.MaxValue : node.Value.OccurrenceCount + 1 };
             node.Value = issue;
             _recent.Remove(node); _recent.AddLast(node);

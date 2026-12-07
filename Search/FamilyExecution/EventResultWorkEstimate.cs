@@ -25,7 +25,7 @@ internal static class EventResultWorkEstimate
                 c.Kind == EventResultConditionKind.MorphicGroveGroupInitialBasicsContains ? 35 : 20) +
             20 * scalar + 160 * opportunities + 4 * Math.Max(0, rows.Length - 1);
         double gpu = .35 + (trash ? .3 : 0) + (fake ? .7 : 0) + .08 * colors +
-            .25 * transforms + .15 * scalar + .04 * Math.Max(0, rows.Length - 1);
+            .25 * transforms + .15 * (scalar + opportunities) + .04 * Math.Max(0, rows.Length - 1);
         return (cpu, gpu, $"E.OperatorGroupAndWhitelistAnchors;TrashFacts={(trash ? 1 : 0)};FakeFacts={(fake ? 1 : 0)};" +
             $"ColorInventory={colors};TransformCalls={transforms};ScalarGroups={scalar};ConditionalOpportunities={opportunities};Comparisons={rows.Length};" +
             "SharedFactsOnce;NoTargetOrFullPredicateOrderKey;NoEarlyRejectDiscount");
@@ -33,6 +33,18 @@ internal static class EventResultWorkEstimate
 
     internal static FamilyPhysicalQuote? Gpu(EventResultFamilyPlan plan, FamilyPhysicalQuoteRequest g)
     {
+        if (plan.NumericalVariant == GpuNumericalVariant.NativeFloat64 &&
+            plan.TransformIntervalSecondDrawReach is double secondDraw)
+        {
+            // Rounded standalone interval dispatch slopes from 2^19 to 2^23
+            // inputs. Keep lane divergence on the conditional second mantissa.
+            double active = Math.Min(1, 32 * secondDraw);
+            double emission = plan.Survival.SurvivalProbability ?? 1;
+            double ns = (g.CompactInput ? .14 : .12) + .03 * active + .22 * emission;
+            return FamilyCoarsePricing.Gpu("E.EventResult", "E.TransformIntervals", ns, plan.Capacity, g,
+                $"E.PrefixIntervalDenseCompact.20261207;SecondDrawReach={secondDraw:G17};" +
+                $"Active32UpperBound={active:G17};ExpectedEmission={emission:G17};T.FixedPoolOutputAnchor", 100);
+        }
         var work = Work(plan, plan.Conditions);
         return FamilyCoarsePricing.Gpu("E.EventResult", "E.OperatorFacts", work.Gpu,
             plan.Capacity, g, work.Evidence, 100);

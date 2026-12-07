@@ -32,8 +32,8 @@ internal sealed partial class QueryWorkbenchFrame : Control
     private const float CenterLeft = WorkspaceLayout.CenterLeft;
     private const float RightRailLeft = WorkspaceLayout.RightRailLeft;
     private const float CenterWidth = WorkspaceLayout.CenterWidth;
-    private float CharacterTop => _multiplayer ? ContextTop + 124 : ContextTop + 42;
-    private float ConditionActionsTop => CharacterTop + (_multiplayer || _useFullUnlocks ? 110 : 86);
+    private float CharacterTop => _multiplayer ? ContextTop + (ShowsLobbyControl ? 164 : 122) : ContextTop + (ShowsLobbyControl ? 84 : 42);
+    private float ConditionActionsTop => CharacterTop + (ShowsUnlockStatus ? 110 : 86);
     private float DomainTop => ConditionActionsTop + ConditionActionsHeight + 42;
     private const float DomainRowHeight = 40;
     private ScrollContainer? _domainScroll;
@@ -54,7 +54,6 @@ internal sealed partial class QueryWorkbenchFrame : Control
     private readonly MegaCrit.Sts2.Core.Unlocks.SerializableUnlockState?[] _lobbyUnlocks = Enumerable.Range(0, MaximumPreviewPlayers).Select(_ => (MegaCrit.Sts2.Core.Unlocks.SerializableUnlockState?)MegaCrit.Sts2.Core.Unlocks.UnlockState.all.ToSerializable()).ToArray();
     private readonly Dictionary<int, Button> _seatButtons = [];
     private MegaCrit.Sts2.Core.Multiplayer.Game.Lobby.StartRunLobby? _readLobby;
-    private string _readRoster = "";
     private double _rosterPoll;
     // Godot embeds popup Windows on canvas layer 1024. This text-only layer
     // remains above them without creating another window or intercepting input.
@@ -65,7 +64,7 @@ internal sealed partial class QueryWorkbenchFrame : Control
     private int _soloAscension = 10;
     private readonly ModelKey[] _seatCharacters = Enumerable.Repeat(BaseGameModelKeys.Characters.Ironclad, MaximumPreviewPlayers).ToArray();
 
-    private readonly ModelKey[] _characters = RuntimeCharacterCatalogCapture.Capture().EffectiveCharacters.ToArray();
+    private ModelKey[] _characters;
     private Label? _currentDomain;
     private readonly ObjectPickerPanel _objectPicker;
     private readonly NeowSearchEditor _neowEditor;
@@ -85,6 +84,11 @@ internal sealed partial class QueryWorkbenchFrame : Control
         RolltheSpire2.Ui.Workspace.SearchWorkspace persistence)
     {
         _runtime = runtime; _persistence = persistence;
+        if (OrdinarySearchData.TryGet(runtime.Detection.NormalizedVersion, out var ordinary))
+            _ordinarySearchData = ordinary;
+        _characters = SearchEnvironmentCharacters();
+        _useFullUnlocks = !CompatibleSearch;
+        _editorInputs = new EditorInputs(persistence);
         _domainIcons = new SearchCategoryTabIconProvider(_icons);
         _objectPicker = new ObjectPickerPanel();
         AddChild(_objectPicker);
@@ -98,8 +102,13 @@ internal sealed partial class QueryWorkbenchFrame : Control
         _relicEditor = new RelicSequenceSearchEditor(runtime, _objectPicker) { Visible = false };
         AddChild(_relicEditor);
         _ancientEditor = new AncientSearchEditor(runtime) { Visible = false };
+        _combatEditor.PlayConfig = () => ActiveCustomRun;
+        _ancientEditor.StarterDeckReplaced = () => ActiveCustomRun?.ClearsStarterDeck == true;
+        _ancientEditor.PandoraAvailable = () => ActiveCustomRun?.ClearsStarterDeck != true;
+        _shopEditor.AllowsBagRelic = _relicEditor.AllowsBagRelic = key => ActiveCustomRun?.AllowsBagRelic(key) != false;
         AddChild(_ancientEditor);
         _eventEditor = new EventSearchEditor(runtime) { Visible = false, Picker = _objectPicker };
+        _eventEditor.StarterDeckReplaced = () => ActiveCustomRun?.ClearsStarterDeck == true;
         AddChild(_eventEditor);
         _actInformationEditor = new ActInformationSearchEditor(runtime, persistence) { Visible = false };
         AddChild(_actInformationEditor);
@@ -107,7 +116,8 @@ internal sealed partial class QueryWorkbenchFrame : Control
         // rebuilt when their peer changes that state.
         _eventEditor.UnknownRoomPrefixChanged += () => _renderedEditorDomains.Remove("map");
         _actInformationEditor.UnknownRoomPrefixChanged += () => _renderedEditorDomains.Remove("events");
-        _transformationEditor = new TransformationSearchEditor(PickTransformationCards) { Visible = false };
+        _transformationEditor = new TransformationSearchEditor(PickTransformationCards) { Visible = false,
+            StarterDeckReplaced = () => ActiveCustomRun?.ClearsStarterDeck == true };
         AddChild(_transformationEditor);
         _neowEditor.TransformTakenOver = (slot, source) => !_multiplayer && _transformationEditor.IsTakenOver(slot, source);
         _eventEditor.TransformTakenOver = (slot, source) => !_multiplayer && _transformationEditor.IsTakenOver(slot, source);
@@ -159,9 +169,14 @@ internal sealed partial class QueryWorkbenchFrame : Control
         {
             bool visible = IsVisibleInTree();
             if (GodotObject.IsInstanceValid(_searchTooltipLayer)) _searchTooltipLayer.Visible = visible;
-            if (visible) RefreshEnvironmentInputs();
+            if (visible)
+            {
+                RefreshEnvironmentInputs();
+                if (_followLobby && !_persistence.Runtime.Receiving) SyncSearchLobby();
+            }
             if (!visible)
             {
+                StopResultCheck();
                 SuspendProbabilityPreview();
                 if (GodotObject.IsInstanceValid(_searchTooltipHost)) _searchTooltipHost.Dismiss();
             }
@@ -181,26 +196,27 @@ internal sealed partial class QueryWorkbenchFrame : Control
         // This retained page only does presentation while its ancestors are visible.
         if (!IsVisibleInTree()) return;
         PollProduction(delta);
+        PollResultChecks(delta);
         UpdateRuntimeVisibility();
         UpdateDomainCounts(); UpdateConditionActions();
-        if (_readLobby is null) return;
-        _rosterPoll -= delta;
-        if (_rosterPoll > 0) return;
-        _rosterPoll = 1;
-        // A captured player's status must not silently transfer to a replacement in the same slot.
-        if (!_persistence.Runtime.Receiving && DropExpiredLobby())
-        {
-            UpdateSeatReadLabels();
-            RefreshEditorContexts();
-            Receipt("query.context.roster_changed");
-        }
+        PollSearchLobby(delta);
     }
 
     public bool CloseModal() => ClosePresetModal() || _objectPicker.ClosePicker() || _eventEditor.CloseQueuePicker();
 
+    public override void _EnterTree()
+    {
+        _persistence.SearchEnvironmentChanging += BeforeSearchEnvironmentChange;
+        _persistence.SearchEnvironmentChanged += OnSearchEnvironmentChanged;
+    }
+
     public override void _ExitTree()
     {
+        StopResultCheck();
         CloseSearch();
+        UnsubscribeSoloLobby();
+        _persistence.SearchEnvironmentChanging -= BeforeSearchEnvironmentChange;
+        _persistence.SearchEnvironmentChanged -= OnSearchEnvironmentChanged;
         TryAuxiliary(() =>
         {
             if (GodotObject.IsInstanceValid(_objectPicker))

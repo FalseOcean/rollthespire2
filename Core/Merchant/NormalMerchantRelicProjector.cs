@@ -1,6 +1,7 @@
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Relics;
 using RolltheSpire2.Core.Rng;
 using RolltheSpire2.Core.World;
@@ -9,10 +10,14 @@ using RolltheSpire2.Core.World.Snapshots;
 namespace RolltheSpire2.Core.Merchant;
 
 public sealed record NormalMerchantRelicSlot(RelicSequenceKind Rarity, ModelKey? RelicKey);
-public sealed record NormalMerchantRelics(int MerchantOrdinal, NormalMerchantRelicSlot Left, NormalMerchantRelicSlot Middle);
+public sealed record NormalMerchantRelics(int MerchantOrdinal, NormalMerchantRelicSlot Left, NormalMerchantRelicSlot Middle)
+{
+    internal NormalMerchantRelicQuotes? Quotes { get; init; }
+}
+internal sealed record NormalMerchantRelicQuotes(int? Left, int? Middle, ModelKey? RightRelic, int? Right);
 public sealed record NormalMerchantRelicProjection(IReadOnlyList<NormalMerchantRelics> Merchants, string IssueCode);
 
-/// <summary>Solo 0.113 standard shop initial stock before late Act 3 eligibility changes.</summary>
+/// <summary>Normal 0.113+ shelves from the selected player's bag and Shops stream.</summary>
 public static class NormalMerchantRelicProjector
 {
     public const int MerchantCount = Beta111NormalMerchantColorlessSequenceProjector.MerchantCount;
@@ -23,12 +28,35 @@ public static class NormalMerchantRelicProjector
     {
         if (merchantCount is < 1 or > MerchantCount) throw new ArgumentOutOfRangeException(nameof(merchantCount));
         if (authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113 ||
-            authority.PlayersCount != 1 || authority.PlayerSlotIndex != 0 ||
-            authority.PredictionGameMode != WorldGameMode.Singleplayer)
+            authority.PlayersCount != 1 || authority.PlayerSlotIndex != 0 || authority.PredictionGameMode != WorldGameMode.Singleplayer)
             return new([], "NormalMerchantRelicsRequiresSolo113");
+        return ProjectForSeat(rootHash, authority, initialSequences, merchantCount, null);
+    }
 
-        var bags = BuildBags(initialSequences);
-        var shops = new Xoshiro256StarStar(Beta111Profile.Instance.DeriveNamedStreamSeed(rootHash, "shops"));
+    internal static NormalMerchantRelicProjection ProjectForSeat(ulong rootHash, RuntimeContextAuthoritySnapshot authority,
+        RelicSequencePredictionResult initialSequences, int merchantCount, Func<ModelKey, int?>? merchantCost)
+    {
+        if (merchantCount is < 1 or > MerchantCount) throw new ArgumentOutOfRangeException(nameof(merchantCount));
+        if (authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113 ||
+            authority.PlayerSlotIndex < 0 || authority.PlayerSlotIndex >= authority.PlayersCount)
+            return new([], "NormalMerchantRelicsSeatUnavailable");
+
+        var bags = BuildBags(initialSequences, authority.PlayersCount);
+        ulong playerSeed = unchecked(rootHash + (ulong)authority.PlayerSlotIndex);
+        var shops = new Xoshiro256StarStar(Beta111Profile.Instance.DeriveNamedStreamSeed(playerSeed, "shops"));
+        ModelKey? Pull(RelicSequenceKind kind, int ordinal)
+        {
+            if (kind != RelicSequenceKind.Shop) return bags?.Pull(kind);
+            var fallback = bags?.ConsumeShopSlot();
+            return merchantCost is null ? fallback : KnownExclusiveSlot(initialSequences, ordinal) ?? fallback;
+        }
+        return ProjectShelves(authority, shops, merchantCount, Pull, merchantCost, initialSequences.IssueCode);
+    }
+
+    internal static NormalMerchantRelicProjection ProjectShelves(RuntimeContextAuthoritySnapshot authority,
+        Xoshiro256StarStar shops, int merchantCount, Func<RelicSequenceKind, int, ModelKey?> pull,
+        Func<ModelKey, int?>? merchantCost, string missingBagIssue)
+    {
         int calls = Beta111NormalMerchantShopsContinuation.For(true).Total;
         var merchants = new List<NormalMerchantRelics>(merchantCount);
         string issue = string.Empty;
@@ -37,11 +65,22 @@ public static class NormalMerchantRelicProjector
             // Relic rarities are the first two calls. Later ordinals also
             // require the preceding successful inventory's consumption shape.
             var start = shops.Clone();
-            var left = Slot();
-            var middle = Slot();
-            merchants.Add(new(ordinal, left, middle));
+            var left = Slot(ordinal);
+            var middle = Slot(ordinal);
             // Slot three can draw Common when the Shop-only bucket runs out.
-            bags?.ConsumeShopSlot();
+            var right = pull(RelicSequenceKind.Shop, ordinal);
+            var merchant = new NormalMerchantRelics(ordinal, left, middle);
+            if (merchantCost is not null)
+            {
+                var prices = shops.Clone();
+                int? Quote(ModelKey? key)
+                {
+                    float roll = MerchantRelicPrice.Roll(prices);
+                    return key is { } id && merchantCost(id) is int cost ? MerchantRelicPrice.Calculate(cost, roll) : null;
+                }
+                merchant = merchant with { Quotes = new(Quote(left.RelicKey), Quote(middle.RelicKey), right, Quote(right)) };
+            }
+            merchants.Add(merchant);
             if (ordinal < merchantCount && authority.EffectAuthority?.MerchantInitialInventoryShapeExact != true &&
                 Beta111NormalMerchantShopsContinuation.CheckPotionStock(authority.EffectAuthority?.MerchantPotionStock, start, ordinal) is { } lost)
             {
@@ -52,16 +91,26 @@ public static class NormalMerchantRelicProjector
         }
         return new(merchants, issue);
 
-        NormalMerchantRelicSlot Slot()
+        NormalMerchantRelicSlot Slot(int ordinal)
         {
             float roll = shops.NextFloat();
             var rarity = roll < .5f ? RelicSequenceKind.Common :
                 roll < .83f ? RelicSequenceKind.Uncommon : RelicSequenceKind.Rare;
-            var key = bags?.Pull(rarity);
+            var key = pull(rarity, ordinal);
             if (key is null)
-                issue = initialSequences.IssueCode.Length > 0 ? initialSequences.IssueCode : "NormalMerchantRelicsMissingBagEligibility";
+                issue = missingBagIssue.Length > 0 ? missingBagIssue : "NormalMerchantRelicsMissingBagEligibility";
             return new(rarity, key);
         }
+    }
+
+    // The exclusive prefix does not depend on the earlier shops' price or
+    // potion RNG. When it ends, only a full inventory replay can name a fallback.
+    internal static ModelKey? KnownExclusiveSlot(RelicSequencePredictionResult? sequence, int ordinal)
+    {
+        var entries = sequence?.GetPlayerLane(RelicSequenceKind.Shop)?.FullEntries;
+        return ordinal > 0 && entries is not null && entries.Count >= ordinal &&
+            entries.Take(ordinal).All(e => e.ShopEligible == true && e.Precision == PredictionPrecision.Exact)
+            ? entries[ordinal - 1].RelicKey : null;
     }
 
     // When an entry's eligibility is unknown, the two bounds consume the most
@@ -78,12 +127,14 @@ public static class NormalMerchantRelicProjector
         internal int PossibleShopStock;
         internal int CertainShopStock;
 
-        internal void ConsumeShopSlot()
+        internal ModelKey? ConsumeShopSlot()
         {
+            if (PossibleShopStock == 0 && CertainShopStock == 0) return Pull(RelicSequenceKind.Common);
             if (PossibleShopStock > 0) PossibleShopStock--;
             else Pull(Possible, RelicSequenceKind.Common);
             if (CertainShopStock > 0) CertainShopStock--;
             else Pull(Certain, RelicSequenceKind.Common);
+            return null;
         }
 
         internal ModelKey? Pull(RelicSequenceKind rolled)
@@ -107,7 +158,7 @@ public static class NormalMerchantRelicProjector
         }
     }
 
-    private static Bags? BuildBags(RelicSequencePredictionResult sequence)
+    private static Bags? BuildBags(RelicSequencePredictionResult sequence, int players)
     {
         if (sequence.Status != SeedDomainEvaluationStatus.Evaluated || sequence.RngSemantics != RngSemanticProfileId.Modern113) return null;
         var stock = sequence.ShopStockCount ?? (Certain: 0, Possible: int.MaxValue);
@@ -123,7 +174,8 @@ public static class NormalMerchantRelicProjector
             foreach (var entry in lane.FullEntries)
             {
                 var key = entry.RelicKey;
-                if (key == BaseGameModelKeys.Relics.MassiveScroll) continue;
+                if (players == 1 && key == BaseGameModelKeys.Relics.MassiveScroll ||
+                    players > 1 && (key == BaseGameModelKeys.Relics.SilverCrucible || key == BaseGameModelKeys.Relics.WingedBoots)) continue;
                 bool? allowed = entry.ShopEligible;
                 if (key == StandardOpeningRelicEligibility.LastingCandy)
                     allowed &= sequence.EarlyLastingCandyEligible;

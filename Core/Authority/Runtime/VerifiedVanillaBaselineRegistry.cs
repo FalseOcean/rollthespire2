@@ -1,3 +1,5 @@
+using RolltheSpire2.Compatibility;
+
 namespace RolltheSpire2.Core.Authority.Runtime;
 
 /// <summary>
@@ -67,74 +69,73 @@ internal static class RuntimeAuthorityInterpreter
     public static RuntimeAuthorityInterpretation Interpret(RuntimeAuthoritySnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        VerifiedVanillaBaseline[] schemaBaselines = VerifiedVanillaBaselineRegistry.GetAll()
-            .Where(item => item.FingerprintSchemaVersion == snapshot.FingerprintSchemaVersion)
-            .ToArray();
-        if (!snapshot.Fingerprint.Complete || string.IsNullOrWhiteSpace(snapshot.Fingerprint.OverallSemanticHash))
-        {
-            return RuntimeAuthorityInterpretation.Unverified("RuntimeFingerprintIncomplete");
-        }
-        if (schemaBaselines.Length == 0)
-        {
-            return RuntimeAuthorityInterpretation.Unverified("NoVerifiedBaselineForFingerprintSchema");
-        }
-
-        VerifiedVanillaBaseline? exactSemanticMatch = FindFingerprintMatch(
-            schemaBaselines, snapshot.GameVersion, snapshot.Fingerprint.OverallSemanticHash);
-        VerifiedVanillaBaseline? sameVersion = schemaBaselines.FirstOrDefault(item =>
-            string.Equals(item.GameVersion, snapshot.GameVersion, StringComparison.OrdinalIgnoreCase));
-
-        SemanticEnvironmentStatus environmentStatus;
-        string matchedVersion = string.Empty;
-        string reason;
-        if (exactSemanticMatch is not null)
-        {
-            matchedVersion = exactSemanticMatch.GameVersion;
-            if (string.Equals(exactSemanticMatch.GameVersion, snapshot.GameVersion, StringComparison.OrdinalIgnoreCase))
-            {
-                environmentStatus = SemanticEnvironmentStatus.VerifiedVanillaMatch;
-                reason = "RuntimeSemanticFingerprintMatchesVerifiedSameVersionBaseline";
-            }
-            else
-            {
-                environmentStatus = SemanticEnvironmentStatus.KnownBaselineMatchButGameVersionUnverified;
-                reason = "RuntimeSemanticFingerprintMatchesVerifiedDifferentVersionBaseline";
-            }
-        }
-        else
-        {
-            environmentStatus = SemanticEnvironmentStatus.SemanticMismatch;
-            reason = sameVersion is not null
-                ? "RuntimeSemanticFingerprintDiffersFromVerifiedSameVersionBaseline"
-                : "UnverifiedGameVersionDiffersFromAllKnownVerifiedBaselines";
-        }
+        var content = InterpretVanillaContent(snapshot.GameVersion, snapshot.FingerprintSchemaVersion,
+            snapshot.Fingerprint.DomainHashes);
 
         // Vanilla unlock coverage uses an Owner-verified baseline universe, never the
         // current runtime all-unlocks universe. This prevents mod-added unlockables from
         // changing the meaning of "vanilla full unlock".
-        VerifiedVanillaBaseline? unlockBaseline = sameVersion ?? exactSemanticMatch;
         (VanillaUnlockOverallStatus overallUnlock, IReadOnlyList<VanillaUnlockDomainCoverage> coverage) =
-            BuildVanillaUnlockCoverage(snapshot, unlockBaseline);
+            BuildVanillaUnlockCoverage(snapshot, content.Baseline);
 
-        // Domain-level MATCH/MISMATCH is meaningful only when we have a concrete
-        // comparison baseline: same-version when available, otherwise the exact
-        // cross-version semantic match. We deliberately do not pick an arbitrary old
-        // baseline for an unknown-version mismatch.
-        VerifiedVanillaBaseline? comparisonBaseline = sameVersion ?? exactSemanticMatch;
-        IReadOnlyList<RuntimeAuthorityDomainComparison> comparisons =
-            BuildDomainComparisons(snapshot, comparisonBaseline);
-
+        string baselineVersion = content.Baseline?.GameVersion ?? string.Empty;
         return new RuntimeAuthorityInterpretation(
-            environmentStatus,
-            matchedVersion,
-            comparisonBaseline?.GameVersion ?? string.Empty,
-            reason,
+            content.Status,
+            content.Status is SemanticEnvironmentStatus.VerifiedVanillaMatch or
+                SemanticEnvironmentStatus.KnownBaselineMatchButGameVersionUnverified ? baselineVersion : string.Empty,
+            baselineVersion,
+            content.Reason,
             overallUnlock,
             coverage,
-            comparisons,
-            BaselineSchemaCompatible: true,
-            SameGameVersionBaselineKnown: sameVersion is not null,
-            DiffersFromKnownBaselines: exactSemanticMatch is null);
+            content.Domains,
+            content.BaselineSchemaCompatible,
+            content.SameGameVersionBaselineKnown,
+            content.DiffersFromKnownBaselines);
+    }
+
+    public static RuntimeVanillaContentComparison InterpretVanillaContent(string gameVersion,
+        int schemaVersion, IReadOnlyDictionary<string, string> domainHashes)
+    {
+        var baselines = VerifiedVanillaBaselineRegistry.GetAll()
+            .Where(item => item.FingerprintSchemaVersion == schemaVersion)
+            .Select(baseline => (Baseline: baseline, Domains: CompareContentDomains(domainHashes, baseline.DomainHashes)))
+            .ToArray();
+        if (baselines.Length == 0)
+            return new(SemanticEnvironmentStatus.Unverified, null, "NoVerifiedBaselineForFingerprintSchema", [],
+                false, false, false);
+
+        static bool HasMismatch(IReadOnlyList<RuntimeAuthorityDomainComparison> domains) =>
+            domains.Any(domain => domain.Status == RuntimeAuthorityDomainComparisonStatus.Mismatch);
+        static bool AllMatch(IReadOnlyList<RuntimeAuthorityDomainComparison> domains) =>
+            domains.All(domain => domain.Status == RuntimeAuthorityDomainComparisonStatus.Match);
+
+        bool differsFromAll = baselines.All(item => HasMismatch(item.Domains));
+        string actualVersion = GameVersionIdentity.From(gameVersion).ExactVersion;
+        var sameVersion = baselines.FirstOrDefault(item => item.Baseline.GameVersion == actualVersion);
+        if (sameVersion.Baseline is not null)
+        {
+            var (status, reason) = HasMismatch(sameVersion.Domains)
+                ? (SemanticEnvironmentStatus.SemanticMismatch, "RuntimeContentDiffersFromVerifiedSameVersionBaseline")
+                : AllMatch(sameVersion.Domains)
+                    ? (SemanticEnvironmentStatus.VerifiedVanillaMatch, "RuntimeContentMatchesVerifiedSameVersionBaseline")
+                    : (SemanticEnvironmentStatus.Unverified, "RuntimeContentIncomplete");
+            return new(status, sameVersion.Baseline, reason, sameVersion.Domains, true, true, differsFromAll);
+        }
+
+        var match = baselines.FirstOrDefault(item => AllMatch(item.Domains));
+        if (match.Baseline is not null)
+            return new(SemanticEnvironmentStatus.KnownBaselineMatchButGameVersionUnverified, match.Baseline,
+                "RuntimeContentMatchesVerifiedDifferentVersionBaseline", match.Domains, true, false, false);
+        if (!differsFromAll)
+            return new(SemanticEnvironmentStatus.Unverified, null, "RuntimeContentIncomplete", [], true, false, false);
+
+        // A mixture can rule out every known version without any one domain
+        // differing from every version. Report only independently proven differences.
+        var differences = baselines[0].Domains.Where((_, index) => baselines.All(item =>
+            item.Domains[index].Status == RuntimeAuthorityDomainComparisonStatus.Mismatch))
+            .Select(domain => domain with { BaselineHash = string.Empty }).ToArray();
+        return new(SemanticEnvironmentStatus.SemanticMismatch, null,
+            "RuntimeContentDiffersFromAllKnownVerifiedBaselines", differences, true, false, true);
     }
 
     // Several patches can have the same observed content. Prefer the player's exact patch.
@@ -146,26 +147,23 @@ internal static class RuntimeAuthorityInterpreter
             ?? matches.FirstOrDefault();
     }
 
-    private static IReadOnlyList<RuntimeAuthorityDomainComparison> BuildDomainComparisons(
-        RuntimeAuthoritySnapshot snapshot,
-        VerifiedVanillaBaseline? baseline)
+    // Callers supply hashes from the same schema. Unlock and build metadata are
+    // deliberately outside the seven-domain comparison.
+    public static IReadOnlyList<RuntimeAuthorityDomainComparison> CompareContentDomains(
+        IReadOnlyDictionary<string, string> current, IReadOnlyDictionary<string, string> reference)
     {
-        if (baseline is null) return Array.Empty<RuntimeAuthorityDomainComparison>();
-        var output = new List<RuntimeAuthorityDomainComparison>();
-        foreach (string domain in RuntimeAuthorityDomains.Schema1SemanticDomains)
+        return RuntimeAuthorityDomains.Schema1SemanticDomains.Select(domain =>
         {
-            string runtimeHash = snapshot.Fingerprint.GetDomainHash(domain);
-            baseline.DomainHashes.TryGetValue(domain, out string? baselineHash);
-            baselineHash ??= string.Empty;
+            string runtimeHash = current.GetValueOrDefault(domain) ?? string.Empty;
+            string baselineHash = reference.GetValueOrDefault(domain) ?? string.Empty;
             RuntimeAuthorityDomainComparisonStatus status =
                 string.IsNullOrWhiteSpace(runtimeHash) || string.IsNullOrWhiteSpace(baselineHash)
                     ? RuntimeAuthorityDomainComparisonStatus.Unavailable
                     : string.Equals(runtimeHash, baselineHash, StringComparison.OrdinalIgnoreCase)
                         ? RuntimeAuthorityDomainComparisonStatus.Match
                         : RuntimeAuthorityDomainComparisonStatus.Mismatch;
-            output.Add(new RuntimeAuthorityDomainComparison(domain, status, runtimeHash, baselineHash));
-        }
-        return output;
+            return new RuntimeAuthorityDomainComparison(domain, status, runtimeHash, baselineHash);
+        }).ToArray();
     }
 
     private static (VanillaUnlockOverallStatus, IReadOnlyList<VanillaUnlockDomainCoverage>) BuildVanillaUnlockCoverage(

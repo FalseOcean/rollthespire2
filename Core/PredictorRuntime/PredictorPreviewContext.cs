@@ -94,9 +94,19 @@ internal sealed partial class PredictorRun
         var context = Context;
         if (policy == PredictorRoutePreviewPolicy.LiveMapDefaults)
         {
-            var relics = (context.Live?.PendingCauses ?? []).Select(c => c.UnmodeledRelic).OfType<ModelKey>().ToHashSet();
-            context = context with { DrawingUnmodeledRelics = relics, Live = context.Live is { } live
-                ? live with { PendingCauses = live.PendingCauses.Where(c => c.UnmodeledRelic == null).ToImmutableArray() } : null };
+            var live = context.Live;
+            var causes = live?.PendingCauses ?? [];
+            // The current inventory, unlocks and streams were already captured.
+            // This policy omits only unimplemented future effects.
+            context = context with
+            {
+                DrawingUnmodeledRelics = causes.Select(c => c.UnmodeledRelic).OfType<ModelKey>().ToHashSet(),
+                DrawingUnmodeledExternalSources = causes.Where(c => c.UnmodeledRelic == null)
+                    .Select(c => c.UnmodeledExternalHookSource).OfType<ModelKey>().Distinct()
+                    .OrderBy(key => key.Serialized, StringComparer.Ordinal).ToImmutableArray(),
+                Live = live == null ? null : live with { PendingCauses = causes.Where(c =>
+                    c.UnmodeledRelic == null && c.UnmodeledExternalHookSource == null).ToImmutableArray() }
+            };
         }
         var copy = new PredictorRun(context, _checkpoints, Revision)
         { CombatDefaults = CombatDefaults, AutomaticRewardPickup = AutomaticRewardPickup };

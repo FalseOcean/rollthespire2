@@ -37,7 +37,7 @@ internal sealed class MapRouteSet
     public BigInteger Count => _counts[0];
     public int Value { get; }
 
-    public MapRouteSet(MapPrediction map, MapPointType? metric = null, bool minimize = false)
+    public MapRouteSet(MapPrediction map, MapPointType? metric = null, bool minimize = false, bool freeTravel = false)
     {
         _nodes = map.Points.OrderBy(p => p.Position.Row).ThenBy(p => p.Position.Column).ToArray();
         if (_nodes.Length < 2 || _nodes[0].Position.Row == _nodes[1].Position.Row)
@@ -48,9 +48,11 @@ internal sealed class MapRouteSet
         _next = new int[_nodes.Length][];
         _counts = new BigInteger[_nodes.Length];
         var scores = new int[_nodes.Length];
+        var flightRows = freeTravel ? _nodes.ToLookup(p => p.Position.Row, p => p.Position) : null;
         for (int i = _nodes.Length - 1; i >= 0; i--)
         {
-            var children = _nodes[i].Children.Distinct().Select(p => _indices.TryGetValue(p, out int j)
+            var next = flightRows is null ? _nodes[i].Children : flightRows[_nodes[i].Position.Row + 1];
+            var children = next.Distinct().Select(p => _indices.TryGetValue(p, out int j)
                 && p.Row > _nodes[i].Position.Row ? j : throw new ArgumentException("Invalid map DAG edge."))
                 .OrderBy(j => _nodes[j].Position.Row).ThenBy(j => _nodes[j].Position.Column).ToArray();
             int own = _nodes[i].Type == metric ? 1 : 0;
@@ -92,12 +94,19 @@ internal sealed class MapRouteSet
     {
         if (IsLegal(path)) return true;
         if (walked.Count == 0 || path.Count < 2 || path[0] != _nodes[0].Position || path[^1] != _nodes[_end].Position) return false;
-        int offset = walked[0] == path[0] ? 0 : 1;
-        if (!path.Skip(offset).Take(walked.Count).SequenceEqual(walked)) return false;
+        int prefix = WalkedPrefixLength(path, walked);
+        if (prefix < 0) return false;
         for (int i = 1; i < path.Count; i++)
             if (!_indices.TryGetValue(path[i - 1], out int a) || !_indices.TryGetValue(path[i], out int b) ||
-                path[i].Row <= path[i - 1].Row || i >= walked.Count + offset && !_next[a].Contains(b)) return false;
+                path[i].Row <= path[i - 1].Row || i >= prefix && !_next[a].Contains(b)) return false;
         return true;
+    }
+
+    internal static int WalkedPrefixLength(IReadOnlyList<MapPosition> path, IReadOnlyList<MapPosition> walked)
+    {
+        if (walked.Count == 0) return 0;
+        int start = path[0] == walked[0] ? 0 : 1;
+        return path.Skip(start).Take(walked.Count).SequenceEqual(walked) ? start + walked.Count : -1;
     }
 
     public BigInteger Rank(IReadOnlyList<MapPosition> path)

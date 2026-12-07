@@ -1,5 +1,6 @@
 using RolltheSpire2.Core.Effects.Snapshots;
 using static RolltheSpire2.Search.FamilyExecution.NeowLocalOperators;
+using static RolltheSpire2.Search.FamilyExecution.OpeningRewardDraws;
 namespace RolltheSpire2.Search.FamilyExecution;
 
 // Party effect dispatch. Changes to the other mode do not enter this core.

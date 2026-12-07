@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Ui.Settings;
 
 namespace RolltheSpire2.Ui.InRunOperations;
@@ -47,13 +48,8 @@ internal static class OperationPredictionPolicy
         _ => ""
     };
 
-    internal static bool IsRelicTransform(string? source) => source is
-        "NEW_LEAF" or "ASTROLABE" or "PANDORAS_BOX" or "LEAFY_POULTICE";
-
-    internal static bool IsEventTransform(string? source, string option) => (source, option) is
-        ("AROMA_OF_CHAOS", "LET_GO") or ("MORPHIC_GROVE", "GROUP") or
-        ("SYMBIOTE", "KILL_WITH_FIRE") or ("WHISPERING_HOLLOW", "HUG") or
-        ("ENDLESS_CONVEYOR", "GRAB_JELLY_LIVER") or ("TRIAL", "NONDESCRIPT_INNOCENT");
+    internal static bool IsRelicTransform(string? source) =>
+        TransformSelectionForecast.SupportsRelicPicker(source) || source is "PANDORAS_BOX" or "LEAFY_POULTICE";
 
     internal static OperationPreview Filter(OperationPreview preview, OperationDemand demand)
     {

@@ -142,7 +142,7 @@ internal static class PartyPhase1BChecks
             TestMode.IsOn = true;
             var players = characters.Select((key, slot) => Player.CreateForNewRun(ModelDb.AllCharacters.Single(c => c.Id.Entry == key.Entry), UnlockState.all, (ulong)(1000 + slot * 17))).ToArray();
             var acts = ActModel.GetRandomList(new Rng(MegaCrit.Sts2.Core.Helpers.StringHelper.GetDeterministicHashCode(seed!), "act_selection"), UnlockState.all, true).Select(a => a.ToMutable()).ToArray();
-            var run = RunState.CreateForNewRun(players, acts, [], GameMode.Standard, ascension, seed!);
+            var run = NativeRunFixture.StandardRun(players, acts, ascension, seed!);
             LocalContext.NetId = players[0].NetId;
             RunManager.Instance.SetUpTest(run, new NetSingleplayerGameService(), false);
             run.AppendToMapPointHistory(MegaCrit.Sts2.Core.Map.MapPointType.Ancient, MegaCrit.Sts2.Core.Rooms.RoomType.Event, ModelDb.Event<Neow>().Id);
@@ -151,7 +151,7 @@ internal static class PartyPhase1BChecks
             {
                 TestMode.IsOn = false; RunManager.Instance.GenerateRooms(); TestMode.IsOn = true;
                 foreach (int slot in Enumerable.Range(0, count)) await events[slot].BeginEvent(players[slot], null, false);
-                using var selector = CardSelectCmd.UseSelector(new FirstCard());
+                using var selector = NativeGameFixture.UseSelector(new FirstCard());
                 var pureShared = NeowEffectRngContext.CreateFromRootHash(profile, initial.Root, 0);
                 var pureOwners = slots.ToDictionary(slot => slot, slot => NeowEffectRngContext.CreateFromRootHash(profile, initial.Root, slot).WithShared(pureShared.Niche, pureShared.CombatPotionGeneration));
                 foreach (int slot in slots) new NeowEffectProjectionEngine(profile, "phase1b-counter", initial.Root, party.Players[slot]).ProjectPartyOption(option, pureOwners[slot]);

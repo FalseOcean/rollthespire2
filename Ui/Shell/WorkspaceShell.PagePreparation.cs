@@ -89,8 +89,8 @@ internal sealed partial class WorkspaceShell
             _content.AddChild(_pagePreparationNotice);
         }
         var text = JsonUiTextProvider.CreateUi13(_languageCode);
-        _pagePreparationLabel!.Text = _pageBuildFailures.TryGetValue(_requestedPage, out var failure)
-            ? text.Get("shell.page_failed") + "\n" + failure.Message : text.Get("shell.preparing_page");
+        _pagePreparationLabel!.Text = _pageBuildFailures.ContainsKey(_requestedPage)
+            ? text.Get("shell.page_failed") : text.Get("shell.preparing_page");
         if (_preparingSettingsCategory && _settingsPage is not null)
         {
             _pagePreparationNotice.SetAnchorsAndOffsetsPreset(LayoutPreset.TopLeft);

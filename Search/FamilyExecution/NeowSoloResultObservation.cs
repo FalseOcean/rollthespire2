@@ -1,6 +1,7 @@
 using RolltheSpire2.Core.Seed;
 using static RolltheSpire2.Search.FamilyExecution.Beta110FastStructuredConditionKind;
 using static RolltheSpire2.Search.FamilyExecution.NeowLocalOperators;
+using static RolltheSpire2.Search.FamilyExecution.OpeningRewardDraws;
 
 namespace RolltheSpire2.Search.FamilyExecution;
 

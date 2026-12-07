@@ -32,6 +32,7 @@ internal static class UnknownRoomChecks
         typeof(ModelDb).GetField("_allEncounters",BindingFlags.NonPublic|BindingFlags.Static)!.SetValue(null,Array.Empty<EncounterModel>());
         var run = DispatchProxy.Create<IRunState, OrdinaryUnknownRunProxy>();
         CheckAct1Filter(run);
+        CheckDeadlyEvents(run);
         CheckMarkedSeries(run);
         foreach (string seed in new[] { "000000000000", "000000000006", "000000067C0S", "SKDNXGNU2A16" })
         foreach (int skip in new[] { 0, 1, 7, 23 })
@@ -122,7 +123,7 @@ internal static class UnknownRoomChecks
         proxy.Tutorial=false;
         string directory=Path.GetFullPath(".build-evidence/unknown-room-parity");Directory.CreateDirectory(directory);
         File.WriteAllText(Path.Combine(directory,"result.json"),JsonSerializer.Serialize(new{ Passed=true, Rolls=_rolls, differentCounts,sawPreviousShop,sawAllChildrenShop,divergence },new JsonSerializerOptions{WriteIndented=true}));
-        Console.WriteLine($"UnknownRoom PASS: {_rolls} actual DLL rolls/float odds/counters; conditional prefix/Joint/presentation/ETA probability; Act 1 filter/Juzu; natural route divergence; previous/all-child Shop guards; Act reset/cursor. {directory}");
+        Console.WriteLine($"UnknownRoom PASS: {_rolls} actual DLL rolls/float odds/counters, including 768 Deadly Events draws; conditional prefix/Joint/presentation/ETA probability; Act 1 filter/Juzu; natural route divergence; previous/all-child Shop guards; Act reset/cursor. {directory}");
         return 0;
     }
     private static void CheckProbability()
@@ -185,12 +186,38 @@ internal static class UnknownRoomChecks
         Require(eta.AcceptedResultProbability == FirstActUnknownEventProbability.ConditionalPrefix(3, false) &&
             eta.FirstMeanRootHorizon == 4, "ETA consumes the priced whole-query probability");
     }
+    private static void CheckDeadlyEvents(IRunState run)
+    {
+        var proxy = (OrdinaryUnknownRunProxy)(object)run;
+        var modifier = (MegaCrit.Sts2.Core.Models.Modifiers.DeadlyEvents)RuntimeHelpers.GetUninitializedObject(
+            typeof(MegaCrit.Sts2.Core.Models.Modifiers.DeadlyEvents));
+        proxy.HookListeners = [modifier];
+        bool foundElite = false;
+        for (ulong ordinal = 0; ordinal < 256; ordinal++)
+        {
+            string seed = VisibleSeedCandidateCodec.FormatOrdinal(Beta111Profile.Instance, ordinal);
+            var rng = new RunRngSet(seed).UnknownMapPoint;
+            var odds = new UnknownMapPointOdds(rng) { EliteOdds = .1f };
+            odds.SetBaseOdds(RoomType.Elite, .1f);
+            var actual = OrdinaryUnknownRoomPredictor.ForAct1Filter(Beta111Profile.Instance.ComputeRootSeed(seed), 3,
+                false, deadlyEvents: true);
+            foreach (var step in actual.Steps)
+            {
+                Compare(step, odds, rng, [], run);
+                foundElite |= step.Room == UnknownRoomCategory.Elite;
+            }
+        }
+        Require(foundElite, "Deadly Events exercises its real elite branch");
+        proxy.HookListeners = [];
+    }
+
     private static void CheckAct1Filter(IRunState run)
     {
         var proxy = (OrdinaryUnknownRunProxy)(object)run;
         // This native hook reads no model state; avoid registering models or
         // requiring a Godot bootstrap just to exercise its category removal.
         var juzuHook = (JuzuBracelet)RuntimeHelpers.GetUninitializedObject(typeof(JuzuBracelet));
+        var semantics = NativeJuzuSemantics(juzuHook);
         bool sawJuzuDivergence = false, sawJuzuNonEventReplacement = false;
         bool sawJuzuShop = false, sawJuzuTreasure = false;
         foreach (int count in new[] { 0, 4 })
@@ -204,7 +231,7 @@ internal static class UnknownRoomChecks
             ulong root = Beta111Profile.Instance.ComputeRootSeed(seed);
             var baseline = OrdinaryUnknownRoomPredictor.Baseline(seed, 0, 3);
             var ordinary = OrdinaryUnknownRoomPredictor.ForAct1Filter(root, 3, false);
-            var juzu = OrdinaryUnknownRoomPredictor.ForAct1Filter(root, 3, true);
+            var juzu = OrdinaryUnknownRoomPredictor.ForAct1Filter(root, 3, true, semantics);
             Require(ordinary.Steps.SequenceEqual(baseline.Steps), "No-Juzu filter changed baseline");
             foreach (bool hasJuzu in new[] { false, true })
             {
@@ -212,7 +239,7 @@ internal static class UnknownRoomChecks
                 var full = hasJuzu ? juzu : ordinary;
                 foreach (int count in new[] { 1, 2, 3 })
                 {
-                    var sequence = OrdinaryUnknownRoomPredictor.ForAct1Filter(root, count, hasJuzu);
+                    var sequence = OrdinaryUnknownRoomPredictor.ForAct1Filter(root, count, hasJuzu, semantics);
                     Require(!sequence.RouteBound && sequence.PriorDraws == 0 && sequence.Steps.Count == count &&
                         sequence.Steps.SequenceEqual(full.Steps.Take(count)), "Filter fresh-state prefix contract");
                     var rng = new RunRngSet(seed).UnknownMapPoint;
@@ -251,6 +278,7 @@ internal static class UnknownRoomChecks
 
     private static void CheckMarkedSeries(IRunState run)
     {
+        CheckJuzuContinuation(run);
         // Reset act odds, retaining the native run-wide RNG across Act boundaries.
         foreach (string markedSeed in new[] { "XJ1EA2NCSZT6", "8JESCF4CG6YC", "SKDNXGNU2A16" })
         {
@@ -271,6 +299,51 @@ internal static class UnknownRoomChecks
                 }
                 priorDraws += count;
             }
+        }
+    }
+
+    private static RngSemanticProfileId NativeJuzuSemantics(JuzuBracelet relic) =>
+        relic.ModifyUnknownMapPointRoomTypes(new HashSet<RoomType> { RoomType.Monster, RoomType.Elite, RoomType.Event })
+            .Contains(RoomType.Elite) ? RngSemanticProfileId.Modern110 : RngSemanticProfileId.Modern113;
+
+    private static void CheckJuzuContinuation(IRunState run)
+    {
+        const string seed = "0C0F777W17AK";
+        var proxy = (OrdinaryUnknownRunProxy)(object)run;
+        var relic = (JuzuBracelet)RuntimeHelpers.GetUninitializedObject(typeof(JuzuBracelet));
+        var rule = OrdinaryUnknownRoomPredictor.JuzuRule(true, NativeJuzuSemantics(relic));
+        var rng = new RunRngSet(seed).UnknownMapPoint;
+        var odds = new UnknownMapPointOdds(rng);
+        for (int i = 0; i < 4; i++) odds.Roll([], run);
+        // The cursor can differ from the number of entered rooms in a real save.
+        rng.NextFloat();
+        var saved = rng.ToSerializable();
+        var cursor = new UnknownRoomCursor(0, new(saved.state0, saved.state1, saved.state2, saved.state3, saved.counter), Snapshot(odds));
+        proxy.HookListeners = [relic];
+        var marked = new HashSet<int> { 6, 13 };
+        var future = OrdinaryUnknownRoomPredictor.Preview(seed, cursor, 4, 12, marked, rule);
+        Require(future.PriorDraws == 5 && future.Steps[0].Ordinal == 5, "resume after visited rooms from the actual cursor");
+        foreach (var step in future.Steps)
+            Compare(step, odds, rng, marked.Contains(step.Ordinal) ? [RoomType.Shop] : [], run);
+        odds.ResetToBase();
+        var nextAct = OrdinaryUnknownRoomPredictor.Preview(seed, cursor with { Draws = 12, Odds = null }, 0, 12, null, rule);
+        foreach (var step in nextAct.Steps) Compare(step, odds, rng, [], run);
+        var map = Beta111MapPredictor.Predict(seed, RuntimeProfileId.Beta111, new("ACT", "OVERGROWTH"), 0, 1, 1, false, default);
+        var route = new MapRouteCommitment(map, new MapRouteSet(map, MapPointType.Unknown).At(0));
+        var points = map.Points.ToDictionary(p => p.Position);
+        var questions = route.Coordinates.Where(p => points[p].Type == MapPointType.Unknown).ToArray();
+        Require(questions.Length >= 2, "route has visited and upcoming questions");
+        int walked = Array.IndexOf(route.Coordinates.ToArray(), questions[1]);
+        var upcoming = OrdinaryUnknownRoomPredictor.ForRoute(route, cursor, rule, walked, previousRoomWasShop: true).Steps[0];
+        var sameRoll = OrdinaryUnknownRoomPredictor.Preview(seed, cursor, 1, 1, new HashSet<int> { 2 }, rule).Steps[0];
+        Require(upcoming == (sameRoll with { Position = questions[1] }), "route resumes at the next question with live shop restriction and Juzu");
+        proxy.HookListeners = [];
+        foreach (var version in new[] { RngSemanticProfileId.Modern110, RngSemanticProfileId.Modern113 })
+        {
+            var step = OrdinaryUnknownRoomPredictor.Preview(seed, cursor, 4, 1, null,
+                OrdinaryUnknownRoomPredictor.JuzuRule(true, version)).Steps.Single();
+            Require(step.After.Elite == step.Before.Elite - (version == RngSemanticProfileId.Modern113 ? 0 : 1),
+                "version-specific Juzu Elite odds");
         }
     }
 

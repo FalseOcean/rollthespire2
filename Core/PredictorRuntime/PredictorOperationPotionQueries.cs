@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Rng;
@@ -12,8 +13,9 @@ internal sealed record PredictorOperationPotionCard(PredictorCard Card, string R
 {
     internal ImmutableArray<string> MelodyTags { get; init; } = [];
 }
-internal sealed record PredictorOperationPotionPools(ImmutableArray<PredictorOperationPotionCard> CharacterCards,
-    ImmutableArray<PredictorOperationPotionCard> ColorlessCards)
+internal sealed record PredictorOperationPotionPools(
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<PredictorOperationPotionCard> CharacterCards,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] ImmutableArray<PredictorOperationPotionCard> ColorlessCards)
 {
     internal ImmutableArray<PredictorOperationPotionCard> MelodyCards { get; init; }
 }

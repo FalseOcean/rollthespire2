@@ -94,7 +94,7 @@ public static partial class ProductionQueryValidator
         }
         evidence.AddRange(world.Evidence);
 
-        SearchQueryEvaluation relics = EvaluateRelicSequences(plan, document);
+        SearchQueryEvaluation relics = UsesRouteRelicBags(plan) ? SearchQueryEvaluation.Match() : EvaluateRelicSequences(plan, document);
         if (relics.Disposition == SearchDisposition.NoMatch)
         {
             return relics;
@@ -341,6 +341,8 @@ public static partial class ProductionQueryValidator
                 IReadOnlyList<ModelKey> requiredOrder = plan.Evaluation.RequiredBonesAcquisitionOrder;
                 return requiredOrder.Count == 0 || descriptor.AcquisitionOrder.SequenceEqual(requiredOrder);
 
+            case CombatRewardExactRoutePolicy.UnpinnedVerifyAnyRealRoute:
+                return true; // The caller intersects this actual descriptor with the other condition witnesses.
             case CombatRewardExactRoutePolicy.UnpinnedVerifyNeutralRealRoute:
                 return OpeningRewardNeutralityClassifier.Classify(routeGroup.RepresentativeContinuation) ==
                        OpeningRewardNeutrality.ProvablyNeutral;
@@ -439,7 +441,7 @@ public static partial class ProductionQueryValidator
                 ConditionId: "neow-unconstrained"));
         }
 
-        bool routeScopeRequiredBeforeRewards = HasRouteScopedNeowConstraints(plan.Evaluation) ||
+        bool routeScopeRequiredBeforeRewards = UsesRouteRelicBags(plan) || HasRouteScopedNeowConstraints(plan.Evaluation) ||
             HasOpeningInitialRoomConditions(plan.Evaluation) ||
             (plan.Evaluation.TransformationAggregate is { UsesAncient: true } && plan.Evaluation.NeowRoute is not null) ||
             Semantics.TransformationAggregateCondition.HasBoundDirectRelicContinuation(plan.CompiledSearch.NormalizedQuery);
@@ -457,7 +459,7 @@ public static partial class ProductionQueryValidator
         {
             // Only identity observations can be decided from the retained offer.
             // Do not invent continuation or a successful nested-result witness.
-            bool identityOnly = criteria.TransformationAggregate is not { UsesAncient: true } &&
+            bool identityOnly = !UsesRouteRelicBags(plan) && criteria.TransformationAggregate is not { UsesAncient: true } &&
                 !HasOpeningInitialRoomConditions(criteria) && !criteria.RequiresNormalCombatRewardDomain &&
                 criteria.StructuredNeowEffects.Count == 0 && criteria.EffectOutputConditions.Count == 0 &&
                 criteria.CapsuleContainedRelics.IsEmpty && !criteria.RequireWhetstone && !criteria.RequireWarPaint &&
@@ -519,6 +521,11 @@ public static partial class ProductionQueryValidator
                 plan.Evaluation,
                 route,
                 evaluatedAuthority.EffectAuthority);
+            if (evaluation.Disposition == SearchDisposition.Match && UsesRouteRelicBags(plan))
+            {
+                var bags = EvaluateRouteRelicSequences(plan, document, route);
+                evaluation = new(bags.Disposition, route, evaluation.Evidence.Concat(bags.Evidence).ToArray(), bags.FailureCode);
+            }
             if (evaluation.Disposition == SearchDisposition.Match && HasOpeningInitialRoomConditions(criteria))
             {
                 var rooms = EvaluateOpeningInitialRooms(plan, document, initialRoomRoot, route);
@@ -1322,11 +1329,33 @@ public static partial class ProductionQueryValidator
         return unresolved ?? SearchQueryEvaluation.Match(evidence);
     }
 
+    private static bool UsesRouteRelicBags(SearchModel plan) => plan.Evaluation.HasInitialBagConditions &&
+        plan.Evaluation.TransformationAggregate?.AnyBonesCompanion == true && plan.Evaluation.NeowRoute is not null;
+
+    private static SearchQueryEvaluation EvaluateRouteRelicSequences(SearchModel plan, SeedPredictionFacts document,
+        OpeningRouteContext route)
+    {
+        var removed = new List<ModelKey>();
+        foreach (var pickup in route.AcquisitionOrder)
+        {
+            int count = pickup == BaseGameModelKeys.Relics.SmallCapsule ? 1 :
+                pickup == BaseGameModelKeys.Relics.LargeCapsule ? 2 : 0;
+            if (count == 0) continue;
+            var grants = EnumerateSourceEffects(route, pickup).Where(e => e.Kind == PredictedEffectKind.AddRelic &&
+                e.Relation == PredictedEffectRelation.NestedRelic).ToArray();
+            if (grants.Any(e => e.TargetKey is null || e.Precision != PredictionPrecision.Exact || e.Multiplicity <= 0) ||
+                grants.Sum(e => e.Multiplicity) != count)
+                return SearchQueryEvaluation.Unknown("TransformationAggregate.RouteCapsuleGrantsUnknown");
+            removed.AddRange(grants.SelectMany(e => Enumerable.Repeat(e.TargetKey!.Value, e.Multiplicity)));
+        }
+        return EvaluateRelicSequences(plan, document, removed);
+    }
+
     private static SearchQueryEvaluation EvaluateRelicSequences(
         SearchModel plan,
-        SeedPredictionFacts document)
+        SeedPredictionFacts document, IReadOnlyList<ModelKey>? removed = null)
     {
-        if (!plan.Evaluation.RequiresRelicSequenceDomain)
+        if (!plan.Evaluation.HasInitialBagConditions)
         {
             return SearchQueryEvaluation.Match();
         }
@@ -1340,7 +1369,7 @@ public static partial class ProductionQueryValidator
         SearchQueryEvaluation? unresolvedRelic = null;
         foreach ((RelicSequenceSearchCondition condition, int index) in plan.Evaluation.RelicSequenceConditions.Select((item, index) => (item, index)))
         {
-            RelicSequenceLaneResult? lane = prediction.GetPlayerLane(condition.Lane, plan.Evaluation.DeclaredCapsuleContents);
+            RelicSequenceLaneResult? lane = prediction.GetPlayerLane(condition.Lane, removed ?? plan.Evaluation.DeclaredCapsuleContents);
             bool complete = lane?.Precision == PredictionPrecision.Exact;
             var known = lane?.Entries.TakeWhile(e => e.Precision == PredictionPrecision.Exact).ToArray() ?? [];
             var range = known.Where(item => condition.RangeMode == SearchSequenceRangeMode.FirstN
@@ -1386,23 +1415,22 @@ public static partial class ProductionQueryValidator
                 .Where(item => item.Position <= condition.Count)
                 .OrderBy(item => item.Position)
                 .ToArray();
-            if (range.Length < condition.Count)
+            bool complete = shopLane?.Precision == PredictionPrecision.Exact && range.Length >= Math.Min(condition.Count, shopLane.TotalCount);
+            bool? match = ShopSequenceSemantics.MatchPrefix(range.Select(item => item.RelicKey).ToArray(),
+                condition.Count, condition.OrderMode, condition.Slots, complete);
+            if (match is null)
             {
-                if (shopLane?.Precision == PredictionPrecision.Exact && shopLane.TotalCount < condition.Count ||
-                    condition.OrderMode == CombatRewardSequenceOrderMode.Ordered &&
-                    range.Any(e => condition.Slots[e.Position - 1] is { } key && e.RelicKey != key))
-                    return SearchQueryEvaluation.NoMatch($"RelicShopSequenceRejected:{shopSequenceIndex}");
                 unresolvedRelic ??= SearchQueryEvaluation.Unknown($"RelicShopSequenceRangeNotExact:{condition.Count}:{shopLane?.IssueCode}");
                 shopSequenceIndex++;
                 continue;
             }
-            if (!MatchesShopSequence(condition, range.Select(item => item.RelicKey).ToArray()))
+            if (match == false)
                 return SearchQueryEvaluation.NoMatch($"RelicShopSequenceRejected:{shopSequenceIndex}");
             evidence.Add(new SearchMatchEvidence(
                 "RelicShopSequenceMatched",
                 null,
                 "relic-sequence:shop",
-                EvidenceCode: shopLane!.EvidenceCode,
+                EvidenceCode: shopLane?.EvidenceCode ?? default,
                 ConditionId: "relic-shop-sequence-" + shopSequenceIndex));
             shopSequenceIndex++;
         }
@@ -1412,9 +1440,6 @@ public static partial class ProductionQueryValidator
                 StreamDomain: "up_front", ConditionId: "fixed-bones-relic-continuation"));
         return unresolvedRelic ?? SearchQueryEvaluation.Match(evidence);
     }
-
-    private static bool MatchesShopSequence(RelicShopSequenceSearchCondition condition, IReadOnlyList<ModelKey> actual) =>
-        ShopSequenceSemantics.Matches(actual, condition.Count, condition.OrderMode, condition.Slots);
 
     private static SearchQueryEvaluation EvaluateEventSequences(
         SearchModel plan, SeedPredictionFacts document, RuntimeContextAuthoritySnapshot authority)
@@ -1812,16 +1837,28 @@ public static partial class ProductionQueryValidator
         {
             return BattleConditionEvaluation.Unknown("BattlePrecisionUnknown");
         }
-        IReadOnlyList<NormalCombatRewardCardResult> rewardCards = battle.CardRewards.Count > 0
-            ? battle.CardRewards.SelectMany(reward => reward.Cards).ToArray()
-            : battle.Cards;
-        if (!condition.Cards.IsEmpty && rewardCards.Any(card => card.Precision is PredictionPrecision.Unknown or PredictionPrecision.Unsupported))
+        string? unresolved = null;
+        if (!condition.Cards.IsEmpty)
         {
-            return BattleConditionEvaluation.Unknown("RewardCardIdentityUnknown");
-        }
-        if (!QueryKeySetPredicate.MatchesKeySet(rewardCards.Select(card => card.CardKey), condition.Cards))
-        {
-            return BattleConditionEvaluation.NoMatch("RewardCardsRejected");
+            var cards = battle.CardRewards.Count > 0
+                ? battle.CardRewards.SelectMany(reward => reward.Cards) : battle.Cards;
+            var known = new HashSet<ModelKey>(ModelKeyComparer.Instance);
+            bool complete = battle.CardRewardsComplete;
+            foreach (var card in cards)
+            {
+                if (card.Precision is PredictionPrecision.Unknown or PredictionPrecision.Unsupported || !card.CardKey.IsValid)
+                    complete = false;
+                else
+                    known.Add(card.CardKey);
+            }
+            if (condition.Cards.Ban.Any(known.Contains))
+                return BattleConditionEvaluation.NoMatch("RewardCardsRejected");
+            bool requiredPresent = condition.Cards.All.All(known.Contains) &&
+                (condition.Cards.Any.Count == 0 || condition.Cards.Any.Any(known.Contains));
+            if (complete && !requiredPresent)
+                return BattleConditionEvaluation.NoMatch("RewardCardsRejected");
+            if (!requiredPresent || !complete && condition.Cards.Ban.Count > 0)
+                unresolved = "RewardCardIdentityUnknown";
         }
 
         if (condition.PotionRequirement == NormalCombatPotionRequirement.MustDrop && !battle.Potion.Generated)
@@ -1841,9 +1878,9 @@ public static partial class ProductionQueryValidator
             if (battle.Potion.Precision is PredictionPrecision.Unknown or PredictionPrecision.Unsupported ||
                 !battle.Potion.PotionKey.HasValue)
             {
-                return BattleConditionEvaluation.Unknown("PotionIdentityUnknown");
+                unresolved ??= "PotionIdentityUnknown";
             }
-            if (!QueryKeySetPredicate.MatchesKeySet(new[] { battle.Potion.PotionKey.Value }, condition.Potions))
+            else if (!QueryKeySetPredicate.MatchesKeySet(new[] { battle.Potion.PotionKey.Value }, condition.Potions))
             {
                 return BattleConditionEvaluation.NoMatch("PotionIdentityRejected");
             }
@@ -1853,7 +1890,7 @@ public static partial class ProductionQueryValidator
         {
             if (!battle.Gold.HasValue || battle.GoldStatus != NormalCombatGoldProjectionStatus.ConditionalDefaultMonsterFullKill)
             {
-                return BattleConditionEvaluation.Unknown("GoldNotAvailableUnderSupportedBaseline");
+                return BattleConditionEvaluation.Unknown(unresolved ?? "GoldNotAvailableUnderSupportedBaseline");
             }
             int supportedGold = battle.GoldRewards.Count > 0
                 ? battle.GoldRewards.Sum(entry => entry.Amount)
@@ -1867,7 +1904,7 @@ public static partial class ProductionQueryValidator
                 return BattleConditionEvaluation.NoMatch("GoldAboveMaximum");
             }
         }
-        return BattleConditionEvaluation.Match();
+        return unresolved is null ? BattleConditionEvaluation.Match() : BattleConditionEvaluation.Unknown(unresolved);
     }
 
     private static SearchQueryEvaluation ValidateDomain(SeedDomainEvaluationStatus? status, string? issue, string domain)

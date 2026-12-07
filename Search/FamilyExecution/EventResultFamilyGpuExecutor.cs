@@ -18,7 +18,8 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
     private const int GroupingK = 2;
     private readonly Rid[] _batch = new Rid[GroupingK], _input = new Rid[GroupingK],
         _header = new Rid[GroupingK], _output = new Rid[GroupingK], _uniforms = new Rid[GroupingK];
-    private readonly Rid _pipeline, _headerBank;
+    private static readonly int PrefixTableBytes = GpuSeedOrdinalPrefix.Bytes(GpuRootWindow.Maximum);
+    private readonly Rid _pipeline, _headerBank, _prefixTable;
     private readonly int _owner = System.Environment.CurrentManagedThreadId;
     private bool _disposed;
     private readonly bool _privateInput, _privateOutput;
@@ -39,7 +40,8 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
         Rid Data(uint[] data) => Add(FamilyGpuComputeUtility.CreateStorageBuffer(rd, FamilyGpuComputeUtility.ToBytesNonEmpty(data)));
         try
         {
-            var buffers = new Rid[6];
+            var buffers = new Rid[7];
+            buffers[6] = _prefixTable = Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd, PrefixTableBytes));
             for (int i = 0; i < plan.Buffers.Length; i++) buffers[i + 1] = Data(plan.Buffers[i]);
 
             string source = plan.ShaderSource();
@@ -66,7 +68,7 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
             }
             _headerBank = _privateOutput ? default : Data(new uint[GroupingK * 8]);
             WorkspaceBytes = GroupingK * 32L + (_privateOutput ? 32L : GroupingK * 64L) +
-                (_privateInput ? 0 : GroupingK * (_privateOutput ? 4L : Capacity * 4L)) + (_privateOutput ? 0 : GroupingK * Capacity * 4L) + plan.Buffers.Sum(b => Math.Max(4, b.Length * 4L));
+                (_privateInput ? 0 : GroupingK * (_privateOutput ? 4L : Capacity * 4L)) + (_privateOutput ? 0 : GroupingK * Capacity * 4L) + plan.Buffers.Sum(b => Math.Max(4, b.Length * 4L)) + PrefixTableBytes;
             Device = rd.GetDeviceName(); SetupMs = watch.Elapsed.TotalMilliseconds;
         }
         catch (Exception failure)
@@ -103,6 +105,7 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
         double read = 0, submitSync = 0, widen = 0;
         int privateCount = 0;
         bool resident = _privateOutput;
+        bool usePrefix = GpuSeedOrdinalPrefix.TryUpload(_rd, _prefixTable, input.Batch, inputCount, GpuRootWindow.Maximum);
         if (resident) FamilyGpuComputeUtility.Update(_rd, _header[0], Header(), "E.EventResult.PrivateHeader");
         for (int offset = 0; offset < inputCount;)
         {
@@ -115,7 +118,7 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
                 int windowOffset = offset + slot * Capacity, count = Math.Min(Capacity, inputCount - windowOffset);
                 FamilyGpuComputeUtility.Update(_rd, _batch[slot], [(uint)input.Batch.BatchBase, (uint)(input.Batch.BatchBase >> 32),
                     (uint)input.Batch.BatchCandidateCount, (uint)count, input.IsDense && !_privateInput ? 0u : 1u,
-                    (uint)_outputCapacity, (uint)windowOffset, 0], "E.EventResult.Batch");
+                    (uint)_outputCapacity, (uint)windowOffset, usePrefix ? 1u : 0u], "E.EventResult.Batch");
                 if (!resident) FamilyGpuComputeUtility.Update(_rd, _header[slot], Header(), "E.EventResult.Header");
                 if (!input.IsDense && !_privateInput)
                     FamilyGpuComputeUtility.UpdateBytes(_rd, _input[slot], FamilyGpuComputeUtility.PackAbi1UInt32(input, windowOffset, count), "E.EventResult.Input");

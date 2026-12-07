@@ -39,38 +39,35 @@ internal static class HextechRuneAvailabilityAudit
         "HextechWatcherPack.WatcherHexWrathStrengthRune"
     };
 
-    internal static void Validate(Assembly nativeAssembly, IEnumerable<Type> runeTypes)
+    internal static (Type[] Known, Type[] Unverified) Partition(Assembly nativeAssembly, IEnumerable<Type> runeTypes)
     {
         var registry = nativeAssembly.GetType("HextechRunes.HextechExternalContentRegistry", true)!;
         var callback = registry.GetMethod("GetPlayerRuneAvailability", Members, null, [typeof(ModelId)], null)
             ?? throw new MissingMethodException(registry.FullName, "GetPlayerRuneAvailability");
         var nativeBase = nativeAssembly.GetType("HextechRunes.HextechRelicBase", true)!;
+        var known = new List<Type>();
+        var unverified = new List<Type>();
         foreach (var type in runeTypes)
         {
-            if (!nativeBase.IsAssignableFrom(type))
-                throw new NotSupportedException("HextechRuneAvailabilityNotAudited:" + type.FullName);
             // Current main-package predicates inspect character, multiplayer
             // context or deck membership. The installed Watcher Pack predicates
             // inspect Watcher identity and (Borrowed Stones) strike membership.
-            Check(type.GetMethod("IsAvailableForPlayer", Members, null, [typeof(Player)], null));
-            // The main generic card-rune predicate dispatches through these
-            // virtual methods; inherited ownership alone is insufficient.
-            Check(type.GetMethod("IsAvailableForCharacter", Members, null, [typeof(Player)], null));
-            Check(type.GetMethod("MeetsCardAvailabilityRequirement", Members, null,
-                [typeof(IEnumerable<CardModel>)], null));
-            if (callback.Invoke(null, [ModelDb.GetId(type)]) != null)
-                throw new NotSupportedException("HextechRuneAvailabilityCallbackNotAudited:" + type.FullName);
+            bool safe = nativeBase.IsAssignableFrom(type) &&
+                KnownMethod(type.GetMethod("IsAvailableForPlayer", Members, null, [typeof(Player)], null)) &&
+                KnownMethod(type.GetMethod("IsAvailableForCharacter", Members, null, [typeof(Player)], null)) &&
+                KnownMethod(type.GetMethod("MeetsCardAvailabilityRequirement", Members, null, [typeof(IEnumerable<CardModel>)], null)) &&
+                callback.Invoke(null, [ModelDb.GetId(type)]) == null;
+            (safe ? known : unverified).Add(type);
         }
+        return (known.ToArray(), unverified.ToArray());
 
-        void Check(MethodInfo? method)
+        bool KnownMethod(MethodInfo? method)
         {
-            if (method == null) return;
+            if (method == null) return true;
             var owner = method.DeclaringType!;
-            if (owner.Assembly == nativeAssembly) return;
+            if (owner.Assembly == nativeAssembly) return true;
             var definition = owner.IsGenericType ? owner.GetGenericTypeDefinition() : owner;
-            if (owner.Assembly.GetName().Name == "HextechWatcherPack" &&
-                WatcherPredicates.Contains(definition.FullName!)) return;
-            throw new NotSupportedException("HextechRuneAvailabilityNotAudited:" + owner.FullName + "." + method.Name);
+            return owner.Assembly.GetName().Name == "HextechWatcherPack" && WatcherPredicates.Contains(definition.FullName!);
         }
     }
 }

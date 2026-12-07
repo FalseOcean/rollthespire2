@@ -89,7 +89,10 @@ internal sealed partial class NeowSearchEditor : Control
         ModelKey bones = BaseGameModelKeys.Relics.NeowsBones;
         if (draft.Source == leafy) return [new("N.LeafyPoultice", leafy, 2)];
         if (draft.Source == leaf) return [new("N.NewLeaf", leaf, 1)];
-        if (draft.Source != bones || draft.Bones.Count != 2) return [];
+        if (draft.Source != bones) return [];
+        if (draft.Bones.Count == 1 && draft.Bones.Contains(leafy))
+            return [new("N.BonesLeafyAnyCompanion", bones, 2)];
+        if (draft.Bones.Count != 2) return [];
         if (draft.Bones.Contains(leafy) && draft.Bones.Contains(leaf))
             return [new("N.BonesLeafyNewLeaf", bones, 3)];
         if (draft.Bones.Contains(leafy))

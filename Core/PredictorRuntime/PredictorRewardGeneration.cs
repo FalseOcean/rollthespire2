@@ -10,6 +10,7 @@ namespace RolltheSpire2.Core.PredictorRuntime;
 internal enum PredictorCombatKind { Monster, Elite, Boss }
 internal enum PredictorCardOdds { Regular, Elite, Boss, Uniform }
 internal enum PredictorRewardStage { Construct, PopulateOriginal, Modify, ModifyLate, PopulateAdded, AfterModifying, Sort, BeforeOffering }
+internal sealed record PredictorRerollCursor(long SourceId, PredictorOperationEventRng Initial, PredictorStream? SharedStream);
 internal sealed record PredictorRewardPlan(PredictorRewardKind Kind, int MinGold = 0, int MaxGold = 0,
     bool PrefilledGold = false, int CardCount = CombatRewardRelicRules.DefaultCardOptionCount, PredictorCardOdds Odds = PredictorCardOdds.Regular,
     bool EncounterSource = false, bool IsFromCombat = false, bool Colorless = false,
@@ -25,15 +26,33 @@ internal sealed record PredictorRewardPlan(PredictorRewardKind Kind, int MinGold
 {
     // Native CardReward.AfterGenerated runs after every population, including rerolls.
     public bool UpgradeAfterGeneration { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PredictorRerollCursor? RerollCursor { get; init; }
 }
 internal sealed record PredictorGeneratedRewards(PredictorState State, ImmutableArray<PredictorReward> Rewards,
     ImmutableArray<PredictorRewardStage> Stages);
 
 internal static class PredictorRewardGeneration
 {
+    internal static void AddEncounterDrops(ref PredictorState state, List<PredictorRewardPlan> plans, PredictorCombatKind kind)
+    {
+        bool potion = PredictorSettlementEffects.Has(state, "WHITE_BEAST_STATUE");
+        if (!potion)
+        {
+            var rng = state.Streams.Single(s => s.Stream == PredictorStream.Rewards).Restore();
+            potion = rng.NextFloat() < state.Odds.PotionDropChance + (kind == PredictorCombatKind.Elite ? .125f : 0);
+            state = state.WithRng(PredictorStream.Rewards, rng) with { Odds = state.Odds with
+                { PotionDropChance = state.Odds.PotionDropChance + (potion ? -.1f : .1f) } };
+        }
+        if (potion) plans.Add(new(PredictorRewardKind.Potion));
+        plans.Add(new(PredictorRewardKind.Card, Odds: kind switch { PredictorCombatKind.Elite => PredictorCardOdds.Elite,
+            PredictorCombatKind.Boss => PredictorCardOdds.Boss, _ => PredictorCardOdds.Regular }, EncounterSource: true, IsFromCombat: true));
+        if (kind == PredictorCombatKind.Elite) plans.Add(new(PredictorRewardKind.Relic));
+    }
+
     internal static PredictorGeneratedRewards Generate(PredictorContext context, PredictorState entry,
         IEnumerable<PredictorRewardPlan> originals, PredictorCombatKind? room = null, CancellationToken cancellationToken = default,
-        Xoshiro256StarStar? eventRng = null)
+        Xoshiro256StarStar? eventRng = null, Action<PredictorReward>? observeOriginal = null)
     {
         var state = entry;
         var rewards = new List<PredictorReward>();
@@ -44,8 +63,10 @@ internal static class PredictorRewardGeneration
         foreach (var plan in originals)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            rewards.Add(Populate(context, ref state, plan, original: true, rngOverride: plan.UseEventRng
-                ? eventRng ?? throw new InvalidOperationException("PredictorEventRewardRngMissing") : null));
+            var populated = Populate(context, ref state, plan, original: true, rngOverride: plan.UseEventRng
+                ? eventRng ?? throw new InvalidOperationException("PredictorEventRewardRngMissing") : null);
+            rewards.Add(populated);
+            observeOriginal?.Invoke(populated);
         }
         stages.Add(PredictorRewardStage.Modify);
         var ticketsToComplete = new List<(long Id, bool GaveRelic)>();
@@ -212,6 +233,9 @@ internal static class PredictorRewardGeneration
             default:
                 if (!plan.PrefilledCardKeys.IsDefault)
                 {
+                    if (context.SearchPlayerCount > 0)
+                        return reward with { SearchFixedCardKeys = plan.PrefilledCardKeys, ManuallySetCards = true,
+                            RelicSubscriptionActive = false, RerollRecipe = plan.ManualRerollRecipe };
                     var manual = plan.PrefilledCardKeys.Select(k => PredictorCardChanges.Definition(context, k).Prototype).ToList();
                     var manualCards = ModifyManualCardRewardOptions(context, ref state, manual, true, out var manualScope);
                     return reward with { Cards = manualCards, CardRewardNicheScope = manualScope, ManuallySetCards = true,
@@ -252,14 +276,20 @@ internal static class PredictorRewardGeneration
     internal static ModelKey PullRelic(PredictorContext context, ref PredictorState state, Xoshiro256StarStar? rngOverride = null)
     {
         var rng = rngOverride ?? state.Streams.Single(s => s.Stream == PredictorStream.Rewards).Restore();
+        var entry = state;
+        var (key, bag) = PullRewardRelicFromFront(state.PersonalBag, rng, key => RelicAllowed(context, entry, key));
+        if (rngOverride == null) state = state.WithRng(PredictorStream.Rewards, rng);
+        state = state with { PersonalBag = bag, SharedBag = state.SharedBag.Remove(key) };
+        return key;
+    }
+
+    internal static (ModelKey Key, PredictorRelicBag Bag) PullRewardRelicFromFront(PredictorRelicBag personal,
+        Xoshiro256StarStar rng, Func<ModelKey, bool> allowed)
+    {
         float roll = rng.NextFloat();
         string rarity = roll < .5f ? "Common" : roll < .83f ? "Uncommon" : "Rare";
-        var entry = state;
-        var pull = state.PersonalBag.Pull(rarity, false, key => RelicAllowed(context, entry, key), _ => true);
-        var key = pull.Key ?? new ModelKey("RELIC", "CIRCLET");
-        if (rngOverride == null) state = state.WithRng(PredictorStream.Rewards, rng);
-        state = state with { PersonalBag = pull.Bag, SharedBag = state.SharedBag.Remove(key) };
-        return key;
+        var (key, bag) = personal.Pull(rarity, false, allowed, _ => true);
+        return (key ?? new("RELIC", "CIRCLET"), bag);
     }
 
     internal static bool RelicAllowed(PredictorContext context, PredictorState state, ModelKey key)
@@ -267,12 +297,12 @@ internal static class PredictorRewardGeneration
         if (context.Crystal is { } crystal) return crystal.EligibleRelics.Contains(key);
         if (context.Operation?.IgnoresBehavior(key) == true) return true;
         if (context.Operation?.EligibleRelics is { } eligible) return eligible.Contains(key);
-        if (key.Entry == "MASSIVE_SCROLL") return context.Operation?.PlayerCount > 1;
+        if (key.Entry == "MASSIVE_SCROLL") return context.PlayerCount > 1;
         if (key.Entry == "LASTING_CANDY" && context.Character.Entry == "IRONCLAD" && context.NumberOfRuns == 0) return false;
         return key.Entry is not ("AMETHYST_AUBERGINE" or "BOOK_OF_FIVE_RINGS" or "BOWLER_HAT" or "DRAGON_FRUIT" or
             "FROZEN_EGG" or "GIRYA" or "JUZU_BRACELET" or "LASTING_CANDY" or "LUCKY_FYSH" or "MEAL_TICKET" or
             "MOLTEN_EGG" or "OLD_COIN" or "PLANISPHERE" or "SHOVEL" or "TOXIC_EGG" or "WHITE_BEAST_STATUE" or "WHITE_STAR") ||
-            state.Position.Floor < (context.Operation?.PlayerCount > 1 ? 38 : 41);
+            state.Position.Floor < (context.PlayerCount > 1 ? 38 : 41);
     }
 
     internal static ImmutableArray<NeowEffectCardSnapshot> ResolveCardPool(PredictorContext context,
@@ -314,7 +344,7 @@ internal static class PredictorRewardGeneration
                 }
             }
         var rarity = plan.Rarity;
-        pool = pool.Where(c => (context.Crystal?.PlayerCount > 1 || context.Operation?.PlayerCount > 1 || !c.IsMultiplayerOnly) && c.IsUnlockedInCapturedPool &&
+        pool = pool.Where(c => (context.PlayerCount > 1 || !c.IsMultiplayerOnly) && c.IsUnlockedInCapturedPool &&
             (rarity == null || c.Rarity == rarity)).DistinctBy(c => c.CardKey).ToImmutableArray();
         return pool;
     }
@@ -345,6 +375,17 @@ internal static class PredictorRewardGeneration
                         if (power.Length > 0) cards.Add(GenerateCard(context, ref state, plan with { EncounterSource = false }, power, rngOverride));
                     }
                 }
+        }
+        // Late relic hooks can draw the very same native stream used to generate
+        // these cards. Publish its advanced position before applying the hooks.
+        if (rngOverride != null && plan.RerollCursor?.SharedStream is { } shared && state.Streams.Any(s => s.Stream == shared))
+            state = state.WithRng(shared, rngOverride);
+        // The search caller has checked the starting relics for identity hooks.
+        // Costs/keywords and later card use do not enter this reward-panel projection.
+        if (context.SearchPlayerCount > 0)
+        {
+            nicheScope = null;
+            return cards.ToImmutableArray();
         }
         var modified = ModifyManualCardRewardOptions(context, ref state, cards, isCardReward, out nicheScope);
         return plan.UpgradeAfterGeneration
@@ -430,7 +471,8 @@ internal static class PredictorRewardGeneration
         if (choices.Length == 0) throw new InvalidOperationException("PredictorCardPoolDepleted");
         var identityRng = rngOverride ?? rng;
         var selected = choices[identityRng.NextInt(choices.Length)];
-        var card = PredictorCardChanges.Definition(context, selected.CardKey).Prototype;
+        var card = context.SearchPlayerCount > 0 ? PredictorInitialization.ToCard(selected) :
+            PredictorCardChanges.Definition(context, selected.CardKey).Prototype;
         if (!plan.NoUpgradeRoll)
         {
             decimal upgrade = (decimal)identityRng.NextFloat();
@@ -439,7 +481,7 @@ internal static class PredictorRewardGeneration
                 card = card with { UpgradeLevel = card.UpgradeLevel + 1 };
         }
         state = state.WithRng(PredictorStream.Rewards, rng);
-        return PredictorCardLevelEffects.Reconcile(context, card);
+        return context.SearchPlayerCount > 0 ? card : PredictorCardLevelEffects.Reconcile(context, card);
     }
 
     internal static PredictorCard UpgradeWithEgg(PredictorCard card, string relic) =>

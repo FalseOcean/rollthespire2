@@ -49,7 +49,7 @@ internal sealed class NeowCapsuleSparseRefinement
     {
         if(plan.Authority.PlayersCount!=1 || !plan.Bones) return false;
         if (plan.Authority.UsesChildShuffle)
-            return plan.HasCapsuleNonCombatAlternatives && NeowCapsuleNonCombatContinuation.NeedsRemainder(plan);
+            return plan.HasCapsuleNonCombatAlternatives && NeowCapsuleNonCombatContinuation.DescribeRemainder(plan) is not null;
         if(plan.CapsuleNicheContinuation is null) return false;
         ulong pair;
         if(plan.First!=255 && plan.Second!=255) {

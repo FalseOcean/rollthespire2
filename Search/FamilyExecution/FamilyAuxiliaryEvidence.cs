@@ -25,7 +25,7 @@ internal static class FamilyAuxiliaryEvidence
         try
         {
             RuntimeIssueLedger.Current.Record(error, "SearchAuxiliaryFailed", source, stage,
-                "issues.capture_failed", RuntimeIssueSeverity.Warning, correlationId);
+                "issues.diagnostics_failed", RuntimeIssueSeverity.Warning, correlationId);
         }
         catch (Exception reportingError) when (reportingError is not OutOfMemoryException)
         {

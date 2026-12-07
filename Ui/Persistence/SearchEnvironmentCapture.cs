@@ -10,21 +10,33 @@ using RolltheSpire2.Core.World;
 using RolltheSpire2.Core.Authority.Runtime;
 using RolltheSpire2.Infrastructure.Snapshots.RuntimeAuthority;
 using MegaCrit.Sts2.Core.Unlocks;
+using RolltheSpire2.Search.Contracts;
+using System.Runtime.CompilerServices;
 
 namespace RolltheSpire2.Ui.Persistence;
 
 internal static partial class SearchEnvironmentSignatureBuilder
 {
+    private static readonly ConditionalWeakTable<OrdinarySearchData, SearchEnvironmentSignature> OrdinarySignatures = new();
+
+    internal static SearchEnvironmentSignature Capture(ModRuntimeSnapshot runtime, SeedSearchEnvironment? environment,
+        SearchEnvironmentSignature? preparedLive = null)
+    {
+        if (environment != SeedSearchEnvironment.Ordinary) return preparedLive ?? Capture(runtime);
+        if (!OrdinarySearchData.TryGet(runtime.Detection.NormalizedVersion, out var data))
+            return new() { GameVersionIdentity = runtime.Detection.NormalizedVersion,
+                RngRuleIdentity = SearchEnvironmentIdentity.RngRuleIdentity(RuntimeVersionCompatibility.Resolve(runtime.Detection)),
+                CaptureIssue = "OrdinaryVersionUnavailable" };
+        var signature = OrdinarySignatures.GetValue(data, clean =>
+            FromObservedInputs(clean.Solo(BaseGameModelKeys.Characters.Silent, SeedPredictionInputLimits.MaximumAscension),
+                clean.RuntimeAuthority, clean.FullUnlocks(), clean.StartingDecks, ""));
+        return signature.Snapshot();
+    }
+
     public static SearchEnvironmentSignature Capture(ModRuntimeSnapshot runtime)
     {
         if (!ProfileSeedGenerator.TryCreateProbeSeed(runtime.Profile, out string seed, out string issue))
-            return new SearchEnvironmentSignature
-            {
-                GameVersionIdentity = runtime.Detection.DisplayVersion,
-                RngRuleIdentity = SearchEnvironmentIdentity.RngRuleIdentity(RuntimeVersionCompatibility.Resolve(runtime.Detection)),
-                CaptureComplete = false,
-                CaptureIssue = issue + ";versionEvidence=" + runtime.Detection.Evidence
-            };
+            return CaptureUnavailable(runtime, issue + ";versionEvidence=" + runtime.Detection.Evidence);
         try
         {
             RuntimeContextAuthoritySnapshot authority = RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(
@@ -45,16 +57,22 @@ internal static partial class SearchEnvironmentSignatureBuilder
         catch (Exception ex)
         {
             try { RuntimeLog.Warn($"searchEnvironmentSignatureCaptureFailed=true;failSoft=true;exception={ex}"); } catch { }
-            return CaptureFailure(runtime, ex);
+            return CaptureUnavailable(runtime, ex.ToString());
         }
     }
 
-    internal static SearchEnvironmentSignature CaptureFailure(ModRuntimeSnapshot runtime, Exception ex) => new()
+    private static SearchEnvironmentSignature CaptureUnavailable(ModRuntimeSnapshot runtime, string issue)
     {
-        GameVersionIdentity = GameVersionIdentity.From(runtime.Detection.DisplayVersion).ToString(),
-        RngRuleIdentity = SearchEnvironmentIdentity.RngRuleIdentity(RuntimeVersionCompatibility.Resolve(runtime.Detection)),
-        CaptureComplete = false, CaptureIssue = ex.ToString(), Fingerprint = string.Empty
-    };
+        var signature = new SearchEnvironmentSignature
+        {
+            GameVersionIdentity = GameVersionIdentity.From(runtime.Detection.DisplayVersion).ToString(),
+            RngRuleIdentity = SearchEnvironmentIdentity.RngRuleIdentity(RuntimeVersionCompatibility.Resolve(runtime.Detection)),
+            CaptureComplete = false, CaptureIssue = issue
+        };
+        // A failed search probe can still display the separately observed runtime content.
+        RecordSemanticContent(signature, RuntimeAuthorityEnvironment.Current.Authority);
+        return signature;
+    }
 
     // All arguments are copied facts. This method performs no native observation.
     internal static SearchEnvironmentSignature FromObservedInputs(RuntimeContextAuthoritySnapshot authority,

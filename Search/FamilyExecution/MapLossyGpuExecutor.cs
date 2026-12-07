@@ -211,7 +211,7 @@ internal sealed partial class MapLossyGpuExecutor : IDisposable
             try
             {
                 if (growTransitions) transitions = FamilyGpuComputeUtility.AllocateStorageBuffer(_rd, transitionBytes, "MapLossy.Transitions");
-                shader = FamilyGpuComputeUtility.CompileShader(_rd, source, "MapLossyDrawingPropertiesRound1");
+                shader = FamilyGpuComputeUtility.CompileShader(_rd, source, "MapLossyDrawingPropertiesRound1", persistAcrossRuns: false);
                 pipeline = FamilyGpuComputeUtility.CreateComputePipeline(_rd, shader, "MapLossy");
                 for (int i = 0; i < _slots.Length; i++)
                 {

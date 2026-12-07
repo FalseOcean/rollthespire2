@@ -1,4 +1,11 @@
 using System.Reflection;
+using System.Text.Json;
+using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Search.Runtime;
+using RolltheSpire2.Search.Semantics;
+using RolltheSpire2.Tests.FastSearch;
+using RolltheSpire2.Ui.Persistence;
+using RolltheSpire2.Ui.Workspace;
 using System.Runtime.CompilerServices;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
@@ -18,7 +25,9 @@ internal static class MapPreviewChecks
     private const BindingFlags Fields = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
     internal static int Run()
     {
-        int checks = CheckGraphSegmentReplay() + CheckSearchReplay();
+        int checks = CheckGraphSegmentReplay() + CheckSearchReplay() + CheckFlightWitness();
+        var version = NativeGameFixture.GameVersionOr("0.111.0");
+        var semantics = Version.Parse(version) >= new Version(0, 113, 0) ? RngSemanticProfileId.Modern113 : RngSemanticProfileId.Modern110;
         foreach (var (kind, actType, index) in new[] { ("OVERGROWTH", typeof(Overgrowth),0),
                      ("UNDERDOCKS",typeof(Underdocks),0), ("HIVE",typeof(Hive),1), ("GLORY",typeof(Glory),2) })
         foreach (int level in new[] { 0, 1, 10 })
@@ -27,7 +36,7 @@ internal static class MapPreviewChecks
             string seed = VisibleSeedCandidateCodec.FormatOrdinal(Beta111Profile.Instance, ordinal);
             bool second = index == 2 && level == 10;
             var actual = Beta111MapPredictor.Predict(seed, RuntimeProfileId.Beta111,
-                new ModelKey("ACT", kind), index, level, 1, second, default);
+                new ModelKey("ACT", kind), index, level, 1, second, default, semantics);
             string graph = string.Join("\n", actual.Points.OrderBy(n => n.Position.Row).ThenBy(n => n.Position.Column)
                 .Select(n => $"{n.Position.Row},{n.Position.Column}:{(int)n.Type}:{n.CanBeModified}->" + string.Join(";",
                     n.Children.OrderBy(c => c.Row).ThenBy(c => c.Column).Select(c => $"{c.Row},{c.Column}"))));
@@ -57,16 +66,85 @@ internal static class MapPreviewChecks
                 var rng = typeof(GameMap.StandardActMap).GetField("_rng", Fields)!.GetValue(oracle)!;
                 int calls = (int)rng.GetType().GetField("_counter", Fields)!.GetValue(rng)!;
                 if (graph != expected || calls != actual.RngCalls) throw new Exception($"Map parity {seed}/{kind}/A{level}");
-                checks++;
+                var bigGame = (MegaCrit.Sts2.Core.Models.Modifiers.BigGameHunter)RuntimeHelpers.GetUninitializedObject(
+                    typeof(MegaCrit.Sts2.Core.Models.Modifiers.BigGameHunter));
+                var rebuilt = bigGame.ModifyGeneratedMap(run, oracle, index);
+                var custom = Beta111StandardMapGenerator.GenerateSearchMap(seed, StandardMapFamily.Context(index + 1, level, semantics)
+                    with { Act = Enum.Parse<ActKind>(kind, true), HasSecondBoss = second }, true, default);
+                var nativeNodes = rebuilt.GetAllMapPoints().Prepend(rebuilt.StartingMapPoint).Append(rebuilt.BossMapPoint).ToList();
+                if (rebuilt.SecondBossMapPoint is { } nextBoss) nativeNodes.Add(nextBoss);
+                var reference = nativeNodes.ToDictionary(n => (n.coord.col, n.coord.row));
+                if (custom.AllNodes().Count() != reference.Count) throw new Exception("BigGame map size " + seed);
+                foreach (var node in custom.AllNodes())
+                {
+                    var point = reference[(node.FinalCol, node.FinalRow)];
+                    if ((int)point.PointType != (int)node.PointType || point.CanBeModified != node.CanBeModified ||
+                        !point.Children.Select(c => (c.coord.col, c.coord.row)).ToHashSet()
+                            .SetEquals(node.Children.Select(c => (c.FinalCol, c.FinalRow))))
+                        throw new Exception("BigGame room/edge mismatch " + seed);
+                }
+                var free = custom.TravelGraph(true);
+                var maxima = MapBasisScalars.Evaluate(free.Start, free.Boss);
+                foreach (var room in new[]{ MapPointType.Monster, MapPointType.Elite, MapPointType.RestSite, MapPointType.Unknown })
+                {
+                    int reachable = nativeNodes.Where(n => (int)n.PointType == (int)room).Select(n => n.coord.row).Distinct().Count();
+                    if (maxima.Maximum(MapBasisScalars.Index(room)) != reachable) throw new Exception("Flight next-row maximum " + room);
+                }
+                checks += 2;
             }
             finally { stateProperty.SetValue(manager, oldState); ascProperty.SetValue(manager, oldAsc); }
         }
         using var cancel = new CancellationTokenSource(); cancel.Cancel();
         try { Beta111MapPredictor.Predict("000000000000", RuntimeProfileId.Beta111, new ModelKey("ACT","HIVE"),1,0,1,false,cancel.Token); throw new Exception("Cancellation ignored"); }
         catch (OperationCanceledException) { checks++; }
-        Console.WriteLine($"MapPreview PASS: {checks} checks; 48 actual DLL full graphs/RNG counts, including full DoubleBoss and capacity witness.");
+        Console.WriteLine($"MapPreview PASS: {checks} checks; 48 ordinary full graphs/RNG counters and 48 native Big Game Hunter full graphs; Flight maxima checked against native rows.");
         return 0;
     }
+    private static int CheckFlightWitness()
+    {
+        const string seed = "000000000000";
+        const string version = "0.114.0";
+        var hero = BaseGameModelKeys.Characters.Silent;
+        var authority = Beta110FastSearchFixtureAuthority.CreateBeta111(hero, 0, 0, 1, version);
+        var context = new SearchContext(RuntimeProfileId.Beta111, hero, 0, authority,
+            new(version, version, "beta", "flight-witness", true, ""), SearchEvaluationAssumptions.BroadDefault);
+        var query = SearchQuery.Empty with { StandardMapRoutes = [new(1, [
+            new([StandardMapRoomType.Elite]), new([StandardMapRoomType.Shop]), new([StandardMapRoomType.Elite])])] };
+        foreach (bool hunter in new[] { false, true })
+        {
+            SearchQueryEvaluation Evaluate(bool flight)
+            {
+                var modifiers = new List<CustomRunModifier>();
+                if (flight) modifiers.Add(new("FLIGHT"));
+                if (hunter) modifiers.Add(new("BIG_GAME_HUNTER"));
+                var compiled = SearchCompiler.Compile(query, CustomWorldRules.Apply(context, new("STANDARD", modifiers.ToArray())));
+                var model = new SearchModel(compiled, ExactSearchEvaluationProjection.Empty, CombatRewardRoutePolicyContract.None,
+                    compiled.SemanticFingerprint);
+                return StandardMapExactEvaluator.Evaluate(model, seed);
+            }
+            var hit = Evaluate(true);
+            if (hit.Disposition != SearchDisposition.Match || Evaluate(false).Disposition != SearchDisposition.NoMatch)
+                throw new Exception("Elite-Shop-Elite requires Flight on this map");
+            var witness = MapRouteWitnessProjection.FromCandidate(new(seed, context.ProfileId, hero, 0, "", authority, hit)).Single();
+            var restored = JsonSerializer.Deserialize<PersistedMapRouteWitness>(JsonSerializer.Serialize(witness))!;
+            var map = MapRouteWitnessProjection.CreateMap(seed, 1, 0, 1, RngSemanticProfileId.Modern113, default, restored.BigGameHunter);
+            var path = MapRouteWitnessProjection.Read(restored, seed, map);
+            var physical = new MapRouteSet(map);
+            if (!restored.Flight || restored.BigGameHunter != hunter || physical.IsLegal(path))
+                throw new Exception("Stored Flight witness lost its jump or changed the physical map");
+            var printed = physical.At(0);
+            string Position(MapPosition p) => $"r{p.Row}:c{p.Column}";
+            var legacy = JsonSerializer.Deserialize<PersistedMapRouteWitness>(JsonSerializer.Serialize(new
+            {
+                Act = 1, RouteId = "act-1:" + string.Join(">", printed.Select(Position)),
+                OutcomeId = "[" + Position(printed[1]) + "]"
+            }))!;
+            if (legacy.Flight || !MapRouteWitnessProjection.Read(legacy, seed, map).SequenceEqual(printed))
+                throw new Exception("Original printed route no longer loads");
+        }
+        return 2;
+    }
+
     private static int CheckGraphSegmentReplay()
     {
         // Compare complete graph state and insertion order with both previous

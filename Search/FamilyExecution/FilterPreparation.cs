@@ -29,6 +29,9 @@ internal sealed record PreparedFilter(string FamilyId)
     internal Func<IReadOnlySet<string>, FamilyExpectedFilteringCostProjection?>? ExpectedCostResolver { get; init; }
     internal IReadOnlyList<FilterPreparationIssue> Issues { get; init; } = [];
     internal IReadOnlyList<string> Remainders { get; init; } = [];
+    internal IEnumerable<string> QualifiedRemainders => Remainders.Select(reason =>
+        Coverage.Any(domain => reason.StartsWith(domain + ":", StringComparison.Ordinal))
+            ? reason : FamilyId + ":" + reason);
     internal FamilySurvivalProjection ResolveSurvival(IReadOnlySet<string> passed) => SurvivalResolver?.Invoke(passed) ?? Survival;
     internal FamilyExpectedFilteringCostProjection? ResolveExpectedFilteringCost(IReadOnlySet<string> passed) =>
         ExpectedCostResolver is null ? ExpectedFilteringCost : ExpectedCostResolver(passed);
@@ -52,6 +55,8 @@ internal sealed record FilterBodyDescription(PreparedFilter Preparation, string 
     internal FilterInputModes InputModes { get; init; } = FilterInputModes.All;
     internal bool SupportsStandaloneLargeWindow { get; init; }
     internal GpuLargeWindowRole LargeWindowRole { get; init; }
+    // Minimum live scratch alongside the dense ordinal output at the base GPU window.
+    internal int DenseGpuCheckpointBytesAtBaseWindow { get; init; }
     internal int MaximumGpuRootWindow { get; init; }
     internal int WindowCapacity { get; init; } = FamilyPhysicalExecutionDefaults.DefaultCandidateBatchSize;
     internal int CpuChunkCapacity { get; init; } = 65536;

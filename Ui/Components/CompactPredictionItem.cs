@@ -3,6 +3,7 @@ using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Presentation.Ui1;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Theme;
+using RolltheSpire2.Ui.Tooltips;
 
 namespace RolltheSpire2.Ui.Components;
 
@@ -20,7 +21,6 @@ internal sealed partial class CompactPredictionItem : PanelContainer
     {
         SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
         CustomMinimumSize = new Vector2(150f, 44f);
-        TooltipText = item.Tooltip;
         MainPanelTheme.ApplyPanel(this, Ui1SurfaceRole.Input, 3f, 1, 6f);
 
         var row = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
@@ -37,7 +37,11 @@ internal sealed partial class CompactPredictionItem : PanelContainer
             {
                 SizeFlagsHorizontal = Control.SizeFlags.ExpandFill
             };
-            icon.Bind(descriptor, visibleText, item.Tooltip, missingIconTooltip);
+            icon.Bind(descriptor, visibleText, string.Empty, missingIconTooltip);
+            string detail = item.Tooltip == visibleText ? string.Empty : item.Tooltip;
+            if (descriptor.IsMissing)
+                detail = detail.Length == 0 ? missingIconTooltip : detail + "\n" + missingIconTooltip;
+            SearchTooltip.Set(icon, detail);
             row.AddChild(icon);
         }
         else
@@ -50,25 +54,15 @@ internal sealed partial class CompactPredictionItem : PanelContainer
         if (item.Precision != PredictionPrecision.Exact)
         {
             Label precision = MainPanelTheme.Label(
-                PrecisionSymbol(item.Precision),
+                item.PrecisionLabel,
                 Ui1TextRole.Meta);
             precision.HorizontalAlignment = HorizontalAlignment.Right;
             precision.AddThemeColorOverride("font_color", PrecisionColor(item.Precision));
-            precision.TooltipText = item.PrecisionLabel;
             row.AddChild(precision);
         }
 
         AddChild(row);
     }
-
-    private static string PrecisionSymbol(PredictionPrecision precision) => precision switch
-    {
-        PredictionPrecision.Exact => "✓",
-        PredictionPrecision.Partial => "◐",
-        PredictionPrecision.DescriptionOnly => "◇",
-        PredictionPrecision.Unsupported => "⊘",
-        _ => "?"
-    };
 
     private static Color PrecisionColor(PredictionPrecision precision) => precision switch
     {

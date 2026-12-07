@@ -11,12 +11,12 @@ namespace RolltheSpire2.Ui.Workspace;
 internal static class MapRouteWitnessProjection
 {
     internal static MapPrediction CreateMap(string seed, int act, int ascension, int players,
-        RngSemanticProfileId rngSemantics, CancellationToken token)
+        RngSemanticProfileId rngSemantics, CancellationToken token, bool bigGameHunter = false)
     {
         // Use precisely the independent pre-hook graph observed by Exact. The
         // ordinary Analysis map can contain another Act variant or second Boss.
-        var generated = Beta111StandardMapGenerator.GenerateStandardMap(seed,
-            StandardMapFamily.Context(act, ascension, rngSemantics) with { IsMultiplayer = players > 1 }, token);
+        var generated = Beta111StandardMapGenerator.GenerateSearchMap(seed,
+            StandardMapFamily.Context(act, ascension, rngSemantics) with { IsMultiplayer = players > 1 }, bigGameHunter, token);
         MapPosition Position(MapNode node) => new(node.FinalCol, node.FinalRow);
         var points = generated.AllNodes().Select(node => new MapPredictionPoint(Position(node), node.PointType,
             node.CanBeModified, Array.AsReadOnly(node.Children.Select(Position).ToArray()))).ToArray();
@@ -25,9 +25,11 @@ internal static class MapRouteWitnessProjection
     }
 
     internal static IReadOnlyList<PersistedMapRouteWitness> FromCandidate(SearchCandidate candidate) =>
-        candidate.ValidationDisposition == SearchDisposition.Match && !candidate.IsUnverified
-            ? candidate.MatchEvidence.Where(e => e.Code == "StandardActMap.RouteSequence.Final")
-                .Select(e => new PersistedMapRouteWitness(e.Act ?? 0, e.RouteId ?? "", e.OutcomeId ?? "")).ToArray()
+        candidate.ValidationDisposition is SearchDisposition.Match or SearchDisposition.Unknown or SearchDisposition.Unsupported
+            ? candidate.MatchEvidence.Where(e => e.Code == Search.Runtime.StandardMapExactEvaluator.RouteEvidenceCode)
+                .Select(e => new PersistedMapRouteWitness(e.Act ?? 0, e.RouteId ?? "", e.OutcomeId ?? "")
+                    { BigGameHunter = e.EvidenceCode.Value == "search.map.big-game-hunter",
+                      Flight = e.ChoicePolicyId == Search.Runtime.StandardMapExactEvaluator.FlightTravelPolicy }).ToArray()
             : [];
 
     internal static MapPosition[] Read(PersistedMapRouteWitness witness, string seed, MapPrediction map)
@@ -41,7 +43,7 @@ internal static class MapRouteWitnessProjection
         if (witness.Act is < 1 or > 3 || !witness.RouteId.StartsWith(prefix, StringComparison.Ordinal))
             throw new FormatException("MapWitness.RouteActInvalid");
         var path = Positions(witness.RouteId[prefix.Length..]);
-        if (!new MapRouteSet(map).IsLegal(path))
+        if (!new MapRouteSet(map, freeTravel: witness.Flight).IsLegal(path))
             throw new FormatException("MapWitness.NotCompleteMapRoute");
         int last = -1;
         var used = new HashSet<MapPosition>();

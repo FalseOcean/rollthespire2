@@ -83,18 +83,23 @@ internal static class PartyInitialRooms
             else
             {
                 bool juzu = ExplicitOpeningRelicFacts.HasDeclaredJuzuForUnknownRooms(request.CompiledSearch.NormalizedQuery);
-                var sequence = OrdinaryUnknownRoomPredictor.ForAct1Filter(root, count, juzu);
-                var failed = requirements.FirstOrDefault(requirement => sequence.Steps.Take(requirement.Count).Any(step => step.Room != requirement.Category));
-                bool mismatch = failed.Count > 0;
+                var matches = CustomWorldRules.MatchesUnknownPrefix(request.CompiledSearch.Context, root, juzu, count,
+                    (i, room) => requirements.All(r => i >= r.Count || room == r.Category));
                 var evidence = requirements.Select(requirement =>
                     new SearchMatchEvidence(requirement.ConditionId + "Matched",
                         EvidenceCode: new("search.initial-rooms.standard-multiplayer-shared"),
                         ProfileId: request.ProfileId, Act: 1, StreamDomain: "unknown_map_point",
                         AuthorityFingerprint: request.CompiledSearch.Context.Party!.Fingerprint,
                         Ordinal: requirement.Count, ConditionId: requirement.ConditionId)).ToArray();
-                if (!mismatch) unknown = SearchQueryEvaluation.Match(evidence);
-                else unknown = SearchQueryEvaluation.NoMatch(failed.ConditionId +
-                    (failed.Category == UnknownRoomCategory.Monster ? ".NonMonsterEncounter" : ".NonEventEncounter"));
+                if (matches == true) unknown = SearchQueryEvaluation.Match(evidence);
+                else if (matches is null) unknown = SearchQueryEvaluation.Unknown("UnknownRoomPrefix.MissingFirstRunFact");
+                else
+                {
+                    var failed = requirements.FirstOrDefault(r => CustomWorldRules.MatchesUnknownPrefix(request.CompiledSearch.Context,
+                        root, juzu, r.Count, (_, room) => room == r.Category) == false);
+                    unknown = SearchQueryEvaluation.NoMatch(failed.Count == 0 ? "UnknownRoomPrefix.EventMonsterConflict" :
+                        failed.ConditionId + (failed.Category == UnknownRoomCategory.Monster ? ".NonMonsterEncounter" : ".NonEventEncounter"));
+                }
             }
         }
         // A shared Unknown mismatch can reject independently of the disabled

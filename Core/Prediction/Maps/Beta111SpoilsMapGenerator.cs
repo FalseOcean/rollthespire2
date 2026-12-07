@@ -90,27 +90,10 @@ internal static partial class Beta111StandardMapGenerator
         };
         var context = new ActContext(kind, actIndex, HasSwarmingElites: ascension >= 1,
             HasSecondBoss: secondBoss, IsMultiplayer: multiplayer, RngSemantics: semantics);
-        var rng = new ReferenceRng(profile.DeriveNamedStreamSeed(profile.ComputeRootSeed(canonical),
-            $"act_{actIndex + 1}_map"), token, MapReplayMode.PackedSegmentDedup, semantics);
-        int mapLength = GetNumberOfRooms(kind, multiplayer) + 1;
-        var grid = new MapNode?[7, mapLength];
-        MapNode start = new(3, 0);
-        MapNode boss = new(3, mapLength);
-        MapNode? second = secondBoss ? new(3, mapLength + 1) : null;
-        var starts = new HashSet<MapNode>();
-        GenerateMap(grid, rng, starts, start, boss, second);
-        AssignPointTypes(grid, mapLength, context, counts, start, boss, second, rng);
-        PruneAndRepair(grid, starts, start, boss, counts, rng);
-        CenterGrid(grid);
-        SpreadAdjacentMapPoints(grid);
-        StraightenPaths(grid);
-        var all = new List<MapNode> { start };
-        all.AddRange(GridNodes(grid));
-        all.Add(boss);
-        if (second != null) all.Add(second);
-        return new(canonical, act, actIndex, 7, all.Select(n => new MapPredictionPoint(
+        var map = GenerateStandardMap(canonical, context, token, MapReplayMode.PackedSegmentDedup, counts);
+        return new(canonical, act, actIndex, 7, map.AllNodes().Select(n => new MapPredictionPoint(
             new(n.Col, n.Row), n.PointType, n.CanBeModified,
-            n.Children.Select(c => new MapPosition(c.Col, c.Row)).ToArray())).ToArray(), rng.Counter);
+            n.Children.Select(c => new MapPosition(c.Col, c.Row)).ToArray())).ToArray(), map.MapRngCalls);
     }
 
     private static (int Col, int Row) SpoilsNextCoord(MapNode?[,] grid, MapNode current,

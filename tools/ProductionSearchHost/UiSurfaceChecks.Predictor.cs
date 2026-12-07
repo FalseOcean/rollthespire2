@@ -13,9 +13,8 @@ using RolltheSpire2.Core.PredictorRuntime;
 
 internal static partial class UiSurfaceChecks
 {
-    internal static async Task RunPredictorAsync(Node host, string output, string pck)
+    private static void LoadPredictorSpine(string output, string pck)
     {
-        Directory.CreateDirectory(output);
         // The lightweight Godot host needs the same installed Spine extension
         // that the game uses for its native monster visual scenes.
         if (!ClassDB.ClassExists("SpineSprite") && OperatingSystem.IsWindows())
@@ -27,6 +26,12 @@ internal static partial class UiSurfaceChecks
             var loaded = GDExtensionManager.LoadExtension(extension);
             if (!ClassDB.ClassExists("SpineSprite")) throw new Exception("Game Spine extension unavailable: " + loaded);
         }
+    }
+
+    internal static async Task RunPredictorAsync(Node host, string output, string pck)
+    {
+        Directory.CreateDirectory(output);
+        LoadPredictorSpine(output, pck);
         if (!ProjectSettings.LoadResourcePack(pck, false)) throw new Exception("Game PCK missing");
         Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(typeof(MegaCrit.Sts2.Core.Nodes.Cards.NCard).Assembly);
         typeof(MegaCrit.Sts2.Core.Modding.ModManager).GetProperty("State", BindingFlags.Public | BindingFlags.Static)!
@@ -139,10 +144,10 @@ internal static partial class UiSurfaceChecks
                 if (page.FindChild("AnalysisAssumptionWorld", true, false) is not Label { Text: var actual } ||
                     actual != expected || page.FindChild("EventQueue", true, false) is null)
                     throw new Exception("Act 2 omitted its structured queue or localized room premise: " + language);
-                var group = Field(page, "_ancientGroupCard");
+                var claw = new ModelKey("RELIC", "PAELS_CLAW");
                 var edited = conditional!.AncientOptionConditions with
                     { PaelGoopyDefendCardsAtLeast3 = !conditional.AncientOptionConditions.PaelGoopyDefendCardsAtLeast3 };
-                Call(group, "SetConditions", edited, true);
+                VisibleAncientPremise(page, tabs, paelAct, claw).ButtonPressed = edited.PaelGoopyDefendCardsAtLeast3;
                 var editedFacts = (SeedPredictionFacts)Property(page, "LastFacts");
                 var pael = editedFacts.World!.Ancients.Single(a => a.AncientKey.Entry == "PAEL");
                 if (editedFacts.Context.RequestId == estimated.Context.RequestId ||
@@ -165,7 +170,7 @@ internal static partial class UiSurfaceChecks
                     page.FindChild("AssumedAncientOptions", true, false) is null ||
                     page.FindChild("AssumedEventOrder", true, false) is null)
                     throw new Exception("Independent identity and conditional event/option markers were not preserved");
-                Call(group, "SetConditions", edited, true);
+                VisibleAncientPremise(page, tabs, paelAct, claw).ButtonPressed = edited.PaelGoopyDefendCardsAtLeast3;
                 var revised = (SeedPredictionFacts)Property(page, "LastFacts");
                 var revisedPael = revised.World!.Ancients.Single(a => a.AncientKey.Entry == "PAEL");
                 if (revisedPael.IdentityPrecision != strictPael.IdentityPrecision ||
@@ -738,6 +743,19 @@ internal static partial class UiSurfaceChecks
                         New("Core.Prediction.Maps.MapStrokePoint", Convert.ToDouble(point.GetType().GetProperty("Column")!.GetValue(point)),
                             Convert.ToDouble(point.GetType().GetProperty("Row")!.GetValue(point))))!;
                     void Mouse(InputEvent input) => host.GetViewport().PushInput(input);
+                    var priorRoute = Routes()[index + 1];
+                    Mouse(new InputEventMouseButton { Position = Position(path[0]), ButtonIndex = MouseButton.Left, Pressed = true });
+                    Mouse(new InputEventMouseButton { Position = Position(path[0]), ButtonIndex = MouseButton.Left, Pressed = false });
+                    foreach (bool loseFocus in new[] { false, true })
+                    {
+                        Mouse(new InputEventMouseButton { Position = Position(path[0]), ButtonIndex = MouseButton.Right, Pressed = true, ButtonMask = MouseButtonMask.Right });
+                        if (!(bool)Property(map, "IsDrawing")!) throw new Exception("Right press did not start the seed-page route stroke");
+                        if (loseFocus) host.GetWindow().EmitSignal(Window.SignalName.FocusExited);
+                        else Mouse(new InputEventKey { Keycode = Key.Escape, Pressed = true });
+                        Mouse(new InputEventMouseButton { Position = Position(path[0]), ButtonIndex = MouseButton.Right, Pressed = false });
+                        if ((bool)Property(map, "IsDrawing")! || !ReferenceEquals(priorRoute, Routes()[index + 1]))
+                            throw new Exception("Cancelled or left-button input modified the seed-page route");
+                    }
                     var strokeTrace = new List<string>();
                     void TraceStroke() => strokeTrace.Add($"{Property(map, "IsDrawing")}:{((System.Collections.ICollection)Field(map, "_stroke")).Count}");
                     Mouse(new InputEventMouseMotion { Position = Position(path[0]) });
@@ -811,13 +829,45 @@ internal static partial class UiSurfaceChecks
                         throw new Exception("Default events must share one row");
                     var expectedEvents = ((SeedAnalysisViewModel)Field(page, "_viewModel")).EventPoolSequenceDomain.Items.Single(a => a.Act == index + 1).Entries.OrderBy(e => e.Ordinal).ToArray();
                     if (eventTiles.Length != Math.Min(8, expectedEvents.Length)) throw new Exception("Event preview must contain eight candidates");
-                    for (int e = 0; e < eventTiles.Length; e++)
+                    var hoverText = (IUiTextProvider)Field(page, "_uiText");
+                    void CheckHover(Button tile, EventPoolSequenceEntryViewModel entry)
                     {
-                        eventTiles[e].EmitSignal(Control.SignalName.MouseEntered);
-                        if (((Label)Field(tooltip, "_title")).Text != expectedEvents[e].EventDisplay.DisplayName)
-                            throw new Exception("Event official tooltip lost");
-                        eventTiles[e].EmitSignal(Control.SignalName.MouseExited);
+                        tile.EmitSignal(Control.SignalName.MouseEntered);
+                        var key = entry.EventDisplay.ModelKey;
+                        string title = ((Label)Field(tooltip, "_title")).Text;
+                        string heading = ((Label)Field(tooltip, "_metadata")).Text;
+                        string body = ((Label)Field(tooltip, "_description")).Text;
+                        if (!ReferenceEquals(tile, Field(tooltip, "_anchor")) || title != entry.EventDisplay.DisplayName)
+                            throw new Exception("Event tooltip lost its anchor or official title: " + key);
+                        string conditional = (string)Call(page, "ConditionalEventResultTooltipText", key)!;
+                        var vm = (SeedAnalysisViewModel)Field(page, "_viewModel");
+                        var eligibility = EventEligibilityPresentation.Describe(hoverText, vm.ProfileId,
+                            request!.Authority.VersionResolution.SemanticProfileId, key, vm.PlayersCount);
+                        var results = (RolltheSpire2.Core.Events.Beta111EventResultProjection?)Call(page, "BuildEventResultProjection");
+                        bool projected = results is not null && key.Entry switch
+                        {
+                            "TRASH_HEAP" => results.TrashGrabPrecision == PredictionPrecision.Exact || results.TrashDivePrecision == PredictionPrecision.Exact,
+                            "FAKE_MERCHANT" => results.FakeMerchantPrecision == PredictionPrecision.Exact && results.FakeMerchantInventory.Count > 0,
+                            "COLORFUL_PHILOSOPHERS" => results.ColorfulPrecision == PredictionPrecision.Exact && results.ColorfulOfferedColors.Count > 0,
+                            _ => false
+                        };
+                        if (conditional.Length != 0 || projected)
+                        {
+                            if (heading != hoverText.Get(Ui1TextKey.SearchEventResultTitle) || body.Length == 0 ||
+                                conditional.Length != 0 && body != conditional)
+                                throw new Exception("Event tooltip lost its localized result: " + key);
+                        }
+                        else if (eligibility is { HasAdditionalCondition: true })
+                        {
+                            if (heading != hoverText.Get(Ui1TextKey.SearchEventTooltipConditionsTitle) || body != eligibility.Text)
+                                throw new Exception("Event tooltip lost its occurrence conditions: " + key);
+                        }
+                        else if (heading.Length != 0 || body.Length != 0)
+                            throw new Exception("Title-only event retained another event's tooltip body: " + key);
+                        tile.EmitSignal(Control.SignalName.MouseExited);
+                        if (Field(tooltip, "_anchor") is not null) throw new Exception("Exited event tooltip stayed open");
                     }
+                    for (int e = 0; e < eventTiles.Length; e++) CheckHover(eventTiles[e], expectedEvents[e]);
                     var mapTask = Maps()[index + 1];
                     var projection = Call(page, "BuildEventResultProjection");
                     var eliteSection = (Control)page.FindChild("EliteQueueSection", true, false);
@@ -833,7 +883,9 @@ internal static partial class UiSurfaceChecks
                         throw new Exception("The question mark sequence must follow the combat queues at the bottom");
                     if (mainScroll.GetVScrollBar().GetGlobalRect().Position.X - sequence.GetGlobalRect().End.X < 10)
                         throw new Exception("Overview cards need a visible gutter before the scrollbar");
+                    eventTiles[0].EmitSignal(Control.SignalName.MouseEntered);
                     eventTiles[0].EmitSignal(Button.SignalName.Pressed);
+                    if (Field(tooltip, "_anchor") is not null) throw new Exception("Clicked event tooltip stayed open");
                     if (!(bool)((Control)page.FindChild("EventDetails", true, false)).Visible) throw new Exception("Event details did not open");
                     if (eliteSection.Visible || normalSection.Visible || !bossIdentities.IsVisibleInTree())
                         throw new Exception("Event focus must hide encounter queues and retain Boss identities");
@@ -849,6 +901,7 @@ internal static partial class UiSurfaceChecks
                     {
                         expand.EmitSignal(Button.SignalName.Pressed);
                         if (eventStrip.GetChildCount() != expectedEvents.Length) throw new Exception("Expanded events missing candidates");
+                        for (int e = 0; e < expectedEvents.Length; e++) CheckHover(eventStrip.GetChild<Button>(e), expectedEvents[e]);
                         int resultEvent = Array.FindIndex(expectedEvents, entry =>
                             entry.EventDisplay.ModelKey.Entry == "FAKE_MERCHANT");
                         if (resultEvent >= 0)
@@ -861,7 +914,9 @@ internal static partial class UiSurfaceChecks
                             eventResultChecks++;
                             eventStrip.GetChild<Button>(resultEvent).EmitSignal(Button.SignalName.Pressed);
                         }
+                        eventStrip.GetChild<Button>(0).EmitSignal(Control.SignalName.MouseEntered);
                         expand.EmitSignal(Button.SignalName.Pressed);
+                        if (Field(tooltip, "_anchor") is not null) throw new Exception("Freed event tile still owns the tooltip");
                         if (eventStrip.GetChildCount() != 8) throw new Exception("Collapsed events did not restore eight icons");
                     }
                     tabs[index].EmitSignal(Button.SignalName.Pressed);
@@ -992,9 +1047,34 @@ internal static partial class UiSurfaceChecks
             tabs[2].EmitSignal(Button.SignalName.Pressed);
             if ((bool)Field(page, "_wbHasResult")) throw new Exception("Invalid seed retained old results");
             if (Maps().Count != 0 || Routes().Count != 0 || Metrics().Count != 0) throw new Exception("Invalid seed retained cached maps or selected routes");
+            // Locale changes preserve navigation. Return to the opening tab before replaying this fixture.
+            tabs[0].EmitSignal(Button.SignalName.Pressed);
         }
-        canvas.QueueFree(); tooltip.QueueFree();
+        Call(page, "ShowFacts", request, document, null);
+        var navigation = (List<Button>)Field(page, "_wbTabs");
+        void HoverFirstEvent()
+        {
+            var tile = ((Container)page.FindChild("EventQueue", true, false)).GetChild<Button>(0);
+            tile.EmitSignal(Control.SignalName.MouseEntered);
+            if (!ReferenceEquals(tile, Field(tooltip, "_anchor"))) throw new Exception("Visible event did not acquire the tooltip");
+        }
+        HoverFirstEvent();
+        navigation[1].EmitSignal(Button.SignalName.Pressed);
+        if (Field(tooltip, "_anchor") is not null) throw new Exception("Changing Act retained the previous event tooltip");
+        HoverFirstEvent();
+        MegaCrit.Sts2.Core.Saves.SaveManager.Instance.SettingsSave.Language = "zhs";
+        MegaCrit.Sts2.Core.Localization.LocManager.Initialize();
+        var chineseNames = asm.GetType("RolltheSpire2.Infrastructure.ContentNames.RuntimeGameContentNameResolver")!.GetMethod("Create")!.Invoke(null, ["zh"])!;
+        Call(page, "ApplyLocalization", JsonUiTextProvider.CreatePredictorUi13("zh"), chineseNames);
+        if (Field(tooltip, "_anchor") is not null) throw new Exception("Changing language retained the previous event tooltip");
+        HoverFirstEvent();
+        canvas.QueueFree();
         for (int frame = 0; frame < 3; frame++) await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
+        if (Field(tooltip, "_anchor") is not null) throw new Exception("Freed seed page still owns the event tooltip");
+        tooltip.QueueFree();
+        MegaCrit.Sts2.Core.Saves.SaveManager.Instance.SettingsSave.Language = "eng";
+        MegaCrit.Sts2.Core.Localization.LocManager.Initialize();
+        GD.Print("EVENT_TOOLTIP_LIFETIME_PASS act=true;language=true;pageFreed=true");
         if (eventResultChecks == 0) throw new Exception("Fixture did not exercise the six-result event layout");
         GD.Print($"PREDICTOR_PAGES_PASS pages={checks};languages=zh,en;eventFocus=true;defaultOverviewFits=true;eventResultGrids={eventResultChecks}");
         if (OS.GetCmdlineUserArgs().Contains("--predictor-pages-only")) return;

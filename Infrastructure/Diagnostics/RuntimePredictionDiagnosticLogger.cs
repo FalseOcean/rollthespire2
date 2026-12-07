@@ -25,6 +25,8 @@ public sealed class RuntimePredictionDiagnosticLogger : IRuntimePredictionDiagno
     private int _verbosity = (int)RuntimePredictionDiagnosticLevel.Info;
     private string _latestLogPath = string.Empty;
     private string _lastFailureCode = string.Empty;
+    private string? _terminalFailureCode;
+    private int _disposeStarted;
     private int _fileSequence;
 
     public RuntimePredictionDiagnosticLogger(
@@ -59,7 +61,7 @@ public sealed class RuntimePredictionDiagnosticLogger : IRuntimePredictionDiagno
         (RuntimePredictionDiagnosticLevel)Volatile.Read(ref _verbosity);
     public string LogDirectory { get; }
     public string LatestLogPath => Volatile.Read(ref _latestLogPath) ?? string.Empty;
-    public string LastFailureCode => Volatile.Read(ref _lastFailureCode) ?? string.Empty;
+    public string LastFailureCode => Volatile.Read(ref _terminalFailureCode) ?? Volatile.Read(ref _lastFailureCode);
 
     public void Configure(bool enabled, RuntimePredictionDiagnosticLevel verbosity)
     {
@@ -80,7 +82,7 @@ public sealed class RuntimePredictionDiagnosticLogger : IRuntimePredictionDiagno
                 }
             }
             bool queued = _queue.Writer.TryWrite(new PendingEvent(diagnosticEvent, force));
-            if (!queued)
+            if (!queued && Volatile.Read(ref _disposeStarted) == 0 && Volatile.Read(ref _terminalFailureCode) is null)
             {
                 Volatile.Write(ref _lastFailureCode, "DiagnosticQueueFull");
             }
@@ -89,15 +91,19 @@ public sealed class RuntimePredictionDiagnosticLogger : IRuntimePredictionDiagno
         catch (Exception ex)
         {
             Volatile.Write(ref _lastFailureCode, "DiagnosticQueueFailed:" + ex.GetType().Name);
-            RecordFailure(ex, "Queue");
+            RecordFailure(ex, "Queue", diagnosticEvent?.RequestId);
             return false;
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        _queue.Writer.TryComplete();
-        _lifetime.CancelAfter(TimeSpan.FromSeconds(2));
+        bool ownsShutdown = Interlocked.Exchange(ref _disposeStarted, 1) == 0;
+        if (ownsShutdown)
+        {
+            _queue.Writer.TryComplete();
+            _lifetime.CancelAfter(TimeSpan.FromSeconds(2));
+        }
         try
         {
             await _writerTask.ConfigureAwait(false);
@@ -107,17 +113,19 @@ public sealed class RuntimePredictionDiagnosticLogger : IRuntimePredictionDiagno
             // Diagnostic shutdown must never escape into game shutdown.
             if (ex is not OperationCanceledException) RecordFailure(ex, "Shutdown");
         }
-        _lifetime.Dispose();
+        if (ownsShutdown) _lifetime.Dispose();
     }
 
     private async Task WriterLoopAsync()
     {
         StreamWriter? writer = null;
         long bytesWritten = 0;
+        string? requestId = null;
         try
         {
             await foreach (PendingEvent pending in _queue.Reader.ReadAllAsync(_lifetime.Token).ConfigureAwait(false))
             {
+                requestId = pending.Event.RequestId;
                 if (!pending.Force && (!Enabled || pending.Event.Level > Verbosity))
                 {
                     continue;
@@ -131,7 +139,7 @@ public sealed class RuntimePredictionDiagnosticLogger : IRuntimePredictionDiagno
                 catch (Exception ex)
                 {
                     Volatile.Write(ref _lastFailureCode, "DiagnosticSerializationFailed:" + ex.GetType().Name);
-                    RecordFailure(ex, "Serialization");
+                    RecordFailure(ex, "Serialization", requestId);
                     continue;
                 }
 
@@ -140,10 +148,11 @@ public sealed class RuntimePredictionDiagnosticLogger : IRuntimePredictionDiagno
                 {
                     if (writer is not null)
                     {
-                        await writer.FlushAsync().ConfigureAwait(false);
-                        await writer.DisposeAsync().ConfigureAwait(false);
+                        var previous = writer;
+                        writer = null;
+                        await previous.DisposeAsync().ConfigureAwait(false);
                     }
-                    writer = await CreateWriterAsync().ConfigureAwait(false);
+                    writer = OpenWriter();
                     bytesWritten = 0;
                 }
 
@@ -157,16 +166,17 @@ public sealed class RuntimePredictionDiagnosticLogger : IRuntimePredictionDiagno
         }
         catch (Exception ex)
         {
-            Volatile.Write(ref _lastFailureCode, "DiagnosticWriterFailed:" + ex.GetType().Name);
-            RecordFailure(ex, "Writer");
+            _queue.Writer.TryComplete();
+            Volatile.Write(ref _terminalFailureCode, "DiagnosticWriterFailed:" + ex.GetType().Name);
+            RecordFailure(ex, "Writer", requestId);
         }
         finally
         {
+            while (_queue.Reader.TryRead(out _)) { }
             if (writer is not null)
             {
                 try
                 {
-                    await writer.FlushAsync().ConfigureAwait(false);
                     await writer.DisposeAsync().ConfigureAwait(false);
                 }
                 catch (Exception ex)
@@ -177,11 +187,11 @@ public sealed class RuntimePredictionDiagnosticLogger : IRuntimePredictionDiagno
         }
     }
 
-    private static void RecordFailure(Exception exception, string stage) =>
+    private static void RecordFailure(Exception exception, string stage, string? requestId = null) =>
         RuntimeIssueLedger.Current.Record(exception, "PredictionDiagnosticFailed",
-            nameof(RuntimePredictionDiagnosticLogger), stage, "issues.diagnostics_failed", RuntimeIssueSeverity.Warning);
+            nameof(RuntimePredictionDiagnosticLogger), stage, "issues.diagnostics_failed", RuntimeIssueSeverity.Warning, requestId);
 
-    private Task<StreamWriter> CreateWriterAsync()
+    private StreamWriter OpenWriter()
     {
         Directory.CreateDirectory(LogDirectory);
         DeleteOldFilesBestEffort();
@@ -196,7 +206,7 @@ public sealed class RuntimePredictionDiagnosticLogger : IRuntimePredictionDiagno
             bufferSize: 16 * 1024,
             useAsync: true);
         Volatile.Write(ref _latestLogPath, path);
-        return Task.FromResult(new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)));
+        return new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
     }
 
     private void DeleteOldFilesBestEffort()

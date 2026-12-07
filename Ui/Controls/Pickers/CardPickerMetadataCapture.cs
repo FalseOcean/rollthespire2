@@ -34,7 +34,7 @@ internal static class CardPickerMetadataCapture
         Add(cards, authority.CharacterRewardPool ?? Array.Empty<NeowEffectCardSnapshot>(), currentCharacter);
         Add(cards, authority.TransformPool ?? Array.Empty<NeowEffectCardSnapshot>(), currentCharacter);
         Add(cards, authority.ColorlessRewardPool ?? Array.Empty<NeowEffectCardSnapshot>(), null);
-        foreach (CharacterCardPoolSnapshot pool in authority.OtherCharacterPools ?? Array.Empty<CharacterCardPoolSnapshot>())
+        foreach (var pool in (authority.OtherCharacterPools ?? []).Concat(authority.CustomCharacterCardPools ?? []))
         {
             Add(cards, pool.Cards, pool.CharacterKey);
         }

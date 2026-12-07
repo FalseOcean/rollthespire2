@@ -25,7 +25,6 @@ internal sealed partial class SearchWorkspaceRuntime
         internal Exception? ExecutionFailure { get; set; }
         internal bool Accepted { get; set; }
         internal Exception? Failure { get; set; }
-        internal SearchCandidate? Candidate { get; set; }
         internal bool ObservationReceived { get; set; }
         internal long NextDeliveryAttemptAt { get; set; }
         internal int DeliveryAttempts { get; set; }
@@ -51,8 +50,9 @@ internal sealed partial class SearchWorkspaceRuntime
             Bind(tree);
             return;
         }
-        store.EnsureEnvironment(SearchEnvironmentSignatureBuilder.Capture(runtime));
-        if (!store.TryManualValidationSource(seed, out var history, out _, out var issue, action.HistoryId, action.Pending))
+        var sourceDraft = store.Workspace.QueryHistory.FirstOrDefault(record => record.Id == action.HistoryId)?.Draft;
+        var sourceEnvironment = SearchEnvironmentSignatureBuilder.Capture(runtime, sourceDraft?.Environment);
+        if (!store.TryManualValidationSource(seed, out var history, out _, out var issue, action.HistoryId, action.Pending, sourceEnvironment))
             throw new InvalidOperationException(issue);
         var frozenPlan = action.ValidationPlan ?? action.Live?.Start.Plan;
         var plan = frozenPlan is { } live ? live with { RunOptions = live.RunOptions with { SkipExactValidation = false } }
@@ -77,14 +77,14 @@ internal sealed partial class SearchWorkspaceRuntime
                     $"seed={seed};query={plan.Model.CompiledSearch.SemanticFingerprint};attemptSnapshot={plan.SnapshotFingerprint}"); } catch { }
                 throw;
             }
-        }, tree, action);
+        }, tree, action, sourceEnvironment);
     }
 
     internal ManualCandidateValidation TrackManualCandidateValidation(QueryHistoryEntry history,
         PersistedSearchResult original, PreparedSearch plan, Func<ProductionExactSearchResult> evaluate,
-        SceneTree? tree = null, SearchResultAction? action = null)
+        SceneTree? tree = null, SearchResultAction? action = null, SearchEnvironmentSignature? sourceEnvironment = null)
     {
-        var prepared = store.PrepareManualValidation(history, original, plan, action);
+        var prepared = store.PrepareManualValidation(history, original, plan, action, sourceEnvironment);
         var task = Task.Run(evaluate);
         var operation = new ManualCandidateValidation(history, prepared.Original, plan, prepared.Continuation, task)
             { Start = prepared.Start, Source = prepared.Action };

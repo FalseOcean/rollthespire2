@@ -56,7 +56,7 @@ internal static partial class PartyPhase1Checks
                 Check(pool.Select(k => k.Entry).SequenceEqual(nativePool.Select(r => r.Id.Entry)),
                     $"ordered native pool: players={count}, full={full}, slot={slot}");
                 if (full) Check(pool.Length == (count == 1 ? 28 : 27), "solo/party pool size");
-                nativePlayers[slot].PlayerRng.Rewards.Shuffle(nativePool);
+                MegaCrit.Sts2.Core.Extensions.ListExtensions.UnstableShuffle(nativePool, nativePlayers[slot].PlayerRng.Rewards);
                 var rng = NeowEffectRngContext.CreateFromRootHash(profile, root, slot);
                 rng.Rewards.UnstableShuffle(pool);
                 Check(pool.Take(2).Select(k => k.Entry).SequenceEqual(nativePool.Take(2).Select(r => r.Id.Entry)), "native pair");

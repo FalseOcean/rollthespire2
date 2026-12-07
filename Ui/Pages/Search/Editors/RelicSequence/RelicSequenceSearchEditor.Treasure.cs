@@ -153,7 +153,7 @@ internal sealed partial class RelicSequenceSearchEditor
     {
         if (_draft.Catalog is null || !_draft.Catalog.CatalogAvailable) return;
         ModelKey[] candidates = new[] { RelicSequenceKind.Common, RelicSequenceKind.Uncommon, RelicSequenceKind.Rare }
-            .SelectMany(_draft.Catalog.CandidatesFor).Distinct(ModelKeyComparer.Instance)
+            .SelectMany(_draft.Catalog.CandidatesFor).Where(AllowsBagRelic).Distinct(ModelKeyComparer.Instance)
             .Where(key => !TreasureTargetUsedElsewhere(_draft, slot, key)).ToArray();
         SeatDraft draft = _draft;
         _picker.Open(new(candidates, key =>

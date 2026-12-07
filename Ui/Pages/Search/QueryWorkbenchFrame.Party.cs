@@ -55,29 +55,25 @@ internal sealed partial class QueryWorkbenchFrame
         return (UnlockState.all.ToSerializable(), "AssumedFullyUnlocked");
     }
 
+    private (SerializableUnlockState Unlocks, string Source) ManualSearchSeatUnlocks(int slot) =>
+        !CompatibleSearch && _ordinarySearchData is { } data
+            ? (data.FullUnlocks(), "AssumedFullyUnlocked")
+            : ManualSeatUnlocks(slot, !CompatibleSearch || _useFullUnlocks);
+
     private void UseManualPartyUnlocks()
     {
         _readLobby = null;
-        _readRoster = "";
         _partyConfigured = true;
         for (int slot = 0; slot < MaximumPreviewPlayers; slot++)
-            (_lobbyUnlocks[slot], _partyUnlockSources[slot]) = ManualSeatUnlocks(slot, _useFullUnlocks);
-    }
-
-    private bool DropExpiredLobby()
-    {
-        if (_readLobby is null) return false;
-        var current = IsInsideTree() ? LobbyUnlockReadout.Find(GetTree().Root) : null;
-        if (ReferenceEquals(current, _readLobby) && LobbyUnlockReadout.Roster(_readLobby) == _readRoster) return false;
-        UseManualPartyUnlocks();
-        return true;
+            (_lobbyUnlocks[slot], _partyUnlockSources[slot]) = ManualSearchSeatUnlocks(slot);
     }
 
     private WorkbenchSearchDraft PrepareSavedEditorParty(WorkbenchSearchDraft draft)
     {
         // A saved editor can outlive its lobby and account. Results and checkpoints
         // retain their original snapshots through their own restore paths.
-        if (draft.Players.Count == 0 || draft.RequiresLobbyRead) return draft;
+        if (draft.Players.Count == 0) return draft with { SoloLobbyUnlocks = null };
+        if (draft.RequiresLobbyRead) return draft;
         var players = draft.Players.Select(p =>
         {
             var (unlocks, source) = ManualSeatUnlocks(p.Slot, draft.UseFullUnlocks);
@@ -139,14 +135,15 @@ internal sealed partial class QueryWorkbenchFrame
                 RelicSequenceConstraints = _relicEditor.BuildPartyConditions(slot),
                 TreasureRelics = _relicEditor.BuildPartyTreasureCondition(slot),
                 CombatCardRewards = _combatEditor.ExportPartyCondition(slot),
+                CustomOpeningCardGoals = ExportGoals(slot), CombatRelicRewards = _combatEditor.ExportRelicCondition(slot),
                 CombatPotionRewards = _combatEditor.ExportPartyPotionCondition(slot),
                 CombatCardExclusion = _combatEditor.ExportPartyExclusionCondition(slot)
             };
             local = _shopEditor.ExportPartyQuery(slot, _eventEditor.ExportPartyQuery(slot, _ancientEditor.ExportPartyQuery(slot, local)));
             queries.Add(new(slot, _neowEditor.ExportPartyOffers(slot))
-            { Conditions = local, AncientPremises = _ancientEditor.PartyOptionConditions(slot) });
+            { Conditions = WithRewardOpeningPreference(local, slot), AncientPremises = _ancientEditor.PartyOptionConditions(slot) });
         }
-        var q = _eventEditor.ExportSharedPartyQuery(_ancientEditor.ExportSharedPartyQuery(_actInformationEditor.ExportQuery(SearchQuery.Empty))) with { Players = queries };
+        var q = _eventEditor.ExportSharedPartyQuery(_ancientEditor.ExportSharedPartyQuery(_actInformationEditor.ExportQuery(SearchQuery.Empty))) with { Players = queries, CustomRun = CurrentCustomRun };
         return new(players[0].Character, _partyAscension, q, AncientOptionConditionProfile.BroadDefault)
         { Version = 4, Players = players, UseFullUnlocks = _useFullUnlocks,
             PartyAncientEditor = _ancientEditor.ExportSharedPartyEditorState(),
@@ -174,7 +171,8 @@ internal sealed partial class QueryWorkbenchFrame
                 return p with { Unlocks = unlocks, UnlockSource = source };
             }).ToArray(), RequiresLobbyRead = false };
         }
-        else _editorInputs.Compile(draft, _runtime);
+        else if (draft.Query.CustomRun is null) _editorInputs.Compile(draft, _runtime);
+        else draft.Query.CustomRun.Validate();
         // Map predicates on a saved player are shared facts at compilation too.
         // Import that same bound map intent instead of losing it in personal editors.
         var boundMaps = PartyInitialQuery.BindSharedConditions(draft.Query);
@@ -184,7 +182,9 @@ internal sealed partial class QueryWorkbenchFrame
         ValidateRepresentable(mapQuery with { Players = [] }, allowSharedAncientIdentity: true);
         foreach (var p in draft.Query.Players) ValidateRepresentable(p.Offers.IsEmpty ? p.Conditions :
             p.Conditions with { LegacyNeow = p.Conditions.LegacyNeow with { NeowRelics = p.Offers } });
-        _readLobby = null; _readRoster = ""; _partyConfigured = true;
+        MarkSearchContextManual();
+        StoreCustomRun(draft.Query.CustomRun, multiplayer: true);
+        _readLobby = null; _partyConfigured = true;
         // Purge the previous request's extra seats before replacing the roster.
         ResizeParty(draft.Players.Count);
         _inactiveSeats.Clear();

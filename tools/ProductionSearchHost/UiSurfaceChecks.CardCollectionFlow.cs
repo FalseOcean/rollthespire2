@@ -190,7 +190,8 @@ internal static partial class UiSurfaceChecks
                 // Prove the visible history action restores intent, rather than relying on automatic startup draft restoration.
                 workbench.RestoreDraft(new WorkbenchSearchDraft(BaseGameModelKeys.Characters.Ironclad, 10,
                     SearchQuery.Empty, AncientOptionConditionProfile.BroadDefault), render: false);
-                library.ShowSection(SeedLibraryCanvas.LibrarySection.History); await ReadyLibrary();
+                library.ShowSection(SeedLibraryCanvas.LibrarySection.History);
+                await ReadyLibrary();
                 await SelectLibrary(history.Id); Press(LibraryAction("ReloadHistory")); await AwaitPageReady(host, shell);
                 Require(workbench.IsVisibleInTree(), "History Reload conditions navigates to real Search");
             }

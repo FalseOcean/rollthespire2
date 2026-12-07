@@ -139,6 +139,6 @@ internal sealed partial class AncientSearchEditor
             if (rows.Count > 0)
                 count += 1 + (rows.Any(row => row.Options.Count > 0) ? 1 : 0) +
                     (rows.Any(row => row.SeaGlassTarget.HasValue) ? 1 : 0);
-        return count + ExportTransformationResults().Count;
+        return StarterDeckReplaced?.Invoke() == true ? count : count + ExportTransformationResults().Count;
     }
 }

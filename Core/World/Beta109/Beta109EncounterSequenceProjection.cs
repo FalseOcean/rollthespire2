@@ -36,7 +36,7 @@ internal static class Beta109EncounterSequenceProjection
     {
         ModelKey[] normalKeys = normal.Select(e => e.EncounterKey).ToArray(), eliteKeys = elite.Select(e => e.EncounterKey).ToArray();
         bool overgrowth = act.ActKey.Entry == "OVERGROWTH";
-        bool needsDiscoveryFact = overgrowth && (!snapshot.TestModeFactExact || snapshot.TestModeIsOff);
+        bool needsDiscoveryFact = !snapshot.CustomRunSkipsDiscovery && overgrowth && (!snapshot.TestModeFactExact || snapshot.TestModeIsOff);
         if (needsDiscoveryFact && world.EncounterNumberOfRuns is null)
             return new(act.Act, act.ActKey, [], [], PredictionPrecision.Unknown, "EncounterDiscoveryContextMissing");
         if (needsDiscoveryFact && world.EncounterNumberOfRuns == 0)

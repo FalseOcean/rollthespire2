@@ -410,10 +410,11 @@ internal static class FamilyCanonicalCostChecks
         return 0;
     }
 
-    // Actual Main compile/registration/selection and ETA paths consume the
-    // embedded asset. The reference key below is produced by the real owner.
+    // Actual compile/registration/selection and ETA paths keep the old Dense
+    // reference separate from the current Dense and Compact CPU identities.
     private static void CheckIntegratedConsumers(Action<bool, string> check)
     {
+        const int roots = 65536, compactInputs = 2048;
         const string expectedSha = "6A8C6E4E10E1AE0FA663C27DDC9ABC9502B6276830A4A5D8BE1EB8EE4E82C99F";
         check(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("RT2_CANONICAL_COST_REFERENCE_PATH")),
             "integrated consumer proof must use the actual embedded asset");
@@ -429,60 +430,94 @@ internal static class FamilyCanonicalCostChecks
         var query = SearchQuery.Empty with { EventResultConditions = [
             new(EventResultConditionKind.TrashHeapGrabCard, Beta111EventResultCatalog.TrashHeapGrabCards[0])] };
         var request = SearchPreparationCompiler.Compile(SearchCompiler.Compile(query, context),
-            new("000000000000", 65536, 30, 1)).Plan
+            new("000000000000", roots, int.MaxValue, 1)).Plan
             ?? throw new InvalidDataException("CanonicalCostFixture.IntegratedCompile");
         var plan = FamilyExecutionCoordinator.Plan(request, gpuAvailable: false);
         check(plan.OrderedFamilies.Count == 1 && !plan.OrderedFamilies[0].UsesGpu,
             "real default registration selects the existing CPU owner");
         var family = plan.OrderedFamilies.Single();
-        var actualKey = FamilyCanonicalCostShape.Describe(family, false, 65536)
-            ?? throw new InvalidDataException("CanonicalCostFixture.ActualKeyMissing");
+        var denseKey = FamilyCanonicalCostShape.Describe(family, false, roots)
+            ?? throw new InvalidDataException("CanonicalCostFixture.DenseKeyMissing");
         var curves = document.CompleteCallCurves?.Deserialize<FamilyCompleteCallCurve[]>() ?? [];
         CheckInitialRoomsConsumers(context, curves, check);
         CheckOrdinaryReferenceConsumers(context, curves, check);
         CheckCombatReferenceIdentity(context, curves, check);
-        var curve = curves.Single(c => (c.Key with { RootWindow = actualKey.RootWindow }).StableKey == actualKey.StableKey);
-        var knot = curve.Points.Single(point => point.N == 65536);
-        var quote = family.QuotePhysicalWork(new(false, false, 65536));
+
+        var historical = curves.Single(c => c.TrainingCases.Contains("r43t-e-grab") &&
+            c.Key.ExecutionClass == "CPU" && !c.Key.CompactInput && c.Key.ConfiguredWorkers == 1);
+        var historicalKey = historical.Key with { RootWindow = roots };
+        check(denseKey == (historicalKey with { PhysicalRevision = historicalKey.PhysicalRevision.Replace(
+                ".Dense.CanonicalAbi1Ready", ".Dense.PrefixHash.v1.CanonicalAbi1Ready", StringComparison.Ordinal) }),
+            "current E CPU Dense preserves the historical workload and uses a different root hash revision");
+        var frozen = new FamilyCanonicalCostSnapshot([], JsonSerializer.SerializeToElement(new[] { historical }));
+        var denseGeometry = new FamilyPhysicalQuoteRequest(false, false, roots);
+        var frozenPrice = frozen.Quote(historicalKey, denseGeometry);
+        check(FamilyCanonicalMeasuredCost.IsCanonicalQuote(frozenPrice) &&
+            Math.Abs(frozenPrice!.NanosecondsPerInput * roots / 1e6 -
+                historical.Points.Single(point => point.N == roots).CallMilliseconds) < 1e-9 &&
+            frozenPrice.Evidence.Contains("TrainingRowsSha256=" + historical.TrainingRowsSha256, StringComparison.Ordinal) &&
+            frozen.Quote(denseKey, denseGeometry) is null,
+            "historical E CPU Dense knot remains available only at its original physical identity");
+        var tiny = new FamilyPhysicalQuoteRequest(false, false, 64);
+        var frozenTiny = frozen.Quote(historicalKey with { RootWindow = 64 }, tiny);
+        var left = historical.Points.Single(point => point.N == 1);
+        var right = historical.Points.Single(point => point.N == 1024);
+        double interpolatedMs = left.CallMilliseconds +
+            (right.CallMilliseconds - left.CallMilliseconds) * (64 - left.N) / (right.N - left.N);
+        check(FamilyCanonicalMeasuredCost.IsCanonicalQuote(frozenTiny) &&
+            Math.Abs(frozenTiny!.NanosecondsPerInput * 64 / 1e6 - interpolatedMs) < 1e-9 &&
+            frozenTiny.Evidence.Contains("AnchorN=1..1024", StringComparison.Ordinal),
+            "historical E CPU Dense64 preserves its bracketing-anchor interpolation");
+        var densePrice = family.QuotePhysicalWork(denseGeometry);
+        check(densePrice is { NanosecondsPerInput: > 0 } && !FamilyCanonicalMeasuredCost.IsCanonicalQuote(densePrice) &&
+            !densePrice.Evidence.Contains("TrainingRowsSha256=", StringComparison.Ordinal) &&
+            Math.Abs(plan.Stages.Single().PerInputTimeMs!.Value - densePrice.NanosecondsPerInput / 1e6) < 1e-9 &&
+            FamilyCanonicalMeasuredCost.TryInvocation(family, roots, false, roots) is null &&
+            FamilyCanonicalMeasuredCost.TryQuote(family, tiny, 64) is null,
+            "current E CPU Dense ranks with local work rather than borrowing either historical price");
+
+        var compactKey = FamilyCanonicalCostShape.Describe(family, true, roots)
+            ?? throw new InvalidDataException("CanonicalCostFixture.CompactKeyMissing");
+        var curve = curves.Single(c => c.Key == compactKey && c.TrainingCases.Contains("r43t-e-grab"));
+        var knot = curve.Points.Single(point => point.N == compactInputs);
+        var cpuGeometry = new FamilyPhysicalQuoteRequest(true, false, compactInputs);
+        var quote = FamilyCanonicalMeasuredCost.TryQuote(family, cpuGeometry, roots);
         bool Provenance(string evidence) => evidence.Contains("ActualCompleteCallKnots", StringComparison.Ordinal) &&
             evidence.Contains("CanonicalAssetSource=Embedded:", StringComparison.Ordinal) &&
             evidence.Contains("CanonicalAssetSha256=" + expectedSha, StringComparison.Ordinal) &&
             evidence.Contains("TrainingRowsSha256=" + curve.TrainingRowsSha256, StringComparison.Ordinal) &&
-            evidence.Contains("AnchorN=65536..65536", StringComparison.Ordinal);
-        check(quote is not null && Provenance(quote.Evidence) &&
-            Math.Abs(quote.NanosecondsPerInput * 65536 / 1e6 - knot.CallMilliseconds) < 1e-9,
-            "actual CPU quote uses the embedded measured knot and row provenance");
-        check(quote is not null && MatchesEmbeddedSingleInvocation(request, family, quote, 65536),
-            "shared provenance check accepts the real CompleteCallCurve identity at its measured knot");
-        var cpuGeometry = new FamilyPhysicalQuoteRequest(false, false, 65536);
+            evidence.Contains("AnchorN=2048..2048", StringComparison.Ordinal);
+        check(FamilyCanonicalMeasuredCost.IsCanonicalQuote(quote) && Provenance(quote!.Evidence) &&
+            Math.Abs(quote.NanosecondsPerInput * compactInputs / 1e6 - knot.CallMilliseconds) < 1e-9,
+            "current E CPU Compact quote uses the exact embedded knot and row provenance");
         check(FamilyGpuReadback.ObservationRevision(family, cpuGeometry) == "" &&
-            GpuReferenceCostAtlas.PhysicalRevision(family, cpuGeometry) == family.ConditionPerformance.PhysicalImplementationRevision &&
+            GpuReferenceCostAtlas.PhysicalRevision(family, cpuGeometry) == compactKey.PhysicalRevision &&
             ReferenceEquals(FamilyGpuReadback.Reference(family, quote), quote) &&
             ReferenceEquals(new GpuCostSnapshot([]).Local(family, quote!, cpuGeometry), quote) &&
             !quote!.Evidence.Contains(FamilyGpuReadback.HostTransferRevision, StringComparison.Ordinal) &&
             !quote.Evidence.Contains("CurrentHostTransportUnmeasured", StringComparison.Ordinal),
             "actual CPU canonical price and observation identity remain free of GPU transport revisions and disclaimers");
-        var dense64 = family.QuotePhysicalWork(new(false, false, 64));
-        check(dense64 is not null && MatchesEmbeddedSingleInvocation(request, family, dense64, 64) &&
-            dense64.Evidence.Contains("AnchorN=1..1024", StringComparison.Ordinal),
-            "Dense64 keeps its actual bracketing-anchor curve source without requiring a fitted row identity");
-        var singleton = FamilyCanonicalMeasuredCost.TryInvocation(family, 65536, false, 65536);
+        var singleton = FamilyCanonicalMeasuredCost.TryInvocation(family, compactInputs, true, roots);
         check(singleton is not null && Math.Abs(singleton.Milliseconds - knot.CallMilliseconds) < 1e-9 &&
             Provenance(singleton.Evidence), "real singleton unit consumes the complete measured invocation once");
-        // The simple default ranks the single-call reference directly; a whole
-        // allocation delegate is no longer required to admit or order filters.
-        var defaultMs = plan.Stages.Single().PerInputTimeMs * 65536;
-        check(defaultMs.HasValue && Math.Abs(defaultMs.Value - knot.CallMilliseconds) < 1e-9,
-            "real default single-stage score consumes the same embedded knot");
-        var eta = FamilySearchEtaProjectorV1.Project(SearchEstimationPreparation.ForRun(request, plan), plan);
-        check(eta.TargetStages.Count == 1 && eta.TargetStages[0].CostEvidence.Contains(
-            "CanonicalAssetSha256=" + expectedSha, StringComparison.Ordinal) &&
-            eta.TargetStages[0].CostEvidence.Contains("ActualCompleteCallKnots", StringComparison.Ordinal) &&
-            eta.TargetStages[0].CostEvidence.Contains("TrainingRowsSha256=" + curve.TrainingRowsSha256, StringComparison.Ordinal),
-            "actual ETA projection retains the embedded complete-knot provenance");
-        Console.WriteLine("FamilyCanonicalCost integratedConsumers=Default,Singleton,Eta;embeddedSha256=" + expectedSha +
-            ";actualBody=" + actualKey.PhysicalRevision + ";trainingRowsSha256=" + curve.TrainingRowsSha256 +
-            ";knotN=65536;sourceCase=" + string.Join(',', curve.TrainingCases));
+
+        // Use the first shop's modeled 1/32 survival to reach the measured
+        // Compact population through the normal selected-plan ETA.
+        var pool = Beta111MerchantColorlessAuthority.From(context.Authority).UncommonPool;
+        var combined = query with { MerchantColorlessConditions = [new(1, MerchantColorlessSlot.Uncommon, pool[0])] };
+        var compactRequest = SearchPreparationCompiler.Compile(SearchCompiler.Compile(combined, context),
+            request.RunOptions with { ManualFamilyOrder = [MerchantShopColorlessFamily.Id, EventResultFamily.Id] }).Plan
+            ?? throw new InvalidDataException("CanonicalCostFixture.CompactCompile");
+        var compactPlan = FamilyExecutionCoordinator.Plan(compactRequest, gpuAvailable: false);
+        var eta = FamilySearchEtaProjectorV1.Project(SearchEstimationPreparation.ForRun(compactRequest, compactPlan),
+            compactPlan, liveExactMsPerAttempt: .01);
+        var stage = eta.TargetStages.Single(s => s.FamilyId == EventResultFamily.Id);
+        check(eta.Status == FamilySearchEtaStatus.Ready && stage.CompactAbi1Input && stage.InputPopulation == compactInputs &&
+            stage.SteadyStateMs is double ms && Math.Abs(ms - knot.CallMilliseconds) < 1e-9 && Provenance(stage.CostEvidence),
+            "current E CPU Compact ETA consumes the exact embedded knot after the selected shop prefix");
+        Console.WriteLine("FamilyCanonicalCost integratedConsumers=DefaultDense,CompactSingleton,CompactEta;embeddedSha256=" + expectedSha +
+            ";actualBody=" + compactKey.PhysicalRevision + ";trainingRowsSha256=" + curve.TrainingRowsSha256 +
+            ";knotN=" + compactInputs + ";sourceCase=" + string.Join(',', curve.TrainingCases));
     }
 
     private static void CheckCombatReferenceIdentity(SearchContext context, FamilyCompleteCallCurve[] curves,
@@ -685,7 +720,7 @@ internal static class FamilyCanonicalCostChecks
         Action<bool, string> check)
     {
         const int roots = 1 << 24, cpuInputs = 65536;
-        var reference = curves.First(c => c.TrainingCases.Contains("r44t-e-grab") && !c.Key.CompactInput);
+        var reference = curves.Single(c => c.TrainingCases.Contains("r44t-e-grab") && !c.Key.CompactInput);
         var oldDevice = SearchPerformanceProfileFoundation.CaptureKnownDeviceIdentity();
         string? oldCpu = Environment.GetEnvironmentVariable("PROCESSOR_IDENTIFIER");
         try
@@ -725,22 +760,23 @@ internal static class FamilyCanonicalCostChecks
                 var geometry = new FamilyPhysicalQuoteRequest(false, false, roots);
                 if (curve is null)
                 {
+                    var historicalKey = reference.Key with { RootWindow = roots };
                     check(family.FamilyId == EventResultFamily.Id && family.UsesGpu &&
-                        key.PhysicalRevision.EndsWith(GpuRngRotation.Revision, StringComparison.Ordinal),
-                        "only the explicitly revised E rotation body has a qualified missing historical complete-call curve");
-                    var historicalKey = key with { PhysicalRevision = key.PhysicalRevision[..^GpuRngRotation.Revision.Length] };
-                    var historicalCurve = curves.Single(c => !c.Key.CompactInput &&
-                        (c.Key with { RootWindow = roots }).StableKey == historicalKey.StableKey);
-                    var historicalSnapshot = new FamilyCanonicalCostSnapshot([], JsonSerializer.SerializeToElement(new[] { historicalCurve }));
-                    var historicalQuote = historicalSnapshot.Quote(historicalKey, geometry)!;
-                    check(Math.Abs(historicalQuote.NanosecondsPerInput * roots / 1e6 -
-                            historicalCurve.Points.Single(p => p.N == roots).CallMilliseconds) < 1e-9 &&
-                        historicalQuote.Evidence.Contains("TrainingRowsSha256=" + historicalCurve.TrainingRowsSha256, StringComparison.Ordinal) &&
+                        key == (historicalKey with {
+                            PhysicalRevision = historicalKey.PhysicalRevision + ".OrdinalPrefix.v1" + GpuRngRotation.Revision
+                        }),
+                        "E GPU ordinal-prefix and rotation revisions preserve the measured workload and change the physical identity");
+                    var historicalSnapshot = new FamilyCanonicalCostSnapshot([], JsonSerializer.SerializeToElement(new[] { reference }));
+                    var historicalQuote = historicalSnapshot.Quote(historicalKey, geometry);
+                    check(FamilyCanonicalMeasuredCost.IsCanonicalQuote(historicalQuote) &&
+                        Math.Abs(historicalQuote!.NanosecondsPerInput * roots / 1e6 -
+                            reference.Points.Single(p => p.N == roots).CallMilliseconds) < 1e-9 &&
+                        historicalQuote.Evidence.Contains("TrainingRowsSha256=" + reference.TrainingRowsSha256, StringComparison.Ordinal) &&
                         historicalSnapshot.Quote(key, geometry) is null &&
                         !FamilyCanonicalMeasuredCost.HasShapeReference(family, false, roots) &&
                         FamilyCanonicalMeasuredCost.TryQuote(family, geometry, roots) is null &&
                         FamilyCanonicalMeasuredCost.TryDenseQuote(family, geometry) is null,
-                        "frozen E complete-call numbers keep their original physical identity and cannot price the revised rotation body");
+                        "frozen E complete-call numbers keep their original physical identity and cannot price the revised GPU body");
                     var computation = FamilyPhysicalQuote.Computation(family, geometry, new GpuCostSnapshot([]), new HashSet<string>())!;
                     double expected = FamilyCoarsePricing.ComputationMilliseconds(computation, geometry)!.Value +
                         FamilyCoarsePricing.HostTransferMilliseconds(computation, geometry, 1)!.Value;

@@ -55,7 +55,7 @@ internal sealed class SearchPresetCatalog
         _user.UpdateMetadata(id, title, description, visualIcons);
 
     public bool DeleteUserPreset(string id) => _user.Delete(id);
-    public SearchPresetDefinition UpdateUserEnvironment(string id, string fingerprint) => _user.UpdateEnvironment(id, fingerprint);
+    public SearchPresetDefinition UpdateUserEnvironment(string id, SearchEnvironmentSignature environment) => _user.UpdateEnvironment(id, environment);
 
     public bool TryGetUserByName(string name, out SearchPresetDefinition preset)
     {

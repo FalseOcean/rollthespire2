@@ -88,6 +88,39 @@ internal static partial class SmallCandidateExactChecks
             Check(session.CaptureContinuation()!.NextOrdinal == 512, "acknowledged early result commits its actual batch frontier");
         }
 
+        var prefs = FilterExecutionPreferences.From(actualPlan.RunOptions);
+        Check(NeowFamily.TryCreate(actualPlan.Model, prefs, out var neow) && neow is { UsesGpu: true },
+            "the captured Neow selection has a GPU body");
+        ulong matchRoot = Beta111Profile.Instance.ComputeRootSeed(Beta110SeedCodec.FormatOrdinal(match.Value));
+        ulong rejectRoot = Beta111Profile.Instance.ComputeRootSeed(Beta110SeedCodec.FormatOrdinal(reject.Value));
+        foreach (var body in neow!.CpuAlternatives.Append(neow))
+            Check(body.SmallTailCpuMatcher is { } matcher && matcher(matchRoot) && !matcher(rejectRoot),
+                "the selected Neow body retains the trusted positive and rejects a proved mismatch");
+
+        var throwingTail = forbiddenTail.Body with { SmallTailCpuMatcher = root =>
+            neow.SmallTailCpuMatcher!(root) ? throw new InvalidDataException("Injected prepared matcher failure") : false };
+        var retryPlan = FamilyPlanner.InOrder([prefix, throwingTail]) with { AllowSmallCandidateExact = true };
+        SearchContinuationSnapshot pending;
+        await using (var session = Start(actualPlan, retryPlan, 512))
+        {
+            await session.Completion.WaitAsync(TimeSpan.FromSeconds(20));
+            pending = session.CaptureContinuation()!;
+            Check(pending.NextOrdinal == 512 && pending.PendingCandidates is [var failed] &&
+                failed.Ordinal == match.Value && failed.ExceptionText.Contains("SmallCandidateCpuTail:not-run") &&
+                failed.ExceptionText.Contains("Injected prepared matcher failure") && Drain(session).Length == 0,
+                "matcher failure retains just the affected root with its stage and cause past the scan frontier");
+        }
+        await using (var retry = Start(actualPlan, retryPlan, 512, pending))
+        {
+            await retry.Completion.WaitAsync(TimeSpan.FromSeconds(20));
+            var recovered = Drain(retry);
+            Check(recovered.Length == 1 && recovered[0].Seed == Beta110SeedCodec.FormatOrdinal(match.Value) &&
+                !recovered[0].IsUnverified,
+                "retry uses the complete Exact request to recover the pending positive");
+            retry.AcknowledgeCandidate(recovered[0].Seed);
+            Check(retry.CaptureContinuation()!.PendingCandidates.Count == 0, "receipt clears the recovered root");
+        }
+
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var cancelPrefix = new FixtureFamily("prefix", 1);
         var cancelTail = new FixtureFamily("tail", 0);

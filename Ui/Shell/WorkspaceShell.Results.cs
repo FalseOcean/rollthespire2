@@ -9,7 +9,33 @@ internal sealed partial class WorkspaceShell
 {
     private void InitializeResultsEntry()
     {
-        _references!.OpenResultRequested += OpenSearchResult;
+        _references!.OpenResultRequested += browse =>
+            OpenResultList(browse, OpenSearchResult);
+    }
+
+    private void OpenResultList<T>(SearchResultBrowse<T> browse, Action<T> open)
+    {
+        try
+        {
+            open(browse.Selected);
+            BindResultNavigation(browse.Seeds, browse.Index);
+        }
+        catch (Exception error)
+        {
+            string message = SeedLibraryIssue(error);
+            if (_workspace == Workspace.Seeds) _seedLibrary?.ShowIssue(message);
+            else _references?.ShowLibraryReceipt(message);
+        }
+    }
+
+    private void BindResultNavigation(IReadOnlyList<string> seeds, int index)
+    {
+        _predictor!.SetResultNavigation(index, seeds.Count, next =>
+        {
+            _predictor.ShowLibraryReceipt("");
+            _predictorController!.AnalyzeAdjacentSeed(seeds[next]);
+            BindResultNavigation(seeds, next);
+        });
     }
 
     private void OpenSearchResult(SearchResultAction action)
@@ -19,17 +45,14 @@ internal sealed partial class WorkspaceShell
         else ShowSingleResult(action);
     }
 
-    private void OpenSavedSearchResult(PersistedSearchResult result)
+    private void OpenSavedSearchResult(PersistedSearchResult result) => OpenSavedSearchResult(result, null);
+
+    private void OpenSavedSearchResult(PersistedSearchResult result, SeedLibraryEntry? favorite)
     {
-        if (result.Context is not { } context) return;
-        try
-        {
-            if (_predictor is null) CreatePredictor();
-            _predictorController!.OpenSavedSearchResult(result);
-            SelectTask(Workspace.Analysis);
-            if (_predictorController.ReopenedWithoutHistoricalOpening) _predictor!.ShowLibraryReceipt(HistoricalOpeningNotice());
-        }
-        catch (Exception ex) { _references?.ShowLibraryReceipt(SeedLibraryIssue(ex)); }
+        if (_predictor is null) CreatePredictor();
+        _predictorController!.OpenSavedSearchResult(result, favorite);
+        SelectTask(Workspace.Analysis);
+        _predictor!.ShowLibraryReceipt(_predictorController.ReopenedWithoutHistoricalOpening ? HistoricalOpeningNotice() : "");
     }
 
     private string HistoricalOpeningNotice() => _languageCode == "zh"

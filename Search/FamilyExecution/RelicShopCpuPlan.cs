@@ -9,9 +9,29 @@ internal sealed class RelicShopCpuPlan
     private readonly RelicCpuPlan? _ordinary;
     private readonly int _bucket, _depth;
     private readonly RelicFamilyPredicate[] _predicates;
+    private readonly bool[]? _rejectFirstRaw;
+    internal double FirstRawRejectProbability { get; }
     private RelicShopCpuPlan(RelicFamilyPlan plan, int bucket, RelicCpuPlan? ordinary)
     { _plan = plan; _bucket = bucket; _ordinary = ordinary; _depth = Math.Max(plan.PositiveDepthByLane[3], plan.ExclusionDepthByLane[3]);
-        _predicates = plan.Predicates.Where(p => p.Lane == 3).ToArray(); }
+        _predicates = plan.Predicates.Where(p => p.Lane == 3).ToArray();
+        if (!plan.Pool.UsesChildShuffle || plan.AlwaysReject) return;
+        var required = plan.ShopPredicates.Where(row => row.OrderMode == 0 && row.TargetIds[0] != ushort.MaxValue)
+            .Select(row => row.TargetIds[0]).Distinct().ToArray();
+        if (required.Length == 0) return;
+        int length = plan.Pool.BucketLengths[bucket], offset = plan.Pool.BucketOffsets[bucket];
+        var reject = new bool[length];
+        int rejected = 0;
+        for (int i = 0; i < length; i++)
+        {
+            if ((plan.Pool.EntryFlags[offset + i] & 1) == 0 ||
+                required.Length == 1 && plan.Pool.DenseRelicIds[offset + i] == required[0]) continue;
+            reject[i] = true;
+            rejected++;
+        }
+        if (rejected == 0) return;
+        _rejectFirstRaw = reject;
+        FirstRawRejectProbability = (double)rejected / length;
+    }
 
     internal static RelicShopCpuPlan? TryCompile(RelicFamilyPlan plan)
     {
@@ -33,6 +53,9 @@ internal sealed class RelicShopCpuPlan
         return new(plan, bucket, ordinary);
     }
 
+    internal int Bucket => _bucket;
+    internal int OrdinaryBucketCount => _ordinary?.NextBucket ?? 0;
+
     internal bool Matches(ulong root)
     {
         if (_plan.AlwaysReject) return false;
@@ -53,7 +76,17 @@ internal sealed class RelicShopCpuPlan
         }
         else rng = new Beta110FastRng(unchecked(root + RelicCpuPlan.UpFrontHash));
         for (int b = nextBucket; b < _bucket; b++) rng.ConsumeUnstableShuffle(pool.BucketLengths[b], pool.RngSemantics);
-        if (pool.UsesChildShuffle) rng = rng.ForkShuffle();
+        if (pool.UsesChildShuffle)
+        {
+            rng = rng.ForkShuffle();
+            if (_rejectFirstRaw is { } reject)
+            {
+                // The first shuffle selection is the first raw tail. An unsellable
+                // entry says nothing about the first observed Shop position.
+                var probe = rng;
+                if (reject[reject.Length == 1 ? 0 : probe.NextInt(reject.Length)]) return false;
+            }
+        }
         int length = pool.BucketLengths[_bucket], offset = pool.BucketOffsets[_bucket];
         Span<int> entries = stackalloc int[length];
         Span<int> observed = stackalloc int[_depth];

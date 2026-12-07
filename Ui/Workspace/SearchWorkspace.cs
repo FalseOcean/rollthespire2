@@ -46,15 +46,17 @@ internal sealed partial class SearchWorkspace
     public SearchWorkspace(string userDataDirectory, bool initializeSearchCursor = true)
     {
         _directory = Path.Combine(userDataDirectory, "RolltheSpire2", "state");
+        SearchInputs = new(_directory, "search");
+        AnalysisInputs = new(_directory, "analysis");
         _json = new JsonSerializerOptions
         {
             WriteIndented = true,
             PropertyNameCaseInsensitive = true
         };
-        _json.Converters.Add(new ModelKeyJsonConverter());
+        _json.Converters.Add(UserDocumentJson.ModelKeys);
         _presets = new SearchPresetCatalog(_directory);
         _preferences = Load<UserPreferencesDocument>("user_preferences.json") ?? new UserPreferencesDocument();
-        _workspace = Load<SearchWorkspaceDocument>(WorkspaceFileName) ?? new SearchWorkspaceDocument();
+        _workspace = Load(WorkspaceFileName, ReadWorkspaceDocument) ?? new SearchWorkspaceDocument();
         _predictorContext = Load<PredictorContextDocument>("predictor_context.json") ?? new PredictorContextDocument();
         _cursor = Load<SearchCursorDocument>("search_cursor.json") ?? new SearchCursorDocument();
         _environment = Load<SearchEnvironmentSignature>("search_environment.json") ?? new SearchEnvironmentSignature();
@@ -168,7 +170,19 @@ internal sealed partial class SearchWorkspace
         }
         _historyRunElapsed = 0;
         if (prepared.History is { } history)
-        { history.RunCount++; history.LastUsedAtUtc = prepared.StartedAtUtc; }
+        {
+            history.RunCount++;
+            history.LastUsedAtUtc = prepared.StartedAtUtc;
+            if (history.EnvironmentSignature is { SemanticSchemaVersion: 0 } recorded &&
+                _environment.SemanticSchemaVersion > 0 && SearchEnvironmentIdentity.IsComparable(recorded) &&
+                SearchEnvironmentIdentity.IsComparable(_environment) && recorded.Fingerprint == _environment.Fingerprint)
+            {
+                recorded.SemanticSchemaVersion = _environment.SemanticSchemaVersion;
+                recorded.SemanticDomains = new(_environment.SemanticDomains, StringComparer.Ordinal);
+                recorded.SemanticOverallHash = _environment.SemanticOverallHash;
+                recorded.VanillaData = _environment.VanillaData;
+            }
+        }
         ResultsRevision++; MarkWorkspaceDirty();
         try { TrimQueryHistory(); }
         catch (Exception exception) { RecordPresentationFailure(exception, "QueryHistoryPruning"); }
@@ -187,20 +201,9 @@ internal sealed partial class SearchWorkspace
     public void AppendResult(SearchCandidate candidate, string queryFingerprint, QueryHistoryEntry? targetHistory = null, SearchResultBatch? targetBatch = null)
     {
         ArgumentNullException.ThrowIfNull(candidate);
-        var result = SearchResultProjection.FromCandidate(candidate, queryFingerprint ?? string.Empty);
-        if ((targetBatch is not null ? targetBatch.Context : _workspace.ResultContext) is { } context)
-        {
-            result.Context = context;
-            try
-            {
-                result.Context = candidate.IsUnverified ? context : SeedLibraryContextCapture.WithWitness(context, candidate);
-            }
-            catch (Exception ex)
-            {
-                RecordPresentationFailure(ex, "ResultContext", candidate.Seed);
-                result.ExecutionWarnings = result.ExecutionWarnings.Append(ex.ToString()).ToArray();
-            }
-        }
+        var result = SearchResultProjection.FromCandidate(candidate, queryFingerprint ?? string.Empty,
+            targetBatch is not null ? targetBatch.Context : _workspace.ResultContext,
+            exception => RecordPresentationFailure(exception, "ResultContext", candidate.Seed));
         RecordHistoryResult(result, targetHistory, targetBatch);
         RecordLiveResult(candidate, targetBatch);
     }
@@ -275,22 +278,9 @@ internal sealed partial class SearchWorkspace
                 $"oldGameVersion={_environment.GameVersionIdentity};newGameVersion={current.GameVersionIdentity};" +
                 $"oldCatalog={_environment.CatalogFingerprint};newCatalog={current.CatalogFingerprint};" +
                 $"oldUnlock={_environment.UnlockFingerprint};newUnlock={current.UnlockFingerprint}"));
-            // Historical results belong to the user. Environment changes invalidate
-            // reusable query state, not the saved seeds and their original context.
-            _workspace = new SearchWorkspaceDocument
-            {
-                QueryFingerprint = _workspace.QueryFingerprint, Results = _workspace.Results,
-                ResultBatchId = _workspace.ResultBatchId, ResultsStartedAtUtc = _workspace.ResultsStartedAtUtc,
-                ResultDraft = _workspace.ResultDraft, ResultContext = _workspace.ResultContext,
-                ResultsSkipExactValidation = _workspace.ResultsSkipExactValidation, ResultProgress = _workspace.ResultProgress,
-                LatestSearchFeedback = _workspace.LatestSearchFeedback,
-                QueryHistory = _workspace.QueryHistory, ActiveHistoryId = _workspace.ActiveHistoryId,
-                LegacyPresetQueryKeys = _workspace.LegacyPresetQueryKeys,
-                AuxiliaryIssues = _workspace.AuxiliaryIssues, LegacyQueryAliases = _workspace.LegacyQueryAliases, CommittedCursor = _workspace.CommittedCursor,
-                ResultContinuation = _workspace.ResultContinuation
-            };
+            // Reuse is keyed by the new signature. Keep saved requests, including
+            // embedded drafts from versions before the separate workbench files.
             ResultsRevision++;
-            MarkWorkspaceDirty();
         }
         SetEnvironment(current);
         if (EnvironmentResetOccurred) FlushWorkspace();

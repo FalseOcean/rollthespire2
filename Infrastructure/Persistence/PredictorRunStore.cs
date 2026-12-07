@@ -59,16 +59,8 @@ internal static class PredictorRunStore
     internal static void Save(string path, PredictorRun run)
     {
         // Unsupported active nodes/inputs must fail before touching the old file.
-        string serialized = Serialize(run);
-        string fullPath = Path.GetFullPath(path);
-        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
-        string temp = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            File.WriteAllText(temp, serialized);
-            File.Move(temp, fullPath, overwrite: true);
-        }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(CreateSave(run), Json);
+        AtomicFile.WriteAllBytes(path, payload, flushToDisk: false);
     }
 
     internal static PredictorRun Load(string path, string catalogFingerprint, string unlockFingerprint) =>

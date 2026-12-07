@@ -362,7 +362,7 @@ internal static partial class PredictorCrystalAssistantChecks
         {
             var player=Player.CreateForNewRun<Ironclad>(UnlockState.all,1);player.Gold=200;
             var native=RunState.CreateForTest([player],seed:seed,ascensionLevel:ascension);native.CurrentActIndex=1;
-            stateProperty.SetValue(manager,native);ascensionProperty.SetValue(manager,new MegaCrit.Sts2.Core.Entities.Ascension.AscensionManager(ascension));LocalContext.NetId=player.NetId;
+            stateProperty.SetValue(manager,native);ascensionProperty.SetValue(manager,NativeGameFixture.StandardAscension(ascension));LocalContext.NetId=player.NetId;
             native.AppendToMapPointHistory(MapPointType.Unknown,RoomType.Event,ModelDb.Event<CrystalSphere>().Id);
             if(counter is { } count)
             {
@@ -467,7 +467,7 @@ internal static partial class PredictorCrystalAssistantChecks
             {
                 var op=new RewardOp(action.RewardIndex,action.Sacrifice?"Sacrifice":"Take",action.Card.Entry,action.OfferedUpgradeLevel??action.UpgradeLevel,action.Enchantment);
                 var queue=new Queue<RewardOp>([op]);
-                using(var selector=CardSelectCmd.UseSelector(new RewardScript(queue))) binding![action.RewardIndex].SelectUnsynchronized().GetAwaiter().GetResult();
+                using(var selector=NativeGameFixture.UseSelector(new RewardScript(queue))) binding![action.RewardIndex].SelectUnsynchronized().GetAwaiter().GetResult();
                 Check(queue.Count==0 && Matches(++stepIndex),"Wing guide frame matches actual Generate-alternative/OnSacrifice/selection lifecycle");
                 if(stepIndex==1 && rejectedFrame!=null)
                     Check(!CrystalSphereRewardObservation.Matches(rejectedFrame,binding!,

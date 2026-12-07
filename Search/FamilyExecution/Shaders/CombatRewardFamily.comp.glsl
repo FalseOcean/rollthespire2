@@ -37,6 +37,7 @@ bool c_route(uint64_t root,uint route){
 #else
     bool niche_known=true;
 #endif
+#if !RT2_C_EMPTY_OPENING_REPLAY
     if(plan_meta.values[40]!=0u){
         uint count=plan_meta.values[7];
         if(count<2u)return cr_family_numeric_failure();
@@ -51,12 +52,15 @@ bool c_route(uint64_t root,uint route){
     for(uint i=0u;i<count;++i){
         uint at=route==0u?i:count-1u-i;
         uint relic=plan_meta.values[42u+at];
+#if !defined(RT2_C_OPENING_REPLAY_CROP) || defined(RT2_C_OPENING_KALEIDOSCOPE)
         if(relic==14u&&plan_meta.values[49]!=0u){
             for(uint group=0u;group<2u;++group){
                 if(niche_known)cr_consume_shuffle(pool_meta.values[40],state.niche);
                 for(uint draw=0u;draw<9u;++draw)cr_next_double(state.rewards);
             }
-        }else{
+        }else
+#endif
+        {
             if(!cr_replay_query_literal_relic_consumption(relic,root,state))return cr_family_numeric_failure();
 #if !RT2_C_MODERN113
             if(relic==19u&&niche_known)cr_next_double(state.niche);
@@ -71,6 +75,7 @@ bool c_route(uint64_t root,uint route){
 #if !RT2_C_MODERN113
     if(plan_meta.values[40]!=0u&&niche_known)cr_next_double(state.niche);
 #endif
+#endif
     cr_apply_explicit_query_reward_context(state);
 #if RT2_CR_HOT_ENABLED == 1 && RT2_C_HOT_OPENING_PREFIX == 1
     return cr_evaluate_rewards_unpinned_hot_state(state);
@@ -80,6 +85,14 @@ bool c_route(uint64_t root,uint route){
 }
 
 /*__C_DENSE_HELPERS__*/
+
+uint c_route_count(){
+#if RT2_C_SINGLE_ROUTE
+    return 1u;
+#else
+    return batch_meta.values[7];
+#endif
+}
 
 bool c_keep_root(uint64_t root){
     if(plan_meta.values[50]!=0u){
@@ -98,6 +111,17 @@ bool c_keep_root(uint64_t root){
     RngState unused_rewards;
     if(!cr_replay_bones(root,bones_pair.x,bones_pair.y,unused_rewards))return cr_family_numeric_failure();
 #endif
+#if defined(RT2_C_OPENING_DRAW_COUNTS) && RT2_C_SHARED_BONES_PAIR
+    uint reasons=0u;
+    bool keep=false;
+    for(uint route=0u;route<2u;++route){
+        uint route_reason;bool equivalent_reverse;
+        bool retained=c_observed_route(root,route,bones_pair,route_reason,equivalent_reverse);
+        keep=keep||retained;
+        reasons|=route_reason;
+        if(equivalent_reverse||batch_meta.values[7]!=2u)break;
+    }
+#else
     uint reasons;
     bool keep=c_observed_route(root,0u,bones_pair,reasons);
     if(batch_meta.values[7]==2u){
@@ -105,6 +129,7 @@ bool c_keep_root(uint64_t root){
         bool other=c_observed_route(root,1u,bones_pair,other_reasons);
         keep=keep||other;reasons|=other_reasons;
     }
+#endif
 #if RT2_C_OBSERVED_HOT == 1
     // Count one retained root, including unions whose other route hot-passed.
     // The low 28 bits count roots; the upper four retain the reason union.
@@ -115,8 +140,11 @@ bool c_keep_root(uint64_t root){
 #if RT2_CR_HOT_ENABLED == 1 && RT2_C_HOT_OPENING_PREFIX == 0
     return cr_evaluate_rewards_unpinned_hot(root);
 #else
-    bool keep=c_route(root,0u);
-    if(batch_meta.values[7]==2u){bool other=c_route(root,1u);keep=keep||other;}
+    bool keep=false;
+    for(uint route=0u;route<c_route_count();++route){
+        bool route_kept=c_route(root,route);
+        keep=keep||route_kept;
+    }
     return keep;
 #endif
 #endif

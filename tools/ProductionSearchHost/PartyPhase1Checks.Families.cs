@@ -608,7 +608,7 @@ internal static partial class PartyPhase1Checks
             UnlockState.all, (ulong)(900 + p.PlayerSlotIndex))).ToArray();
         var nativeActs = MegaCrit.Sts2.Core.Models.ActModel.GetRandomList(new MegaCrit.Sts2.Core.Random.Rng(root, "act_selection"), UnlockState.all, true)
             .Select(a => a.ToMutable()).ToArray();
-        var nativeRun = MegaCrit.Sts2.Core.Runs.RunState.CreateForNewRun(nativePlayers, nativeActs, [], MegaCrit.Sts2.Core.Runs.GameMode.Standard, 10, seed);
+        var nativeRun = NativeRunFixture.StandardRun(nativePlayers, nativeActs, 10, seed);
         var scroll = new NeowEffectProjectionEngine(Beta111Profile.Instance, "party-test", root, party.Players[3]).Project(BaseGameModelKeys.Relics.MassiveScroll);
         var nativeCards = MegaCrit.Sts2.Core.Factories.CardFactory.CreateForReward(nativePlayers[3], 3,
             new MegaCrit.Sts2.Core.Runs.CardCreationOptions(

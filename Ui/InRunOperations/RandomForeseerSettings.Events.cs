@@ -3,12 +3,16 @@ using MegaCrit.Sts2.Core.Models.Events;
 using MegaCrit.Sts2.Core.Nodes.Events;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using HarmonyLib;
+using RolltheSpire2.Core.Events;
 using RolltheSpire2.Infrastructure.Snapshots;
 
 namespace RolltheSpire2.Ui.InRunOperations;
 
 internal readonly partial record struct RfFeatures
 {
+    private static readonly Type? ThermaeEvent = typeof(EventModel).Assembly.GetType("MegaCrit.Sts2.Core.Models.Events.ThermaeNonupeipe");
+    private static readonly Type? MuseumEvent = typeof(EventModel).Assembly.GetType("MegaCrit.Sts2.Core.Models.Events.MuseumOfTorture");
+
     internal bool Transform(NDeckTransformSelectScreen? selector) => Active && On(RfSwitch.DeckTransformPredictionEnabled) &&
         selector != null && AccessTools.Field(selector.GetType(), "_cardToTransformation")?.GetValue(selector) is Delegate callback &&
         callback.Target?.GetType().Assembly.GetName().Name == "RandomForeseer";
@@ -28,8 +32,8 @@ internal readonly partial record struct RfFeatures
             return index >= 0 && AccessTools.Field(trader.GetType(), "_newRelics")?.GetValue(trader) is IReadOnlyList<RelicModel> offers &&
                 index < offers.Count && Pickup(offers[index]);
         }
-        if (button.Event is ThermaeNonupeipe bath && option == "DRINK_WATERS")
-            return Pickup(AccessTools.Field(bath.GetType(), "_drinkRelic")?.GetValue(bath) as RelicModel);
+        if (button.Event.GetType() == ThermaeEvent && option == "DRINK_WATERS")
+            return Pickup(AccessTools.Field(button.Event.GetType(), "_drinkRelic")?.GetValue(button.Event) as RelicModel);
         if (!On(RfSwitch.EventOptionPredictionEnabled)) return false;
         if (button.Option.Relic is { } offered && OperationSurfaceHoverCapture.MayDisplayRelicObtain(offered) && !Pickup(offered))
             return false;
@@ -56,8 +60,8 @@ internal readonly partial record struct RfFeatures
             ("TRIAL", _) => text is "TRIAL.pages.MERCHANT.options.GUILTY" or "TRIAL.pages.NONDESCRIPT.options.GUILTY"
                 or "TRIAL.pages.NONDESCRIPT.options.INNOCENT",
             // The museum also includes the offered relic's pickup effect.
-            ("MUSEUM_OF_TORTURE", "TAKE") => button.Event is MuseumOfTorture museum &&
-                AccessTools.Field(museum.GetType(), "_offeredRelic")?.GetValue(museum) is RelicModel relic &&
+            (EventOpportunityCatalog.MuseumOfTorture, "TAKE") => button.Event.GetType() == MuseumEvent &&
+                AccessTools.Field(button.Event.GetType(), "_offeredRelic")?.GetValue(button.Event) is RelicModel relic &&
                 (!OperationSurfaceHoverCapture.MayDisplayRelicObtain(relic) || Pickup(relic)),
             _ => false
         };

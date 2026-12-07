@@ -67,6 +67,47 @@ internal static partial class PotionOperationForecast
         }
     }
 
+    internal static bool SupportsShopUse(ModelKey potion) => PredictorOperationPotionQueries.Supports(potion) ||
+        potion is { Category: "POTION", Entry: "ENTROPIC_BREW" };
+
+    // Buying the bottle occupies one slot; drinking it frees that same slot.
+    // With a full belt, the premise is discarding exactly one bottle before buying.
+    internal static OperationForecast ShopUse(PredictorOperationSnapshot snapshot, ModelKey potion, CancellationToken token)
+    {
+        int free = snapshot.State.PotionSlots.Count(slot => slot == null);
+        var context = snapshot.Context;
+        string label = potion.Entry == "ENTROPIC_BREW" ? "UiText:operation.shop.drinkBrew" : "UiText:operation.shop.drinkCards";
+        OperationForecast forecast;
+        if (potion.Entry == "ENTROPIC_BREW")
+        {
+            var stream = context.NonCombatStream(PredictorStream.CombatPotionGeneration);
+            var cursor = snapshot.State.Streams.Single(s => s.Stream == stream).Restore();
+            var models = ImmutableArray.CreateBuilder<ModelKey>();
+            Exception? issue = null;
+            try
+            {
+                for (int i = 0; i < Math.Max(1, free); i++)
+                {
+                    token.ThrowIfCancellationRequested();
+                    models.Add(PredictorSettlementEffects.GenerateEntropicPotion(context.PotionPool, cursor));
+                }
+            }
+            catch (Exception error) when (error is not OperationCanceledException) { issue = error; }
+            ImmutableArray<OperationOutcomeSource> sections = models.Count == 0 ? [] :
+                [new(potion, [new(OperationOutcomeAction.GeneratePotion, models.ToImmutable(), [], false)], [])
+                    { FeatureId = PotionFeature(potion) }];
+            forecast = new(potion, [], [], false, [new([], sections, [], 1, issue == null)], [])
+                { Faults = issue == null ? [] : [new("ShopEntropicUse", [], issue)] };
+        }
+        else forecast = Build(context, potion, token);
+        return forecast with
+        {
+            Notices = free == 0 ? ["UiText:operation.shop.freePotionSlot"] : [],
+            Branches = forecast.Branches.Select(branch => branch with
+            { Sections = branch.Sections.Select(section => section with { Kind = label }).ToImmutableArray() }).ToImmutableArray()
+        };
+    }
+
     private static string PotionFeature(ModelKey potion) => "potion:" + potion.Entry;
     private static OperationForecast EmptyPotion(ModelKey potion) => new(potion, [], [], false, [], []);
 }

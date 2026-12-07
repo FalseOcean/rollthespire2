@@ -24,10 +24,11 @@ internal static class DeveloperNotesArchiveChecks
         var actual = assembly.GetManifestResourceNames()
             .Where(name => name.Contains(".DeveloperNotes.", StringComparison.Ordinal)).ToArray();
         Check(expected.SetEquals(actual),
-            "Only the current index and bilingual chapters are embedded; historical archives are excluded");
+            "Only the indexed bilingual chapters and their shared index are embedded");
 
         var provider = new DeveloperNotesDocumentProvider();
         string[]? releaseVersions = null;
+        string[]? archiveVersions = null;
         foreach (string language in new[] { "zh", "en" })
         {
             var result = provider.Resolve(language);
@@ -42,6 +43,15 @@ internal static class DeveloperNotesArchiveChecks
             Check(releaseVersions is null || releaseVersions.SequenceEqual(sequence),
                 "Both languages identify the same release entries in reading order");
             releaseVersions = sequence;
+            var archive = result.Document.Chapters.Single(chapter => chapter.Id == DeveloperNotesChapterIds.Archive);
+            var archived = archive.Blocks.Where(block => block.ReleaseVersion is not null)
+                .Select(block => block.ReleaseVersion!).ToArray();
+            Check(!archive.RequiresAcknowledgement && archived.Length > 0 &&
+                    !sequence.Intersect(archived).Any() && archived.Distinct().Count() == archived.Length,
+                $"The {language} archive keeps distinct past releases outside the current notes and adds no reminder");
+            Check(archiveVersions is null || archiveVersions.SequenceEqual(archived),
+                "Both languages list the same archived releases in reading order");
+            archiveVersions = archived;
             Check(!release.Blocks.Any(block => block.Type == DeveloperNotesBlockKinds.Heading &&
                     (block.Text?.StartsWith("RolltheSpire2 1.3.", StringComparison.Ordinal) ?? false)),
                 $"The {language} current release article excludes archived 1.3.x sections");

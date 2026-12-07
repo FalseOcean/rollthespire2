@@ -159,7 +159,7 @@ internal sealed partial class ActInformationSearchEditor
         float noteY = drawing.Position.Y + drawing.ContentHeight + 8;
         float noteHeight = MapHint(content, _text.Get("query.map.drawing.fixed_note"), 0, noteY, width);
         if (drawing.MissingArtRooms.Count > 0)
-            noteHeight += MapHint(content, _text.Format("query.map.drawing.art_unavailable", string.Join(", ", drawing.MissingArtRooms)),
+            noteHeight += MapHint(content, _text.Get("query.map.drawing.art_unavailable"),
                 0, noteY + noteHeight + 6, width) + 6;
         return noteY + noteHeight + 8;
     }

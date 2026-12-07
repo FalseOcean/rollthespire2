@@ -40,7 +40,7 @@ internal static partial class AutomaticPrivateSerialInvocation
     internal static FilterBodyDescription Prepare(SearchModel model, FilterExecutionPreferences preferences,
         IReadOnlyList<FilterBodyDescription> orderedFamilies, bool verify = false, bool enableSmallCandidateExact = false,
         IReadOnlyList<FamilyExecutionPlanStage>? estimationStages = null, IReadOnlyList<string>? followingCoverage = null,
-        NeowEventFirstDrawGate.OrderedFusion? preparedSharedRoot = null)
+        NeowEventFirstDrawGate.OrderedFusion? preparedSharedRoot = null, bool useQuotedEntry = false)
     {
         var families = orderedFamilies.ToArray();
         if (families.Length is < 2 or > 8 || families.Select(f => f.FamilyId).Distinct().Count() != families.Length ||
@@ -56,7 +56,8 @@ internal static partial class AutomaticPrivateSerialInvocation
         // The logical order is final. Only one N can occur in this segment.
         int neowIndex = Array.FindIndex(families, family => family.FamilyId == "N.Neow");
         if (neowIndex >= 0 && neowIndex + 1 < families.Length &&
-            NeowEventFirstDrawGate.TryFuseOrdered(model, families[neowIndex..], preparedSharedRoot, neowIndex > 0) is { } fusion)
+            (useQuotedEntry ? preparedSharedRoot :
+                NeowEventFirstDrawGate.TryFuseOrdered(model, families[neowIndex..], preparedSharedRoot, neowIndex > 0)) is { } fusion)
         {
             var sharedRoot = fusion.Body;
             int end = neowIndex + fusion.FamilyCount;
@@ -75,7 +76,7 @@ internal static partial class AutomaticPrivateSerialInvocation
         var preparation = new PreparedFilter(id) {
             Coverage = families.SelectMany(f => f.Coverage).ToArray(),
             Obligations = families.SelectMany(f => f.Preparation.EffectiveObligations).ToArray(),
-            Remainders = families.SelectMany(f => f.Preparation.Remainders).Distinct(StringComparer.Ordinal).ToArray(),
+            Remainders = families.SelectMany(f => f.Preparation.QualifiedRemainders).Distinct(StringComparer.Ordinal).ToArray(),
             AnalyticalCost = new(id, PrivateOrdinalBuffer.Capacity, [], "AutomaticPrivateSerial.WholeFamilySegment"),
             Survival = FamilySurvivalProjection.Unresolved(id, "CompletePlanOwnsStagePopulationProjection")
         };
@@ -83,6 +84,7 @@ internal static partial class AutomaticPrivateSerialInvocation
             UsesGpu = true, InputModes = FilterInputModes.Dense, InputIdentity = model.SnapshotFingerprint,
             PlayersCount = model.Authority.PlayersCount, CpuWorkers = preferences.WorkerCount,
             WindowCapacity = requestedWindow, MaximumGpuRootWindow = maximumWindow > PrivateOrdinalBuffer.Capacity ? maximumWindow : 0,
+            DenseGpuCheckpointBytesAtBaseWindow = dispatches[0].DenseGpuCheckpointBytesAtBaseWindow,
             NumericRequirements = families.Aggregate(GpuNumericRequirements.None, (requirements, family) => requirements | family.NumericRequirements),
             PhysicalBodies = families, IsPrivateTransport = true, EstimationStages = estimates,
             RequiresBonesCapsuleDiagnostics = families.Any(f => f.RequiresBonesCapsuleDiagnostics),

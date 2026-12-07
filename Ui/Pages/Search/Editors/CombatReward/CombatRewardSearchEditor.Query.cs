@@ -28,6 +28,10 @@ internal sealed partial class CombatRewardSearchEditor
     }
     internal void ImportQuery(SearchQuery q)
     {
+        Array.Clear(_draft.Relics);
+        _draft.RelicRange = q.CombatRelicRewards?.Count ?? DefaultBattleRange;
+        _draft.RelicsUnordered = q.CombatRelicRewards?.OrderMode != CombatRewardSequenceOrderMode.Ordered;
+        if (q.CombatRelicRewards is { } r) Array.Copy(r.Slots, _draft.Relics, r.Count);
         _draft.Exclusion = q.CombatCardExclusion is { } exclusion ? exclusion with { CardKeys = exclusion.CardKeys.ToArray() } : null;
         _draft.ExclusionBattleCount = q.CombatCardExclusion?.BattleCount ?? DefaultBattleRange;
         _draft.CollectionMode = q.CombatCardExclusion?.Mode ?? CombatCardCollectionMode.Blacklist;

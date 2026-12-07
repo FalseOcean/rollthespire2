@@ -22,7 +22,8 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                 seat.Unlocks)).ToArray();
             var player = KaleidoscopeCardCreationCapture.CreateDetachedPlayer((CharacterModel)character, unlockState, playersCount,
                 ascension: ascension, playerSlotIndex: playerSlotIndex, seed: canonicalSeed, roster: nativeRoster);
-            KaleidoscopeCardCreationCapture.CheckRewardResultHooks(player);
+            // A registered post-roll callback does not tell us whether the modeled
+            // draw changes. Capture the effective candidates and validate the actual roll inputs.
             var sources = unlockState.CharacterCardPools.ToLookup(p => new Core.Identity.ModelKey(p.Id.Category, p.Id.Entry).Serialized);
             var result = new List<CharacterCardPoolSnapshot>(rawPools.Count);
             bool changed = false;

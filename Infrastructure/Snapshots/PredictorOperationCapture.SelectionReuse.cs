@@ -1,7 +1,6 @@
 using System.Runtime.CompilerServices;
 using Godot;
 using MegaCrit.Sts2.Core.Models;
-using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
@@ -24,7 +23,7 @@ internal static partial class PredictorOperationCapture
     private static long ContentId(object model) => ContentIdentities.GetValue(model,
         _ => new(Interlocked.Increment(ref _lastContentIdentity))).Id;
 
-    internal static NDeckTransformSelectScreen? TransformSelector(NCardHolder owner)
+    internal static NDeckTransformSelectScreen? TransformSelector(Node owner)
     {
         for (Node? node = owner; node != null; node = node.GetParent())
             if (node is NDeckTransformSelectScreen screen) return screen;
@@ -61,7 +60,7 @@ internal static partial class PredictorOperationCapture
     }
 
     internal static bool IsCurrentSelection(PredictorOperationSnapshot snapshot, RunState run, string version,
-        Node? root, CaptureTiming timing) =>
+        Node? root, CaptureTiming? timing = null) =>
         Capture(run, version, root, false, out _, timing, snapshot,
-            selectionCatalog: snapshot.Scene is PredictorOperationEventScene).Fingerprint == snapshot.Fingerprint;
+            selectionCatalog: run.CurrentRoom is EventRoom { LocalMutableEvent: not AncientEventModel }).Fingerprint == snapshot.Fingerprint;
 }

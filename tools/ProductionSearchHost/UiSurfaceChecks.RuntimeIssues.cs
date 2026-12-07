@@ -10,9 +10,11 @@ using RolltheSpire2.Core.World;
 using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Infrastructure.Diagnostics;
 using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Enumeration;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Controllers;
+using RolltheSpire2.Ui.Components;
 using RolltheSpire2.Ui.Pages.Analysis;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Shell;
@@ -158,15 +160,16 @@ internal static partial class UiSurfaceChecks
                 }
             entry.EmitSignal(Button.SignalName.Pressed); await Frames();
             var panel = shell.GetNode<PanelContainer>("RuntimeIssuesPanel");
-            var details = Nodes(panel).OfType<TextEdit>().Single();
-            Check(!details.Visible, "exception detail remains collapsed initially");
+            IEnumerable<Label> Details() => Nodes(panel).OfType<Label>().Where(label => label.Name == "RuntimeIssueDetails");
+            var zh = JsonUiTextProvider.CreateUi13("zh");
+            var details = Details().Single();
+            Check(!details.Visible, "player explanation remains collapsed initially");
             string detailsLabel = JsonUiTextProvider.CreateUi13("zh").Get("issues.details");
             Nodes(panel).OfType<Button>().Single(button => button.Text == detailsLabel).EmitSignal(Button.SignalName.Pressed);
             await Frames();
-            Check(details.IsVisibleInTree() && details.Text.Contains("LivePredictionCaptureFailed") &&
-                details.Text.Contains("Expected 12 canonical seed characters, got 10.") &&
+            Check(details.IsVisibleInTree() && details.Text == zh.Get("issues.prediction_failed.detail") &&
                 shell.GetGlobalRect().Grow(1).Encloses(panel.GetGlobalRect()),
-                "expanded original cause is readable within the detail panel");
+                "expanded player explanation is readable within the detail panel");
             Check(Nodes(panel).OfType<Button>().Any(button => button.Text ==
                 JsonUiTextProvider.CreateUi13("zh").Get("issues.copy")), "copy evidence action remains available");
             RenderingServer.ForceDraw();
@@ -182,45 +185,41 @@ internal static partial class UiSurfaceChecks
             string NormalizeLines(string value) => value.Replace("\r\n", "\n");
             bool SameEvidence(string actual, RuntimeIssue expected) => NormalizeLines(actual) == NormalizeLines(Payload(expected));
             string copyLabel = JsonUiTextProvider.CreateUi13("zh").Get("issues.copy");
-            void CopyDetail(TextEdit detail) => Nodes(detail.GetParent()).OfType<Button>()
+            void CopyDetail(Label detail) => Nodes(detail.GetParent()).OfType<Button>()
                 .Single(button => button.Text == copyLabel).EmitSignal(Button.SignalName.Pressed);
             RuntimeIssue original = ledger.Snapshot().Single();
             CopyDetail(details);
             Check(SameEvidence(DisplayServer.ClipboardGet(), original) &&
-                details.Text.Contains("Original inner exception remains available."),
+                !details.Text.Contains("Original inner exception"),
                 "copy contains the complete original exception chain and identity");
             for (int i = 0; i < 8; i++)
                 ledger.Record(new InvalidOperationException("Independent retained issue " + i),
                     "ReadingFixture" + i, nameof(UiSurfaceChecks), "ReadingFixture", "issues.prediction_failed");
             await Frames();
             var detailScroll = Field<ScrollContainer>(shell, "_issuesDetailScroll");
-            TextEdit secondDetails = Nodes(panel).OfType<TextEdit>().First(detail => detail != details);
+            Label secondDetails = Details().First(detail => detail != details);
             Nodes(secondDetails.GetParent()).OfType<Button>().Single(button => button.Text == detailsLabel)
                 .EmitSignal(Button.SignalName.Pressed);
             await Frames();
             detailScroll.ScrollVertical = 100;
-            details.ScrollVertical = 18;
-            details.ScrollHorizontal = 90;
             await Frames();
             int listReadingPosition = detailScroll.ScrollVertical;
-            double causeReadingPosition = details.ScrollVertical;
-            int causeHorizontalPosition = details.ScrollHorizontal;
             Vector2 readingTargetPosition = details.GetGlobalRect().Position;
-            Check(listReadingPosition > 0 && causeReadingPosition > 0 && causeHorizontalPosition > 0 &&
-                details.Visible && secondDetails.Visible, "reading fixture has two expanded rows and nonzero outer/inner scroll");
+            Check(listReadingPosition > 0 &&
+                details.Visible && secondDetails.Visible, "reading fixture has two expanded rows and nonzero list scroll");
             int groupsBeforeArrival = ledger.Snapshot().Count;
             RuntimeIssue arrival = ledger.Record(new InvalidOperationException("New arrival evidence",
                 new ArgumentException("New arrival inner cause")), "ReadingNewArrival", nameof(UiSurfaceChecks),
                 "ReadingArrival", "issues.prediction_failed")!;
             await Frames();
             Check(shell.GetNode<PanelContainer>("RuntimeIssuesPanel") == panel &&
-                Nodes(panel).OfType<TextEdit>().Contains(details) && details.Visible && secondDetails.Visible &&
-                detailScroll.ScrollVertical == listReadingPosition && details.ScrollVertical == causeReadingPosition &&
-                details.ScrollHorizontal == causeHorizontalPosition && details.GetGlobalRect().Position == readingTargetPosition,
-                "new issue preserves open rows, inner text reading positions and the visible list anchor");
-            var arrivalDetails = Nodes(panel).OfType<TextEdit>().Single(detail => SameEvidence(detail.Text, arrival));
+                Details().Contains(details) && details.Visible && secondDetails.Visible &&
+                detailScroll.ScrollVertical == listReadingPosition &&
+                details.GetGlobalRect().Position == readingTargetPosition,
+                "new issue preserves open rows, the visible list anchor");
+            var arrivalDetails = Details().Last();
             Check(ledger.Snapshot().Count == groupsBeforeArrival + 1 &&
-                Nodes(panel).OfType<TextEdit>().Count() == ledger.Snapshot().Count && !arrivalDetails.Visible,
+                Details().Count() == ledger.Snapshot().Count && !arrivalDetails.Visible,
                 "new issue is retained as a new initially collapsed row");
             CopyDetail(arrivalDetails);
             Check(SameEvidence(DisplayServer.ClipboardGet(), arrival) &&
@@ -233,21 +232,66 @@ internal static partial class UiSurfaceChecks
                 ledger.Snapshot()[0].Id == original.Id && ledger.Snapshot().Count == groupsBeforeArrival + 1,
                 "independent same-group exception increments count and ledger recency without creating another row");
             Check(details.Visible && secondDetails.Visible &&
-                detailScroll.ScrollVertical == listReadingPosition && details.ScrollVertical == causeReadingPosition &&
-                details.ScrollHorizontal == causeHorizontalPosition && details.GetGlobalRect().Position == readingTargetPosition &&
-                Nodes(panel).OfType<TextEdit>().Count() == ledger.Snapshot().Count,
-                "same-group refresh preserves both expanded rows and both reading positions despite newest-first ledger order");
+                detailScroll.ScrollVertical == listReadingPosition &&
+                details.GetGlobalRect().Position == readingTargetPosition &&
+                Details().Count() == ledger.Snapshot().Count,
+                "same-group refresh preserves both expanded rows and the list position despite newest-first ledger order");
             string expectedMetadata = JsonUiTextProvider.CreateUi13("zh").Format("issues.metadata",
                 repeated.LastOccurredUtc.ToLocalTime().ToString("HH:mm:ss"), repeated.OccurrenceCount);
             Check(details.GetParent().GetChildren().OfType<Label>().Any(label => label.Text == expectedMetadata),
                 "same-group row metadata shows its updated time and occurrence count");
             CopyDetail(details);
-            Check(SameEvidence(DisplayServer.ClipboardGet(), repeated) && SameEvidence(details.Text, original),
+            Check(SameEvidence(DisplayServer.ClipboardGet(), repeated) && details.Text == zh.Get("issues.prediction_failed.detail"),
                 "repeat retains the complete original chain for reading and copying");
-            geometry.Add(new { readingState = "new-and-repeat", listReadingPosition, causeReadingPosition,
-                causeHorizontalPosition, expandedRows = 2, originalIssue = original.Id, repeated.OccurrenceCount,
+            geometry.Add(new { readingState = "new-and-repeat", listReadingPosition, expandedRows = 2, originalIssue = original.Id, repeated.OccurrenceCount,
                 groups = ledger.Snapshot().Count });
 
+            const string stage = "PersistenceWrite:search_workspace.json";
+            var checkpoint = ledger.Record(new UnauthorizedAccessException("Access to the path is denied."),
+                "SearchWorkspaceAuxiliaryFailed", "SearchWorkspace", stage, "issues.progress_save_continues",
+                RuntimeIssueSeverity.Warning, "checkpoint-fixture")!;
+            var pending = ledger.Record(new InvalidOperationException("Exact fixture detail"), "CandidateCheckFailed",
+                "ProductionSearchSession", "CandidateCheck", "issues.candidate_pending", RuntimeIssueSeverity.Warning)!;
+            var interrupted = ledger.Record(new IOException("Execution fixture detail"), "SearchExecutionFailed",
+                "ProductionSearchSession", "Execution", "issues.search_failed")!;
+            ledger.Record(new Exception("Unknown fixture"), "UnknownFixture", "Fixture", "Unknown", "missing.runtime.issue");
+            await Frames();
+            bool HasLabel(string key, string language = "zh") => Nodes(panel).OfType<Label>()
+                .Any(label => label.Text == JsonUiTextProvider.CreateUi13(language).Get(key));
+            Check(HasLabel("issues.progress_save_failed") && !HasLabel("issues.progress_save_continues") && HasLabel("issues.candidate_pending") &&
+                HasLabel("issues.search_failed") && HasLabel("issues.unknown"),
+                "run notices distinguish unsaved progress, pending candidates, interruptions and unrecognized errors");
+            ledger.MarkRecovered(checkpoint.Code, checkpoint.Source, checkpoint.Stage, checkpoint.CorrelationId);
+            await Frames();
+            Check(HasLabel("issues.progress_save_recovered") && !HasLabel("issues.progress_save_failed") &&
+                HasLabel("issues.candidate_pending") && HasLabel("issues.search_failed") &&
+                ledger.Snapshot().Single(x => x.Id == checkpoint.Id).ExceptionDetail == checkpoint.ExceptionDetail &&
+                ledger.Snapshot().Where(x => x.Id == pending.Id || x.Id == interrupted.Id).All(x => x.RecoveredUtc is null),
+                "only recovered progress changes heading and its original diagnostic evidence remains");
+            var workspaceForLanguage = Field<SearchWorkspace>(shell, "_persistence");
+            workspaceForLanguage.SetLanguageOverride("en");
+            Call(shell, "RefreshLanguage"); await Frames();
+            Check(HasLabel("issues.progress_save_recovered", "en") && HasLabel("issues.candidate_pending", "en") &&
+                HasLabel("issues.search_failed", "en") && HasLabel("issues.unknown", "en") &&
+                details.Visible && details.Text == JsonUiTextProvider.CreateUi13("en").Get("issues.prediction_failed.detail"),
+                "switching language updates existing notices and open explanations without exposing diagnostics");
+            workspaceForLanguage.SetLanguageOverride("zh");
+            Call(shell, "RefreshLanguage"); await Frames();
+            const string unverifiedEvidence = "CandidateObservationMissing: C:/fixture/private/result.json";
+            var resultDetail = new VBoxContainer();
+            host.AddChild(resultDetail);
+            SearchResultValidationDisplay.AddReason(resultDetail, new PersistedSearchResult
+            {
+                IsUnverified = true, ValidationDisposition = SearchDisposition.Unknown, ValidationIssue = unverifiedEvidence
+            }, Field<WorkspacePalette>(shell, "_palette"), zh);
+            Nodes(resultDetail).OfType<Button>().Single(button => button.Text == zh.Get("workflow.validation_reason"))
+                .EmitSignal(Button.SignalName.Pressed);
+            Check(Nodes(resultDetail).OfType<Label>().Single().Text == zh.Get("workflow.incomplete_detail"),
+                "the unverified result view explains the lack of confirmation");
+            Nodes(resultDetail).OfType<Button>().Single(button => button.Text == copyLabel).EmitSignal(Button.SignalName.Pressed);
+            Check(DisplayServer.ClipboardGet() == unverifiedEvidence,
+                "the unverified result retains its code and path in explicitly copied diagnostics");
+            resultDetail.QueueFree();
             // The view follows the bounded ledger; eviction above a surviving
             // reading target must move the scrollbar with that target.
             int toCapacity = 64 - ledger.Snapshot().Count;
@@ -266,7 +310,7 @@ internal static partial class UiSurfaceChecks
                 nameof(UiSurfaceChecks), "ReadingCapacity", "issues.prediction_failed");
             await Frames();
             Check(ledger.Snapshot().Count == 64 && ledger.Snapshot().All(issue => issue.Id != evictedId) &&
-                Nodes(panel).OfType<TextEdit>().Count() == 64 && arrivalDetails.Visible &&
+                Details().Count() == 64 && arrivalDetails.Visible &&
                 arrivalDetails.GetGlobalRect().Position.DistanceTo(capacityAnchor) <= shell.Scale.Y,
                 "capacity eviction removes only expired evidence and preserves the surviving reading anchor");
             shell.HandleBack(); await Frames();

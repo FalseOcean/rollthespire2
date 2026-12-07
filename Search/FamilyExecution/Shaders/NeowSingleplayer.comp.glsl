@@ -20,6 +20,7 @@
 #define N_TERMINAL_PAIR 0
 #define N_PAIR_MASK 0
 #define N_PAIR_ROOT_ONLY 0
+#define N_SINGLE_BONES_CHECKPOINT 0
 #define N_MODERN_TRANSFORM_GATE 0
 #define N_DIRECT_FIRST_DRAW 0
 #define N_DENSE_PREFIX_TABLE 0
@@ -191,27 +192,34 @@ bool route_at_arrival(uint64_t root, RngState rewards, uint a, uint b, uint adva
         if (source != a && source != b) return false;
     }
     RouteRngState state = initialize_route_rng_state(root,rewards);
-    if (!local_operator(a,state)) return false;
     bool child_shuffle = uses_child_shuffle();
     bool non_combat_unknown = child_shuffle && advance_a == 0xffffffffu;
-    if (child_shuffle && !non_combat_unknown)
-        for (uint i=0u;i<advance_a;i++) next_u64(state.non_combat);
 #if N_AUTHORED_UPGRADES || N_CAPSULE_NICHE_OFFSET >= 0 || (BONES_HIDDEN_UPGRADES != 0 && BONES_HIDDEN_UPGRADES != 4)
-    bool niche_unknown=!child_shuffle && advance_a==0xffffffffu;
-    if(!child_shuffle && !niche_unknown) for(uint i=0u;i<advance_a;i++) next_u64(state.niche);
+    bool niche_unknown = !child_shuffle && advance_a == 0xffffffffu;
 #else
-    bool niche_unknown=false;
+    bool niche_unknown = false;
 #endif
-    if (non_combat_unknown && (b==14u || b==20u)) {
-        // R owns the actual Capsule pickup; Exact checks these dependent outputs.
-        if(b==14u && (plan_value(82u)&1u)!=0u)
-            for(uint i=0u;i<18u;i++) next_u64(state.rewards);
-    } else if(niche_unknown && (b==14u || b==19u)) {
-        // Only the dependent identity is pending. K still consumes its fixed
-        // Rewards prefix; other streams and earlier predicates stay checked.
-        if(b==14u && (plan_value(82u)&1u)!=0u)
-            for(uint i=0u;i<18u;i++) next_u64(state.rewards);
-    } else if (!local_operator(b,state)) return false;
+    // Keep a single heavy pickup call site through driver compilation. Each
+    // iteration still observes the state left by the preceding real pickup.
+    uint pickups = b == 255u ? 1u : 2u;
+    for (uint pickup = 0u; pickup < pickups; pickup++) {
+        bool second = pickup != 0u;
+        bool unknown = second && ((non_combat_unknown && (b == 14u || b == 20u)) ||
+                                  (niche_unknown && (b == 14u || b == 19u)));
+        if (unknown) {
+            // Exact owns the dependent identity. K still consumes its fixed Rewards prefix.
+            if (b == 14u && (plan_value(82u) & 1u) != 0u)
+                for (uint i = 0u; i < 18u; i++) next_u64(state.rewards);
+        } else if (!local_operator(second ? b : a, state)) return false;
+        if (!second) {
+            if (child_shuffle && !non_combat_unknown)
+                for (uint i = 0u; i < advance_a; i++) next_u64(state.non_combat);
+#if N_AUTHORED_UPGRADES || N_CAPSULE_NICHE_OFFSET >= 0 || (BONES_HIDDEN_UPGRADES != 0 && BONES_HIDDEN_UPGRADES != 4)
+            if (!child_shuffle && !niche_unknown)
+                for (uint i = 0u; i < advance_a; i++) next_u64(state.niche);
+#endif
+        }
+    }
 #if N_AUTHORED_UPGRADES || N_CAPSULE_NICHE_OFFSET >= 0 || (BONES_HIDDEN_UPGRADES != 0 && BONES_HIDDEN_UPGRADES != 4)
     if(!child_shuffle) {
         niche_unknown=niche_unknown || advance_b==0xffffffffu;
@@ -259,24 +267,24 @@ uint capsule_non_combat_mask(uint source) {
 }
 // A complete route shares one advance combination, including its final curse.
 bool route(uint64_t root, RngState rewards, uint a, uint b) {
-    if(uses_child_shuffle() && (a==3u || a==28u || b==3u || b==28u)) {
-        bool tail=plan_value(83u)!=0u;
-        if(tail && ((a==3u && b==28u) || (a==28u && b==3u))) {
-            uint total=plan_value(2u);
-            if(total!=0u) {
-                for(uint mask=total;mask!=0u;mask&=mask-1u)
-                    if(route_at_arrival(root,rewards,a,b,0u,uint(findLSB(mask)))) return true;
-                return false;
-            }
+    if (uses_child_shuffle()) {
+        bool tail = plan_value(83u) != 0u;
+        bool after_a = tail || ((b == 14u || b == 20u) && (conditions.values[b * 5u + 4u] & 0x80000000u) != 0u);
+        uint first = after_a ? capsule_non_combat_mask(a) : 1u;
+        uint second = tail ? capsule_non_combat_mask(b) : 1u;
+        bool combined = tail && ((a == 3u && b == 28u) || (a == 28u && b == 3u)) && plan_value(2u) != 0u;
+        if (combined) {
+            // Joint Capsule bits are total advances. Bit 3 here is three draws;
+            // only the individual pickup masks use bit 3 for unknown advance.
+            first = 1u;
+            second = plan_value(2u);
         }
-        bool after_a=tail || ((b==14u || b==20u) && (conditions.values[b*5u+4u]&0x80000000u)!=0u);
-        uint ma=after_a ? capsule_non_combat_mask(a) : 1u;
-        uint mb=tail ? capsule_non_combat_mask(b) : 1u;
-        for(uint x=ma;x!=0u;x&=x-1u)
-        for(uint y=mb;y!=0u;y&=y-1u) {
-            uint da=uint(findLSB(x)), db=uint(findLSB(y));
-            if(route_at_arrival(root,rewards,a,b,da==3u ? 0xffffffffu : da,db==3u ? 0xffffffffu : db))
-                return true;
+        for (uint x = first; x != 0u; x &= x - 1u)
+        for (uint y = second; y != 0u; y &= y - 1u) {
+            uint da = uint(findLSB(x)), db = uint(findLSB(y));
+            if (!combined && da == 3u) da = 0xffffffffu;
+            if (!combined && db == 3u) db = 0xffffffffu;
+            if (route_at_arrival(root, rewards, a, b, da, db)) return true;
         }
         return false;
     }
@@ -297,6 +305,19 @@ bool route(uint64_t root, RngState rewards, uint a, uint b) {
 #endif
 }
 
+#endif
+#if N_STAGE == 1 && N_SINGLE_BONES_CHECKPOINT
+bool single_bones_identity(uint64_t root) {
+    RngState parent = non_combat_rng(root);
+    RngState shuffle_rng = rng_initialize(next_u64(parent));
+    uint pos = plan_value(25u);
+    for (uint count = plan_value(8u); count > 2u; count--) {
+        uint j = next_int(shuffle_rng, count);
+        if (j == pos) return false;
+        if (pos == count - 1u) pos = j;
+    }
+    return true;
+}
 #endif
 bool pair_identity(uint64_t root, inout RngState rewards, out uint a, out uint b) {
     bool identity = true;
@@ -436,13 +457,15 @@ bool local_matches(uint64_t root, RngState rewards, uint a, uint b) {
 #endif
     if (NR_CAPSULE==0 && plan_value(84u)==0u && plan_value(83u)==0u) return true;
     /*__RT2_N_INDEPENDENT_BONES_ORDER__*/
-    bool forward=route(root,rewards,a,b);
-#if N_DIRECT_NESTED == 100 || N_DIRECT_NESTED == 101
-    if(forward) return true;
-#endif
-    if ((plan_value(56u) & 2u)==0u || plan_value(12u)!=255u) return forward;
-    bool reverse=route(root,rewards,b,a);
-    return forward || reverse;
+    // Both orders run the same replay from the original RNG state.
+    uint orders = (plan_value(56u) & 2u) != 0u && plan_value(12u) == 255u ? 2u : 1u;
+    for (uint order = 0u; order < orders; order++) {
+        if (route(root, rewards, a, b)) return true;
+        uint first = a;
+        a = b;
+        b = first;
+    }
+    return false;
 #endif
 #else
     return true;
@@ -647,14 +670,20 @@ void main() {
         uint ordinal=curse_survivors.values[src];
         uint64_t root=make_u64(curse_survivors.values[src+1u],curse_survivors.values[src+2u]);
 #endif
+#if N_SINGLE_BONES_CHECKPOINT
+        if (!single_bones_identity(root)) continue;
+#else
         RngState rewards=rng_initialize(root+plan_u64(33u));
         uint a,b;
         if (!pair_identity(root,rewards,a,b)) continue;
+#endif
         uint slot=atomicAdd(header.values[7u],1u);
         if(slot>=batch.values[7u]) { atomicExchange(header.values[3u],1u); continue; }
 #if N_TERMINAL_PAIR
         // With no remaining local predicate or continuation, the pair is the output.
         append_ordinal(ordinal);
+#elif N_SINGLE_BONES_CHECKPOINT
+        pair_survivors.values[slot] = first + lane;
 #elif N_PAIR_ROOT_ONLY
         // The local predicate needs the root. The child shuffle leaves Rewards untouched.
         uint dst=slot*3u;
@@ -671,7 +700,14 @@ void main() {
         pair_survivors.values[dst+10u]=uint(rewards.s3); pair_survivors.values[dst+11u]=uint(rewards.s3>>32u);
 #endif
 #else
-#if N_PAIR_ROOT_ONLY
+#if N_SINGLE_BONES_CHECKPOINT
+        uint src = pair_survivors.values[first + lane] * 3u;
+        uint64_t root = make_u64(curse_survivors.values[src + 1u], curse_survivors.values[src + 2u]);
+        RngState rewards = rng_initialize(root + plan_u64(33u));
+        uint a, b;
+        if (pair_identity(root, rewards, a, b) && local_matches(root, rewards, a, b))
+            append_ordinal(curse_survivors.values[src]);
+#elif N_PAIR_ROOT_ONLY
         uint src=(first+lane)*3u;
         uint64_t root=make_u64(pair_survivors.values[src+1u],pair_survivors.values[src+2u]);
         RngState rewards=rng_initialize(root+plan_u64(33u));

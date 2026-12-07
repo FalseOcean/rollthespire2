@@ -19,18 +19,38 @@ public sealed record AncientOptionConditionProfile(
     bool OrobasTouchOfOrobasConditionMet = true,
     bool DarvAllowPandorasBoxRelicSet = true)
 {
-    public static IReadOnlyList<ModelKey> AuthoredOptionKeys { get; } = new[]
-    {
-        Relic("PAELS_CLAW"),
-        Relic("PAELS_LEGION"),
-        Relic("PAELS_TOOTH"),
-        Relic("ARCHAIC_TOOTH"),
-        Relic("TOUCH_OF_OROBAS"),
-        Relic("NUTRITIOUS_SOUP"),
-        Relic("BEAUTIFUL_BRACELET"),
-        Relic("TRI_BOOMERANG"),
-        Relic("PANDORAS_BOX")
-    };
+    private sealed record OptionPremise(string Ancient, ModelKey Key,
+        Func<AncientOptionConditionProfile, bool> Read,
+        Func<AncientOptionConditionProfile, bool, AncientOptionConditionProfile> Set);
+
+    private static readonly OptionPremise[] Premises =
+    [
+        new("PAEL", Relic("PAELS_CLAW"), p => p.PaelGoopyDefendCardsAtLeast3,
+            (p, value) => p with { PaelGoopyDefendCardsAtLeast3 = value }),
+        new("PAEL", Relic("PAELS_LEGION"), p => p.PaelAllowLegionNoEventPet,
+            (p, value) => p with { PaelAllowLegionNoEventPet = value }),
+        new("PAEL", Relic("PAELS_TOOTH"), p => p.PaelRemovableCardsAtLeast5,
+            (p, value) => p with { PaelRemovableCardsAtLeast5 = value }),
+        new("OROBAS", Relic("ARCHAIC_TOOTH"), p => p.OrobasArchaicToothConditionMet,
+            (p, value) => p with { OrobasArchaicToothConditionMet = value }),
+        new("OROBAS", Relic("TOUCH_OF_OROBAS"), p => p.OrobasTouchOfOrobasConditionMet,
+            (p, value) => p with { OrobasTouchOfOrobasConditionMet = value }),
+        new("TEZCATARA", Relic("NUTRITIOUS_SOUP"), p => p.TezcataraHasBasicStrike,
+            (p, value) => p with { TezcataraHasBasicStrike = value }),
+        new("NONUPEIPE", Relic("BEAUTIFUL_BRACELET"), p => p.NonupeipeSwiftEnchantableAtLeast4,
+            (p, value) => p with { NonupeipeSwiftEnchantableAtLeast4 = value }),
+        new("TANX", Relic("TRI_BOOMERANG"), p => p.TanxInstinctEnchantableAtLeast3,
+            (p, value) => p with { TanxInstinctEnchantableAtLeast3 = value }),
+        new("DARV", Relic("PANDORAS_BOX"), p => p.DarvAllowPandorasBoxRelicSet,
+            (p, value) => p with { DarvAllowPandorasBoxRelicSet = value })
+    ];
+
+    private static readonly IReadOnlyDictionary<ModelKey, OptionPremise> ByKey = Premises.ToDictionary(p => p.Key);
+    private static readonly ILookup<string, ModelKey> ByAncient = Premises.ToLookup(p => p.Ancient, p => p.Key, StringComparer.Ordinal);
+
+    public static IReadOnlyList<ModelKey> AuthoredOptionKeys { get; } =
+        Array.AsReadOnly(Premises.Where(p => p.Key.Entry != "PANDORAS_BOX").Select(p => p.Key).ToArray());
+    internal static IEnumerable<ModelKey> OptionsForAncient(ModelKey ancient) => ByAncient[ancient.Entry];
 
     public static AncientOptionConditionProfile BroadDefault { get; } = new(
         TezcataraHasBasicStrike: true,
@@ -43,51 +63,21 @@ public sealed record AncientOptionConditionProfile(
         OrobasTouchOfOrobasConditionMet: true,
         DarvAllowPandorasBoxRelicSet: true);
 
-    public bool IsBroadDefault =>
-        TezcataraHasBasicStrike &&
-        NonupeipeSwiftEnchantableAtLeast4 &&
-        TanxInstinctEnchantableAtLeast3 &&
-        PaelGoopyDefendCardsAtLeast3 &&
-        PaelAllowLegionNoEventPet &&
-        PaelRemovableCardsAtLeast5 &&
-        OrobasArchaicToothConditionMet &&
-        OrobasTouchOfOrobasConditionMet &&
-        DarvAllowPandorasBoxRelicSet;
+    public bool IsBroadDefault => Premises.All(p => p.Read(this));
 
     public bool TryGetOptionEligibility(ModelKey option, out bool eligible)
     {
-        eligible = option.Entry switch
+        if (ByKey.TryGetValue(option, out var premise))
         {
-            "NUTRITIOUS_SOUP" => TezcataraHasBasicStrike,
-            "BEAUTIFUL_BRACELET" => NonupeipeSwiftEnchantableAtLeast4,
-            "TRI_BOOMERANG" => TanxInstinctEnchantableAtLeast3,
-            "PAELS_CLAW" => PaelGoopyDefendCardsAtLeast3,
-            "PAELS_LEGION" => PaelAllowLegionNoEventPet,
-            "PAELS_TOOTH" => PaelRemovableCardsAtLeast5,
-            "ARCHAIC_TOOTH" => OrobasArchaicToothConditionMet,
-            "TOUCH_OF_OROBAS" => OrobasTouchOfOrobasConditionMet,
-            "PANDORAS_BOX" => DarvAllowPandorasBoxRelicSet,
-            _ => true
-        };
-        return option.Entry is
-            "NUTRITIOUS_SOUP" or "BEAUTIFUL_BRACELET" or "TRI_BOOMERANG" or
-            "PAELS_CLAW" or "PAELS_LEGION" or "PAELS_TOOTH" or
-            "ARCHAIC_TOOTH" or "TOUCH_OF_OROBAS" or "PANDORAS_BOX";
+            eligible = premise.Read(this);
+            return true;
+        }
+        eligible = true;
+        return false;
     }
 
-    public AncientOptionConditionProfile WithOptionEligibility(ModelKey option, bool eligible) => option.Entry switch
-    {
-        "NUTRITIOUS_SOUP" => this with { TezcataraHasBasicStrike = eligible },
-        "BEAUTIFUL_BRACELET" => this with { NonupeipeSwiftEnchantableAtLeast4 = eligible },
-        "TRI_BOOMERANG" => this with { TanxInstinctEnchantableAtLeast3 = eligible },
-        "PAELS_CLAW" => this with { PaelGoopyDefendCardsAtLeast3 = eligible },
-        "PAELS_LEGION" => this with { PaelAllowLegionNoEventPet = eligible },
-        "PAELS_TOOTH" => this with { PaelRemovableCardsAtLeast5 = eligible },
-        "ARCHAIC_TOOTH" => this with { OrobasArchaicToothConditionMet = eligible },
-        "TOUCH_OF_OROBAS" => this with { OrobasTouchOfOrobasConditionMet = eligible },
-        "PANDORAS_BOX" => this with { DarvAllowPandorasBoxRelicSet = eligible },
-        _ => this
-    };
+    public AncientOptionConditionProfile WithOptionEligibility(ModelKey option, bool eligible) =>
+        ByKey.TryGetValue(option, out var premise) ? premise.Set(this, eligible) : this;
 
     public string Fingerprint => string.Join(
         ":",

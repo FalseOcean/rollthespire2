@@ -14,10 +14,8 @@ Your specified Neow relics and results become inputs to later combat rewards. Re
 
 ## What If You Do Not Specify Neow?
 
-One approach would examine every opening and choice to find seeds that satisfy the combat requirement regardless of what you take. Another would search special openings for a favorable route on your behalf. Neither is the current combat filter's default task: the calculation is expensive, and you may not intend to make those choices.
+By default, the search looks for an actual Neow opening that leaves combat rewards unchanged. Final validation checks the options offered on that seed. A neutral choice must preserve the reward RNG and the reward rules. For example, Prayer Wheel changes combat card rewards.
 
-RT2 first computes an opening with **no preceding Rewards consumption and no changes to combat reward rules**. Final confirmation must then establish that an actual offered Neow choice meets this premise. Merely not consuming Rewards is insufficient: a relic such as Prayer Wheel also changes reward rules and cannot count as a neutral opening.
-
-This can miss seeds that need a special opening to satisfy the target. I would rather have the player supply that opening intent. If final checking cannot establish a compatible neutral choice, the result cannot be confirmed.
+If you are willing to choose an opening to reach your target, enable **Allow any playable opening route** in the Search section of RT2 Settings. Final validation looks for one route that satisfies all of your conditions together. This can take longer. When you select a specific opening, that selection always applies.
 
 See [[neow]] for individual opening results, [[combat]] for the premise between combats, and [[combat-rarity-relics]] for reward relics.

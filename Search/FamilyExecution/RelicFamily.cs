@@ -57,6 +57,7 @@ internal static partial class RelicFamily
         var body = new FilterBodyDescription(preparation, dense.PhysicalImplementationRevision, profile.ProfileId) {
             UsesGpu = true, NumericRequirements = GpuNumericRequirements.Int64,
             InputIdentity = identity, PlayersCount = authority.PlayersCount, CpuWorkers = preferences.WorkerCount,
+            SmallTailCpuMatcher = cpu.SmallTailCpuMatcher,
             WindowCapacity = RelicFamilyGpuExecutor.Capacity, PreferredRootWindowSize = RelicFamilyGpuExecutor.Capacity, CpuAlternatives = [cpu],
             PerformanceProjection = isCompact => isCompact ? compact : dense,
             Cost = new() {
