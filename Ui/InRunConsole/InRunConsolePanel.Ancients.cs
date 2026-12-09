@@ -61,7 +61,7 @@ internal sealed partial class InRunConsolePanel
             catch (Exception ex)
             {
                 RuntimeLog.WarnException($"inRunConsoleAncientOptionsFailed=true;ancient={ancient.Id}", ex);
-                _status.Text = T("console.ancient.readFailed");
+                SetStatus(T("console.ancient.readFailed"));
             }
         }
         if (!_ancientChoices.Any(option => option.TextKey == _selectedAncientOptionKey)) _selectedAncientOptionKey = null;

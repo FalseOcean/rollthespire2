@@ -35,6 +35,14 @@ internal sealed partial class NeowFamily
                     ns += (!_optimize ? 210 : 0) + (plan.Bones ? 3d * plan.Authority.BonesEligibleRelicIds.Length : 0) +
                         count * Math.Max(1, work.Routes) * (12 * (work.Draws + burns) + .3 * work.PoolVisits + 2 * work.Comparisons);
                 }
+                if (_program.FirstCurseReach is double reach)
+                {
+                    // Every later seat and local effect runs only after this actual first
+                    // gate. Its survivors replay the scalar gate even on the four-lane path.
+                    bool vector = !compact && _program.FourWay is { Enabled: true };
+                    ns = (vector ? 18 + 33 * reach : 33) + reach * ns;
+                    basis += FormattableString.Invariant($";FirstSlotCurseReach={reach:G9};FirstSlotFourWay={vector};FirstDrawAnchors=33,18ns;FullRemainingOfferAndEffectEnvelope");
+                }
                 var quote = FamilyCoarsePricing.Cpu(FamilyId, "N.PartyInitial.Cpu", ns,
                     _workers, geometry,
                     basis + $";OfferSlots={_cpuPlayers.Count};PredicateParts={_cpuPlans.Count};ArrivalAlternatives={arrivals};" +

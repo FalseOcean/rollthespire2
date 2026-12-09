@@ -341,7 +341,7 @@ internal static partial class UiSurfaceChecks
         var incomingNodes = session.Nodes.SetItem((0, point), targetNode)
             .Add((0, new(101, 7)), priorNode)
             .Add((0, new(101, 9)), priorNode with { Position = new(1, 9, "fixture.future"), Rewards = [PotionReward(futureBottle)], Event = null })
-            .Add((1, new(101, 7)), priorNode with { Position = new(2, 7, "fixture.other-act"), Rewards = [PotionReward(poolOnlyBottle)], Event = null });
+            .Add((1, new(101, 7)), priorNode with { Position = new(2, 24, "fixture.other-act"), Rewards = [PotionReward(poolOnlyBottle)], Event = null });
         typeof(InRunMapPredictionSession).GetProperty(nameof(InRunMapPredictionSession.Nodes), BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, incomingNodes);
         var nativeSnapshot = ((InRunMapPredictionSession)DiagnosticField(panel, "_prediction")).Snapshot!;
         var captured = nativeSnapshot.State;
@@ -357,7 +357,7 @@ internal static partial class UiSurfaceChecks
         check(actualCandidates.SetEquals(new[] { firstBottle, secondBottle, capturedBottle, previousBottle, branchBottle }.Select(potion => potion.Serialized)) &&
             !actualCandidates.Contains(futureBottle.Serialized) && !actualCandidates.Contains(poolOnlyBottle.Serialized) &&
             ReferenceEquals(session.Nodes, incomingNodes) && ReferenceEquals(session.Snapshot!.State, captureBeforePreview) && session.Plans.IsEmpty,
-            "event potion candidates include captured/entry bottles and possible earlier same-act rewards, excluding pool-only/current/future/other-act output without writing source dictionaries");
+            "event potion candidates include captured/entry bottles and possible earlier same-act rewards, excluding pool-only/current/future output without writing source dictionaries; candidates=" + string.Join(",", actualCandidates));
         check(!potionInput.Sections.SelectMany(section => section.Choices).Single(choice => choice.Label == text.Get("predictor.map.event_potions.add")).Enabled,
             "an ordered local potion list cannot add bottles beyond known incoming capacity");
 

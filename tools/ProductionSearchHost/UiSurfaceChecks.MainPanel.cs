@@ -67,7 +67,7 @@ internal static partial class UiSurfaceChecks
         void Navigate(string name)
         {
             MethodInfo method = shell.GetType().GetMethod("SelectTask", flags)!;
-            method.Invoke(shell, [Enum.Parse(method.GetParameters()[0].ParameterType, name), null, null]);
+            Call(shell, "SelectTask", Enum.Parse(method.GetParameters()[0].ParameterType, name));
         }
         void RefreshTheme()
         {
@@ -267,8 +267,8 @@ internal static partial class UiSurfaceChecks
             var combatBody = Field<Control>(Field<CombatRewardSearchEditor>(frame, "_combatEditor"), "_body");
             var transformBody = Field<Control>(Field<TransformationSearchEditor>(frame, "_transformationEditor"), "_body");
             int combatRenders = 0, transformRenders = 0, openingChanges = 0;
-            void CombatRender(Node _) { if (combatBody.GetChildCount() == 1) combatRenders++; }
-            void TransformRender(Node _) { if (transformBody.GetChildCount() == 1) transformRenders++; }
+            void CombatRender(Node child) { if (child is VBoxContainer) combatRenders++; }
+            void TransformRender(Node child) { if (child is VBoxContainer) transformRenders++; }
             void OpeningChange() => openingChanges++;
             void Reset() { combatRenders = transformRenders = openingChanges = 0; }
             combatBody.ChildEnteredTree += CombatRender;
@@ -418,9 +418,9 @@ internal static partial class UiSurfaceChecks
             events.AdvancedOpen = true; Call(events, "Render");
             var eventRows = frame.CaptureDraft().Query.EventSequenceConstraints;
             Check(eventRows[0].RangeValue == 3 && eventRows[1].RangeValue == 7 && eventRows[1].RangeMode == SearchSequenceRangeMode.ExactSlot &&
-                !Nodes(events.FindChild("EventCondition0", true, false)).OfType<SpinBox>().Any() &&
-                !Nodes(events.FindChild("EventCondition1", true, false)).OfType<SpinBox>().Any(),
-                "selected event summaries retain independent ranges without editable range controls");
+                events.FindChild("EventCondition0", true, false).FindChild("EventConditionRange", true, false) is OptionButton { Selected: 2 } &&
+                events.FindChild("EventCondition1", true, false).FindChild("EventConditionRange", true, false) is OptionButton { Selected: 6 },
+                "selected event rows retain independent first-N and exact positions in their menus");
             string eventQuery = QueryText();
             ((Button)events.FindChild("EventQueueAdvanced", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
             Check(QueryText() == eventQuery, "closing event advanced input preserves exact and excluded requirements");
@@ -510,6 +510,11 @@ internal static partial class UiSurfaceChecks
         try
         {
             shell.Open(); await Frames(12);
+            if (shell.FindChild("ConfirmSearchEnvironment", true, false) is Button environment && environment.IsVisibleInTree())
+            {
+                environment.EmitSignal(BaseButton.SignalName.Pressed);
+                await AwaitPageReady(root, shell); await Frames();
+            }
             if (OS.GetCmdlineUserArgs().Contains("--analysis-scroll-ui"))
             {
                 Navigate("Analysis");
@@ -968,7 +973,8 @@ internal static partial class UiSurfaceChecks
                                 frame.CaptureDraft().Query.EventSequenceConstraints[1].RangeMode == SearchSequenceRangeMode.ExactSlot &&
                                 frame.CaptureDraft().Query.EventSequenceConstraints[1].Keys.Ban.Single() == candidates[1].EventKey,
                                 "collapsed event input preserves independent horizons and exclusion");
-                            CheckSelectedSummaries(events, "EventCondition");
+                            Check(events.FindChild("EventCondition0", true, false).FindChild("EventConditionRange", true, false) is OptionButton { ItemCount: 10 },
+                                "the existing event condition exposes the ten range choices");
                             Check(events.FindChild("EventQueuePositionDecrease", true, false) is Button && events.FindChild("EventQueuePositionIncrease", true, false) is Button,
                                 "event builder exposes the shared minus/plus stepper");
                             await CompactSnapshot("intent-zh-events-two-summaries");
@@ -1100,14 +1106,14 @@ internal static partial class UiSurfaceChecks
                 // Same native card-scene registration as the existing predictor surface checks.
                 Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(typeof(MegaCrit.Sts2.Core.Nodes.Cards.NCard).Assembly);
                 Navigate("Analysis");
-                var layoutAnalysis = Field<Control>(shell, "_predictor");
+                var layoutAnalysis = Field<RolltheSpire2.Ui.Pages.Analysis.AnalysisPage>(shell, "_predictor");
                 var layoutContext = ProductionSearchReplay.Read<ProductionSearchReplayContext>(ProjectSettings.GlobalizePath("res://Corpus/v1/context.json")).Context;
                 var layoutAuthority = layoutContext.Authority.WithWorldAuthority(layoutContext.Authority.WorldAuthority! with { EncounterNumberOfRuns = 1 });
                 Check(SeedPredictionRequest.TryCreate("00000103CP3W", layoutAuthority.Character, 10, 1, 0, layoutAuthority,
                     layoutContext.EvaluationAssumptions.AncientEligibilityAssumptions, SeedPredictionDomainSelection.All,
                     SeedPredictionInputLimits.MaximumRelicSequencePreviewCount, false, out var layoutRequest, out _), "layoutAnalysis layout fixture admitted");
                 var layoutDocument = RuntimeProfileRegistry.Observe(runtime.Detection, layoutRequest!);
-                Call(layoutAnalysis, "ShowFacts", layoutRequest, layoutDocument, null);
+                layoutAnalysis.ShowFacts(layoutRequest!, layoutDocument, null);
                 foreach ((string locale, Vector2I size) in new[] { ("zh", new Vector2I(1600, 900)), ("en", new Vector2I(1280, 720)) })
                 {
                     MegaCrit.Sts2.Core.Localization.LocManager.Instance.SetLanguage(locale == "zh" ? "zhs" : "eng");

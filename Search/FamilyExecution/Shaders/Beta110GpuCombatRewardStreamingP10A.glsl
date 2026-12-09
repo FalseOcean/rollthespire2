@@ -184,6 +184,7 @@ bool cr_evaluate_rewards(inout RewardRouteState state){
             }
             potion_states=cr_assignment_step(potion_states,matches,plan_meta.values[59]);
         }
+/*__C_GENERIC_ASSIGNMENT_EARLY__*/
 #endif
         for(uint pi=0u;pi<predicate_count;++pi){
             uint base=pi*16u,predicate_battle=predicate_meta.values[base];uint64_t bit=uint64_t(1u)<<pi;

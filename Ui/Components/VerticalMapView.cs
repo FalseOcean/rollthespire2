@@ -11,6 +11,9 @@ namespace RolltheSpire2.Ui.Components;
 internal sealed partial class VerticalMapView : Control
 {
     internal static readonly Color PaperColor = new("c8bda8");
+    private const float VerticalPadding = 60;
+    private const float RoomFraction = .95f;
+    internal int PreferredRoomSize { get; init; }
     private MapPrediction? _map;
     private Texture2D?[] _bossIcons = Array.Empty<Texture2D?>();
     private Texture2D? _ancientIcon;
@@ -37,6 +40,10 @@ internal sealed partial class VerticalMapView : Control
         _highlight = Array.Empty<MapPosition>(); _stroke.Clear(); _resolvedRooms.Clear();
         _currentPosition = null; _previewRooms.Clear();
         _map = map; _bossIcons = bosses; _ancientIcon = ancient; _text = text;
+        // In the scrollable overview rail, extra controls and longer acts need
+        // more paper, while the room icons keep the same reading size.
+        if (PreferredRoomSize > 0)
+            CustomMinimumSize = new(0, Mathf.Ceil(VerticalPadding + map.Points.Max(p => p.Position.Row) * PreferredRoomSize / RoomFraction));
         DrawMap();
     }
     internal void SetWalkedRoute(Persistence.SeenAct? seen)
@@ -77,7 +84,9 @@ internal sealed partial class VerticalMapView : Control
         foreach (var child in GetChildren()) child.Free();
         if (_map is null || _text is null) return;
         _material ??= CreateIconMaterial(_backgroundColor);
-        float side = Math.Min(48, RouteLayout().Row * .95f);
+        var layout = RouteLayout();
+        float side = Math.Min(PreferredRoomSize > 0 ? PreferredRoomSize : 48,
+            RoomFraction * Math.Min(layout.Row, layout.Column));
         float edgeInset = side * .32f;
         Vector2 At(MapPosition p) => StrokePosition(new MapStrokePoint(p.Column, p.Row));
         var selected = _highlight.ToHashSet();

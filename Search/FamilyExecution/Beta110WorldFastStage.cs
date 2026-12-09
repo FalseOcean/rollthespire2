@@ -171,6 +171,7 @@ internal sealed record Beta110WorldFastPlan(
 {
     internal RngSemanticProfileId RngSemantics { get; init; } = RngSemanticProfileId.Modern110;
     internal bool UsesChildShuffle => RuntimeProfilePolicies.UsesChildStreamShuffle(RngSemantics);
+    internal WorldEffectiveEventPrefix?[]? FamilyEventPrefixes { get; init; }
     public const ushort InvalidDenseId = ushort.MaxValue;
 
     public static Beta110WorldFastPlan Disabled(
@@ -968,14 +969,20 @@ internal static class Beta110WorldFastStage
             if (act.HasEventPredicate)
             {
                 eventStageInput++;
-                Span<WorldFastEventCandidate> events = eventScratch[..act.EventCandidates.Length];
-                act.EventCandidates.AsSpan().CopyTo(events);
-                upFront.UnstableShuffle(events, plan.RngSemantics);
-                eventShuffleCalls += plan.UsesChildShuffle ? 1 : Math.Max(0, events.Length - 1);
+                eventShuffleCalls += plan.UsesChildShuffle ? 1 : Math.Max(0, act.EventCandidates.Length - 1);
                 if (family && act.Ancients.Length + assignedCounts[selectedIndex] == 0)
                     throw new InvalidOperationException("W.OpeningAncientCursorAuthorityMissing");
-                if (!EvaluateEventPredicates(events, act.EventPredicates, ref staticCandidatesVisited, family))
-                    return RejectCurrent(WorldFastStageDiagnosticCode.EventPredicateRejected);
+                bool matched;
+                if (family && plan.FamilyEventPrefixes?[actPlanIndex] is { } prefix)
+                    matched = prefix.Matches(act.EventCandidates.Length, ref upFront);
+                else
+                {
+                    Span<WorldFastEventCandidate> events = eventScratch[..act.EventCandidates.Length];
+                    act.EventCandidates.AsSpan().CopyTo(events);
+                    upFront.UnstableShuffle(events, plan.RngSemantics);
+                    matched = EvaluateEventPredicates(events, act.EventPredicates, ref staticCandidatesVisited, family);
+                }
+                if (!matched) return RejectCurrent(WorldFastStageDiagnosticCode.EventPredicateRejected);
                 eventStageOutput++;
             }
             else

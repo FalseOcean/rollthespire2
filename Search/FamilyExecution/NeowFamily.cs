@@ -13,7 +13,7 @@ internal sealed partial class NeowFamily
     internal bool GpuPreparationFailed { get; }
     internal string GpuPreparationFailureDetail { get; } = "";
     private static readonly IReadOnlySet<string> Empty = new HashSet<string>();
-    private readonly NeowGpuOptimizations _gpuOptimizations = NeowGpuOptimizations.Capture();
+    private readonly NeowGpuOptimizations _gpuOptimizations;
     private readonly IRuntimeProfile _profile;
     private readonly string _inputIdentity;
     private readonly FilterPricingAuthority _pricingAuthority;
@@ -53,8 +53,9 @@ internal sealed partial class NeowFamily
     internal NeowGpuOptimizations WorkEstimateOptimizations(bool compact) => OptimizationsFor(compact);
     internal string OptimizationShape(bool compact) => _gpuPlan is null ? "" : OptimizationsFor(compact).DescribeWork(_gpuPlan,compact);
     internal NeowFamily(SearchModel request, NeowReplayPlan plan, bool preferGpu = true, NeowCapsuleComposite? composite = null,
-        NeowTransformationComposite? transformations = null, GpuPlanFactory? gpuPlanFactory = null)
+        NeowTransformationComposite? transformations = null, GpuPlanFactory? gpuPlanFactory = null, bool useCompatibleSeedHash = false)
     {
+        _gpuOptimizations = NeowGpuOptimizations.Capture() with { CompatibleSeedHash = useCompatibleSeedHash };
         _profile = RuntimeProfileRegistry.Select(request.Detection); _inputIdentity = request.SnapshotFingerprint;
         _pricingAuthority = FilterPricingAuthority.From(request);
         _canonicalScope = !plan.Authority.UsesChildShuffle && request.Authority.PlayersCount==1 && request.CompiledSearch.Context.Party is null &&
@@ -351,7 +352,7 @@ internal sealed partial class NeowFamily
                 "Filter.Construction", "issues.filter_incomplete", $"cause={continuationIssue};predicatesRetained=true;finalValidationSkipped={preferences.SkipExactValidation};matchClaimed=false");
             return false;
         }
-        var domain = new NeowFamily(request,plan,preferGpu,gpuPlanFactory:gpuPlanFactory);
+        var domain = new NeowFamily(request,plan,preferGpu,gpuPlanFactory:gpuPlanFactory, useCompatibleSeedHash:preferences.UseCompatibleSeedHash);
         prepared = new(domain,domain.Describe(preferences));
         return true;
     }

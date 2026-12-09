@@ -29,7 +29,7 @@ internal sealed partial class VerticalMapView
     private (float Left, float Top, float Column, float Row, int MaxRow) RouteLayout()
     {
         int maxRow = _map?.Points.Max(p => p.Position.Row) ?? 1;
-        float row = Math.Min(52, Math.Max(1, (Size.Y - 60) / Math.Max(1, maxRow)));
+        float row = Math.Min(52, Math.Max(1, (Size.Y - VerticalPadding) / Math.Max(1, maxRow)));
         float width = Math.Min(Math.Max(1, Size.X - 56), 310);
         return ((Size.X - width) / 2, (Size.Y - maxRow * row) / 2, width / Math.Max(1, (_map?.Columns ?? 7) - 1), row, maxRow);
     }

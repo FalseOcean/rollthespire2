@@ -14,6 +14,14 @@ internal sealed class MorphicGroveContainsPlan
     internal uint Prefix { get; } // 0 none, 1 Whisper gold, 2 Trial case==Nondescript
     internal uint[] TargetPositions { get; }
     internal bool RequiresPair { get; }
+
+    internal double SecondDrawReach()
+    {
+        if (DrawCount == 1) return 0;
+        double firstHit = (double)TargetPositions.Count(mask => mask != 0) / TargetPositions.Length;
+        return RequiresPair ? firstHit : 1 - firstHit;
+    }
+
     private MorphicGroveContainsPlan(uint[] positions, EventResultSearchCondition c) {
         TargetPositions = positions; RequiresPair = c.MorphicGroveSecondCard.HasValue;
         // Morphic is shared; the other admitted event transforms use the owner

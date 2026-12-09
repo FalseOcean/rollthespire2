@@ -23,12 +23,23 @@ using RolltheSpire2.Ui.Settings;
 
 namespace RolltheSpire2.Ui.InRunConsole;
 
-internal sealed record ConsoleActionResult(bool Success, string Message, bool Queued = false);
+internal sealed record ConsoleActionResult(bool Success, string Message, bool Queued = false, string? FailureKey = null, int Completed = 0)
+{
+    internal string FailureMessage(IUiTextProvider text) => FailureKey is not null ? text.Format(FailureKey, Completed) :
+        Message.Length != 0 ? Message : text.Get("console.not.completed");
+}
 
 /// <summary>Explicit live-game mutations. Call only from the Godot main thread.</summary>
 internal static class ConsoleActions
 {
     internal static event Action<RunState>? RunInputsChanged;
+
+    private sealed class ActionFailure(string message, string textKey, int completed = 0, Exception? cause = null)
+        : InvalidOperationException(message, cause)
+    {
+        public string TextKey { get; } = textKey;
+        public int Completed { get; } = completed;
+    }
 
     private static readonly JsonSerializerOptions Json = new() { IncludeFields = true };
     private static readonly FieldInfo ConsoleField = typeof(NDevConsole).GetField("_devConsole", BindingFlags.Instance | BindingFlags.NonPublic)!;
@@ -187,7 +198,7 @@ internal static class ConsoleActions
     {
         var player = RequirePlayer();
         if (slot < 0 || slot >= player.PotionSlots.Count || !ReferenceEquals(player.PotionSlots[slot], expected))
-            throw new InvalidOperationException("Potion slot selection has changed. Refresh the inventory.");
+            throw new ActionFailure("Potion slot selection has changed. Refresh the inventory.", "console.slot_changed");
         var request = Request(operation, replacement == null ? [] : [replacement.Id.ToString()]);
         request.Slot = slot;
         request.Snapshot = PotionSnapshot(player, slot);
@@ -254,6 +265,7 @@ internal static class ConsoleActions
     {
         int completed = 0;
         bool frozenRunInputMayHaveChanged = false;
+        bool originalPotionDiscarded = false;
         try
         {
             switch (request.Operation)
@@ -301,7 +313,7 @@ internal static class ConsoleActions
                         ValidateRun(player, request);
                         var pile = GetCards(player, request.Pile);
                         if (request.Pile == PileType.Hand && pile.Count >= CardPile.MaxCardsInHand)
-                            throw new InvalidOperationException("The hand is full.");
+                            throw new ActionFailure("The hand is full.", "console.hand_full", completed);
                         var model = ModelDb.GetById<CardModel>(ModelId.Deserialize(id));
                         if (request.Upgraded && !model.IsUpgradable)
                             throw new InvalidOperationException("The selected card cannot be upgraded: " + model.Id);
@@ -352,7 +364,7 @@ internal static class ConsoleActions
                 case "potion-remove":
                 case "potion-replace":
                     if (request.Slot < 0 || request.Slot >= player.PotionSlots.Count || PotionSnapshot(player, request.Slot) != request.Snapshot)
-                        throw new InvalidOperationException("Potion slot changed before execution.");
+                        throw new ActionFailure("Potion slot changed before execution.", "console.slot_changed");
                     var original = player.PotionSlots[request.Slot];
                     PotionModel? replacement = null;
                     if (request.Operation == "potion-replace")
@@ -365,6 +377,7 @@ internal static class ConsoleActions
                     if (original != null)
                     {
                         await PotionCmd.Discard(original);
+                        originalPotionDiscarded = replacement is not null;
                         RequireConsoleSupport();
                     }
                     if (replacement != null)
@@ -383,7 +396,10 @@ internal static class ConsoleActions
         catch (Exception ex)
         {
             RuntimeLog.Fault($"inRunConsole;request={request.RequestId};action={request.Operation};player={player.NetId};completed={completed}", ex);
-            throw new InvalidOperationException($"{request.Operation}: completed {completed}; {ex.Message}", ex);
+            if (ex is ActionFailure) throw;
+            string key = originalPotionDiscarded ? "console.original_discarded" :
+                completed > 0 ? "console.partial" : "console.not.completed";
+            throw new ActionFailure($"{request.Operation}: completed {completed}; {ex.Message}", key, completed, ex);
         }
         finally
         {
@@ -416,6 +432,8 @@ internal static class ConsoleActions
     private static ConsoleActionResult Failure(string stage, Exception exception)
     {
         RuntimeLog.Fault("inRunConsole;stage=" + stage, exception);
+        if (exception is ActionFailure failure)
+            return new(false, "", FailureKey: failure.TextKey, Completed: failure.Completed);
         return new(false, "");
     }
 }

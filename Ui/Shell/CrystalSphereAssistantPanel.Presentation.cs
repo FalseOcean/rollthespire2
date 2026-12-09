@@ -170,6 +170,7 @@ internal sealed partial class CrystalSphereAssistantPanel
         _targetRow.Visible=allowed && !_presentationInvalidated;
         _rewardScroll.Visible=allowed && !_presentationInvalidated && _visibleOptionViews.Count>0;
         _emptyState.Visible=!_rewardScroll.Visible;
+        _status.Visible=_statusHeading.Visible=!_emptyState.Visible;
         if(!allowed) _use.Disabled=true;
     }
     private void ClearPresentationWork()

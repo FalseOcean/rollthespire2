@@ -55,7 +55,7 @@ internal sealed partial class ModernCapsuleRelicPlan
         _lastBucket = lanes.Max(lane => lane.Bucket);
     }
 
-    internal FamilyPhysicalQuote? QuoteCpu(int workers, FamilyPhysicalQuoteRequest geometry)
+    internal FamilyPhysicalQuote? QuoteCpu(int workers, int window, FamilyPhysicalQuoteRequest geometry)
     {
         double draws = _lanes.Sum(lane => (double)Math.Max(0, lane.Entries.Length - 1));
         // The CPU caches full shuffled lane heads across pickup orders. The
@@ -64,7 +64,7 @@ internal sealed partial class ModernCapsuleRelicPlan
         double ns = 210 + (_route.Bones ? 3d * _route.Authority.BonesEligibleRelicIds.Length : 0) +
             .93 * draws + 12 * _maximumDraws * (_route.Bones && _route.First == NoSource ? 2 : 1);
         return FamilyCoarsePricing.Cpu(RelicFamily.Id, "R.ModernCapsuleHeads", ns, workers, geometry,
-            FormattableString.Invariant($"CpuReplayAndRShuffleAnchors;FullLaneShuffleUpperBound={draws};MaximumRouteDraws={_maximumDraws};CachedLaneHeadsAcrossOrders"));
+            FormattableString.Invariant($"CpuReplayAndRShuffleAnchors;FullLaneShuffleUpperBound={draws};MaximumRouteDraws={_maximumDraws};CachedLaneHeadsAcrossOrders"), capacity: window);
     }
 
     internal bool HasUnresolvedPickup => _unresolvedRoutes || _maximumDraws > 1 && _uncertainObtains.Length != 0;

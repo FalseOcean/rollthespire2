@@ -520,6 +520,8 @@ internal static class FamilyWorldChecks
         void Check(WorldFastActPlan act, bool enabled, bool tagged, uint[]? expected = null, double? passBound = null)
         {
             var modern = new WorldFamilyReplay(model, replay.Plan with { Acts = [act], RngSemantics = RngSemanticProfileId.Modern113 });
+            if ((modern.SmallTailMatcher() is not null) != (WorldEffectiveEventPrefix.Compile(act) is not null))
+                throw new Exception("W sparse event tail requires the compiled CPU prefix");
             var gpu = new WorldFamilyGpuPlan(modern, trimEventScratch: true, effectiveEventPair: enabled);
             uint offset = gpu.Buffers[13][1];
             if (gpu.EventPairPassBound(act) != passBound || ((offset & 0x80000000u) != 0) != tagged ||
@@ -535,6 +537,44 @@ internal static class FamilyWorldChecks
         Check(sample with { EventPredicates = [first with { SourceFilter = 0 }, second] }, true, false);
         Check(sample with { EventPredicates = [first, second with { RangeMode = 1 }] }, true, false);
         Check(sample with { EventCandidates = [.. pool[..3]] }, true, true, [6, 1, uint.MaxValue], 0);
+        void CheckPrefix(WorldFastActPlan act, uint[]? expected, double? passBound)
+        {
+            var modern = new WorldFamilyReplay(model, replay.Plan with { Acts = [act], RngSemantics = RngSemanticProfileId.Modern113 });
+            var gpu = new WorldFamilyGpuPlan(modern, trimEventScratch: true);
+            uint offset = gpu.Buffers[13][1];
+            bool packed = (offset & 0x40000000u) != 0;
+            if (packed != (expected is not null) || gpu.PackedEventPassBound(act) != passBound ||
+                (expected is not null && !gpu.Buffers[14].AsSpan((int)(offset & 0x3fffffffu), expected.Length).SequenceEqual(expected)) ||
+                gpu.Buffers[2][13] != (packed ? 0u : (uint)act.EventCandidates.Length))
+                throw new Exception("W effective prefix admission, masks, pass bound or event scratch");
+            checks++;
+        }
+        var third = second with { RangeValue = 3 };
+        CheckPrefix(sample with { EventPredicates = [first, third] }, [14, 2, 1, 8, 3], 1d / 3);
+        CheckPrefix(sample with { EventPredicates = [third] }, [14, 8, 3, 0, 3], 1);
+        CheckPrefix(sample with { EventPredicates = [first, first with { RangeValue = 3 }] }, [14, 2, 1, 0, 1], 1d / 3);
+        CheckPrefix(sample with { EventCandidates = pool[..3], EventPredicates = [third] }, [0, 0, 3, 0, 3], 0);
+        CheckPrefix(sample with { EventPredicates = [third with { RangeMode = 1 }] }, null, null);
+        CheckPrefix(sample with { EventPredicates = [third with { SourceFilter = 0 }] }, null, null);
+        CheckPrefix(sample with { EventCandidates = [.. pool, new(12, 0, true)], EventPredicates = [third] }, null, null);
+        foreach (var rows in new[] { new[] { first, third }, new[] { third } })
+        {
+            var compiled = WorldEffectiveEventPrefix.Compile(sample with { EventPredicates = rows })!;
+            for (ulong seed = 0; seed < 512; seed++)
+            {
+                var shuffled = pool.ToArray();
+                var reference = new Beta110FastRng(seed);
+                reference.UnstableShuffle(shuffled.AsSpan(), RngSemanticProfileId.Modern113);
+                var effective = shuffled.Skip(1).Where(e => e.StaticEligible).Select(e => e.EventId).ToArray();
+                bool expected = rows.All(row => effective.Take((int)row.RangeValue)
+                    .Contains(row.Keys.Any.Concat(row.Keys.All).Single()));
+                var candidate = new Beta110FastRng(seed);
+                if (compiled.Matches(pool.Length, ref candidate) != expected ||
+                    candidate.CaptureCheckpoint() != reference.CaptureCheckpoint())
+                    throw new Exception("W effective prefix disagrees with the shuffled list or its parent continuation");
+                checks++;
+            }
+        }
         return checks;
     }
 

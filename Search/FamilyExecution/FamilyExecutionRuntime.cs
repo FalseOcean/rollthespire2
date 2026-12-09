@@ -19,6 +19,7 @@ public sealed class FilterRuntimeServices : IAsyncDisposable
     internal bool BudgetPublicTailBindings { get; set; }
     internal FilterCostObserver Costs { get; } = new();
     internal string CorrelationId { get; init; } = "";
+    internal (Exception Cause, string FamilyId)? LastFilterFailure { get; set; }
     internal bool SkipExactValidation { get; init; }
     internal RolltheSpire2.Search.Runtime.BonesCapsuleDiagnosticVerification? BonesCapsuleDiagnostics { get; set; }
     private readonly ConcurrentDictionary<FilterBodyDescription,IReadOnlySet<string>> _passedCoverage = new();

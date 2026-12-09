@@ -19,6 +19,7 @@ internal sealed class NeowSingleplayerLocalCpuPlan
     private readonly NeowIdentityCpuPlan? _trackedPair;
     private readonly NeowCpuKaleidoscopeDrawGate? _drawGate;
     internal NeowCpuKaleidoscopeDrawGate? DrawGate => _drawGate;
+    internal bool ChecksPairBeforeResults => _operation == Operation.ModernFixedPair;
     private readonly (byte First, byte Second, int Rewards, int NonCombat)[] _routes = [];
     internal string Revision => (_operation switch {
         Operation.Index => "N.Neow.Cpu.DirectLocalFirst.20261015.v1",

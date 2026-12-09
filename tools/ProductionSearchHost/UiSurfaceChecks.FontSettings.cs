@@ -287,7 +287,7 @@ internal static partial class UiSurfaceChecks
                 typeof(WorkspaceShell).GetField("_feedbackResult", flags)!.SetValue(shell, ready
                     ? new RolltheSpire2.Infrastructure.Diagnostics.FeedbackBundleResult(
                         Path.Combine(output, "RT2-feedback-preview.zip"), 302264, 10, 0, false, issue, issue) : null);
-                typeof(WorkspaceShell).GetField("_feedbackMessage", flags)!.SetValue(shell, ready ? "feedback.issue_opened" : "");
+                typeof(WorkspaceShell).GetField("_feedbackSubmitMessage", flags)!.SetValue(shell, ready ? "feedback.issue_opened" : "");
                 Call("RefreshFeedback"); await Frames();
                 var export = (Button)Field("_feedbackExport"); var details = (Button)Field("_feedbackDetailsToggle");
                 Check(export.IsVisibleInTree() && export.GetGlobalRect().End.Y < host.Size.Y && details.GetGlobalRect().End.Y < host.Size.Y,

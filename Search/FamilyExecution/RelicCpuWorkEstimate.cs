@@ -6,10 +6,25 @@ internal sealed record RelicCpuWorkEstimate(double ParentSteps, double ChildInit
     double ActiveShuffleSteps, double PositionUpdates, double ShopEntries, double ShopDraws,
     double Probes, double FirstRawChecks, bool HasOrdinary, bool HasShop, bool AlwaysReject)
 {
+    internal double MaskDraws { get; init; }
+    internal bool DirectShop { get; init; }
+
     internal static RelicCpuWorkEstimate Describe(RelicFamilyPlan plan, int ordinaryBuckets,
         int? shop, FamilyExpectedFilteringCostProjection? expected, double firstRawRejectProbability = 0)
     {
         var pool = plan.Pool;
+        uint mask = plan.RequiredPrefixMask();
+        int shopDrawCount = plan.CompileOrderedShopDraws()?.Length ?? 0;
+        bool directShop = shopDrawCount > 0;
+        if (mask != 0 || directShop)
+        {
+            int bucket = plan.LastRequiredBucket, length = pool.BucketLengths[bucket];
+            int limit = directShop ? Math.Min(length - 1, shopDrawCount) : length - plan.Predicates[0].RangeValue;
+            double draws = RelicWorkEstimate.PrefixDraws(length, limit, System.Numerics.BitOperations.PopCount(mask), directShop, 1);
+            return new(bucket + 1, 1, directShop ? 0 : draws, 0, 0, directShop ? draws : 0,
+                directShop ? draws : 0, 0, !directShop, directShop, false)
+                { MaskDraws = directShop ? 0 : draws, DirectShop = directShop };
+        }
         bool restarts = shop is { } index && ordinaryBuckets > index;
         // The existing reach projection uses source bucket order. When the
         // CPU visits Shop last despite its earlier position, use the full envelope.
@@ -107,9 +122,9 @@ internal sealed record RelicCpuWorkEstimate(double ParentSteps, double ChildInit
         // Compact ordinals need an independent 12-digit decode and hash per input.
         double entry = 13 + (geometry.CompactInput ? Beta110SeedCodec.SeedLength : 0);
         double ns = AlwaysReject ? entry : entry + .93 * (ParentSteps + ActiveShuffleSteps)
-            + 2.93 * FirstRawChecks + 4 * ChildInitializations + 1.31 * PositionUpdates + .25 * ShopEntries + 15 * ShopDraws + 2 * Probes;
-        string shape = !HasShop ? "R.Tracked" : HasOrdinary ? "R.TrackedShop" : "R.ShopPrefix";
-        string basis = FormattableString.Invariant($"R.FamilyCostClosure.20260913;CpuMatcherWork;EntryAnchor=tr08-r-shop.P1;CompactFullDecode={geometry.CompactInput};ParentSteps={ParentSteps:G9};ChildInitializations={ChildInitializations:G9};ActiveShuffleSteps={ActiveShuffleSteps:G9};TrackedUpdates={PositionUpdates:G9};ShopEntries={ShopEntries:G9};ShopDraws={ShopDraws:G9};Probes={Probes:G9};FirstRawChecks={FirstRawChecks:G9};OrderedShopPrefixReach;AlwaysReject={AlwaysReject}");
+            + 2.93 * FirstRawChecks + 4 * ChildInitializations + 1.31 * PositionUpdates + .25 * ShopEntries + (DirectShop ? .93 : 15) * ShopDraws + 4 * MaskDraws + 2 * Probes;
+        string shape = DirectShop ? "R.OrderedShopDraws" : MaskDraws > 0 ? "R.RequiredPrefixMask" : !HasShop ? "R.Tracked" : HasOrdinary ? "R.TrackedShop" : "R.ShopPrefix";
+        string basis = FormattableString.Invariant($"R.FamilyCostClosure.20260913;CpuMatcherWork;EntryAnchor=tr08-r-shop.P1;CompactFullDecode={geometry.CompactInput};ParentSteps={ParentSteps:G9};ChildInitializations={ChildInitializations:G9};ActiveShuffleSteps={ActiveShuffleSteps:G9};TrackedUpdates={PositionUpdates:G9};ShopEntries={ShopEntries:G9};ShopDraws={ShopDraws:G9};Probes={Probes:G9};FirstRawChecks={FirstRawChecks:G9};MaskDraws={MaskDraws:G9};DirectShop={DirectShop};OrderedShopPrefixReach;AlwaysReject={AlwaysReject}");
         return FamilyCoarsePricing.Cpu(RelicFamily.Id, shape, ns, workers, geometry, basis);
     }
 }

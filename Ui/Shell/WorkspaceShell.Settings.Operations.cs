@@ -179,12 +179,10 @@ internal sealed partial class WorkspaceShell
         finally { _bindingOperationSettings = false; }
         var allMode = persistence.Preferences.OperationPredictionModes.GetAllMode();
         _operationAllStatus!.Text = text.Get(allMode is { } mode ? "settings.operation.mode." + mode : "settings.operation.mode.Mixed");
-        string status = RandomForeseerCompatibility.CaptureStatus() switch
-        {
-            RandomForeseerStatus.NotLoaded => "not_loaded",
-            RandomForeseerStatus.Known => "known",
-            _ => "unknown"
-        };
-        _operationRfStatus!.Text = text.Get("settings.operation.rf." + status);
+        var status = RandomForeseerCompatibility.CaptureStatus();
+        _operationRfStatus!.Visible = status != RandomForeseerStatus.NotLoaded;
+        _operationRfStatus.Text = _operationRfStatus.Visible
+            ? text.Get(status == RandomForeseerStatus.Known ? "settings.operation.rf.known" : "settings.operation.rf.unknown")
+            : "";
     }
 }

@@ -49,6 +49,8 @@ internal sealed class TransformationAggregateGpuPlan
     private bool RareRemainder { get; }
     private bool LimitTargetCopies { get; }
     internal bool ScopedCountInterval { get; }
+    internal TransformationCountPrefix? RequiredDrawPrefix { get; private set; }
+    internal bool UsesDenseTiles => RequiredDrawPrefix is not null;
     internal bool UsesModern113 { get; }
     internal bool PrefixReuse { get; }
     internal const string PrefixReuseRevision = ".DensePrefixReuse.20261027.v1";
@@ -64,7 +66,7 @@ internal sealed class TransformationAggregateGpuPlan
         (ScopedJoint ? (PartialRows ? "T.Gpu.ScopedJoint.NecessaryRows.20261201.v1." : "T.Gpu.ScopedJoint.20261125.v1.") : HasEventPrefix ? "T.Gpu.ScopedStreamCount.EventPrefix.20261124.v1." : ScopedCount ? "T.Gpu.ScopedStreamCount.20261124.v2." : "T.Gpu.Ancient.FixedPool.PrefixTable.20261121.v1.") +
         (RareRemainder ? (LimitTargetCopies ? "ExactCopies." : "") + "RareRemainder.20261125.v1." : "") +
         (compact ? "CompactAbi1" : "Dense") + (ScopedCountInterval ? ".ScopedCountInterval.20261206.v1" : "") +
-        NumericalRevision + GpuRngRotation.Revision :
+        (RequiredDrawPrefix is not null && (ScopedCount || !compact) ? ".RequiredDrawPrefix.20261208.v1" : "") + (UsesDenseTiles && !compact ? ".DenseSuffixTiles.20261209.v1" : "") + NumericalRevision + GpuRngRotation.Revision :
         (BonesOptimized ? "T.Gpu.BonesTracked."+(FullTarget?"TransformFirst.Carry8.AllRequired":"OpeningFirst.Generic")+".20261001.v1" :
         FullTarget?FullTargetRevision:GenericRevision)+"."+(compact?"CompactAbi1":"Dense")+".CanonicalAbi1Ready" + NumericalRevision +
         (EntryIdentityTracked ? EntryIdentityRevision : "") + (PrefixReuse ? PrefixReuseRevision : "") +
@@ -75,19 +77,22 @@ internal sealed class TransformationAggregateGpuPlan
     internal bool Supported { get; }
     internal TransformationAggregateGpuPlan() { Buffers = []; }
     internal TransformationAggregateGpuPlan(TransformationAncientNumericalPlan plan,
-        GpuNumericalVariant numericalVariant) : this(plan.PackGpu(), numericalVariant) { }
+        GpuNumericalVariant numericalVariant) : this(plan.PackGpu(), numericalVariant) =>
+        BindRequiredDrawPrefix(plan.CompileRequiredDrawPrefix());
     internal TransformationAggregateGpuPlan(ScopedTransformationCountPlan plan,
-        GpuNumericalVariant numericalVariant) : this(plan.PackGpu(), numericalVariant)
+        GpuNumericalVariant numericalVariant, ScopedTransformationCountPlan.DrawInterval? drawInterval) : this(plan.PackGpu(), numericalVariant)
     {
         ScopedCount = true;
         HasEventPrefix = plan.HasEventPrefix;
         RareRemainder = plan.RequiresRareRemainder;
         LimitTargetCopies = plan.LimitTargetCopies;
-        if (plan.PackGpuIntervalMetadata() is { } interval)
+        if (drawInterval is { } i)
         {
-            Buffers[0] = interval;
+            Buffers[0] = [(uint)i.Required, (uint)i.Draws, (uint)i.Offset, (uint)(i.Offset >> 32),
+                (uint)i.Lower, (uint)(i.Lower >> 32), (uint)i.Upper, (uint)(i.Upper >> 32)];
             ScopedCountInterval = true;
         }
+        BindRequiredDrawPrefix(plan.CompileRequiredDrawPrefix());
     }
     internal TransformationAggregateGpuPlan(ScopedTransformationGeneralPlan plan,
         GpuNumericalVariant numericalVariant) : this(plan.PackGpu(), numericalVariant)
@@ -187,7 +192,13 @@ internal sealed class TransformationAggregateGpuPlan
         }
         Buffers=[meta.ToArray(),data.ToArray()];
     }
-    internal string ShaderSource()
+    private void BindRequiredDrawPrefix(TransformationCountPrefix? prefix)
+    {
+        RequiredDrawPrefix = prefix;
+        if (prefix is not null) Buffers[0] = [..Buffers[0], ..prefix.Words];
+    }
+
+    internal string ShaderSource(bool compactOnly = false)
     {
         // Audited shared seed codec / xxHash / xoshiro body only. No E predicate
         // or N output condition is secretly executed outside the T atom.
@@ -224,6 +235,25 @@ internal sealed class TransformationAggregateGpuPlan
                     throw new InvalidOperationException("T.ScopedCountIntervalShaderSeamChanged");
                 string interval = FamilyGpuComputeUtility.LoadEmbeddedShader("TransformationScopedCountInterval.glsl");
                 ancient = ancient.Replace(scopedCount, interval.TrimEnd() + "\n" + scopedCount, StringComparison.Ordinal);
+            }
+            if (RequiredDrawPrefix is { } prefix && (ScopedCount || !compactOnly))
+            {
+                string prefixDefines = FormattableString.Invariant($"#define PREFIX_META {Buffers[0].Length - prefix.Words.Length}u\n#define PREFIX_DRAWS {prefix.Draws}u\n#define PREFIX_MINIMUM {prefix.Minimum}u\n");
+                string helper = prefixDefines + FamilyGpuComputeUtility.LoadEmbeddedShader("TransformationCountPrefix.glsl");
+                helper = GpuIntegerNumerics.ReplaceUnique(helper, "/*__RT2_T_EXTRA_RANK_RANGE__*/",
+                    prefix.IntervalCount == 2 ? " || approx - plan.v[at + 4u] < plan.v[at + 5u]" : "", "T");
+                ancient = GpuIntegerNumerics.ReplaceUnique(ancient, "void main() {", helper + "\nvoid main() {", "T");
+                ancient = GpuIntegerNumerics.ReplaceUnique(ancient, "if (matches(root))",
+                    ScopedCount ? "if (may_supply_prefix(root) && matches(root))" :
+                    "if ((batch.v[4] != 0u || may_supply_prefix(root)) && matches(root))", "T");
+            }
+            if (UsesDenseTiles && !compactOnly)
+            {
+                const string main = "void main() {";
+                string tiles = FamilyGpuComputeUtility.LoadEmbeddedShader("TransformationDenseTiles.glsl")
+                    .Replace("/*__TABLE_OFFSET__*/", NeowPrefixHashCache.SuffixProducts.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+                ancient = GpuIntegerNumerics.ReplaceUnique(ancient, main, tiles + "\n" + main +
+                    "\n    if (batch.v[4] == 0u && batch.v[7] != 0u) { evaluate_tiles(); return; }", "T");
             }
             return NumericalVariant == GpuNumericalVariant.IntegerRne ? TransformationAggregateGpuNumericalSource.IntegerRne(ancient) : ancient;
         }

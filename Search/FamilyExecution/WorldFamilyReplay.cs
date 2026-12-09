@@ -119,7 +119,9 @@ internal sealed class WorldFamilyReplay
         VariantFilterMigrated = request.CompiledSearch.NormalizedQuery.VariantBossBranches.Count > 0;
         if (!Plan.Enabled) throw new InvalidOperationException("W.Compilation:" + Plan.DisableReason);
         var finalActs = Plan.Acts.Where(a => a.Act == Plan.MaxRequiredAct).ToArray();
-        Plan = Plan with { RequiredFarthestStage = Plan.MaxRequiredAct == 0 ? "ActVariant" :
+        Plan = Plan with { FamilyEventPrefixes = Plan.UsesChildShuffle && Plan.Acts.Any(a => a.HasEventPredicate)
+            ? Plan.Acts.Select(WorldEffectiveEventPrefix.Compile).ToArray() : null,
+            RequiredFarthestStage = Plan.MaxRequiredAct == 0 ? "ActVariant" :
             Plan.RequiresSecondBoss ? "SecondBoss" : finalActs.Any(a => a.HasAncientIdentityPredicate) ? "AncientIdentity" :
             finalActs.Any(a => a.HasBossPredicate) ? "BossIdentity" : finalActs.Any(a => a.HasEncounterPredicate) ? "EncounterQueue" : "EventEffectiveCandidate" };
         var generation = request.Authority.WorldAuthority!.Beta109Generation!;
@@ -151,5 +153,17 @@ internal sealed class WorldFamilyReplay
             else rng.ConsumeUnstableShuffle(checked((int)length));
         return Beta110WorldFastStage.EvaluateForFamily(root, rng.CaptureCheckpoint(), Plan).Decision !=
             Beta110FastDecision.CandidateReject;
+    }
+
+    internal Func<ulong, bool>? SmallTailMatcher()
+    {
+        if (Plan.MaxRequiredAct == 0) return null;
+        for (int i = 0; i < Plan.Acts.Length; i++)
+        {
+            var act = Plan.Acts[i];
+            if (act.HasEncounterPredicate || act.HasEventPredicate && Plan.FamilyEventPrefixes?[i] is null)
+                return null;
+        }
+        return Matches;
     }
 }

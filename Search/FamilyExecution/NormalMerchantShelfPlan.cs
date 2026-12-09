@@ -10,8 +10,10 @@ using RolltheSpire2.Search.Semantics;
 
 namespace RolltheSpire2.Search.FamilyExecution;
 
-internal sealed class NormalMerchantShelfGpuPlan
+internal sealed class NormalMerchantShelfPlan
 {
+    internal const int RowsOffset = 8 + 3 * 5;
+    internal static int LaneOffset(int lane) => 8 + lane * 5;
     private static readonly ModelKey Circlet = new("RELIC", "CIRCLET");
     internal uint[][] Buffers { get; }
     internal bool MayRetainUnknown { get; }
@@ -21,7 +23,7 @@ internal sealed class NormalMerchantShelfGpuPlan
     private readonly MerchantRelicCondition[] _rows;
     private readonly int _maximumLane;
 
-    private NormalMerchantShelfGpuPlan(uint[][] buffers, int maximumLane, bool mayRetainUnknown, bool usesRawTailGate, double? rawTailSurvival,
+    private NormalMerchantShelfPlan(uint[][] buffers, int maximumLane, bool mayRetainUnknown, bool usesRawTailGate, double? rawTailSurvival,
         RuntimeContextAuthoritySnapshot authority, MerchantRelicCondition[] rows)
     {
         Buffers = buffers;
@@ -36,7 +38,7 @@ internal sealed class NormalMerchantShelfGpuPlan
     internal bool Reference(ulong root) =>
         MerchantRelicQueryEvaluator.Evaluate(_rows, _authority, root).Disposition != SearchDisposition.NoMatch;
 
-    internal static bool TryCompile(SearchModel model, out NormalMerchantShelfGpuPlan? plan, out string issue)
+    internal static bool TryCompile(SearchModel model, out NormalMerchantShelfPlan? plan, out string issue)
     {
         plan = null;
         var authority = model.Authority;
@@ -62,19 +64,31 @@ internal sealed class NormalMerchantShelfGpuPlan
         // meta[0..7]: last shop, row count, certain/possible Shop stock, potion mode,
         // potion offset/count and shop call count. Each lane has offset, length,
         // personal bucket's UpFront fork index, possible stock and certain stock.
-        const int headerWords = 8 + 3 * 5;
-        uint[] meta = new uint[headerWords + 3 * rows.Length];
+        uint[] meta = new uint[RowsOffset + 3 * rows.Length];
         var data = new List<uint>();
         meta[0] = (uint)rows.Max(row => row.LastMerchant);
         meta[1] = (uint)rows.Length;
         meta[2] = (uint)shop.Certain;
         meta[3] = (uint)shop.Possible;
         meta[7] = (uint)Beta111NormalMerchantShopsContinuation.For(true).Total;
-        var potions = authority.EffectAuthority?.MerchantPotionStock;
-        bool shapeExact = authority.EffectAuthority?.MerchantInitialInventoryShapeExact == true ||
-            Beta111NormalMerchantShopsContinuation.HasUnconditionalPotionStock(potions);
+        // An added character pool can blacklist colorless identities. If a
+        // future inventory could fail to populate, its successor has no known
+        // Shops cursor. The first visit rolls its two relics before cards.
+        bool cardStockKnown = CustomWorldRules.PreservesColorlessShelf(model.CompiledSearch.Context, authority, verifyAddedCharacterPools: true);
+        if (!cardStockKnown)
+        {
+            // Even if five colored offers take colorless identities, a large
+            // enough pool still guarantees both draws at their usual cost.
+            var cards = Beta111MerchantColorlessAuthority.From(authority);
+            cardStockKnown = cards.HasColorlessInputs && cards.UncommonPool.Distinct().Count() > 5 &&
+                (cards.RarePool.Except(cards.UncommonPool).Count() > 5 || cards.RarePool.Distinct().Count() > 6);
+        }
+        var potions = cardStockKnown ? authority.EffectAuthority?.MerchantPotionStock : null;
+        bool shapeExact = cardStockKnown && (authority.EffectAuthority?.MerchantInitialInventoryShapeExact == true ||
+            Beta111NormalMerchantShopsContinuation.HasUnconditionalPotionStock(potions));
         meta[4] = shapeExact ? 0u : potions is null ? 1u : 2u;
         bool uncertain = meta[0] > 1 && (!shapeExact || shop.Certain != shop.Possible && shop.Certain < meta[0] - 1);
+        var removed = authority.WorldAuthority!.Beta109Generation!.RemovedOpeningBagRelics;
         int maximumLane = 1;
         for (int lane = 0; lane < 3; lane++)
         {
@@ -90,7 +104,7 @@ internal sealed class NormalMerchantShelfGpuPlan
                     ? entry.ShopEligible & projection.EarlyLastingCandyEligible : entry.ShopEligible, ModelKeyComparer.Instance);
             int bucket = Enumerable.Range(0, pool.BucketCount).FirstOrDefault(i =>
                 pool.BucketScopes[i] == 1 && pool.BucketKinds[i] == lane + 1, -1);
-            int at = 8 + lane * 5;
+            int at = LaneOffset(lane);
             meta[at] = (uint)data.Count;
             meta[at + 2] = bucket < 0 ? uint.MaxValue : (uint)bucket;
             if (bucket < 0) continue;
@@ -101,7 +115,14 @@ internal sealed class NormalMerchantShelfGpuPlan
             meta[at + 1] = (uint)raw.Count;
             foreach (var entry in raw)
             {
-                bool? allowed = eligible[entry.RelicKey];
+                // Custom modifiers remove from the populated deque, after the
+                // original shuffle. Keep their original positions and consume
+                // them as unavailable when they reach the end of a raw bag.
+                bool? allowed;
+                if (removed?.Contains(entry.RelicKey) == true)
+                    allowed = false;
+                else if (!eligible.TryGetValue(entry.RelicKey, out allowed))
+                { issue = "NormalMerchantShelf.MissingOrdinaryLaneEligibility"; return false; }
                 if (allowed != false) meta[at + 3]++;
                 if (allowed == true) meta[at + 4]++;
                 uncertain |= !allowed.HasValue;
@@ -124,7 +145,7 @@ internal sealed class NormalMerchantShelfGpuPlan
         for (int i = 0; i < rows.Length; i++)
         {
             var row = rows[i];
-            int at = headerWords + 3 * i;
+            int at = RowsOffset + 3 * i;
             meta[at] = (uint)(row.FirstMerchant - 1);
             meta[at + 1] = (uint)row.LastMerchant;
             // A packed zero is reserved for the exhausted Rare fallback, Circlet.
@@ -133,7 +154,7 @@ internal sealed class NormalMerchantShelfGpuPlan
         }
         double? rawTailSurvival = null;
         uint[] tail = !uncertain && shapeExact && shop.Certain == shop.Possible
-            ? PackRawTailGate(meta, data, headerWords, rows.Length, out rawTailSurvival) : [];
+            ? PackRawTailGate(meta, data, RowsOffset, rows.Length, out rawTailSurvival) : [];
         if (tail.Length != 0) meta = [..meta, ..tail];
         plan = new([meta, data.ToArray()], maximumLane, uncertain, tail.Length != 0, rawTailSurvival, authority, rows);
         issue = "";

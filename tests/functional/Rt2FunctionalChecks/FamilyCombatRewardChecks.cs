@@ -791,7 +791,7 @@ internal static class FamilyCombatRewardChecks
                 store = new(folder.FullName, false);
                 Check(AtCursor().CanonicalStartSeed == Beta110SeedCodec.FormatOrdinal(frontier.NextOrdinal),
                     "Old search really persisted past the witness");
-                Check(!recordCoverage || store.RecentQueries.Single().SeedCoverage?.Ranges.Contains(
+                Check(!recordCoverage || store.RecentQueries.Single(record => record.Id == previous.History!.Id).SeedCoverage?.Ranges.Contains(
                     new SeedScanRange(previous.Batch.Start!.ScanStartOrdinal!.Value, frontier.NextOrdinal)) == true,
                     "Recorded old range comes from the actual search start and checkpoint");
 

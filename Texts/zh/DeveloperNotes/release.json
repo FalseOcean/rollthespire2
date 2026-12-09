@@ -4,6 +4,20 @@
   "Blocks": [
     {
       "Type": "Heading",
+      "ReleaseVersion": "1.5.1",
+      "Text": "RT2 1.5.1 更新公告"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "优化了筛种性能。",
+        "改进了筛选条件的编辑体验。",
+        "优化了报错提示的显示。",
+        "针对部分显卡在筛种时可能出现的运算错误，新增了兼容性设置。"
+      ]
+    },
+    {
+      "Type": "Heading",
       "ReleaseVersion": "1.5.0",
       "Text": "RT2 1.5.0 更新公告"
     },

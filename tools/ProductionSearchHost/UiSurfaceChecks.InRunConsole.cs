@@ -34,6 +34,16 @@ using RolltheSpire2.Ui.Persistence;
 internal static partial class UiSurfaceChecks
 {
     private static readonly List<string> _consoleSubmitted = [];
+    private static IEnumerable<Node> BlockingScreens(NHotkeyManager manager) =>
+        typeof(NHotkeyManager).GetField("_blockingScreens", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(manager) switch
+        {
+            IDictionary screens => screens.Keys.Cast<Node>(),
+            IEnumerable<Node> screens => screens,
+            _ => throw new InvalidOperationException("Unexpected native blocking screen collection")
+        };
+
+    private static void FailConsoleOpen() => throw new IOException("Injected overlay construction failure");
     private static bool ConsoleCaptureSubmission(string command, ref Task<ConsoleActionResult> __result)
     {
         _consoleSubmitted.Add(command);
@@ -197,20 +207,81 @@ internal static partial class UiSurfaceChecks
                 typeof(InRunConsolePanel).GetMethod("Execute", members)!.Invoke(panel, [staleSelection, false]);
                 await Frames();
                 var consoleText = (RolltheSpire2.Presentation.Localization.IUiTextProvider)Field(panel, "_uiText");
-                Check(((Label)Field(panel, "_status")).Text == consoleText.Get("console.not.completed"),
-                    "a stale selection shows localized feedback without the exception");
+                Check(((Label)Field(panel, "_status")).Text == consoleText.Get("console.slot_changed"),
+                    "expected " + consoleText.Get("console.slot_changed") + " saw " + ((Label)Field(panel, "_status")).Text);
                 using (var log = new FileStream(RuntimeLog.CurrentLogPath, FileMode.Open, System.IO.FileAccess.Read, FileShare.ReadWrite))
                 using (var reader = new StreamReader(log))
                     Check(reader.ReadToEnd().Contains("Potion slot selection has changed.", StringComparison.Ordinal),
                         "the operational log retains the original stale selection cause");
                 Check(_consoleSubmitted.Count == 0 && Signature() == before,
                     "a rejected stale selection neither dispatches a command nor changes the run");
-                File.WriteAllText(receipt, JsonSerializer.Serialize(new { passed = true, checks }));
+                fixture.Unpatch(AccessTools.Method(typeof(ConsoleActions), "SubmitAsync"), HarmonyPatchType.Prefix, fixture.Id);
+                var nativeConsole = (DevConsole)Field(devConsole, "_devConsole");
+                FieldInfo commands = AccessTools.Field(typeof(DevConsole), "_commands");
+                ((IDictionary)commands.GetValue(nativeConsole)!)["rt2_action"] = new ConsoleActionCommand();
+                TestMode.IsOn = true;
+                var partialCombat = new CombatState(runState: run);
+                partialCombat.AddPlayer(player);
+                partialCombat.AddCreature(partialCombat.CreateCreature(
+                    ModelDb.Monster<MegaCrit.Sts2.Core.Models.Monsters.Axebot>().ToMutable(), CombatSide.Enemy, null));
+                CombatManager.Instance.SetUpCombat(partialCombat);
+                Set(Field(CombatManager.Instance, "_turnState"), "IsInProgress", true);
+                run.PushRoom(new MegaCrit.Sts2.Core.Rooms.RestSiteRoom());
+                RolltheSpire2.Ui.Shell.InRunPredictionLauncher.EnsureAttached(topbar, run, runtime, launcherPreferences with { ShowPrediction = true });
+                var predictionEntry = Descendants(global).OfType<RolltheSpire2.Ui.Shell.InRunPredictionLauncher>().Single();
+                var initializePrediction = AccessTools.Method(typeof(RolltheSpire2.Ui.Shell.RunPredictionOverlay), "Initialize");
+                fixture.Patch(initializePrediction, prefix: new HarmonyMethod(typeof(UiSurfaceChecks), nameof(FailConsoleOpen)));
+                var hand = player.PlayerCombatState!.Hand;
+                var observations = new List<string>();
+                foreach (string language in new[] { "en", "zh" })
+                {
+                    panel.CloseButton.EmitSignal(Button.SignalName.Pressed);
+                    preferences.SetLanguageOverride(language);
+                    await Frames();
+                    var initialize = AccessTools.Method(typeof(InRunConsoleOverlay), "Initialize");
+                    fixture.Patch(initialize, prefix: new HarmonyMethod(typeof(UiSurfaceChecks), nameof(FailConsoleOpen)));
+                    launcher._Process(1); launcher.EmitSignal(Button.SignalName.Pressed); await Frames();
+                    var localized = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13(language);
+                    predictionEntry._Process(1);
+                    predictionEntry.EmitSignal(Button.SignalName.Pressed);
+                    Check(predictionEntry.GetNode<Label>("OpenFailure").Text == localized.Get("predictor.launch_failed") &&
+                        predictionEntry.IsVisibleInTree() && !predictionEntry.Disabled, language + " prediction entry stays available after failed click");
+                    Check(launcher.GetNode<Label>("OpenFailure").Text == localized.Get("console.launch_failed") &&
+                        launcher.IsVisibleInTree() && !launcher.Disabled, language + " failed console entry can be retried");
+                    fixture.Unpatch(initialize, HarmonyPatchType.Prefix, fixture.Id);
+                    launcher.EmitSignal(Button.SignalName.Pressed); await Frames();
+                    Check(!launcher.HasNode("OpenFailure"), language + " retry clears previous entry notice");
+                    panel = PanelFor((InRunConsoleOverlay)stack.Peek()!);
+                    var status = (Label)Field(panel, "_status");
+                    Check(!((Control)status.GetParent()).Visible, language + " normal console has no instruction");
+                    typeof(InRunConsolePanel).GetMethod("Execute", members)!.Invoke(panel, [staleSelection, false]);
+                    await Frames();
+                    consoleText = (RolltheSpire2.Presentation.Localization.IUiTextProvider)Field(panel, "_uiText");
+                    Check(status.Text == consoleText.Get("console.slot_changed"), language + " stale slot can be reselected");
+                    observations.Add(status.Text);
+                    while (hand.Cards.Count < CardPile.MaxCardsInHand - 1)
+                        hand.AddInternal(partialCombat.CreateCard(player.Deck.Cards[0].CanonicalInstance, player));
+                    if (hand.Cards.Count == CardPile.MaxCardsInHand) hand.RemoveInternal(hand.Cards.Last());
+                    Func<Task<ConsoleActionResult>> addTwo = () => ConsoleActions.AddCardsAsync(
+                        [player.Deck.Cards[0].CanonicalInstance], PileType.Hand, 2, false);
+                    typeof(InRunConsolePanel).GetMethod("Execute", members)!.Invoke(panel, [addTwo, false]);
+                    for (int i = 0; i < 120 && panel.IsBusy; i++) await Frames(1);
+                    Check(hand.Cards.Count == CardPile.MaxCardsInHand && status.Text == consoleText.Format("console.hand_full", 1),
+                        language + " partial hand addition shows one completed card; observed " + hand.Cards.Count + "/" + status.Text);
+                    observations.Add(status.Text);
+                    await Frames();
+                    RenderingServer.ForceDraw();
+                    using var image = root.GetViewport().GetTexture().GetImage();
+                    Check(image.SavePng(Path.Combine(output, "hand-full-" + language + ".png")) == Error.Ok,
+                        "partial completion screenshot " + language);
+                }
+                CombatManager.Instance.Reset(false);
+                File.WriteAllText(receipt, JsonSerializer.Serialize(new { passed = true, checks, observations }));
                 GD.Print($"IN_RUN_CONSOLE_ERRORS checks={checks};failures=0");
                 return;
             }
             Check(entryHiddenImmediately, "opening the rail immediately hides its entry without a polling overlap");
-            Check(((IDictionary)Field(hotkeys, "_blockingScreens")).Contains(overlay),
+            Check(BlockingScreens(hotkeys).Contains(overlay),
                 "visible console registers native hotkey blocking");
             launcher.EmitSignal(Button.SignalName.Pressed);
             Check(stack.ScreenCount == 1 && ReferenceEquals(stack.Peek(), overlay), "repeated activation cannot duplicate an open console");
@@ -375,9 +446,9 @@ internal static partial class UiSurfaceChecks
                 Check(overlay.GetGlobalRect().Encloses(panel.GetGlobalRect()), "position/scale keeps the console inside its viewport");
             }
             overlay.AfterOverlayHidden();
-            Check(!((IDictionary)Field(hotkeys, "_blockingScreens")).Contains(overlay), "covering console releases native hotkeys");
+            Check(!BlockingScreens(hotkeys).Contains(overlay), "covering console releases native hotkeys");
             overlay.AfterOverlayShown();
-            Check(((IDictionary)Field(hotkeys, "_blockingScreens")).Contains(overlay), "showing console restores native hotkeys once");
+            Check(BlockingScreens(hotkeys).Contains(overlay), "showing console restores native hotkeys once");
             void Escape(InRunConsoleOverlay screen)
             {
                 screen._Input(new InputEventKey { Keycode = Key.Escape, Pressed = true });
@@ -400,7 +471,7 @@ internal static partial class UiSurfaceChecks
             panel.CloseButton.EmitSignal(Button.SignalName.Pressed);
             await Frames();
             Check(stack.ScreenCount == 0 && !GodotObject.IsInstanceValid(overlay) &&
-                ((IDictionary)Field(hotkeys, "_blockingScreens")).Count == 0, "close removes overlay, frees nodes and releases hotkeys");
+                !BlockingScreens(hotkeys).Any(), "close removes overlay, frees nodes and releases hotkeys");
             launcher._Process(1);
             launcher.EmitSignal(Button.SignalName.Pressed);
             await Frames();
@@ -466,7 +537,7 @@ internal static partial class UiSurfaceChecks
             launcher._Process(1); launcher.EmitSignal(Button.SignalName.Pressed); await Frames();
             InRunConsoleLauncher.ApplyPreferences(root.GetTree(), false, 50, 100);
             await Frames();
-            Check(!launcher.Visible && stack.ScreenCount == 0 && ((IDictionary)Field(hotkeys, "_blockingScreens")).Count == 0,
+            Check(!launcher.Visible && stack.ScreenCount == 0 && !BlockingScreens(hotkeys).Any(),
                 "disabling the setting closes an open console and hides its entry");
             Check(Signature() == before, "all passive lifecycle and layout operations preserve run and RNG");
             await RunConsoleMapPresenceChecks(root, launcher, stack, map, Check, Frames);
@@ -778,7 +849,7 @@ internal static partial class UiSurfaceChecks
                 if (label == "zh-1280-relics")
                 {
                     var status = (Label)Field(contents, "_status");
-                    status.Text = string.Join("\n", Enumerable.Repeat("Long native error detail / 原始错误说明，保留原因和已完成数量。", 25));
+                    typeof(InRunConsolePanel).GetMethod("SetStatus", members)!.Invoke(contents, [string.Join("\n", Enumerable.Repeat("Long native error detail / 原始错误说明，保留原因和已完成数量。", 25))]);
                     await Frames();
                     var statusScroll = (ScrollContainer)status.GetParent();
                     Check(statusScroll.Size.Y <= 75 && statusScroll.GetVScrollBar().Visible &&

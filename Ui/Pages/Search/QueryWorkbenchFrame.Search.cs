@@ -262,17 +262,50 @@ internal sealed partial class QueryWorkbenchFrame
         var statusScroll = new ScrollContainer { Name = "SearchStatus", Position = new(CenterLeft + 8, DockTop + 6),
             Size = new(CenterWidth - 16, DockHeight - 6), HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         AddChild(statusScroll);
-        var statusColumn = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        statusScroll.AddChild(statusColumn);
+        var statusRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        statusScroll.AddChild(statusRow);
         _status=_p.Label("",15,true); _status.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        _status.AutowrapMode=TextServer.AutowrapMode.WordSmart; statusColumn.AddChild(_status);
+        _status.AutowrapMode=TextServer.AutowrapMode.WordSmart; statusRow.AddChild(_status);
+        Button StatusButton(string key)
+        {
+            var button = _p.CompactButton(_text.Get(key), 24, 14);
+            button.ClipText = false;
+            button.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
+            float textWidth = button.GetThemeFont("font").GetStringSize(button.Text, fontSize: 14).X;
+            button.CustomMinimumSize = new(Mathf.Ceil(textWidth) + 20, 24);
+            button.SizeFlagsVertical = SizeFlags.ShrinkBegin;
+            return button;
+        }
+        _retrySearchSave = StatusButton("issues.retry_save");
+        _retrySearchSave.Name = "RetrySearchSave";
+        _retrySearchSave.Visible = false;
+        _retrySearchSave.Pressed += () =>
+        {
+            _persistence.FlushWorkspace();
+            PresentSearchStatus(_persistence.Runtime.Snapshot.Progress);
+        };
+        statusRow.AddChild(_retrySearchSave);
         if (_loadFailed)
         {
-            var recover = _p.Button(_text.Get("integration.recover_draft"));
-            recover.Name = "RecoverWorkbenchDraft";
-            SearchTooltip.Set(recover, _text.Get("integration.recover_draft_hint"));
-            recover.Pressed += RecoverDraft;
-            statusColumn.AddChild(recover);
+            if (_restoreFailure == "integration.draft_read_unavailable")
+            {
+                var retry = StatusButton("integration.retry_draft_read");
+                retry.Name = "RetryWorkbenchRead";
+                retry.Pressed += () =>
+                {
+                    RestoreEnvironmentDraft(_persistence.SearchEnvironment);
+                    Refresh(_language, _text);
+                };
+                statusRow.AddChild(retry);
+            }
+            else
+            {
+                var recover = StatusButton("integration.recover_draft");
+                recover.Name = "RecoverWorkbenchDraft";
+                SearchTooltip.Set(recover, _text.Get("integration.recover_draft_hint"));
+                recover.Pressed += RecoverDraft;
+                statusRow.AddChild(recover);
+            }
         }
         BuildRuntimeSurface();
         if(_showResults) RenderResults();
@@ -284,6 +317,10 @@ internal sealed partial class QueryWorkbenchFrame
 
     private string Explain(Exception ex, string stage = "QueryAdmission")
     {
+        // Restore already recorded the cause. Polling the disabled start button
+        // cannot discover another save or admission failure.
+        if (_loadFailed && ex.Message == _restoreFailure && ex.Message.StartsWith("integration.", StringComparison.Ordinal))
+            return _text.Get(ex.Message);
         if (ex.Message.StartsWith("query.environment.", StringComparison.Ordinal)) return _text.Get(ex.Message);
         if (ex.Message is "query.custom.paused_only" or "query.combat.paused_only" or "query.custom.legacy_combined_paused") return _text.Get(ex.Message);
         if (ex.Message.StartsWith("CustomRun.UnsupportedMode:", StringComparison.Ordinal) ||
@@ -416,8 +453,9 @@ internal sealed partial class QueryWorkbenchFrame
                 TryAuxiliary(UpdateResultNavigation, "ResultNavigation");
             }
         }, "DraftPresentation");
-        if (recoveredCapture || _persistence.Workspace.AuxiliaryIssues.Count > 0 || _lastIssue.Length > 0 ||
-            (_displayedAuxiliaryStatus is not null && _status?.Text == _displayedAuxiliaryStatus))
+        if (_receiptRemaining <= 0 && (recoveredCapture || _persistence.UnsavedSearchMessageKey is not null ||
+            _persistence.Workspace.AuxiliaryIssues.Count > 0 || _lastIssue.Length > 0 ||
+            (_displayedAuxiliaryStatus is not null && _status?.Text == _displayedAuxiliaryStatus)))
             PresentSearchStatus(null);
         _lastIssue = "";
     }
@@ -475,7 +513,7 @@ internal sealed partial class QueryWorkbenchFrame
         else
         {
             foreach(var child in FindChildren("*", "BaseButton", true, false))
-                if(child is BaseButton button && button != _start && button != _savedResultsEntry &&
+                if(child is BaseButton button && button != _start && button != _savedResultsEntry && button != _retrySearchSave &&
                     button != _sidebarSettingsEntry && button != _searchFrameRateToggle &&
                     !(_runtimeSurface?.IsAncestorOf(button) ?? false) && !(_familyRows?.IsAncestorOf(button) ?? false))
                 { _runBlocked.TryAdd(button,button.Disabled); button.Disabled=true; }
@@ -567,10 +605,9 @@ internal sealed partial class QueryWorkbenchFrame
         }
         _resultRows.AddChild(header);
         ShowResultRangeControl();
-        if (!_persistence.Runtime.Receiving)
+        if (activeRows.Count > SearchWorkspace.ResultsPerQuery)
         {
-            var retained = _p.Label(_language == "zh" ? "每条搜索记录最近的 30 个不同结果会保留到下次启动。" :
-                "The latest 30 distinct results from each search record are kept after restarting.", 15, true);
+            var retained = _p.Label(_text.Format("workflow.result_history_limit", SearchWorkspace.ResultsPerQuery), 15, true);
             retained.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             _resultRows.AddChild(retained);
         }
@@ -585,8 +622,7 @@ internal sealed partial class QueryWorkbenchFrame
         else if (_persistence.DisplaysPreviousTreasureRules) AddWarning("workflow.treasure_history_warning");
         if (historicalCount > 0) AddWarning("workflow.trial_history_warning");
         if (activeRows.Any(r => r.IsUnfiltered)) AddWarning("workflow.unfiltered_warning");
-        if (activeRows.Any(r => r.HasIncompleteValidation)) AddWarning("workflow.incomplete_warning");
-        if (unverifiedMode && !activeRows.Any(r => r.IsUnfiltered || r.HasIncompleteValidation))
+        if (activeRows.Any(r => !r.IsUnfiltered && r.EffectiveValidationDisposition == SearchDisposition.NotEvaluatedByPolicy))
             AddWarning("workflow.candidates_warning");
         RenderPendingCandidates(_resultRows);
         if (_visibleResultCount == 0 || _persistence.Runtime.Receiving && activeRows.Count == 0)
@@ -625,7 +661,7 @@ internal sealed partial class QueryWorkbenchFrame
         if (snapshot.Receiving || _showResults)
         {
             TryAuxiliary(UpdateRuntimeStats, "RuntimeStats");
-            if (snapshot.Receiving || _receiptRemaining <= 0)
+            if (_receiptRemaining <= 0)
                 TryAuxiliary(() => PresentSearchStatus(snapshot.Progress), "RunStatus");
         }
         if (resultControlsChanged || _observedResultsRevision != _persistence.ResultsRevision)
@@ -636,7 +672,7 @@ internal sealed partial class QueryWorkbenchFrame
                 _observedResultsRevision = _persistence.ResultsRevision;
             }, "ResultPresentation");
         TryAuxiliary(PollCandidateValidation, "ManualValidationPresentation");
-        if (_receiptRemaining > 0 && !snapshot.Receiving)
+        if (_receiptRemaining > 0)
         {
             _receiptRemaining -= delta;
             if (_receiptRemaining <= 0 && string.IsNullOrEmpty(_lastIssue))

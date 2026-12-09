@@ -99,7 +99,21 @@ internal static class NeowWorkEstimate
         double ns;
         bool singleCheckpoint = !g.CompactInput && gpu.UsesSingleBonesCheckpoint;
         double compactPoolReplay = 1.6 + .02 * Math.Max(0, bones - 1);
-        if (singleCheckpoint)
+        var options = family.WorkEstimateOptimizations(g.CompactInput);
+        double? narrowDrawReach = null;
+        if (options.FourSuffixTiles && !family.UsesCompatibilityGpu &&
+            NeowFamilyGpuExecutor.CompileTransformFirstDraw(gpu) is { } transformDraw)
+        {
+            // Only the roots passing the first draw enter the compact recheck.
+            // The December 9 dense-only measurements separate per-root cost from
+            // the compact recheck. Use the sum of exact interval widths as its rough
+            // reach; the high-word gate also admits a narrow margin at each edge.
+            narrowDrawReach = transformDraw.Intervals.Sum(range => (double)(range.UpperExclusive - range.LowerInclusive)) /
+                NeowStaticDrawGateCompiler.MantissaSpace;
+            kind = "DenseTransformFirstDraw";
+            ns = .020 + .20 * narrowDrawReach.Value;
+        }
+        else if (singleCheckpoint)
         {
             // The dense first draw feeds a compact identity pass. Use the full
             // compact shuffle price as an upper estimate for tracking one slot.
@@ -169,9 +183,8 @@ internal static class NeowWorkEstimate
             double localReach = compactedPickups ? entry : 1 - Math.Pow(1 - Math.Clamp(entry, 0, 1), 32);
             ns += localReach * work.Routes * (.10 * work.Draws + .002 * work.PoolVisits + .015 * work.Comparisons);
         }
-        var options = family.WorkEstimateOptimizations(g.CompactInput);
         if (options.LeafyLocalPrefix) ns = Math.Max(.12, ns - .04); // amortized shared prefix hash; estimated operation saving
-        if (options.CurseFirst && !g.CompactInput) ns *= .9; // bounded first-gate saving, not a measured variant ratio
+        if (options.CurseFirst && !g.CompactInput && narrowDrawReach is null) ns *= .9; // bounded first-gate saving, not a measured variant ratio
         double integerFactor = family.UsesCompatibilityGpu ? 1.5 : 1;
         ns *= integerFactor; // estimated arithmetic work, not FP64 measurement identity reuse
         // A party child runs the packed seat's predicate. The party wrapper
@@ -179,7 +192,9 @@ internal static class NeowWorkEstimate
         return FamilyCoarsePricing.Gpu(family.FamilyId, "N." + kind, ns, NeowFamilyGpuExecutor.Capacity, g,
             $"N.WorkEstimate.20261028.v1;Anchors=N.WorkShape.20260910.v2;OwnCoverageOnly;Draws={work.Draws:R};PoolVisits={work.PoolVisits:R};Comparisons={work.Comparisons:R};Routes={work.Routes};" +
             $"NumericalVariant={gpu.NumericalVariant};OptimizationReference={options.Revision};IntegerArithmeticFactorEstimated={integerFactor};" +
-            (gpu.IsMultiplayer ? "OnePackedSeatPerGpuStage;" : "") + "NoJointPrice;NoNewMeasurement",
+            (narrowDrawReach is double reach ? FormattableString.Invariant($"DenseFirstDrawReference=.020ns;CompactRecheckReference=.20ns;FirstDrawIntervalMassSum={reach:R};") : "") +
+            (gpu.IsMultiplayer ? "OnePackedSeatPerGpuStage;" : "") +
+            (narrowDrawReach.HasValue ? "NoJointPrice;DenseDrawReference.20261209" : "NoJointPrice;NoNewMeasurement"),
             setupMilliseconds: gpu.UsesStagedDense ? 4200 : 2400, publicTransportClass: "LargeResidentAppend32");
     }
 
@@ -228,7 +243,7 @@ internal static class NeowWorkEstimate
 
     internal static FamilyPhysicalQuote? Cpu(NeowFamily family, Work work, FamilyPhysicalQuoteRequest g, int workers,
         NeowCpuPreGate? gate = null, bool fixedPair = false, bool directLocal = false, NeowCpuFourWayPreGate? fourWay = null,
-        int capacity = 65536, NeowCpuKaleidoscopeDrawGate? drawGate = null)
+        int capacity = 65536, NeowCpuKaleidoscopeDrawGate? drawGate = null, bool checksPairBeforeResults = false)
     {
         if (family.Coverage.Count != 1) return null;
         var p = family.Replay;
@@ -236,7 +251,15 @@ internal static class NeowWorkEstimate
         double local = work.Routes * (12 * work.Draws + .3 * work.PoolVisits + 2 * work.Comparisons);
         string kind = "Replay";
         double ns = identity + local;
-        if (fixedPair) { kind = "TrackedPair"; ns = 42 + .5 * Math.Max(0, p.Authority.BonesEligibleRelicIds.Length - 28); }
+        if (fixedPair || checksPairBeforeResults)
+        {
+            int pool = p.Authority.BonesEligibleRelicIds.Length;
+            kind = checksPairBeforeResults ? "TrackedPairWithResults" : "TrackedPair";
+            ns = 42 + .5 * Math.Max(0, pool - 28);
+            // The matcher only replays pickup routes after both required identities
+            // reach the final two slots. Their order is immaterial to this gate.
+            if (checksPairBeforeResults) ns += 2d / (pool * (pool - 1d)) * local;
+        }
         else if (gate is not null)
         {
             kind = gate.IdentityOnly ? "FirstDraw" : "IdentityPreGate";

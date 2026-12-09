@@ -8,11 +8,13 @@ internal sealed class RelicCpuPlan
 {
     internal static readonly ulong UpFrontHash = XxHash64.Hash("up_front"u8, 0);
     private readonly RelicFamilyPlan _plan;
+    private readonly uint _requiredPrefix;
     private readonly record struct RequiredPositionRange(int Minimum, int Maximum);
     private readonly RequiredPositionRange[]?[] _requiredRanges = new RequiredPositionRange[3][];
     private RelicCpuPlan(RelicFamilyPlan plan)
     {
         _plan = plan;
+        _requiredPrefix = plan.RequiredPrefixMask();
         foreach (var predicate in plan.Predicates)
         {
             if (predicate.AllCount == 0) continue;
@@ -40,6 +42,22 @@ internal sealed class RelicCpuPlan
         continuation = default;
         if (_plan.AlwaysReject) return false;
         var rng = new Beta110FastRng(unchecked(root + UpFrontHash));
+        if (_requiredPrefix != 0)
+        {
+            int bucket = _plan.LastRequiredBucket;
+            for (int i = 0; i < bucket; i++) rng.ConsumeShuffleSeed();
+            var child = rng.ForkShuffle();
+            uint mask = _requiredPrefix;
+            int depth = _plan.Predicates[0].RangeValue;
+            for (int length = _plan.Pool.BucketLengths[bucket]; length > depth; length--)
+            {
+                int selected = child.NextInt(length);
+                if (((mask >> selected) & 1u) != 0) return false;
+                mask |= ((mask >> (length - 1)) & 1u) << selected;
+            }
+            continuation = rng;
+            return true;
+        }
         Span<int> positions = stackalloc int[_plan.LocalStateCapacity];
         var pool = _plan.Pool;
         for (int bucket = 0; bucket <= _plan.LastRequiredBucket; bucket++)

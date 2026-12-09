@@ -53,6 +53,15 @@ internal static class EventResultWorkEstimate
     internal static FamilyPhysicalQuote? Cpu(EventResultFamilyPlan plan, int workers, FamilyPhysicalQuoteRequest g,
         EventResultCpuPlan? compiled = null, int capacity = 65536)
     {
+        if (plan.CpuTwoDrawReach is double secondDraw)
+        {
+            // Keep the 30 ns canonical root/output anchor. A closed two-draw
+            // Grove measured 7.1–7.3 ns for rare pairs and 10.0–10.2 ns for
+            // either draw. Allow one whole first-draw cost for each second draw.
+            double nsPerInput = 30 + 8 * secondDraw + (g.CompactInput ? 17 : 0);
+            return FamilyCoarsePricing.Cpu("E.EventResult", "E.TwoTransformDraws", nsPerInput, workers, g,
+                FormattableString.Invariant($"E.CpuTwoTransformDraws;FirstDrawNs=30;SecondDrawNs=8;SecondDrawReach={secondDraw:R};NoPrefix"), capacity);
+        }
         var work = Work(plan, compiled?.Remaining ?? plan.Conditions);
         double ns = work.Cpu;
         string evidence = work.Evidence;

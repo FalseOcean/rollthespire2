@@ -14,25 +14,27 @@ internal sealed partial class WorkspaceShell
     private Control _feedbackPage = null!;
     private Button _feedbackExport = null!, _feedbackFolder = null!, _feedbackCopy = null!;
     private Button _feedbackIssue = null!, _feedbackCopyIssue = null!;
-    private Label _feedbackStatus = null!, _feedbackState = null!, _feedbackFileName = null!, _feedbackWarnings = null!, _feedbackReceipt = null!;
-    private Control _feedbackArtifact = null!, _feedbackNotice = null!, _feedbackDetails = null!;
+    private Label _feedbackStatus = null!, _feedbackFileName = null!, _feedbackFileSize = null!, _feedbackWarnings = null!;
+    private Label _feedbackExportReceipt = null!, _feedbackSubmitReceipt = null!, _feedbackVersionReceipt = null!;
+    private Control _feedbackArtifact = null!, _feedbackDetails = null!;
     private Button _feedbackDetailsToggle = null!;
     private LineEdit _feedbackPath = null!;
     private readonly List<(Label Label, string Key)> _feedbackLabels = [];
     private readonly List<(Button Button, string Key)> _feedbackButtons = [];
     private Task<FeedbackBundleResult>? _feedbackTask;
     private FeedbackBundleResult? _feedbackResult;
-    private string _feedbackMessage = "";
+    private string _feedbackExportMessage = "", _feedbackSubmitMessage = "", _feedbackVersionMessage = "";
+    private bool _feedbackShowGitHubLimit;
     private string _feedbackAfterExport = "";
 
     private void StartFeedbackExport()
     {
         if (_feedbackTask is not null) return;
-        _feedbackMessage = "";
+        _feedbackExportMessage = _feedbackSubmitMessage = "";
+        _feedbackShowGitHubLimit = false;
         try
         {
             FeedbackBundleRequest request = CaptureFeedbackRequest();
-            _feedbackResult = null;
             _feedbackTask = Task.Run(() =>
             {
                 try { return FeedbackBundle.Export(request); }
@@ -105,12 +107,13 @@ internal sealed partial class WorkspaceShell
             return observed.Status == "NoRecentObservation" ? null : JsonSerializer.Serialize(observed);
         });
         string godotLog = "";
+        bool? godotFileLoggingEnabled = null;
         try
         {
             godotLog = ProjectSettings.GlobalizePath(ProjectSettings.GetSettingWithOverride("debug/file_logging/log_path").AsString());
-            bool fileLogging = ProjectSettings.GetSettingWithOverride("debug/file_logging/enable_file_logging").AsBool();
-            environment["GodotFileLoggingEnabled"] = fileLogging;
-            if (!fileLogging)
+            godotFileLoggingEnabled = ProjectSettings.GetSettingWithOverride("debug/file_logging/enable_file_logging").AsBool();
+            environment["GodotFileLoggingEnabled"] = godotFileLoggingEnabled;
+            if (godotFileLoggingEnabled == false)
                 warnings.Add("Godot file logging is disabled; files may be from an earlier run.");
         }
         catch (Exception ex) { CaptureIssue("GodotLogPath", ex); }
@@ -124,6 +127,7 @@ internal sealed partial class WorkspaceShell
         return new(Path.Combine(userData, "RolltheSpire2", "feedback"), RuntimeLog.LogDirectory,
             RuntimeLog.CurrentLogPath, godotLog, JsonSerializer.Serialize(environment, new JsonSerializerOptions { WriteIndented = true }),
             editor, paths, warnings) { SearchEvidenceJson = search, AnalysisEvidenceJson = analysis, PlayEvidenceJson = play,
+                GodotFileLoggingEnabled = godotFileLoggingEnabled,
                 PredictionInputs = _persistence is null ? [] : [_persistence.SearchInputsForExport(),
                     _persistence.AnalysisInputs.ForExport(_predictorController?.LastAttemptedRequestId ?? _predictor?.LastRequest?.RequestId.Serialized)] };
     }
@@ -134,30 +138,37 @@ internal sealed partial class WorkspaceShell
         if (_feedbackTask is not { IsCompleted: true } task) return;
         _feedbackTask = null;
         string action = _feedbackAfterExport; _feedbackAfterExport = "";
-        try
+        try { _feedbackResult = task.GetAwaiter().GetResult(); }
+        catch (Exception ex)
         {
-            _feedbackResult = task.GetAwaiter().GetResult(); OpenFeedbackFolder();
-            if (action.Length > 0) RequestFeedbackIssue(action);
+            RecordFeedbackFailure(ex);
+            RefreshFeedback();
+            return;
         }
-        catch (Exception ex) { RecordFeedbackFailure(ex); }
-        RefreshFeedback();
+        if (action.Length > 0) RequestFeedbackIssue(action);
+        else OpenFeedbackFolder();
     }
 
     private void RecordFeedbackFailure(Exception ex)
     {
-        _feedbackMessage = "feedback.failed";
+        _feedbackExportMessage = "feedback.failed";
         RuntimeIssueLedger.Current.Record(ex, "FeedbackExportFailed", "WorkspaceShell.Feedback", "CompletionOrStart",
             "runtime.issue.feedback_export_failed");
     }
     private void OpenFeedbackFolder()
     {
         if (_feedbackResult is null) return;
-        string directory = Path.GetDirectoryName(_feedbackResult.Path)!;
-        OpenFeedbackUrl(new Uri(Path.GetFullPath(directory) + Path.DirectorySeparatorChar).AbsoluteUri);
-    }
-    private void OpenFeedbackUrl(string url)
-    {
-        _feedbackMessage = TryOpenExternalUrl(url, "FeedbackFolder") ? "" : "feedback.open_failed";
+        try
+        {
+            string directory = Path.GetDirectoryName(_feedbackResult.Path)!;
+            var url = new Uri(Path.GetFullPath(directory) + Path.DirectorySeparatorChar).AbsoluteUri;
+            _feedbackExportMessage = TryOpenExternalUrl(url, "FeedbackFolder") ? "" : "feedback.open_failed";
+        }
+        catch (Exception ex)
+        {
+            RuntimeLog.WarnException("externalUrlOpenFailed=true;stage=FeedbackFolder", ex);
+            _feedbackExportMessage = "feedback.open_failed";
+        }
         RefreshFeedback();
     }
 
@@ -189,21 +200,22 @@ internal sealed partial class WorkspaceShell
         }
         // The result owns both languages from the exported snapshot. Never recapture the editor here.
         FeedbackIssueText issue = _languageCode == "zh" ? result.ChineseIssue : result.EnglishIssue;
+        _feedbackShowGitHubLimit = action == "github" && result.Oversized;
         if (action == "copy")
         {
             DisplayServer.ClipboardSet(issue.Body);
-            _feedbackMessage = "feedback.issue_copied"; RefreshFeedback();
+            _feedbackSubmitMessage = "feedback.issue_copied"; RefreshFeedback();
             return;
         }
         string? url = FeedbackIssueTemplate.PrefillUrl(issue);
         if (url is not null && TryOpenExternalUrl(url))
-            _feedbackMessage = "feedback.issue_opened";
+            _feedbackSubmitMessage = "feedback.issue_opened";
         else
         {
             DisplayServer.ClipboardSet(issue.Body);
             // Also covers launchers that reject a URL below our bound. Never truncate the report.
             url = FeedbackIssueTemplate.NewIssueUrl + "?title=" + Uri.EscapeDataString(issue.Title);
-            _feedbackMessage = TryOpenExternalUrl(url) ? "feedback.issue_paste" : "feedback.issue_open_failed";
+            _feedbackSubmitMessage = TryOpenExternalUrl(url) ? "feedback.issue_paste" : "feedback.issue_open_failed";
         }
         RefreshFeedback();
     }

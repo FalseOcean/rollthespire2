@@ -23,6 +23,7 @@ internal sealed class EventResultFamilyPlan
     internal GpuNumericalVariant NumericalVariant { get; }
     internal bool UsesPreparedGroups { get; }
     internal double? TransformIntervalSecondDrawReach { get; }
+    internal double? CpuTwoDrawReach { get; }
     internal bool UsesTransformIntervals => TransformIntervalSecondDrawReach.HasValue;
     internal GpuNumericRequirements GpuNumericRequirements => GpuSupported
         ? GpuIntegerNumerics.Requirements(NumericalVariant) : GpuNumericRequirements.None;
@@ -72,6 +73,9 @@ internal sealed class EventResultFamilyPlan
             (!Conditions.Any(c => c.Kind == EventResultConditionKind.ColorfulPhilosophersOfferedColor) ||
              Authority.ColorfulPoolAuthorityExact && Authority.OwnerCharacterKey.IsValid);
         NumericalSupported = numericalSupported;
+        if (numericalSupported && Authority.UsesChildShuffle && Conditions.Length == 1 &&
+            _morphic is [{ Prefix: 0, DrawCount: 2 } transform])
+            CpuTwoDrawReach = transform.SecondDrawReach();
         Buffers = [];
         if (prepareGpu && numericalSupported)
         {
@@ -82,8 +86,7 @@ internal sealed class EventResultFamilyPlan
                     TryPackTransformIntervals(sole, out var intervals))
                 {
                     colors = intervals;
-                    double firstHit = (double)sole.TargetPositions.Count(mask => mask != 0) / sole.TargetPositions.Length;
-                    TransformIntervalSecondDrawReach = sole.DrawCount == 1 ? 0 : sole.RequiresPair ? firstHit : 1 - firstHit;
+                    TransformIntervalSecondDrawReach = CpuTwoDrawReach ?? sole.SecondDrawReach();
                 }
                 Buffers = [meta, colors];
                 GpuSupported = true;

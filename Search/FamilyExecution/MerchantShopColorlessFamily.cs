@@ -59,7 +59,8 @@ internal static partial class MerchantShopColorlessFamily
             PerformanceProjection = isCompact => isCompact ? compact : dense,
             Cost = new() {
                 MinimumComparableInput = compactInput => compactInput ? FamilyPerformanceEvidenceEligibility.MinimumDurableCompactInput(MerchantShopColorlessGpuExecutor.CompactInputCapacity) : MerchantShopColorlessGpuExecutor.Capacity,
-                PartyChild = new(ShopPrefixChanged: suffix.Length > 0),
+                PartyChild = new(AllowsHistoricalEnvelope: !gpuPlan.DirectIndex,
+                    NumericalRevision: gpuPlan.DirectIndex ? ".HighIndex.v1" : "", ShopPrefixChanged: suffix.Length > 0),
                 CanonicalScope = authority.PlayersCount == 1 && !authority.UsesModern113,
                 CanonicalWorkShape = _ => FamilyCanonicalCostShape.DescribeShop(inputs.Evaluation, authority),
                 PrivatePhysicalRevision = privateInput => (privateInput

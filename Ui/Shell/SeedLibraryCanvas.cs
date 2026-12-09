@@ -24,7 +24,10 @@ internal sealed partial class SeedLibraryCanvas : Control
     private string _selectedSeed = "";
     private IReadOnlyList<SeedLibraryEntry> _visibleBookmarks = [];
     private readonly Label _title;
-    private readonly Label _description;
+    private readonly HBoxContainer _loadNoticeRow = new() { Name = "LibraryLoadNotice", Visible = false };
+    private readonly Label _loadNotice;
+    private readonly Button _loadNoticeCopy;
+    private string _loadEvidence = "";
     private readonly Label _receipt;
     private readonly HBoxContainer _receiptRow = new() { Name = "LibraryReceipt", Visible = false };
     private readonly Label _issueDetails = new() { Name = "LibraryIssueDetails", Visible = false,
@@ -56,10 +59,7 @@ internal sealed partial class SeedLibraryCanvas : Control
         AddChild(body); body.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         body.AddThemeConstantOverride("separation", 16);
         _title = _palette.Label("", 28); body.AddChild(_title);
-        _description = Text("", 17, true); body.AddChild(_description);
-        _receipt = Text("", 17, true); _receipt.MaxLinesVisible = 1;
-        _receipt.AutowrapMode = TextServer.AutowrapMode.Off; _receipt.ClipText = true;
-        _receipt.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+        _receipt = Text("", 17, true);
         _receiptRow.AddThemeConstantOverride("separation", 12);
         body.AddChild(_receiptRow); _receiptRow.AddChild(_receipt);
         _issueExpand = AddAction(_receiptRow, "", ToggleIssueDetails);
@@ -70,6 +70,13 @@ internal sealed partial class SeedLibraryCanvas : Control
         MainPanelTheme.SetColor(_issueDetails, "font_color", _palette.Text);
         body.AddChild(_issueDetails);
         BuildHistoryToolbar(body);
+        _loadNotice = Text("", 17, true);
+        _loadNotice.Name = "LibraryLoadSummary";
+        _loadNotice.AddThemeColorOverride("font_color", _palette.Warning);
+        _loadNoticeRow.AddThemeConstantOverride("separation", 12);
+        body.AddChild(_loadNoticeRow); _loadNoticeRow.AddChild(_loadNotice);
+        _loadNoticeCopy = AddAction(_loadNoticeRow, "", () => DisplayServer.ClipboardSet(_loadEvidence));
+        _loadNoticeCopy.Name = "LibraryLoadIssueCopy";
         var split = new HBoxContainer { Name = "LibrarySplit", SizeFlagsVertical = SizeFlags.ExpandFill };
         split.AddThemeConstantOverride("separation", 24); body.AddChild(split);
         var listPanel = new PanelContainer { Name = "LibraryListPanel", CustomMinimumSize = new(316, 0), SizeFlagsVertical = SizeFlags.ExpandFill };
@@ -108,13 +115,16 @@ internal sealed partial class SeedLibraryCanvas : Control
         _note.SaveRequested += (title, note) =>
         {
             try { _saveInformation?.Invoke(title, note); _note.CloseCommitted(); _saveInformation = null; EndModal(); }
-            catch (Exception ex) { _note.ShowIssue(Failure(ex)); }
+            catch (Exception ex)
+            {
+                RecordLibraryIssue(ex, "SaveFavorite");
+                _note.ShowIssue(T("收藏未保存。可重试，或先复制标题和备注。", "Favorite not saved. Retry or copy your title and notes first."));
+            }
         };
         _confirmation.Cancelled += () => { _confirmed = null; EndModal(); };
         _confirmation.Confirmed += () =>
         {
             try { _confirmed?.Invoke(); }
-            catch (Exception ex) { ShowIssue(Failure(ex), ex.ToString()); }
             finally { _confirmed = null; EndModal(); }
         };
         AttachCardCollectionEditor(shell);
@@ -127,6 +137,7 @@ internal sealed partial class SeedLibraryCanvas : Control
         _title.Text = T("资料库", "Library");
         _issueExpand.Text = IssueText(_issueDetails.Visible ? "issues.hide_details" : "issues.details");
         _issueCopy.Text = IssueText("issues.copy");
+        _loadNoticeCopy.Text = _issueCopy.Text;
         RefreshHistoryToolbar();
         RefreshEntries();
     }
@@ -185,6 +196,14 @@ internal sealed partial class SeedLibraryCanvas : Control
         _receipt.AddThemeColorOverride("font_color", _palette.Warning);
     }
 
+    private void ShowLoadNotice(string message, IReadOnlyList<string>? issues = null)
+    {
+        _loadEvidence = issues is null ? "" : string.Join("\n", issues);
+        _loadNotice.Text = message;
+        _loadNoticeRow.Visible = message.Length > 0;
+        _loadNoticeCopy.Visible = _loadEvidence.Length > 0;
+    }
+
     private void HideReceipt()
     {
         _receipt.Hide(); _receiptRow.Hide(); _issueDetails.Hide(); _issueCopy.Hide();
@@ -221,7 +240,7 @@ internal sealed partial class SeedLibraryCanvas : Control
         string version = FavoriteVersion(selected);
         var actions = DetailHeading(selected.DisplayTitle,
             selected.DisplayTitle == selected.Seed ? version : selected.Seed + " · " + version);
-        AddAction(actions, T("复制", "Copy"), () => { DisplayServer.ClipboardSet(selected.Seed); ShowReceipt(T("已复制种子。", "Seed copied.")); }).Name = "CopyFavorite";
+        AddAction(actions, T("复制种子", "Copy seed"), () => CopySeed(selected.Seed)).Name = "CopyFavorite";
         var predict = AddAction(actions, T("按当前规则预测", "Predict with current rules"), () =>
         {
             if (match is not null) OpenRecheckedFavoriteRequested?.Invoke(selected, match);
@@ -231,12 +250,12 @@ internal sealed partial class SeedLibraryCanvas : Control
         var management = ManagementActions();
         AddAction(management, T("编辑信息", "Edit information"), () => EditNote(selected)).Name = "EditFavorite";
         AddDeleteAction(management, () => ConfirmRemove(selected)).Name = "DeleteFavorite";
-        if (!selected.CanOpen) _detail.AddChild(Text(IssueText("issues.saved_seed_unavailable"), 16, true));
+        if (predict.Disabled)
+            _detail.AddChild(Text(IssueText("issues.saved_seed_context_unavailable"), 16, true));
         if (!string.IsNullOrWhiteSpace(selected.Note)) _detail.AddChild(Text(selected.Note, 20));
         if (current) AddFavoriteChecks(selected);
         if (!AddOriginalRecordToggle(management, selected.Id)) return;
         if (selected.Context is { } context) _detail.AddChild(Text(FormatContext(context), 17, true));
-        if (current) AddFavoriteCheckIssues(selected);
         if (selected.ResultProvenance is { } provenance)
         {
             var text = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13(_language);
@@ -294,8 +313,16 @@ internal sealed partial class SeedLibraryCanvas : Control
         if (_confirmation is null) return;
         _confirmed = () =>
         {
-            if (!_store.DeleteUser(entry.Id)) throw new IOException(T("无法移除此收藏，请检查文件是否可写。", "Could not remove this favorite. Check that its file is writable."));
-            RefreshEntries(); ShowReceipt(T("已移除收藏。", "Favorite removed."));
+            try
+            {
+                if (!_store.DeleteUser(entry.Id)) throw new IOException("FavoriteMissing");
+                HideReceipt(); RefreshEntries();
+            }
+            catch (Exception error)
+            {
+                RecordLibraryIssue(error, "RemoveFavorite");
+                ShowIssue(T("未能移除收藏。请重新打开资料库后重试。", "Could not remove the favorite. Reopen the Library and try again."), error.ToString());
+            }
         };
         BeginModal();
         _confirmation.Open(T("移除收藏", "Remove favorite"), T($"确认移除种子 {entry.Seed} 和它的备注？", $"Remove seed {entry.Seed} and its note?"), T("移除", "Remove"), T("取消", "Cancel"));
@@ -461,10 +488,18 @@ internal sealed partial class SeedLibraryCanvas : Control
         _receipt.Text = message; _receipt.Visible = true; _receipt.AddThemeColorOverride("font_color", _palette.Confirmed);
         ReceiptShown?.Invoke(message);
     }
-    private string Failure(Exception ex)
+    private void CopySeed(string seed)
     {
-        RecordLibraryIssue(ex, "Save");
-        return IssueText("issues.library_save_failed");
+        try
+        {
+            DisplayServer.ClipboardSet(seed);
+            ShowReceipt(T("已复制种子。", "Seed copied."));
+        }
+        catch (Exception error)
+        {
+            RecordLibraryIssue(error, "CopySeed");
+            ShowIssue(T("未能复制种子。请重试。", "Could not copy the seed. Try again."), error.ToString());
+        }
     }
     private void RecordLibraryIssue(Exception error, string stage) =>
         Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(error, "LibraryOperationFailed",

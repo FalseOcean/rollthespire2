@@ -35,10 +35,16 @@ internal sealed partial class SeedLibraryCanvas
                 EndModal();
                 ClearFilter();
                 RefreshEntries();
-                ShowReceipt(T("牌集已保存。已选用的搜索条件保持原快照，可在筛种页更新。",
-                    "Collection saved. Existing search conditions keep their snapshot; update it in Search when needed."));
+                if (id is not null)
+                    ShowReceipt(T("牌集已保存。可回到筛种更新已选用的牌集。", "Collection saved. To use the changes in a search, update its collection in Search."));
+                else HideReceipt();
             }
-            catch (Exception ex) { _collectionEditor.ShowIssue(Failure(ex)); }
+            catch (Exception ex)
+            {
+                RecordLibraryIssue(ex, "SaveCardCollection");
+                _collectionEditor.ShowIssue(T("牌集未保存。可重试，或重新打开牌集后再编辑。",
+                    "Collection not saved. Retry or reopen the collection before editing."));
+            }
         };
     }
 
@@ -80,14 +86,12 @@ internal sealed partial class SeedLibraryCanvas
             .OrderByDescending(c => c.UpdatedAtUtc).ThenBy(c => c.Name, StringComparer.CurrentCulture).ToArray();
         if (!_visibleCollections.Any(c => c.Id == _selectedCollection))
             _selectedCollection = _visibleCollections.FirstOrDefault()?.Id ?? "";
-        if (_cardCollections.LoadIssues.Count != 0)
-            ShowIssue(IssueText("issues.collection_load_failed") + "\n" + IssueText("issues.collection_load_failed.detail"),
-                string.Join("\n", _cardCollections.LoadIssues));
+        var issues = _cardCollections.LoadIssues;
+        ShowLoadNotice(issues.Count > 0 ? IssueText("issues.collection_load_failed") : "", issues);
         foreach (var collection in _visibleCollections)
         {
             AddListItem(collection.Id, collection.Name,
-                T($"{collection.Cards.Count} 张牌 · 版本 {collection.Revision}",
-                    $"{collection.Cards.Count} cards · revision {collection.Revision}"),
+                T($"{collection.Cards.Count} 张牌", $"{collection.Cards.Count} cards"),
                 collection.Id == _selectedCollection,
                 () => { _selectedCollection = collection.Id; SelectDetail(); });
             yield return true;
@@ -129,11 +133,17 @@ internal sealed partial class SeedLibraryCanvas
         if (_confirmation is null || _cardCollections is null) return;
         _confirmed = () =>
         {
-            if (!_cardCollections.Delete(collection.Id))
-                throw new IOException(T("牌集当前不可用，请刷新后重试。", "The collection is unavailable; refresh and retry."));
+            try
+            {
+                if (!_cardCollections.Delete(collection.Id)) throw new IOException("CardCollectionMissing");
+                HideReceipt();
+            }
+            catch (Exception error)
+            {
+                RecordLibraryIssue(error, "DeleteCardCollection");
+                ShowIssue(T("未能删除牌集。列表已刷新，可以重新选择。", "Could not delete the collection. The list refreshes so you can select it again."), error.ToString());
+            }
             RefreshEntries();
-            ShowReceipt(T("牌集已删除；预设和历史中的成员快照仍保留。",
-                "Collection deleted; member snapshots in presets and history are retained."));
         };
         BeginModal();
         _confirmation.Open(T("删除牌集", "Delete collection"),

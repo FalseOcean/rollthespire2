@@ -50,6 +50,15 @@ internal static partial class SearchFailureContinuationChecks
         await CheckTraceFailure(plan);
         await CheckCleanupFailure(plan);
         await CheckUntrustedFamilyOutput(plan);
+        foreach (string disposedObject in new[] { "InjectedFilterStopped", "Godot.RenderingDevice" })
+        {
+            await using var stopped = Start(plan, Match, family: new FixtureFamily(disposedObject: disposedObject), window: 1);
+            await Finish(stopped);
+            Check(stopped.GetProgress() is { State: SearchRunState.Faulted, FailedFilter: "N.Neow" } &&
+                stopped.GetProgress().FailureCode.Contains(disposedObject, StringComparison.Ordinal) &&
+                stopped.GetProgress().GpuDeviceReleased == (disposedObject == "Godot.RenderingDevice"),
+                "a fatal filter exception preserves its cause and identifies only the disposed rendering device");
+        }
         await CheckManualValidationPersistence(plan);
         await CheckManualEventSourceRecapture(plan);
         Console.WriteLine($"SEARCH_FAILURE_CONTINUATION_PASS checks={_checks};gpu=false;liveRun=false;pendingNotDisposition=true");
@@ -341,7 +350,7 @@ internal static partial class SearchFailureContinuationChecks
         var store = new SearchWorkspace(state, initializeSearchCursor: false);
         var issues = RolltheSpire2.Infrastructure.Diagnostics.RuntimeIssueLedger.Current;
         var allowFault = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var family = new FixtureFamily(untrustedSecondBatch: allowFault.Task);
+        var family = new FixtureFamily(cleanupFails: true, untrustedSecondBatch: allowFault.Task);
         var plan = original with { ResolvedScanCount = 2 };
         await using var session = Start(plan, Match, family: family, window: 1);
         try
@@ -352,17 +361,31 @@ internal static partial class SearchFailureContinuationChecks
             store.Runtime.InstallStartedSession(session, plan.Model.CompiledSearch.SemanticFingerprint);
             Checkpoint(store, session, complete: false);
             store.FlushWorkspace();
-            string file = Path.Combine(state, "RolltheSpire2", "state", "search_workspace.json");
+            string file = Path.Combine(state, "RolltheSpire2", "state", "search_cursor.json");
             var before = issues.Snapshot().Select(issue => issue.Id).ToHashSet();
+            // Start behind the session's actual safe frontier so the next poll has a bookmark to write.
+            store.ObserveSafeNextCursor(0); store.FlushCursor();
             using (var locked = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 Checkpoint(store, session, complete: false);
-                store.FlushWorkspace();
-                Check(store.HasUnsavedSearchState && session.GetProgress().State == SearchRunState.Running,
-                    "a failed checkpoint leaves the active session running");
+                store.Tick(SearchWorkspace.SearchCheckpointSeconds);
+                Check(store.HasUnsavedSearchState && !store.ShowUnsavedSearchState && issues.Snapshot().All(issue => before.Contains(issue.Id)),
+                    "a first background checkpoint failure keeps the original diagnostic without prompting the player");
+            }
+            store.Tick(SearchWorkspace.SearchCheckpointSeconds);
+            Check(!store.HasUnsavedSearchState && issues.Snapshot().All(issue => before.Contains(issue.Id)),
+                "a short lock recovers on the next scheduled write without a lasting warning");
+            store.ObserveSafeNextCursor(0); store.FlushCursor();
+            using (var locked = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                Checkpoint(store, session, complete: false);
+                store.Tick(SearchWorkspace.SearchCheckpointSeconds);
+                store.Tick(SearchWorkspace.SearchCheckpointSeconds);
+                Check(store.ShowUnsavedSearchState && session.GetProgress().State == SearchRunState.Running,
+                    "two failed background checkpoints report unsaved state and leave a valid search running");
             }
             var saveIssue = issues.Snapshot().First(issue => !before.Contains(issue.Id) &&
-                issue.MessageKey == "issues.progress_save_continues");
+                issue.MessageKey == "issues.cursor_save_continues");
             Check(saveIssue.RecoveredUtc is null && saveIssue.HasException,
                 "a failed active checkpoint records an unresolved player notice and the actual exception");
             store.FlushWorkspace();
@@ -376,6 +399,9 @@ internal static partial class SearchFailureContinuationChecks
                 progress.PendingCandidateCount == 0 && progress.FailureCode.Contains("Family changed SearchBatch identity", StringComparison.Ordinal) &&
                 Drain(session).Length == 0 && Snapshot(session).NextOrdinal == 1,
                 "untrusted Family output still faults affected execution while retaining its already delivered first result");
+            Check(progress.CleanupIssue.Contains("InjectedFamilyCleanupFailure") &&
+                issues.Snapshot().Count(issue => !before.Contains(issue.Id) && issue.Code == "SearchExecutionFailed") == 1,
+                "cleanup following a stopped search preserves its cause without a second interruption notice");
         }
         finally { allowFault.TrySetResult(); }
     }
@@ -438,6 +464,9 @@ internal static partial class SearchFailureContinuationChecks
         Check(store.DisplayResults.Count == 35 && store.ResultAction(store.DisplayResults.Single(row => row.Seed == Seed(0))).Live is not null,
             "returning to a query retains all process rows and live payload beyond the disk quota");
         var secondPlan = Recompile(original, new(Seed(7), 40, 40, 1));
+        store.SaveCheckpoint(new(SearchRunState.Cancelled, 2, 1, 2, 1, 1, 2, SearchDisposition.Match, "", true),
+            new(first.Plan.Model.CompiledSearch.SemanticFingerprint, first.Plan.SnapshotFingerprint, 7, [], [])
+            { ContinuationFingerprint = SearchContinuationIdentity.For(first.Plan) }, 7);
         var next = store.PrepareSearchStart(draft, secondPlan, first.Context);
         store.BindPreparedResultWorkspace(next);
         store.AppendResult(Candidate(next.Batch.Start!.Plan, 34, "choice.2.second"), secondPlan.Model.CompiledSearch.SemanticFingerprint);
@@ -684,8 +713,11 @@ internal static partial class SearchFailureContinuationChecks
             Check(store.TryManualValidationSource(Seed(0), out history, out row, out _) &&
                 history.ManualValidationSources.Count > 0 && SearchWorkspace.ProvesManualValidationSource(history, row, nextCompiled),
                 "new E/T failure saves enough hash-only origin evidence to prove capture-time-only recapture after reopening");
-            string savedFile = File.ReadAllText(Path.Combine(directory, "RolltheSpire2", "state", "search_workspace.json"));
-            Check(!savedFile.Contains("OrderedSourceCandidates", StringComparison.Ordinal), "manual provenance stores no scenario pools or complete execution plans");
+            string state = Path.Combine(directory, "RolltheSpire2", "state");
+            var files = new SearchHistoryFiles(state, new());
+            Check(!Directory.EnumerateFiles(files.Folder(history.Id), "*.json").Select(File.ReadAllText)
+                .Any(payload => payload.Contains("OrderedSourceCandidates", StringComparison.Ordinal)),
+                "manual provenance stores no scenario pools or complete execution plans");
             var sourceIdentities = history.ManualValidationSources;
             history.ManualValidationSources = [];
             Check(!SearchWorkspace.ProvesManualValidationSource(history, row, nextCompiled),
@@ -808,11 +840,11 @@ internal static partial class SearchFailureContinuationChecks
             if (mode is "manual-restart" or "random") store = new(directory, false);
             int scanCount = (int)Math.Min(3UL, Beta110SeedCodec.SpaceSize - origin);
             var start = store.ResolveSearchStart(draft, Recompile(original, new(store.CurrentNextCursorSeed, scanCount, 20, 1)));
+            var oldHistory = store.PendingHistories.Single();
             Check(start.Plan.CanonicalStartSeed == selected && start.ExplicitOriginChangeId.Length > 0 &&
-                start.Continuation is { NextOrdinal: 1, PendingCandidates.Count: 1 } &&
-                start.Continuation.PublishedOrdinals.SequenceEqual(new ulong[] { 2 }) &&
-                start.Continuation.UnreceivedOrdinals!.SequenceEqual(new ulong[] { 1 }),
-                mode + ": applied origin wins while complete failure, ACK and unreceived ownership remains");
+                start.Continuation is null && oldHistory.Continuation is { NextOrdinal: 1, PendingCandidates.Count: 1 } old &&
+                old.PublishedOrdinals.SequenceEqual(new ulong[] { 2 }) && old.UnreceivedOrdinals!.SequenceEqual(new ulong[] { 1 }),
+                mode + ": a distinct start leaves failures, acknowledgements and awaiting deliveries on the original history");
             Check(store.ResolveSearchStart(draft, start.Plan).ExplicitOriginChangeId == start.ExplicitOriginChangeId,
                 "Resolving/compiling a start does not consume an intent before a session starts");
             var calls = new ConcurrentDictionary<ulong, int>();
@@ -830,25 +862,26 @@ internal static partial class SearchFailureContinuationChecks
                 var immediatelyReopened = new SearchWorkspace(directory, false);
                 var entrance = immediatelyReopened.ResolveSearchStart(draft, start.Plan);
                 Check(entrance.ExplicitOriginChangeId.Length == 0 && entrance.Plan.CanonicalStartSeed == selected &&
-                    entrance.Continuation!.UnreceivedOrdinals!.SequenceEqual(new ulong[] { 1 }),
-                    "Restart immediately after successful binding retains new entrance and prior undelivered results");
+                    entrance.Continuation!.UnreceivedOrdinals!.Count == 0 && immediatelyReopened.RecentQueries.Count == 2,
+                    "Restart immediately after binding selects the independent search with no borrowed deliveries");
                 await Finish(session);
                 var outputs = Drain(session);
-                Check(outputs.Select(c => Ordinal(c.Seed)).SequenceEqual(new ulong[] { 0, 1 }) &&
-                    calls.GetValueOrDefault(0UL) == 1 && calls.GetValueOrDefault(1UL) == 1 && calls.GetValueOrDefault(2UL) == 0,
-                    mode + ": failed/unreceived results recover once and acknowledged output is not republished");
+                ulong[] expected = Enumerable.Range(0, scanCount).Select(offset => origin + (ulong)offset).Where(o => o <= 2).ToArray();
+                Check(outputs.Select(c => Ordinal(c.Seed)).Order().SequenceEqual(expected) && calls.Values.All(count => count == 1),
+                    mode + ": fresh search reports only hits in the new interval");
                 Check(calls.Keys.Where(o => o > 2).All(o => o >= origin && o < origin + (ulong)scanCount) &&
                     (origin <= 2 || calls.ContainsKey(origin)), "Ordinary computation actually starts in the requested range");
                 var checkpoint = Snapshot(session);
-                Check(checkpoint.UnreceivedOrdinals!.SequenceEqual(new ulong[] { 0, 1 }) &&
+                Check(checkpoint.UnreceivedOrdinals!.SequenceEqual(expected) &&
                     (origin <= 2 || checkpoint.NextOrdinal == origin + (ulong)scanCount),
                     "Unreceived recovered results remain explicit without rewinding the requested ordinary frontier");
                 Checkpoint(store, session, true); store.FlushAll();
             }
             store = new(directory, false);
+            store.PreferredHistoryId = oldHistory.Id;
             var resumed = store.ResolveSearchStart(draft, Recompile(original, new(store.CurrentNextCursorSeed, 1, 20, 1)));
-            Check(resumed.ExplicitOriginChangeId.Length == 0 && resumed.Continuation!.UnreceivedOrdinals!.Count == 2,
-                "Successful start consumes intent atomically with the receiving workspace and preserves unACKed deliveries");
+            Check(resumed.ExplicitOriginChangeId.Length == 0 && resumed.Continuation!.UnreceivedOrdinals!.SequenceEqual(new ulong[] { 1 }),
+                "Returning to the original history resumes its outstanding deliveries");
             calls.Clear();
             receiving = store.PrepareSearchStart(draft, resumed.Plan, null);
             await using (var session = Start(resumed.Plan, Evaluate, resumed.Continuation))
@@ -994,10 +1027,10 @@ internal static partial class SearchFailureContinuationChecks
         }
     }
 
-    private sealed class FixtureFamily(bool cleanupFails = false, Task? untrustedSecondBatch = null) : IFilterExecution
+    private sealed class FixtureFamily(bool cleanupFails = false, Task? untrustedSecondBatch = null, string? disposedObject = null) : IFilterExecution
     {
         private int _calls;
-        public string FamilyId => "FailureContinuationFixture";
+        public string FamilyId => disposedObject is null ? "FailureContinuationFixture" : "N.Neow";
         private FilterBodyDescription? _body;
         public FilterBodyDescription Body => _body ??= new(new PreparedFilter(FamilyId)
         { AnalyticalCost = AnalyticalCost, Survival = Survival }, FamilyId, RolltheSpire2.Compatibility.RuntimeProfileId.Beta111)
@@ -1014,6 +1047,7 @@ internal static partial class SearchFailureContinuationChecks
             FamilyCandidateSet input, CancellationToken token)
         {
             int call = Interlocked.Increment(ref _calls);
+            if (disposedObject is not null) throw new ObjectDisposedException(disposedObject);
             if (call == 2 && untrustedSecondBatch is not null)
             {
                 await untrustedSecondBatch.WaitAsync(token);

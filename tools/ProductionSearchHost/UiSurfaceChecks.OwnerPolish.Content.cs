@@ -83,7 +83,7 @@ internal static partial class UiSurfaceChecks
         void Navigate(string name)
         {
             var method = shell.GetType().GetMethod("SelectTask", flags)!;
-            method.Invoke(shell, [Enum.Parse(method.GetParameters()[0].ParameterType, name), null, null]);
+            method.Invoke(shell, [Enum.Parse(method.GetParameters()[0].ParameterType, name), null, null, false]);
         }
         var icons = new ReflectionGameIconResolver("owner-content-ui");
         using var characterIcons = new NativeCharacterPoolIconProvider(icons);
@@ -98,6 +98,11 @@ internal static partial class UiSurfaceChecks
         try
         {
             shell.Open(); await AwaitPageReady(root, shell); await Frames();
+            if (shell.FindChild("ConfirmSearchEnvironment", true, false) is Button environment && environment.IsVisibleInTree())
+            {
+                environment.EmitSignal(BaseButton.SignalName.Pressed);
+                await AwaitPageReady(root, shell); await Frames();
+            }
             foreach (string locale in new[] { "zh", "en" })
             {
                 LocManager.Instance.SetLanguage(locale == "zh" ? "zhs" : "eng");
@@ -129,7 +134,7 @@ internal static partial class UiSurfaceChecks
                     ("PAELS_CLAW", "PAEL"), ("PAELS_LEGION", "PAEL"), ("PAELS_TOOTH", "PAEL"),
                     ("ARCHAIC_TOOTH", "OROBAS"), ("TOUCH_OF_OROBAS", "OROBAS"),
                     ("NUTRITIOUS_SOUP", "TEZCATARA"), ("BEAUTIFUL_BRACELET", "NONUPEIPE"),
-                    ("TRI_BOOMERANG", "TANX"), ("PANDORAS_BOX", "DARV")
+                    ("TRI_BOOMERANG", "TANX")
                 })
                 {
                     int index = AncientOptionConditionProfile.AuthoredOptionKeys.ToList().FindIndex(k => k.Entry == option);

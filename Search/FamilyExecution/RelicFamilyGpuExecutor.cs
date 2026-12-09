@@ -184,7 +184,12 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
             if (privateInput is null && privateOutput is null) portCapacity = GpuRootStorageBudget.Current?.RootCapacity ?? 0;
             int populationCapacity = Math.Max(Capacity, portCapacity);
             int outputCapacity = privateOutput?.ElementCapacity ?? populationCapacity;
+            bool ordinary = fullPlan is null && modernCapsule is null;
+            uint prefixMask = ordinary ? plan.RequiredPrefixMask() : 0;
+            int[]? shopDraws = ordinary ? plan.CompileOrderedShopDraws() : null;
             uint[] planMeta = PackPlanMeta(plan);
+            if (prefixMask != 0) planMeta = [.. planMeta, prefixMask];
+            if (shopDraws is not null) planMeta = [.. planMeta, (uint)shopDraws.Length, .. shopDraws.Select(i => (uint)i)];
             planMeta[5] = (uint)outputCapacity;
             uint[] bucketMeta = PackBuckets(plan.Pool);
             uint[] predicates = PackPredicates(plan.Predicates);
@@ -234,6 +239,10 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
                 fullPlan?.UsesOpeningPrefix == true, plan.Pool.UsesChildShuffle, shopFirstTail);
             if (fullPlan is null && modernCapsule is null)
             {
+                if (shopDraws is not null)
+                    source = source.Replace("#version 450", "#version 450\n#define RT2_R_ORDERED_SHOP_DRAWS", StringComparison.Ordinal);
+                if (prefixMask != 0)
+                    source = source.Replace("#version 450", "#version 450\n#define RT2_R_REQUIRED_PREFIX", StringComparison.Ordinal);
                 bool ranks = plan.Predicates.Any(p => p.Lane != 3);
                 bool shop = plan.ShopPredicates.Length != 0 || plan.Predicates.Any(p => p.Lane == 3);
                 if (ranks != shop) source = source.Replace("#version 450", ranks

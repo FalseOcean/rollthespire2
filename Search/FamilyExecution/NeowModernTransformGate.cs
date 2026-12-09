@@ -91,6 +91,18 @@ internal sealed record NeowModernTransformGate(bool LeafyFirst, bool NewLeafFirs
             ? [strike0!, strike1!, defend0!, defend1!, leaf!] : null;
     }
 
+    internal IEnumerable<NeowStaticDrawGateCompiler.Interval>? RequiredFirstDrawIntervals(NeowFamilyGpuPlan plan)
+    {
+        // With one Leafy target the Defend may supply it even when Strike misses.
+        // An unobserved New Leaf as the first pickup accepts every first draw.
+        if (LeafyFirst && LeafyTargets < 2 || NewLeafFirst && !HasNewLeafTarget ||
+            CompileIntervals(plan) is not { } gates) return null;
+        IEnumerable<NeowStaticDrawGateCompiler.Interval> first = [];
+        if (LeafyFirst) first = gates[0].Intervals.Concat(gates[1].Intervals);
+        if (NewLeafFirst) first = first.Concat(gates[4].Intervals);
+        return first;
+    }
+
     internal string ShaderSource(NeowFamilyGpuPlan plan, bool lazy, bool drawIntervals)
     {
         var intervals = drawIntervals ? CompileIntervals(plan) : null;

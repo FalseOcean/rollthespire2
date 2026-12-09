@@ -38,6 +38,10 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
     internal bool UsesNeutralWitness { get; init; }
     internal bool UsesChildShuffle { get; init; }
     internal string TerminalCardGateSource { get; init; } = "";
+    private string GenericAssignmentFeasibilitySource { get; init; } = "";
+    internal bool HasPlainPotionAssignmentBody => UsesUnobservedCardBurn && GenericAssignmentFeasibilitySource.Length > 0 &&
+        !UsesObservedOpening && !UsesNeutralWitness && OpeningReplayMask is null or OpeningReplay.None;
+    internal string ResidentInputRevision => NumericalVariant == GpuNumericalVariant.NativeFloat64 ? ".BulkResidentOrdinalPrefix.v1" : "";
     internal bool UsesTerminalCardGate => TerminalCardGateSource.Length != 0;
     internal bool UsesCardFreeTerminal { get; init; }
     internal string Revision(bool compact) => "C.CombatReward.Gpu." + (UsesHotLoop ? "NeutralHotLoop" : "GenericStreaming.EmptyExclusionDirect.20261013.v1") +
@@ -51,6 +55,7 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
         (UsesGenericDirectCardPool ? ".GenericDirectOrdinaryCards.20261115.v1" : "") +
         (UsesUnobservedCardBurn ? ".UnobservedCardBurn.20261115.v1" : "") +
         (UsesTerminalCardGate ? ".TerminalCardCapacity.20261015.v1" : "") +
+        (GenericAssignmentFeasibilitySource.Length > 0 ? ".GenericAssignmentEarly.20261208.v1" : "") +
         (UsesCardFreeTerminal ? ".CardFreeTerminal.20261114.v1" : "") +
         (NeedsCompleteMatchingReference ? ".CompletePositiveMatching.20261026.v1" : "") +
         (ChecksCardCollection ? ".CardCollection.20261105.v1" : "") +
@@ -145,7 +150,13 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
             ExactBagCapacity = FactoryExactBagCapacity,
             UsesCardFreeTerminal = replay.CanUsePotionPrefix && !replay.ConservativelyKeeps &&
                 reward.CardAssignmentTargets.Length == 0 && HasFaultFreeOrdinaryCardGroup(catalog),
-            TerminalCardGateSource = CompileTerminalCardGate(request, replay, hot.Enabled)
+            TerminalCardGateSource = CompileTerminalCardGate(request, replay, hot.Enabled),
+            // The prepared proof covers every remaining draw. The shader also
+            // checks the actual opening's reward structure before omitting a suffix.
+            GenericAssignmentFeasibilitySource = !hot.Enabled && !replay.ConservativelyKeeps &&
+                Beta110CombatRewardFastStage.PrepareAssignmentEarly(reward, catalog) is not null
+                    ? CombatRewardTargetOptimizations.CompileAssignmentFeasibility(reward, reward.MaximumBattleOrdinal, "cr_generic_assignment_feasible")
+                    : ""
         };
     }
 
@@ -300,7 +311,8 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
             "uint64_t make_u64(uint lo,uint hi){return cr_make_u64(lo,hi);}\n" +
             "uint64_t rotl64(uint64_t x,uint n){return cr_rotl64(x,n);}\n" +
             FamilyGpuComputeUtility.LoadEmbeddedShader("VisibleSeedRootHashCommon.glsl") : "", StringComparison.Ordinal)
-        .Replace("/*__C_TERMINAL_CARD_GATE__*/", TerminalCardGateSource, StringComparison.Ordinal)
+        .Replace("/*__C_TERMINAL_CARD_GATE__*/", TerminalCardGateSource +
+            (forceGeneric ? "" : GenericAssignmentFeasibilitySource), StringComparison.Ordinal)
         .Replace("/*__C_CAPSULE_DEFINES__*/", "#define RT2_C_ASSIGNMENT " + (Meta[56] + Meta[59] > 0 ? "1\n" : "0\n") +
             (Routes == 1 && !forceGeneric ? "#define RT2_C_SINGLE_ROUTE 1\n" : "") +
             (!UsesObservedOpening && Meta[40] == 0 && Meta[41] == 0 && !forceGeneric ? "#define RT2_C_EMPTY_OPENING_REPLAY 1\n" : "") +
@@ -318,6 +330,13 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
             Beta110GpuCombatRewardHotLoopVariant.OptimizedSingleRoute), StringComparison.Ordinal)
         .Replace("/*__C_COMMON__*/", FamilyGpuComputeUtility.LoadEmbeddedShader("Beta110GpuCombatRewardCommon.glsl"), StringComparison.Ordinal)
         .Replace("/*__C_STREAMING__*/", FamilyGpuComputeUtility.LoadEmbeddedShader("Beta110GpuCombatRewardStreamingP10A.glsl"), StringComparison.Ordinal);
+        string assignmentGate = !forceGeneric && GenericAssignmentFeasibilitySource.Length > 0
+            ? "        if(state.additional_card_rewards==0u&&(state.influence_flags&~" +
+                (uint)Beta110CombatRewardFastStage.OrdinaryThreeCardFlags +
+                "u)==0u&&!cr_generic_assignment_feasible(card_states,potion_states,battle_ordinal))return false;\n"
+            : "";
+        source = source.Replace("/*__C_GENERIC_ASSIGNMENT_EARLY__*/\r\n", assignmentGate, StringComparison.Ordinal)
+            .Replace("/*__C_GENERIC_ASSIGNMENT_EARLY__*/\n", assignmentGate, StringComparison.Ordinal);
         // Pinned sources retain the original entry function and source bytes:
         // there is no reachable guard, disabled branch or extra wrapper to alter
         // their module identity/startup cost. The proof exists only in no-N code.

@@ -8,6 +8,7 @@ internal static class ShionNeowOptimizationChecks
     {
         int checks = 0;
         void Require(bool condition, string name) { checks++; if (!condition) throw new InvalidDataException("ShionN." + name); }
+        CheckFirstDrawHighWordBoundaries(Require);
         Require(NeowGpuOptimizations.Parse(null) == NeowGpuOptimizations.Production, "DefaultOn");
         Require(NeowGpuOptimizations.Parse("off") == default, "ExplicitOff");
         Require(NeowGpuOptimizations.Production.LeafyLocalPrefix, "LocalPrefixOwnerTrialDefaultOn");
@@ -254,6 +255,74 @@ internal static class ShionNeowOptimizationChecks
         Array.Copy(pools, 20, modernK.PoolMeta, 38, 14);
         Require(NeowInternalFilterOrder.Compile(modernK).StreamAdvances.SequenceEqual(new uint[] { 3 }),
             "ModernKaleidoscopeForksEachGroupRatherThanConsumingChildShuffle");
+        var split = modernK with { Meta = (uint[])modernK.Meta.Clone(), Conditions = new uint[226],
+            Strike = Enumerable.Range(1, 64).Select(i => (uint)i).ToArray(),
+            Defend = Enumerable.Range(1, 64).Select(i => (uint)i).ToArray() };
+        split.Meta[39] = 10; split.Meta[58] = split.Meta[59] = 64; split.Meta[69] = 1023u ^ (1u << 5); split.Meta[70] = 1;
+        split.Conditions[20] = 2; split.Conditions[21] = 3; split.Conditions[22] = 5;
+        var canonical = NeowGpuOptimizations.Parse("on,no-leafy-strike-checkpoint");
+        foreach (var numeric in new[] { NeowGpuNumericalVariant.NativeFloat64, NeowGpuNumericalVariant.IntegerUnitFloat })
+        {
+            var body = split with { NumericalVariant = numeric };
+            var dense = NeowGpuOptimizations.Production.Applicable(body, false);
+            var singleTileOptions = NeowGpuOptimizations.Parse("on,no-four-suffix-tiles");
+            var singleTile = singleTileOptions.Applicable(body, false);
+            var linear = NeowGpuOptimizations.Parse("on,no-suffix-tiles").Applicable(body, false);
+            Require(dense.FourSuffixTiles && (dense with { FourSuffixTiles = false }) == singleTile &&
+                dense.Revision != singleTile.Revision, "FourTilesOnlyChangeDenseRootEnumeration." + numeric);
+            Require(singleTile.SuffixTiles && (singleTile with { SuffixTiles = false }) == linear && singleTile.Revision != linear.Revision,
+                "SuffixTilesOnlyChangeDenseRootEnumeration." + numeric);
+            Require((NeowGpuOptimizations.Production with { CompatibleSeedHash = true }).Applicable(body, false)
+                == (singleTileOptions with { CompatibleSeedHash = true }).Applicable(body, false) &&
+                NeowGpuOptimizations.Production.Applicable(body, true) == singleTileOptions.Applicable(body, true),
+                "FourTilesPreserveCompatibleHashAndCompactRevisions." + numeric);
+            Require(linear.LeafyStrikeCheckpoint && (linear with { LeafyStrikeCheckpoint = false }) == canonical.Applicable(body, false),
+                "SplitStrikeOnlyChangesDenseLeafyCheckpoint." + numeric);
+            Require(dense.Revision != canonical.Applicable(body, false).Revision &&
+                NeowGpuOptimizations.Production.Applicable(body, true) == canonical.Applicable(body, true),
+                "SplitStrikeSeparatesDensePriceAndKeepsCompactBody." + numeric);
+            string Emitted(int stage) => NeowFamilyGpuExecutor.ApplyDrawIntervals(
+                NeowFamilyGpuExecutor.ShaderSource(stage, leafyPreGate: true, numericalVariant: numeric, leafyLazy: true,
+                    childShuffle: true), stage, body, leafyCheckpointStage: 4);
+            Require(dense.LeafyCheckpointStage == 4, "RetainFinalCurseCheckpoint." + numeric);
+            string first = Emitted(0), tail = Emitted(4);
+            Require(first.Contains("if (rt2_interval_leafy(root))") && first.Contains("uint approx=uint(splitmix_next(mix)>>32u)*5760u;") &&
+                !first.Contains("initial_s1^initial_s2^initial_s0"), "SplitStrikeDenseFirstDrawOnly." + numeric);
+            Require(tail.Contains("initial_s1^initial_s2^initial_s0") &&
+                tail.Contains("if(!rt2_interval_leafy(root) || !rt2_interval_curse(root) || !internal_final_curse_gate(root))"),
+                "SplitStrikeRestoresBothDrawsAndOfferBeforeCurse." + numeric);
+        }
+        var wide = split with { Strike = (uint[])split.Strike.Clone() };
+        Array.Fill(wide.Strike, 3u, 0, 16);
+        Require(!NeowGpuOptimizations.Production.Applicable(wide, false).LeafyStrikeCheckpoint,
+            "WideRepeatedStrikeRetainsFullDenseGate");
+        split.Meta[83] = 0;
+        foreach (var numeric in new[] { NeowGpuNumericalVariant.NativeFloat64, NeowGpuNumericalVariant.IntegerUnitFloat })
+        {
+            var body = split with { NumericalVariant = numeric };
+            var options = NeowGpuOptimizations.Production.Applicable(body, false);
+            Require(options.LeafyCheckpointStage == 1 && options.Revision.Contains("LeafyStrikeAtPair") &&
+                !NeowGpuOptimizations.Production.Applicable(body, true).LeafyStrikeCheckpoint, "NarrowNoCursePairDenseOnly." + numeric);
+            string pair = NeowFamilyGpuExecutor.ApplyDrawIntervals(NeowFamilyGpuExecutor.ShaderSource(1, leafyPreGate: true,
+                numericalVariant: numeric, leafyLazy: true, childShuffle: true), 1, body, leafyCheckpointStage: 1);
+            Require(pair.Contains("initial_s1^initial_s2^initial_s0") &&
+                pair.Contains("if (!rt2_interval_leafy(root) || !rt2_interval_curse(root)) continue;\n#endif\n#if N_SINGLE_BONES_CHECKPOINT"),
+                "RestoreExactDrawsBeforePairIdentity." + numeric);
+        }
+        var both = split with { Meta = (uint[])split.Meta.Clone(), Conditions = (uint[])split.Conditions.Clone(),
+            Defend = [.. split.Defend, .. Enumerable.Reverse(split.Strike)], ModernTransformGate = new(true, true, 2, true) };
+        both.Meta[60] = both.Meta[61] = 64;
+        both.Meta[70] = 0;
+        both.Conditions[Beta110FastRelicCatalog.NewLeaf * 5 + 1] = 10;
+        var union = NeowFamilyGpuExecutor.CompileTransformFirstDraw(both);
+        var ranks = new[] { 2, 4, 54 }.Select(rank => new NeowStaticDrawGateCompiler.Interval(
+            NeowStaticDrawGateCompiler.Boundary(rank, 64), NeowStaticDrawGateCompiler.Boundary(rank + 1, 64))).ToArray();
+        Require(union is not null && union.Intervals.SequenceEqual(ranks), "AnyOrderKeepsFirstDrawFromEitherPool");
+        Require(NeowFamilyGpuExecutor.CompileTransformFirstDraw(both with { ModernTransformGate = new(true, true, 1, true) }) is null &&
+            NeowFamilyGpuExecutor.CompileTransformFirstDraw(both with { ModernTransformGate = new(true, true, 2, false) }) is null,
+            "UnrestrictedOpeningOrderPrecludesWholeRootRejection");
+        Require(NeowFamilyGpuExecutor.CompileTransformFirstDraw(both with { ModernTransformGate = new(false, true, 1, true) })?.Intervals
+            .SequenceEqual(ranks[2..]) == true, "PinnedNewLeafFirstOnlyNeedsItsOwnPool");
         Require(NeowLocalObservationPacking.Unique([1, 2], [], [3]), "LocalRankReadAllowsEmptyDisjointLanes");
         Require(!NeowLocalObservationPacking.Unique([1, Beta110FastDenseId.Invalid], [], [3]), "LocalRankReadRejectsInvalidIdentity");
         Require(!NeowLocalObservationPacking.Unique([1, 1], [2], []), "LocalRankReadRejectsRepeatedIdentityWithinLane");
@@ -272,6 +341,28 @@ internal static class ShionNeowOptimizationChecks
         Require(NeowGpuOptimizations.Parse("n-curse-first").Applicable(plan, true).Revision.Length == 0, "CompactCanonicalIdentity");
         Console.WriteLine($"ShionNeowOptimization=PASS;checks={checks};gpuMappingOnly=true;nativeGpuNotRun=true");
         return 0;
+    }
+
+    private static void CheckFirstDrawHighWordBoundaries(Action<bool, string> require)
+    {
+        foreach (int bound in new[] { 1, 3, 7, 80, 115 })
+        for (int rank = 0; rank < bound; rank++)
+        {
+            var interval = new NeowStaticDrawGateCompiler.Interval(
+                NeowStaticDrawGateCompiler.Boundary(rank, bound), NeowStaticDrawGateCompiler.Boundary(rank + 1, bound));
+            var (start, count) = XoshiroDrawHighWord.MayMatchRange(interval.LowerInclusive, interval.UpperExclusive);
+            foreach (ulong mantissa in new[] { interval.LowerInclusive, interval.UpperExclusive - 1 })
+            foreach (ulong tail in new[] { 0ul, 2047ul })
+            {
+                // Invert the xoshiro output permutation to exercise exact endpoints,
+                // including the first bucket's wrapped high-word interval.
+                ulong raw = (mantissa << 11) | tail;
+                ulong state = unchecked(System.Numerics.BitOperations.RotateRight(raw * 0x8e38e38e38e38e39ul, 7) * 0xcccccccccccccccdul);
+                ulong actual = unchecked(System.Numerics.BitOperations.RotateLeft(state * 5ul, 7) * 9ul);
+                uint approximate = unchecked((uint)(state >> 32) * 5760u);
+                require(actual == raw && unchecked(approximate - start) < count, "StrikeHighWordKeepsAcceptedEndpoint");
+            }
+        }
     }
 
     private static string VisibleSeed(ulong ordinal)

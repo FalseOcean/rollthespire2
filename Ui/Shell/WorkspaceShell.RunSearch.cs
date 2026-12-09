@@ -11,6 +11,7 @@ internal sealed partial class WorkspaceShell
     private VBoxContainer? _runSearchPage;
     private Label _runSearchStatus = null!;
     private Button _runSearchStop = null!;
+    private Button _runSearchRetrySave = null!;
     private VBoxContainer _runSearchRows = null!;
     private IUiTextProvider? _runSearchText;
     private string? _runSearchLanguage;
@@ -37,6 +38,9 @@ internal sealed partial class WorkspaceShell
             _runSearchStop = _palette.Button("");
             _runSearchStop.Pressed += () => store.Runtime.Cancel();
             header.AddChild(_runSearchStop);
+            _runSearchRetrySave = _palette.Button("");
+            _runSearchRetrySave.Pressed += () => { store.FlushAll(); RefreshRunSearch(); };
+            header.AddChild(_runSearchRetrySave);
             var scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
             _runSearchPage.AddChild(scroll);
             _runSearchRows = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -56,7 +60,6 @@ internal sealed partial class WorkspaceShell
         string state = runtime.Receiving ? "workflow.run_search.running" : progress?.State switch
         {
             SearchRunState.Completed => "integration.completed",
-            SearchRunState.Faulted => "integration.failed",
             null or SearchRunState.Idle => "workflow.run_search.empty",
             _ => "integration.stopped"
         };
@@ -80,16 +83,19 @@ internal sealed partial class WorkspaceShell
             _runSearchRevision = revision;
         }
 
-        _runSearchStatus.Text = text.Get(state);
+        _runSearchStatus.Text = progress?.State == SearchRunState.Faulted
+            ? PlayerIssueText.SearchStopped(text, progress) : text.Get(state);
+        if (progress?.State == SearchRunState.Faulted && _runSearchPage.IsVisibleInTree()) runtime.MarkSearchFailureViewed();
         if (progress is not null)
         {
             _runSearchStatus.Text += $"   {text.Get("workflow.scanned")} {progress.ScannedCount:N0}";
             if (runtime.Receiving || !_runSearchHasHistoricalTrialMatch)
                 _runSearchStatus.Text += "   " + text.Format("workflow.mixed_results_count", progress.MatchCount, progress.UnverifiedCandidateCount);
-            if (progress.State == SearchRunState.Faulted)
-                _runSearchStatus.Text += "\n" + text.Get(progress.FailureCode.StartsWith("SearchRecoveryCapacityReached:", StringComparison.Ordinal)
-                    ? "workflow.recovery_capacity" : "issues.search_failed");
         }
+        string? saveIssue = store.UnsavedSearchMessageKey;
+        if (saveIssue is not null) _runSearchStatus.Text += "\n" + text.Get(saveIssue);
+        _runSearchRetrySave.Text = text.Get("issues.retry_save");
+        _runSearchRetrySave.Visible = saveIssue is not null && saveIssue != "issues.history_write_protected";
         _runSearchStop.Text = text.Get("integration.stop");
         _runSearchStop.Visible = runtime.Receiving;
         _runSearchStop.Disabled = progress?.CancellationRequested == true;

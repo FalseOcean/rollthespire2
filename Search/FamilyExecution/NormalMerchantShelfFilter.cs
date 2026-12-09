@@ -9,22 +9,22 @@ internal static class NormalMerchantShelfFilter
 {
     private const int SubwindowCapacity = 1 << 20;
 
-    internal static FilterBodyDescription? TryPrepare(SearchModel model, FilterExecutionPreferences preferences)
+    internal static FilterBodyDescription? TryPrepare(SearchModel model, FilterExecutionPreferences preferences, bool preferGpu)
     {
         const string id = MerchantRelicCondition.Domain;
         string revision = id + ".Gpu.PersonalBagShops.Modern113.v1";
-        NormalMerchantShelfGpuPlan? plan;
+        NormalMerchantShelfPlan? plan;
         try
         {
-            if (!NormalMerchantShelfGpuPlan.TryCompile(model, out plan, out string issue) || plan is null)
+            if (!NormalMerchantShelfPlan.TryCompile(model, out plan, out string issue) || plan is null)
             {
-                RuntimeLog.TryBackgroundInfo($"merchantShelfGpu=Unprepared;cause={issue};context={model.SnapshotFingerprint}");
+                RuntimeLog.TryBackgroundInfo($"merchantShelf=Unprepared;preferGpu={preferGpu};cause={issue};context={model.SnapshotFingerprint}");
                 return null;
             }
         }
         catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException))
         {
-            FamilyAuxiliaryEvidence.Report(error, id, "GpuPlanPreparation", model.SnapshotFingerprint);
+            FamilyAuxiliaryEvidence.Report(error, id, "ShelfPlanPreparation", model.SnapshotFingerprint);
             return null;
         }
 
@@ -38,12 +38,16 @@ internal static class NormalMerchantShelfFilter
                 ? FamilySurvivalProjection.Resolved(id, gatePass, "MerchantRelic.RawTailGateOnly;FullShelfSurvivalUpperEstimate")
                 : FamilySurvivalProjection.Unresolved(id, "MerchantRelic.JointShelfProbabilityUnknown")
         };
+        var cpu = PrepareCpu(preparation, plan, profile, preferences.WorkerCount, model.SnapshotFingerprint);
+        if (!preferGpu) return cpu;
         return new(preparation, revision, profile.ProfileId)
         {
             UsesGpu = true,
             NumericRequirements = GpuNumericRequirements.Int64,
             PlayersCount = 1,
             CpuWorkers = preferences.WorkerCount,
+            CpuAlternatives = cpu is null ? [] : [cpu],
+            SmallTailCpuMatcher = cpu?.SmallTailCpuMatcher,
             InputIdentity = model.SnapshotFingerprint,
             Cost = new() { Quote = (_, geometry, _) => Quote(plan, geometry) },
             SupportsStandaloneLargeWindow = true,
@@ -59,7 +63,31 @@ internal static class NormalMerchantShelfFilter
         };
     }
 
-    private static FamilyPhysicalQuote? Quote(NormalMerchantShelfGpuPlan plan, FamilyPhysicalQuoteRequest geometry)
+    private static FilterBodyDescription? PrepareCpu(PreparedFilter preparation, NormalMerchantShelfPlan plan,
+        IRuntimeProfile profile, int workers, string identity)
+    {
+        var replay = NormalMerchantShelfCpuPlan.Prepare(plan.Buffers[0], plan.Buffers[1]);
+        if (replay is null) return null;
+        const string id = MerchantRelicCondition.Domain, revision = id + ".Cpu.ShopBagTail.v1";
+        if (!replay.CoversAll) preparation = preparation with { Remainders = [id + ":ProductionExactOnly"] };
+        FamilyConditionPerformanceProjection Condition(bool compact) =>
+            CpuFilterExecution.Describe(id, revision, workers, 65536, true, false, compact);
+        var costs = FamilyAuxiliaryEvidence.Read<CpuCostSnapshot?>(id, "CpuCostSnapshot", CpuCostCalibration.Capture, null, identity);
+        FamilyPhysicalQuote? Raw(FamilyPhysicalQuoteRequest geometry) => replay.Quote(geometry, workers);
+        return new(preparation, revision, profile.ProfileId)
+        {
+            InputIdentity = identity, PlayersCount = 1, CpuWorkers = workers,
+            WindowCapacity = 65536, CpuChunkCapacity = CpuFilterExecution.Capacity,
+            PerformanceProjection = Condition,
+            Cost = new() { CalibrationQuote = Raw, Quote = (body, geometry, _) => Raw(geometry) is { } raw
+                ? costs?.Local(raw, body.ResolveConditionPerformance(geometry.CompactInput).PhysicalImplementationRevision,
+                    workers, geometry.CompactInput) ?? raw : null },
+            SmallTailCpuMatcher = replay.Matches,
+            CreateExecution = (selected, _) => new CpuFilterExecution(selected, profile, replay.Matches, true)
+        };
+    }
+
+    private static FamilyPhysicalQuote? Quote(NormalMerchantShelfPlan plan, FamilyPhysicalQuoteRequest geometry)
     {
         if (geometry.PrivateInput || geometry.PrivateOutput) return null;
         var meta = plan.Buffers[0];

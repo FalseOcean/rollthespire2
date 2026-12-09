@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using Godot;
 using RolltheSpire2.Bootstrap;
+using RolltheSpire2.Core.Events;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Infrastructure.ContentNames;
@@ -18,7 +19,7 @@ using RolltheSpire2.Ui.Workspace;
 
 internal static partial class UiSurfaceChecks
 {
-    private static async Task RunOwnerPolishEditorChecksAsync(Node root, string output, ModRuntimeSnapshot runtime)
+    private static async Task RunOwnerPolishEditorChecksAsync(Node root, string output, ModRuntimeSnapshot runtime, bool conditionLayoutOnly = false)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
         T Field<T>(object value, string name) => (T)value.GetType().GetField(name, flags)!.GetValue(value)!;
@@ -57,15 +58,150 @@ internal static partial class UiSurfaceChecks
         async Task Press(Node owner, string name)
         { Find<Button>(owner, name).EmitSignal(BaseButton.SignalName.Pressed); await Frames(); }
         void EngineInput(InputEvent input) { Input.ParseInputEvent(input); Input.FlushBufferedEvents(); }
+        async Task CheckConditionLayout(string locale, IUiTextProvider text)
+        {
+            var ancient = Field<AncientSearchEditor>(frame, "_ancientEditor");
+            var box = new ModelKey("RELIC", "PANDORAS_BOX");
+            var card = new ModelKey("CARD", "ADRENALINE");
+            frame.RestoreDraft(empty with { Character = BaseGameModelKeys.Characters.Silent, Query = SearchQuery.Empty with
+                { AncientBranches = [new(2, new("EVENT", "DARV"), [box], [])] } }, render: false);
+            frame.Refresh(locale, text); Call(frame, "SelectDomain", "ancient"); await Frames();
+            ScrollContainer AncientScroll() => Nodes(ancient).OfType<ScrollContainer>().Single();
+            var ancientPicker = Field<ObjectPickerPanel>(frame, "_objectPicker");
+            string cardName = RuntimeGameContentNameResolver.Create(locale).Resolve(card, GameContentKind.Card);
+            AncientScroll().ScrollVertical = 120;
+            await Frames();
+            int offset = AncientScroll().ScrollVertical;
+            Check(offset > 0, "Ancient editor has scrolled before choosing a result " + locale);
+            for (int n = 0; n < 6; n++)
+            {
+                Find<Control>(ancient, "AncientTransformationAddTarget_PANDORAS_BOX").GetChild<Button>(0)
+                    .EmitSignal(BaseButton.SignalName.Pressed);
+                Check(ancientPicker.Visible, "Pandora opens the card picker");
+                Nodes(ancientPicker).OfType<Button>().Single(b => b.AccessibilityName == cardName)
+                    .EmitSignal(BaseButton.SignalName.Pressed);
+                await Frames();
+                Check(AncientScroll().ScrollVertical == offset, $"adding card {n + 1} retains Ancient scroll {offset}, found {AncientScroll().ScrollVertical}");
+            }
+            Check(frame.CaptureDraft().Query.TransformationAggregate?.TargetMultiset.SequenceEqual(Enumerable.Repeat(card, 6)) == true,
+                "six independently chosen copies reach the query");
+            var premise = Find<Label>(ancient, "AncientTransformationPremise");
+            var targetTitle = Nodes(ancient).OfType<Label>().Single(label => label.Text == text.Get("query.transform.target_cards"));
+            int lines = premise.GetLineCount();
+            Check(lines >= 2 && premise.GetVisibleLineCount() == lines &&
+                targetTitle.GetGlobalRect().Position.Y >= premise.GetGlobalRect().End.Y + 4,
+                $"wrapped Pandora premise and results heading have separate bounds ({locale}, {lines} lines)");
+            await Capture("ancient-pandora-" + locale);
+            var firstTarget = Nodes(ancient).OfType<WorkspaceResultTile>().First();
+            Nodes(firstTarget).OfType<Button>().Single(b => b.Text == "×").EmitSignal(BaseButton.SignalName.Pressed);
+            await Frames();
+            Check(AncientScroll().ScrollVertical == offset && frame.CaptureDraft().Query.TransformationAggregate?.TargetMultiset.Count == 5,
+                "removing a target preserves the scrolled position and remaining copies");
+
+            // Repeat an edit below the fold in a constrained viewport (e.g. with the guide expanded).
+            async Task EditBelowFold(string domain, Control page, string render, Func<Button> action, string? pane = null)
+            {
+                Call(frame, "SelectDomain", domain); await Frames();
+                Vector2 originalSize = page.Size;
+                try
+                {
+                    page.Size = new(originalSize.X, 260);
+                    Call(page, render); await Frames();
+                    ScrollContainer View() => Nodes(page).OfType<ScrollContainer>().Single(v => pane is null || v.Name == pane);
+                    View().ScrollVertical = 64; await Frames();
+                    int prior = View().ScrollVertical;
+                    Check(prior > 0, domain + " has scrollable content before editing " + locale);
+                    var control = action();
+                    Check(!control.Disabled, domain + " edit is available");
+                    control.EmitSignal(BaseButton.SignalName.Pressed); await Frames();
+                    Check(View().ScrollVertical == Math.Min(prior, (int)(View().GetVScrollBar().MaxValue - View().GetVScrollBar().Page)),
+                        $"{domain} edit retains offset {prior}, found {View().ScrollVertical} ({locale})");
+                }
+                finally { page.Size = originalSize; Call(page, render); await Frames(); }
+            }
+            var shop = Field<ShopSearchEditor>(frame, "_shopEditor");
+            var combat = Field<CombatRewardSearchEditor>(frame, "_combatEditor");
+            var transform = Field<TransformationSearchEditor>(frame, "_transformationEditor");
+            var neow = Field<NeowSearchEditor>(frame, "_neowEditor");
+            await EditBelowFold("shop", shop, "Render", () => Nodes(shop).OfType<Button>()
+                .Last(b => b.AccessibilityName == text.Get("query.shop.range.increase")));
+            await EditBelowFold("combat", combat, "Render", () => Nodes(combat).OfType<Button>()
+                .Last(b => b.AccessibilityName == text.Get("query.combat.range.increase")));
+            await EditBelowFold("transform", transform, "Render", () => Nodes(transform).OfType<Button>()
+                .First(b => b.Name.ToString().StartsWith("TransformationSourceToggle_", StringComparison.Ordinal)));
+            await EditBelowFold("neow", neow, "RenderEditor", () => Nodes(Find<Control>(neow, "NeowSources")).OfType<Button>()
+                .First(b => b.AccessibilityName.Length > 0 && !b.Disabled), "NeowSources");
+
+            var events = Field<EventSearchEditor>(frame, "_eventEditor");
+            var aroma = new ModelKey("EVENT", "AROMA_OF_CHAOS");
+            var unrest = new ModelKey("EVENT", "UNREST_SITE");
+            var shared = new ModelKey("EVENT", "RANWID_THE_ELDER");
+            var reward = new EventResultSearchCondition(EventResultConditionKind.EventRelicRarityRoll, shared)
+            {
+                RelicRarityBranch = EventRelicRarityBranch.GiveRelic, RelicRaritySelection = EventRelicRaritySelection.Any,
+                RelicRarity = RolltheSpire2.Core.Effects.Snapshots.EffectRelicRarity.Rare
+            };
+            var query = SearchQuery.Empty with { EventSequenceConstraints = [
+                new(1, null, SearchSequenceRangeMode.FirstN, 3, new([aroma], [], [])),
+                new(1, null, SearchSequenceRangeMode.FirstN, 3, new([unrest], [], [])),
+                new(2, null, SearchSequenceRangeMode.FirstN, 3, new([shared], [], [])),
+                new(2, null, SearchSequenceRangeMode.ExactSlot, 12, new([], [], [shared]))],
+                EventResultConditions = [reward] };
+            frame.RestoreDraft(empty with { Query = query }, render: false);
+            frame.Refresh(locale, text); Call(frame, "SelectDomain", "events"); await Frames();
+            Control Row(int index) => Find<Control>(events, "EventCondition" + index);
+            OptionButton Range(int index) => Find<OptionButton>(Row(index), "EventConditionRange");
+            async Task Select(OptionButton menu, int index)
+            {
+                menu.Select(index);
+                menu.EmitSignal(OptionButton.SignalName.ItemSelected, index);
+                await Frames();
+            }
+            Check(Row(0).FindChild("EventConditionAct", true, false) is null &&
+                Row(1).FindChild("EventConditionAct", true, false) is null, "Act 1 events have a fixed act");
+            Check(Range(3).Text == text.Format("query.event.condition.exact", 12) && Range(3).ItemCount == 10,
+                "a saved out-of-menu range stays visible until edited");
+            var act = Find<OptionButton>(Row(2), "EventConditionAct");
+            Check(act.ItemCount > 1 && act.GetGlobalRect().End.X < Range(2).GetGlobalRect().Position.X,
+                "a shared event exposes its available acts before its range");
+            int thirdAct = Enumerable.Range(0, act.ItemCount).Single(i => act.GetItemText(i) == text.Format("query.event.act", 3));
+            var toggle = Row(1).GetChildren().OfType<Button>().First(b => b is not OptionButton && b.Text.StartsWith("›"));
+            Check(Range(1).GetGlobalRect().End.X < toggle.GetGlobalRect().Position.X, "range menu precedes result configuration");
+            toggle.EmitSignal(BaseButton.SignalName.Pressed); await Frames();
+            await Select(Range(1), 9);
+            await Select(Find<OptionButton>(Row(2), "EventConditionAct"), thirdAct);
+            await Select(Range(2), 0);
+            await Select(Range(3), 6);
+            store.SaveWorkbench(frame.CaptureDraft()); store.FlushAll();
+            var reopened = new SearchWorkspace(stateRoot, false).LoadWorkbench()!;
+            frame.RestoreDraft(reopened, render: false); frame.Refresh(locale, text); Call(frame, "SelectDomain", "events");
+            await Frames();
+            var saved = frame.CaptureDraft().Query;
+            Check(saved.EventSequenceConstraints.Select(c => c.RangeValue).SequenceEqual([3, 10, 1, 7]) &&
+                saved.EventSequenceConstraints[2].Act == 3 && saved.EventResultConditions.Contains(reward) &&
+                saved.EventSequenceConstraints[3].RangeMode == SearchSequenceRangeMode.ExactSlot &&
+                saved.EventSequenceConstraints[3].Keys.Ban.Single() == shared, "edited rows, result, exclusion and exact slot survive reopen");
+            Row(1).GetChildren().OfType<Button>().First(b => b is not OptionButton && b.Text.StartsWith("›"))
+                .EmitSignal(BaseButton.SignalName.Pressed);
+            await Capture("event-conditions-" + locale);
+        }
         try
         {
             shell.Open(); await AwaitPageReady(root, shell); await Frames(8);
+            if (shell.FindChild("ConfirmSearchEnvironment", true, false) is Button confirm && confirm.IsVisibleInTree())
+                confirm.EmitSignal(BaseButton.SignalName.Pressed);
+            await Frames();
             root.GetViewport().NotifyMouseEntered();
             foreach (string locale in new[] { "zh", "en" })
             {
                 MegaCrit.Sts2.Core.Localization.LocManager.Instance.SetLanguage(locale == "zh" ? "zhs" : "eng");
                 store.SetLanguageOverride(locale); Call(shell, "RefreshLanguage");
                 var text = JsonUiTextProvider.CreateUi13(locale);
+                if (conditionLayoutOnly)
+                {
+                    await CheckConditionLayout(locale, text);
+                    continue;
+                }
                 frame.RestoreDraft(empty, render: false); frame.Refresh(locale, text); Call(frame, "SelectDomain", "boss"); await Frames();
                 Button[] secondBosses = Nodes(editor).OfType<Button>().Where(button => button.Name.ToString().StartsWith("SecondBoss3_", StringComparison.Ordinal)).ToArray();
                 Check(secondBosses.Length > 0, "actual A10 catalog exposes third-act second Boss");

@@ -171,9 +171,9 @@ internal sealed partial class CrystalSphereGuidance : Control
             if(progress==_solution.Steps.Length) ShowMessage("guide_done");
             else ShowMessage("guide_step",()=>[progress+1,_solution.Steps.Length,T(_solution.Steps[progress].Tool.ToString())]);
         }
-        catch (Exception ex) { RuntimeLog.WarnException("crystalGuideStopped=true", ex); Stop(); }
+        catch (Exception ex) { RuntimeLog.WarnException("crystalGuideStopped=true", ex); Stop("guide_failed"); }
     }
-    private void Stop() { _stopped = true; _cells.Clear(); ShowMessage("guide_stale"); QueueRedraw(); }
+    private void Stop(string key = "guide_stale") { _stopped = true; _cells.Clear(); ShowMessage(key); QueueRedraw(); }
     private void ObserveRewards()
     {
         if(_rewardGuide.Actions.IsEmpty) { _progress=_solution.Steps.Length;_cells.Clear();ShowMessage("guide_done");return; }
@@ -233,7 +233,7 @@ internal sealed partial class CrystalSphereGuidance : Control
                 _rewardHighlight=new(inv*rect.Position,inv*rect.End-inv*rect.Position);
             }
         }
-        catch(Exception ex) { RuntimeLog.WarnException("crystalRewardGuideStopped=true",ex);Stop(); }
+        catch(Exception ex) { RuntimeLog.WarnException("crystalRewardGuideStopped=true",ex);Stop("guide_failed"); }
         finally { QueueRedraw(); }
     }
     private void ShowRewardsComplete()

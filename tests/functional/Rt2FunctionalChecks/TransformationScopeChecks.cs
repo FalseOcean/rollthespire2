@@ -252,6 +252,12 @@ internal static class TransformationScopeChecks
             FamilyExecutionCoordinator.ResolveExecutionWindowSize(run, [scopedCpu, gpuBody]) == scopedCpu.WindowCapacity &&
             FamilyExecutionCoordinator.ResolveExecutionWindowSize(run, [gpuBody, scopedCpu]) == 1 << 24,
             "CPU T bounds dense entry and keeps the preceding GPU's default root window");
+        var parallelLead = slowCpu with { CpuWorkers = 16 };
+        Check(FamilyExecutionCoordinator.ResolveExecutionWindowSize(run, [parallelLead, scopedCpu]) == 16 * scopedCpu.WindowCapacity &&
+            FamilyExecutionCoordinator.ResolveExecutionWindowSize(run, [slowCpu, scopedCpu]) == scopedCpu.WindowCapacity &&
+            FamilyExecutionCoordinator.ResolveExecutionWindowSize(run, [scopedCpu, parallelLead]) == scopedCpu.WindowCapacity &&
+            FamilyExecutionCoordinator.ResolveExecutionWindowSize(run, [parallelLead with { MaximumRootWindowSize = 2048 }, scopedCpu]) == 2048,
+            "a compact replay gives the CPU lead one window per worker and respects hard public caps");
         var expandable = gpuBody with { SupportsStandaloneLargeWindow = true, LargeWindowRole = GpuLargeWindowRole.Dense };
         var requested = run with { RunOptions = run.RunOptions with { GpuRootBatchSize = 1 << 27 } };
         var expanded = FamilyExecutionCoordinator.WithGpuRootBatchSize(FamilyPlanner.InOrder([expandable, scopedCpu]), 1 << 27);
@@ -321,6 +327,39 @@ internal static class TransformationScopeChecks
                 [new("basic:0", starter, grovePool), new("basic:1", starter, grovePool)]),
             ResultRequirements = [new(["E.MORPHIC_GROVE", Pandora], Predicate.ContainsMultiset, 0, [target, target, target])]
         };
+        var narrowPool = Enumerable.Repeat(pool[1], 31).Prepend(pool[0]).ToArray();
+        var narrow = SearchCompiler.Compile(SearchQuery.Empty, context with
+        {
+            Authority = authority.WithEffectAuthority(effects with { TransformPool = narrowPool })
+        });
+        ScopedTransformationCountPlan Narrow(TransformationAggregateCondition condition) =>
+            ScopedTransformationCountPlan.TryCreate(new(narrow,
+                ExactSearchEvaluationProjection.Empty with { TransformationAggregate = condition.Normalize() },
+                CombatRewardRoutePolicyContract.None, narrow.SemanticFingerprint))
+                ?? throw new InvalidOperationException("The narrow counted stream must bind");
+        var eightAcrossTwelve = jointCondition with
+        {
+            PandoraCountOverride = 10,
+            ResultRequirements = [new(["E.MORPHIC_GROVE", Pandora], Predicate.ContainsMultiset, 0,
+                Enumerable.Repeat(target, 8).ToArray())]
+        };
+        check(Narrow(eightAcrossTwelve).CompileRequiredDrawPrefix() is { Draws: 7, Minimum: 3 },
+            "ten Pandora and two Grove draws allow five target copies outside the first seven Pandora draws");
+        check(Narrow(eightAcrossTwelve with
+        {
+            ResultRequirements = [new(["E.MORPHIC_GROVE", Pandora], Predicate.ContainsMultiset, 0, [target, target])]
+        }).CompileRequiredDrawPrefix() is null, "the Grove alone can supply both requested copies");
+        check(Narrow(eightAcrossTwelve with { Opening = TransformationOpening.NewLeaf }).CompileRequiredDrawPrefix() is null,
+            "an uncounted New Leaf draw moves the start of Pandora's stream");
+        var twoCards = TransformationCountPrefix.TryCompile(123, 3, 3, 2, 80,
+            i => i is 4 or 40, maxIntervals: 2);
+        check(twoCards is { Draws: 3, Minimum: 2, IntervalCount: 2 },
+            "three draws for two different target cards can miss either card on the first draw");
+        check(twoCards!.EstimateReplayFraction() is > 0.0018 and < 0.0019,
+            "the price credits two of three draws in either of two narrow ranges");
+        check(TransformationCountPrefix.TryCompile(123, 3, 3, 2, 80,
+            i => i is 4 or 40 or 60, maxIntervals: 2) is null,
+            "two high-word ranges cannot reject against three separated target ranges");
         var joint = Bind(jointCondition);
         check(joint.PackGpu()[0][2] == 2, "Grove and Pandora pack separate streams");
 
@@ -355,6 +394,8 @@ internal static class TransformationScopeChecks
             "interval cannot ignore prior draws or multiple contributing streams");
         check(overridePlan.PackGpu()[0][8] == aboveDeck, "the authored Pandora count can exceed the captured deck size");
         int changed = 0, shared = 0;
+        var jointSupply = joint.CompileSupplyCheck();
+        var afterLeafSupply = afterNewLeaf.CompileSupplyCheck();
         for (ulong root = 0; root < 64; root++)
         {
             var personal = new Xoshiro256StarStar(Beta111Profile.Instance.DeriveNamedStreamSeed(root, "transformations"));
@@ -362,9 +403,11 @@ internal static class TransformationScopeChecks
             bool second = personal.NextInt(2) == 0;
             if (first != second) changed++;
             check(afterNewLeaf.Matches(root) == second, "New Leaf advances Pandora even when only Pandora counts");
+            check(afterLeafSupply(root) == second, "CPU supply skips the opening output but advances its stream");
             var local = Beta109WorldRng.CreateEventLocal(root, 0, true, Beta111MorphicGroveProjector.EventEntry);
             bool grove = local.NextInt(2, "first committed basic") == 0 && local.NextInt(2, "second committed basic") == 0;
             if (first && grove) shared++;
+            check(jointSupply(root) == (first && grove), "CPU supply credits both event draws and the independent Ancient draw");
             check(joint.Matches(root) == (first && grove), "three targets require both Grove draws and the independent Pandora draw");
             bool supplied = first || second;
             for (int i = 2; i < aboveDeck; i++) supplied |= personal.NextInt(2) == 0;

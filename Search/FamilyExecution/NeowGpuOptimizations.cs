@@ -4,10 +4,11 @@ namespace RolltheSpire2.Search.FamilyExecution;
 // Independently adapted from the
 // methods in shion0528 (Egoistic今宵) resource.17, commit da82f7f9023c3d3598d50b8642e93f2801c37ccc.
 internal readonly record struct NeowGpuOptimizations(bool LeafyLazy = false, bool DrawIntervals = false,
-    bool GpuPrefix = false, bool CurseFirst = false, bool LeafyLocalPrefix = false, bool SuffixProducts = false)
+    bool GpuPrefix = false, bool CurseFirst = false, bool LeafyLocalPrefix = false, bool SuffixProducts = false,
+    bool LeafyStrikeCheckpoint = false, bool SuffixTiles = false, bool CompatibleSeedHash = false, bool FourSuffixTiles = false)
 {
     // Owner's current local trial must be available through normal Steam launch.
-    internal static NeowGpuOptimizations Production => new(true, true, true, true, LeafyLocalPrefix: true, SuffixProducts: true);
+    internal static NeowGpuOptimizations Production => new(true, true, true, true, LeafyLocalPrefix: true, SuffixProducts: true, LeafyStrikeCheckpoint: true, SuffixTiles: true, FourSuffixTiles: true);
     internal static NeowGpuOptimizations Capture() => Parse(Environment.GetEnvironmentVariable("RT2_SHION_GPU_TRIAL"));
     internal static NeowGpuOptimizations Parse(string? value)
     {
@@ -17,7 +18,10 @@ internal readonly record struct NeowGpuOptimizations(bool LeafyLazy = false, boo
             result = token switch {
                 "off" => result,
                 "on" => Production,
+                "no-suffix-tiles" => result with { SuffixTiles = false },
+                "no-four-suffix-tiles" => result with { FourSuffixTiles = false },
                 "no-suffix-products" => result with { SuffixProducts = false },
+                "no-leafy-strike-checkpoint" => result with { LeafyStrikeCheckpoint = false },
                 "leafy-lazy" => result with { LeafyLazy = true },
                 "draw-intervals" => result with { DrawIntervals = true },
                 "gpu-prefix" => result with { GpuPrefix = true },
@@ -28,24 +32,49 @@ internal readonly record struct NeowGpuOptimizations(bool LeafyLazy = false, boo
         return result;
     }
 
-    internal NeowGpuOptimizations Applicable(NeowFamilyGpuPlan plan, bool compact, bool ordinary = true) =>
-        !ordinary || plan.IsMultiplayer ? default : this with {
+    internal NeowGpuOptimizations Applicable(NeowFamilyGpuPlan plan, bool compact, bool ordinary = true)
+    {
+        if (!ordinary || plan.IsMultiplayer) return default;
+        bool suffixProducts = SuffixProducts && GpuPrefix && !compact && plan.UsesStagedDense && plan.UsesChildShuffle;
+        bool curseFirst = CurseFirst && !compact && NeowInternalFilterOrder.Compile(plan).Enabled;
+        bool firstDrawCheckpoint = LeafyStrikeCheckpoint && suffixProducts && plan.Meta[67] == 1 && LeafyLazy && DrawIntervals &&
+            NeowFamilyGpuExecutor.CompileOfferInterval(plan) is not null &&
+            NeowFamilyGpuExecutor.CompileTransformFirstDraw(plan) is not null;
+        bool tiles = SuffixTiles && firstDrawCheckpoint && !CompatibleSeedHash;
+        return this with {
             LeafyLazy = LeafyLazy && NeowFamilyGpuExecutor.SupportsLeafyLazy(plan),
             DrawIntervals = DrawIntervals && NeowFamilyGpuExecutor.SupportsDrawIntervals(plan, compact),
             GpuPrefix = GpuPrefix && !compact && plan.UsesStagedDense,
-            SuffixProducts = SuffixProducts && GpuPrefix && !compact && plan.UsesStagedDense && plan.UsesChildShuffle,
-            CurseFirst = CurseFirst && !compact && NeowInternalFilterOrder.Compile(plan).Enabled,
+            SuffixProducts = suffixProducts,
+            CurseFirst = curseFirst,
+            LeafyStrikeCheckpoint = firstDrawCheckpoint,
+            SuffixTiles = tiles,
+            FourSuffixTiles = FourSuffixTiles && tiles,
+            CompatibleSeedHash = CompatibleSeedHash && suffixProducts,
             LeafyLocalPrefix = LeafyLocalPrefix && !compact && plan.UsesLeafyPreGate && !plan.UsesStagedDense
         };
+    }
 
     internal NeowGpuOptimizations ForStagedSharedPhial(NeowFamilyGpuPlan plan, bool compact) =>
         compact || !plan.UsesStagedDense ? default : new(
             DrawIntervals: DrawIntervals && NeowFamilyGpuExecutor.SupportsDrawIntervals(plan, compact: false),
-            GpuPrefix: GpuPrefix, SuffixProducts: SuffixProducts && GpuPrefix && plan.UsesChildShuffle);
+            GpuPrefix: GpuPrefix, SuffixProducts: SuffixProducts && GpuPrefix && plan.UsesChildShuffle,
+            CompatibleSeedHash: CompatibleSeedHash && SuffixProducts && GpuPrefix && plan.UsesChildShuffle);
+    // Dense roots always enter stage 0. The next compact stage owns the exact
+    // recheck before its own predicate, for both public and private output.
+    internal int? LeafyCheckpointStage => !LeafyStrikeCheckpoint ? null : CurseFirst ? 4 : 1;
+
     internal string Revision => (LeafyLazy ? ".ShionLeafyLazy.v1" : "") +
         (DrawIntervals ? ".ShionDrawIntervals53.v1" : "") + (GpuPrefix ? ".ShionGpuPrefix.v1" : "") +
         (CurseFirst ? ".ShionCurseFirst.v2" : "") + (SuffixProducts ? ".DenseSuffixProducts.20261207.v1" : "") +
-        (LeafyLocalPrefix ? ".LeafyDenseLocalPrefix.20261027.v1" : "");
+        (SuffixTiles ? ".DenseTwoCharacterTiles.v1" : "") + (FourSuffixTiles ? ".FourSuffixTiles.v1" : "") +
+        (CompatibleSeedHash ? ".CompatibleSeedHash.Rotate23Table.v1" : "") +
+        (LeafyLocalPrefix ? ".LeafyDenseLocalPrefix.20261027.v1" : "") +
+        (LeafyCheckpointStage switch {
+            1 => ".LeafyStrikeAtPair.HighWord.20261208.v1",
+            4 => ".LeafyStrikeCheckpoint.HighWord.20261208.v1",
+            _ => ""
+        });
 
     // Generated operation structure, not target IDs or bucket positions. Old
     // pool membership alone cannot distinguish one interval from two intervals.
@@ -59,12 +88,8 @@ internal readonly record struct NeowGpuOptimizations(bool LeafyLazy = false, boo
         if (DrawIntervals && !compact && plan.UsesStagedDense && plan.Meta[39] is > 0 and <= 10 &&
             NeowStaticDrawGateCompiler.TryCompileRanks((int)plan.Meta[39],
                 i => (plan.Meta[69] & (1u << i)) == 0 && plan.Meta[71 + i] != uint.MaxValue, 2, out var c)) curse = Arity(c!);
-        if (DrawIntervals && plan.UsesLeafyPreGate && plan.Conditions[20] == 2 &&
-            NeowStaticDrawGateCompiler.TryCompilePool(plan.Strike, (int)plan.Meta[58], [plan.Conditions[21]], 2, out var s0) &&
-            NeowStaticDrawGateCompiler.TryCompilePool(plan.Strike, (int)plan.Meta[58], [plan.Conditions[22]], 2, out var s1) &&
-            NeowStaticDrawGateCompiler.TryCompilePool(plan.Defend, (int)plan.Meta[59], [plan.Conditions[21]], 2, out var d0) &&
-            NeowStaticDrawGateCompiler.TryCompilePool(plan.Defend, (int)plan.Meta[59], [plan.Conditions[22]], 2, out var d1))
-            leafy = [Arity(s0!), Arity(s1!), Arity(d0!), Arity(d1!)];
+        if (DrawIntervals && NeowFamilyGpuExecutor.CompileLeafyIntervals(plan) is { } pair)
+            leafy = [Arity(pair.Strike0), Arity(pair.Strike1), Arity(pair.Defend0), Arity(pair.Defend1)];
         var finalCurse = CurseFirst ? NeowInternalFilterOrder.Compile(plan) : null;
         string work = ";N.GeneratedWork.20261027.v1:" + System.Text.Json.JsonSerializer.Serialize(new {
             CurseIntervalComparisons = curse, LeafyIntervalComparisons = leafy,

@@ -30,7 +30,6 @@ internal sealed partial class SeedLibraryCanvas
     private string _checkEnvironment = "";
     private long _plannedRevision = -1;
     private bool _planNeeded = true, _verdictsChanged;
-    private int _totalChecks;
     private readonly Version? _currentGameVersion;
     private SavedSeedCheckWindow HistoryWindow(QueryHistoryEntry history, PersistedSearchResult result)
     {
@@ -87,7 +86,7 @@ internal sealed partial class SeedLibraryCanvas
     private void ResetChecks()
     {
         StopChecking(); _verdicts.Clear(); _favoriteKeys.Clear(); _lobbyQueryKeys.Clear();
-        _planNeeded = true; _verdictsChanged = false; _totalChecks = 0; _plannedRevision = -1;
+        _planNeeded = true; _verdictsChanged = false; _plannedRevision = -1;
         _checkEnvironment = CheckEnvironment();
     }
 
@@ -158,11 +157,9 @@ internal sealed partial class SeedLibraryCanvas
         foreach (var group in groups.Values) _waiting.Enqueue(group);
         if (_section == LibrarySection.Favorites)
             foreach (var old in _verdicts.Keys.Where(k => !wanted.Contains(k)).ToArray()) _verdicts.Remove(old);
-        _totalChecks = wanted.Count;
         _plannedRevision = _historyStore!.ResultsRevision;
         _planNeeded = false;
         _verdictsChanged = true;
-        UpdateCheckStatus();
     }
 
     private void PollRecheck(double delta)
@@ -217,7 +214,7 @@ internal sealed partial class SeedLibraryCanvas
     {
         RuntimeIssueLedger.Current.Record(ex, "SavedSeedQueryCheckFailed", nameof(SeedLibraryCanvas),
             "CheckSavedQuery", "runtime.issue.manual_validation_failed", correlationId: group.Key);
-        FinishGroup(group, null, ex.Message);
+        FinishGroup(group, null, "SavedSeedRecheckFailed");
     }
 
     private void FinishGroup(CheckGroup group, Dictionary<string, PersistedSearchResult>? results, string issue)
@@ -226,7 +223,6 @@ internal sealed partial class SeedLibraryCanvas
             _verdicts[(group.Key, seed)] = results?.GetValueOrDefault(seed) ?? new PersistedSearchResult
                 { Seed = seed, ValidationDisposition = SearchDisposition.Unknown, ValidationIssue = issue };
         _verdictsChanged = true;
-        UpdateCheckStatus();
     }
 
     private string CurrentCheckStatus(PersistedSearchResult result) => result.ValidationDisposition switch

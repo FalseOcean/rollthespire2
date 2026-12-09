@@ -29,8 +29,10 @@ internal sealed partial class CombatRewardReplay
     internal RngSemanticProfileId RngSemantics { get; }
     internal bool UsesChildShuffle => RuntimeProfilePolicies.UsesChildStreamShuffle(RngSemantics);
     internal string RuleRevision => UsesChildShuffle ? ".Modern113" : "";
+    internal (double Entered, double CardGroups)? CpuPotionAssignmentWork { get; }
     internal bool UsesCpuAssignmentEarly => _assignmentEarly is not null;
-    internal string CpuAssignmentRevision => UsesCpuAssignmentEarly ? ".StreamingAssignmentEarly.20261031.v1" : "";
+    internal string CpuAssignmentRevision => !UsesCpuAssignmentEarly ? "" : ".StreamingAssignmentEarly.20261031.v1" +
+        (Plan.PotionAssignmentTargets.Length > 0 ? ".PotionAssignmentBeforeCards.v1" : "");
     internal string CpuRevision => "C.CombatReward.Cpu.AuthoredPrefix.20261013.v2" +
         (UsesNeutralWitness ? CombatRewardNeutralWitness.Revision : "") +
         (UsesObservedOpening ? CombatRewardObservedOpening.Revision : "") +
@@ -207,6 +209,8 @@ internal sealed partial class CombatRewardReplay
         CanUsePotionPrefix = request.Authority.CanUseCurrentModel && request.Authority.PlayersCount == 1 &&
             request.ProfileId == Compatibility.RuntimeProfileId.Beta111 && Plan.CardPoolAuthorityExact && Plan.PotionPoolAuthorityExact &&
             !Plan.CollectionFilterRequested && Plan.Predicates.Length > 0 && Plan.Predicates.All(p => !p.IsAnyBattle && !p.HasCardPredicate);
+        CpuPotionAssignmentWork = FamilyAuxiliaryEvidence.Read<(double, double)?>("C.CombatReward", "CpuPotionAssignmentWork",
+            () => CombatRewardWorkEstimate.PotionAssignmentWork(this), null, request.SnapshotFingerprint);
     }
 
     // Capture once for this immutable replay; per-candidate calls only read the

@@ -46,17 +46,20 @@ internal static partial class ModernCapsuleRelicFamily
             HasConditionalProjections = projection is not null,
             SurvivalResolver = projection is null ? null : projection.Survival
         };
+        // Let a parallel lead feed its workers and the next family before
+        // handing a tiny population to Exact. Each private CPU chunk stays 8192.
+        int window = Math.Max(CpuFilterExecution.Capacity, workers * 2048);
         var capsule = new FilterBodyDescription(preparation, Revision, profile.ProfileId)
         {
             InputIdentity = model.SnapshotFingerprint,
             PlayersCount = model.Authority.PlayersCount,
             CpuWorkers = workers,
-            WindowCapacity = CpuFilterExecution.Capacity,
+            WindowCapacity = window,
             CpuChunkCapacity = CpuFilterExecution.Capacity,
             Cost = new() { PartyChild = new(AllowsHistoricalEnvelope: false),
-                Quote = (_, geometry, _) => plan.QuoteCpu(workers, geometry) },
+                Quote = (_, geometry, _) => plan.QuoteCpu(workers, window, geometry) },
             PerformanceProjection = compact => CpuFilterExecution.Describe(RelicFamily.Id, Revision,
-                workers, CpuFilterExecution.Capacity, true, false, compact),
+                workers, window, true, false, compact),
             CreateExecution = (self, _) => new CpuFilterExecution(self, profile, plan.Matches, numericalRoots: true)
         };
         RelicPreparation? ordinary = null;

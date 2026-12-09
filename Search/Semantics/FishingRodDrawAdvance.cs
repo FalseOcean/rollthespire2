@@ -6,7 +6,7 @@ namespace RolltheSpire2.Search.Semantics;
 
 internal static class FishingRodDrawAdvance
 {
-    private const int StepLimit = 1024;
+    internal const int StepLimit = 1024;
     private static readonly Lazy<State[][]> Powers = new(BuildPowers);
 
     internal static Xoshiro256StarStar Advance(Xoshiro256StarStar stream, int calls)
@@ -21,6 +21,30 @@ internal static class FishingRodDrawAdvance
         for (int remaining = calls; remaining != 0; remaining &= remaining - 1)
             state = Apply(Powers.Value[BitOperations.TrailingZeroCount(remaining)], state);
         return Xoshiro256StarStar.FromState(state.S0, state.S1, state.S2, state.S3, checked(stream.CallCount + calls));
+    }
+
+    // The xoshiro output is taken from S1 before the next transition.
+    // Each input byte contributes independently to S1 after a fixed jump.
+    internal static ulong[] CompileOutputWord(int calls)
+    {
+        var lookup = new ulong[32 * 256];
+        for (int b = 0; b < 32; b++)
+        {
+            int offset = b * 256;
+            for (int bit = 0; bit < 8; bit++)
+            {
+                ulong mask = 1UL << (b % 8 * 8 + bit);
+                var basis = Xoshiro256StarStar.FromState(b / 8 == 0 ? mask : 0, b / 8 == 1 ? mask : 0,
+                    b / 8 == 2 ? mask : 0, b / 8 == 3 ? mask : 0);
+                lookup[offset + (1 << bit)] = Advance(basis, calls).State.S1;
+            }
+            for (int value = 1; value < 256; value++)
+            {
+                int rest = value & (value - 1);
+                if (rest != 0) lookup[offset + value] = lookup[offset + rest] ^ lookup[offset + (value - rest)];
+            }
+        }
+        return lookup;
     }
 
     private static State[][] BuildPowers()

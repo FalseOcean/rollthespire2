@@ -11,8 +11,13 @@ internal static class NeowPartyReplay
     private static readonly ulong PotionHash = XxHash64.Hash("combat_potion_generation"u8, 0);
     internal static NeowReplayObservation Observe(ulong root, NeowReplayPlan plan)
     {
-        var authority = plan.Authority;
         byte curse = ObserveCurse(root, plan, out var rng);
+        return ObserveAfterCurse(root, plan, curse, rng);
+    }
+
+    internal static NeowReplayObservation ObserveAfterCurse(ulong root, NeowReplayPlan plan, byte curse, Beta110FastRng rng)
+    {
+        var authority = plan.Authority;
         Span<byte> positive = stackalloc byte[17];
         var identity = authority.Identity.ForCurse(curse);
         identity.FixedCandidates.CopyTo(positive);

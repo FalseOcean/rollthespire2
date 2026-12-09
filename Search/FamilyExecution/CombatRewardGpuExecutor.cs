@@ -25,6 +25,7 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
     private readonly List<Rid> _owned = new();
     private readonly Rid[] _batch, _header, _input, _output, _uniforms;
     private readonly Rid _pipeline;
+    private readonly Rid _prefixHashes;
     private readonly int _groupingK;
     private readonly int _owner = System.Environment.CurrentManagedThreadId;
     private readonly int _routes;
@@ -59,6 +60,16 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
             Rid[] buffers=[default,Buffer(plan.Meta),Buffer(plan.ObservedBonesIds.Length > 0 ? plan.ObservedBonesIds : [0]),Buffer(plan.Pools),Buffer(plan.Ids),Buffer(plan.ObservedOpeningData.Length > 0 ? plan.ObservedOpeningData : [0]),
                 Buffer(plan.Predicates),Buffer(plan.Targets),default,default,default];
             string source=plan.ShaderSource(forceGeneric);
+            if (_privateInput)
+            {
+                _prefixHashes = Buffer(NeowPrefixHashCache.SuffixProducts.Words);
+                buffers = [..buffers, _prefixHashes];
+                string helper = FamilyGpuComputeUtility.LoadEmbeddedShader("CombatRewardCompactRoot.glsl").Replace(
+                    "/*__TABLE_OFFSET__*/", NeowPrefixHashCache.SuffixProducts.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
+                source = GpuIntegerNumerics.ReplaceUnique(source,"void main(){", helper + "\nvoid main(){","C");
+                source = GpuIntegerNumerics.ReplaceUnique(source,
+                    "cr_hash_seed12(cr_make_u64(batch_meta.values[0],batch_meta.values[1])+uint64_t(ordinal))", "cr_compact_root(ordinal)", "C");
+            }
             const string compactWrite = "output_ordinals.values[output_base+rank]=ordinal;";
             bool prefix = _privateInput && privateOutput is null && source.Contains(compactWrite, StringComparison.Ordinal);
             _emptyHeader = new uint[HeaderWords + (prefix ? PrefixCapacity : 0)];
@@ -145,6 +156,14 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
         var watch=Stopwatch.StartNew(); var survivors=new List<ulong>();
         double upload=0,sync=0,read=0,widen=0; long bytes=0; int dispatches=0,groups=0;
         int conditionalKeeps=0; uint conditionalReasons=0; bool observedCountsAvailable=true;
+        // Keep the ordinary codec for thin tails. Bulk resident ordinals index a
+        // table for their original logical batch, before any dispatch subwindows.
+        bool cachedPrefix = _privateInput && inputCount >= 8192 && input.Batch.BatchBase <= NeowPrefixHashCache.SpaceSize &&
+            (ulong)input.Batch.BatchCandidateCount <= NeowPrefixHashCache.SpaceSize - input.Batch.BatchBase;
+        if (cachedPrefix)
+            FamilyGpuComputeUtility.Update(_rd, _prefixHashes, NeowPrefixHashCache.BuildTable(
+                input.Batch.BatchBase, input.Batch.BatchCandidateCount, GpuRootWindow.Maximum), "C.PrefixHash");
+        uint inputMode = dense ? 0u : cachedPrefix ? 2u : 1u;
         if (resident) FamilyGpuComputeUtility.Update(_rd,_header[0],_emptyHeader,"C.PrivateHeader");
         for(int offset=0;offset<inputCount;)
         {
@@ -156,7 +175,7 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
                 token.ThrowIfCancellationRequested();
                 int windowOffset=offset+slot*_windowCapacity,count=Math.Min(_windowCapacity,inputCount-windowOffset);
                 FamilyGpuComputeUtility.Update(_rd,_batch[slot],[(uint)input.Batch.BatchBase,(uint)(input.Batch.BatchBase>>32),
-                    (uint)input.Batch.BatchCandidateCount,(uint)count,dense?0u:1u,(uint)(_privateOutput?.ElementCapacity ?? _windowCapacity),(uint)windowOffset,(uint)_routes],"C.Batch");
+                    (uint)input.Batch.BatchCandidateCount,(uint)count,inputMode,(uint)(_privateOutput?.ElementCapacity ?? _windowCapacity),(uint)windowOffset,(uint)_routes],"C.Batch");
                 if (!resident) FamilyGpuComputeUtility.Update(_rd,_header[slot],_emptyHeader,"C.Header");
                 if(!input.IsDense)
                     FamilyGpuComputeUtility.UpdateBytes(_rd,_input[slot],FamilyGpuComputeUtility.PackAbi1UInt32(input,windowOffset,count),"C.CompactInput");

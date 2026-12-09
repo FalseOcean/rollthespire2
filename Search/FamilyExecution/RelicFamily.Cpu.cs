@@ -17,6 +17,9 @@ internal static partial class RelicFamily
         string revision = shop is not null ? "R.Relic.Cpu.ShopBackPrefix.20261016.v2" : ordinary is not null
             ? "R.Relic.Cpu.TrackedPositions.20261016.v3" : "R.Relic.Cpu.Reference.20260912.v1";
         if (plan.Pool.UsesChildShuffle) revision += ".Modern113";
+        string prefixRevision = shop?.UsesDirectShop == true ? ".OrderedShopDraws.v1" :
+            plan.RequiredPrefixMask() != 0 ? ".RequiredPrefixMask.v1" : "";
+        revision += prefixRevision;
         if (shop?.FirstRawRejectProbability > 0) revision += ".OrderedFirstRaw.v1";
         bool numericalRoots = profile.ProfileId == RuntimeProfileId.Beta111;
         FamilyConditionPerformanceProjection Condition(bool compact) => CpuFilterExecution.Describe(Id, revision, workers, 65536, numericalRoots, false, compact);
@@ -39,6 +42,7 @@ internal static partial class RelicFamily
             WindowCapacity = 65536, CpuChunkCapacity = CpuFilterExecution.Capacity, CpuWorkers = workers,
             PerformanceProjection = Condition,
             Cost = new() {
+                PartyChild = new(AllowsHistoricalEnvelope: prefixRevision.Length == 0, NumericalRevision: prefixRevision),
                 CanonicalScope = authority.PlayersCount == 1, CanonicalWorkShape = _ => FamilyCanonicalCostShape.DescribeRelic(plan),
                 CalibrationQuote = Raw,
                 Quote = (selected, geometry, _) => FamilyCanonicalMeasuredCost.TryDenseQuote(selected, geometry) ??

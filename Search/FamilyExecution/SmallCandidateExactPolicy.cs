@@ -19,6 +19,13 @@ internal sealed class SmallCandidateExactPolicy
 
     internal static bool ShouldHandoff(int count) => count is > 0 and <= MaximumCandidates;
 
+    internal static bool SkippedEntireBody(IReadOnlyList<string> coverage, IReadOnlyList<string> skipped)
+    {
+        foreach (string obligation in coverage)
+            if (!skipped.Contains(obligation)) return false;
+        return coverage.Count > 0;
+    }
+
     internal void Observe(string completedPrefix, IReadOnlyList<string> unexecutedCoverage, int count)
     {
         if (ShouldHandoff(count)) ObserveSkippedCoverage(unexecutedCoverage);

@@ -99,6 +99,41 @@ internal static class FamilyWorkEstimateChecks
                     seed, owner, RolltheSpire2.Compatibility.Beta111Profile.Instance, true).RelicKeys, [])) {
                     Conditions = cases.Single(c => c.Id == "S.MerchantShopColorless").Query }).ToArray() };
             var tableRequest = SearchPreparationCompiler.Compile(SearchCompiler.Compile(table, party), new(seed, 65536, 16, 4)).Plan!;
+            var partyPreferences = FilterExecutionPreferences.From(tableRequest.RunOptions);
+            const string residentRevision = ".BulkResidentOrdinalPrefix.v1";
+            string Revision(string first, string second, bool gpu, bool compact = false, bool privateChain = false)
+            {
+                FilterBodyDescription Stage(string revision) => new(new PreparedFilter("R.Relic"), "test", tableRequest.Model.ProfileId)
+                {
+                    UsesGpu = gpu,
+                    BindPrivate = privateChain ? (_, _, _) => throw new NotSupportedException() : null,
+                    Cost = new() { PartyChild = revision == residentRevision ? new(ResidentInputRevision: revision) :
+                        new(NumericalRevision: revision) }
+                };
+                return PartyFamily.Prepare(tableRequest.Model, partyPreferences, [new(0, Stage(first)), new(1, Stage(second))])
+                    .ResolveConditionPerformance(compact).PhysicalImplementationRevision;
+            }
+            string integerRevision = ".IntegerRne.20261025.v1", maskRevision = ".RequiredPrefixMask.v1";
+            string originalParty = Revision("", "", true);
+            Check(Revision(integerRevision, integerRevision, true).Replace(integerRevision, "") == originalParty &&
+                Revision(integerRevision, "", true) == Revision("", integerRevision, true),
+                "legacy integer numerical modes retain the existing table-level revision");
+            Check(Revision(integerRevision + maskRevision, integerRevision, true)
+                    .Replace(".Slot0" + maskRevision, "") == Revision(integerRevision, integerRevision, true),
+                "a personal kernel can carry its arithmetic shape and the shared integer numerical mode together");
+            Check(Revision(maskRevision, "", true).Replace(".Slot0" + maskRevision, "") == originalParty &&
+                Revision("", maskRevision, true).Contains(".Slot1" + maskRevision) &&
+                Revision(maskRevision, "", false).Contains(".Slot0" + maskRevision),
+                "changed personal GPU and CPU arithmetic is identified by seat in the wrapper revision");
+            Check(Revision(residentRevision, residentRevision, true) == originalParty &&
+                Revision(residentRevision, residentRevision, true, privateChain: true)
+                    .Replace(".Slot1" + residentRevision, "") == Revision("", "", true, privateChain: true) &&
+                Revision(residentRevision, residentRevision, true, true, true)
+                    .Replace(".Slot0" + residentRevision, "").Replace(".Slot1" + residentRevision, "") ==
+                    Revision("", "", true, true, true) &&
+                Revision(residentRevision, residentRevision, true, true, true).Contains(".Slot0" + residentRevision) &&
+                Revision(residentRevision, residentRevision, true, privateChain: true).Contains(".Slot1" + residentRevision),
+                "only the resolved private-input seats split the dense/compact historical wrappers");
             foreach (bool gpu in new[] { false, true })
             {
                 var plan = FamilyExecutionCoordinator.Plan(tableRequest, gpu);
@@ -245,21 +280,28 @@ internal static class FamilyWorkEstimateChecks
         var old = Work(plan with { Pool = pool with { RngSemantics = RolltheSpire2.Compatibility.RngSemanticProfileId.Modern110 } });
         check(modern.ParentSteps == 2 && modern.ChildInitializations == 1 && old.ParentSteps == 3 && old.ChildInitializations == 0,
             "R charges one parent advance per modern skipped bucket and one fork at the observed Shop");
-        check(modern.ShopEntries == 4 && Math.Abs(modern.ShopDraws - (1 + .25 + 1d / 12)) < 1e-10,
-            "R initializes the full Shop bucket but rejects ordered mismatches after each eligible slot");
+        check(modern.DirectShop && modern.ShopEntries == 0 && Math.Abs(modern.ShopDraws - (1 + .25 + 1d / 12)) < 1e-10,
+            "R prices only the surviving direct draw positions for an all-sellable ordered Shop");
         var expanded = pool with { DenseRelicIds = [0, ..pool.DenseRelicIds], EntryFlags = [0, ..pool.EntryFlags],
             BucketOffsets = [0, 5, 9], BucketLengths = [5, 4, 3], MaxBucketLength = 5 };
         check(Work(plan with { Pool = expanded }) == modern &&
             Work(plan with { Pool = expanded with { RngSemantics = RolltheSpire2.Compatibility.RngSemanticProfileId.Modern110 } })
                 .ParentSteps == old.ParentSteps + 1,
             "an extra item in a skipped bag costs a parent step only in the old continuous stream");
-        var gated = RelicShopCpuPlan.TryCompile(plan)!;
-        var gatedWork = RelicCpuWorkEstimate.Describe(plan, gated.OrdinaryBucketCount, gated.Bucket, null,
+        var swapped = plan with { ShopPredicates = [new(3, 0, [1, 4, 3])] };
+        check(swapped.CompileOrderedShopDraws()!.SequenceEqual(new[] { 0, 0, 0 }),
+            "earlier required Shop tails relocate the later required identities");
+        check((swapped with { ShopPredicates = [new(3, 0, [1, 4, ushort.MaxValue])] }).CompileOrderedShopDraws()!
+                .SequenceEqual(new[] { 0, 0 }), "trailing wildcard shops need no observation");
+        var selective = plan with { Pool = pool with { EntryFlags = [0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1] } };
+        var gated = RelicShopCpuPlan.TryCompile(selective)!;
+        var gatedWork = RelicCpuWorkEstimate.Describe(selective, gated.OrdinaryBucketCount, gated.Bucket, null,
             gated.FirstRawRejectProbability);
-        check(gated.FirstRawRejectProbability == .75 && gatedWork.FirstRawChecks == 1 && gatedWork.ShopEntries == 1 &&
-            Math.Abs(gatedWork.ShopDraws - (modern.ShopDraws - .75)) < 1e-10 &&
-            Math.Abs(gatedWork.Probes - (modern.Probes - .75)) < 1e-10,
-            "only roots surviving a sellable first-tail mismatch pay for Shop initialization and replay");
+        var genericWork = Work(selective);
+        check(gated.FirstRawRejectProbability == .5 && gatedWork.FirstRawChecks == 1 && gatedWork.ShopEntries == 2 &&
+            Math.Abs(gatedWork.ShopDraws - (genericWork.ShopDraws - .5)) < 1e-10 &&
+            Math.Abs(gatedWork.Probes - (genericWork.Probes - .5)) < 1e-10,
+            "an ineligible Shop entry retains first-raw rejection and the filtered permutation");
         check(RelicShopCpuPlan.TryCompile(plan with { Pool = pool with {
                 RngSemantics = RolltheSpire2.Compatibility.RngSemanticProfileId.Modern110 } })!.FirstRawRejectProbability == 0 &&
             RelicShopCpuPlan.TryCompile(plan with { ShopPredicates = [new(3, 0, [ushort.MaxValue, 1, 2])] })!
@@ -278,7 +320,7 @@ internal static class FamilyWorkEstimateChecks
         var ordinary = Work(plan with { Predicates = [new(0, 0, 1, 0, 1, 0, 0, 0, 0)], PredicateTargetIndexes = [0],
             ShopPredicates = [], PositiveDepthByLane = [1, 0, 0, 0], TrackedCountsByLane = [1, 0, 0, 0],
             TrackedInitialPositions = [0], LastRequiredBucket = 2 });
-        check(ordinary.ParentSteps == 3 && ordinary.ActiveShuffleSteps == 2 && ordinary.ShopEntries == 0,
+        check(ordinary.ParentSteps == 3 && Math.Abs(ordinary.MaskDraws - (1 + 2d / 3)) < 1e-10 && ordinary.ShopEntries == 0,
             "ordinary tracked CPU work skips the unobserved Shop in one parent step");
         var sparse = modern.Quote(new(true, false, 65536), 1)!;
         var dense = modern.Quote(new(false, false, 65536), 1)!;

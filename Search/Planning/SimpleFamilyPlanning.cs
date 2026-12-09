@@ -48,7 +48,7 @@ public static partial class FamilyExecutionCoordinator
             {
                 var local = FamilyAuxiliaryEvidence.Read<FilterBodyDescription?>(nameof(FamilyExecutionCoordinator),
                     "SimpleModernNeowCapsuleLocalUnit", () =>
-                        ModernNeowCapsuleComposite.TryCreate(model, replay, nBody, rBody, allowFloat64Units, out var unit) ? unit : null,
+                        ModernNeowCapsuleComposite.TryCreate(model, replay, nBody, rBody, allowFloat64Units, out var unit, preferences.UseCompatibleSeedHash) ? unit : null,
                     null, request.SnapshotFingerprint);
                 if (local is not null)
                 {

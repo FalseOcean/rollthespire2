@@ -8,8 +8,20 @@ internal static class AncientOptionWorkEstimate
         FamilyPhysicalQuoteRequest geometry, bool cpu, int workers = 1)
     {
         double ns = 0;
-        foreach (var p in plan.OptionPlans)
+        var options = cpu ? plan.CpuOptionPlans : plan.OptionPlans;
+        int trackedDarv = 0;
+        foreach (var p in options)
         {
+            if (cpu && plan.CpuTracksDarv(p))
+            {
+                // Rounded P1 reference for the eleven-group menu. The parent
+                // advances once per group and the child checks at most one swap
+                // per group. Early rejection can reduce this work.
+                int groups = p.Pools.Count(pool => pool.Role == WorldFastAncientOptionPoolRole.DarvValid);
+                ns += 64d * (groups + 1) / 12;
+                trackedDarv++;
+                continue;
+            }
             double baseline = cpu ? p.Generator switch {
                 WorldFastAncientOptionGeneratorKind.Darv => 275,
                 WorldFastAncientOptionGeneratorKind.Nonupeipe or WorldFastAncientOptionGeneratorKind.Tanx or WorldFastAncientOptionGeneratorKind.Vakuu => 195,
@@ -40,9 +52,21 @@ internal static class AncientOptionWorkEstimate
             request.Evaluation.AncientSeaGlassTargetFilters.Sum(f => f.Keys.Any.Count + f.Keys.All.Count + f.Keys.Ban.Count);
         int referenceRows = plan.PricingReferenceRows;
         if (referenceRows > 0) ns += referenceRows * (cpu ? 640 : 4);
-        if (plan.OptionPlans.Count == 0 && referenceRows == 0) ns = cpu ? 30 : .15;
+        if (options.Count == 0 && referenceRows == 0) ns = cpu ? 30 : .15;
         ns += probes * (cpu ? 5 : .03);
-        string basis = FormattableString.Invariant($"A.AncientGenerators.20260910-FamilyCostClosure.20260913;Generators={plan.OptionPlans.Count};ReferenceRows={referenceRows};Scratch={plan.ScratchWords};Probes={probes};RuntimePoolCounts;GeneratorSumEnvelope;NoAssumedBranchReach;NumericalVariant={plan.NumericalVariant};IntegerUsesOperationEstimateNotNativeMeasurement");
+        string basis = FormattableString.Invariant($"A.AncientGenerators.20260910-FamilyCostClosure.20260913;Generators={options.Count};ReferenceRows={referenceRows};Scratch={plan.ScratchWords};Probes={probes};RuntimePoolCounts;GeneratorSumEnvelope;NoAssumedBranchReach;NumericalVariant={plan.NumericalVariant};IntegerUsesOperationEstimateNotNativeMeasurement");
+        if (cpu && options.Count != plan.OptionPlans.Count) basis += $";ExcludedMenuRows={plan.OptionPlans.Count - options.Count}";
+        if (trackedDarv != 0)
+        {
+            basis += $";DarvTrackedMenus={trackedDarv};Darv11GroupP1EstimateNs=64";
+            if (geometry.CompactInput)
+            {
+                // A compact ordinal recovers its seed and hash once before
+                // evaluating any menus. The dense menu anchor uses a bound root.
+                ns += 24;
+                basis += ";CompactRootRecoveryNs=24";
+            }
+        }
         return cpu ? FamilyCoarsePricing.Cpu("A.AncientOption", referenceRows > 0 ? "A.ReferenceRows" : "A.GeneratorWork", ns, workers, geometry, basis) :
             FamilyCoarsePricing.Gpu("A.AncientOption", "A.GeneratorWork", ns, plan.Capacity, geometry, basis, 160);
     }

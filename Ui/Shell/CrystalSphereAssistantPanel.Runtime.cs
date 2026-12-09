@@ -14,6 +14,7 @@ internal sealed partial class CrystalSphereAssistantPanel
     private bool _exited;
     private string _emptyStatusKey="refresh_first";
     private Exception? _captureFault;
+    private bool _guideStartFailed;
 
     internal CrystalPredictionSession.Checkpoint? SuspendSession() => Calculation.SuspendSession();
     internal void RestoreSession(CrystalPredictionSession.Checkpoint checkpoint)
@@ -46,7 +47,7 @@ internal sealed partial class CrystalSphereAssistantPanel
     }
     internal void ShowSnapshot(CrystalSphereLiveSnapshot snapshot, bool startDiscovery=true)
     {
-        InvalidatePresentation();_captureFault=null;_branch.Clear();
+        _guideStartFailed=false;InvalidatePresentation();_captureFault=null;_branch.Clear();
         foreach(var branch in snapshot.Branches) _branch.AddItem(T(branch.Mode)+(branch.Mode=="Remaining"?" · "+string.Format(T("remaining"),branch.Snapshot.Remaining):""));
         _branch.Select(0);Calculation.Begin(snapshot,0,_avoidCurse.ButtonPressed,_includeDriftwood.ButtonPressed,_includeEnchantments.ButtonPressed,startDiscovery);
         _presentationSceneValidated=false;Render();
@@ -55,7 +56,7 @@ internal sealed partial class CrystalSphereAssistantPanel
     private void BeginBranch(bool start)
     {
         if(Calculation.Snapshot==null) return;
-        InvalidatePresentation();Calculation.Begin(Calculation.Snapshot,_branch.Selected,_avoidCurse.ButtonPressed,
+        _guideStartFailed=false;InvalidatePresentation();Calculation.Begin(Calculation.Snapshot,_branch.Selected,_avoidCurse.ButtonPressed,
             _includeDriftwood.ButtonPressed,_includeEnchantments.ButtonPressed,start);
         _presentationSceneValidated=false;Render();
     }
@@ -64,7 +65,7 @@ internal sealed partial class CrystalSphereAssistantPanel
     {
         if(Calculation.Stale) return;
         var before=Calculation.Selected;Calculation.SelectOption(option);
-        if(before!=Calculation.Selected) InvalidatePresentation();
+        if(before!=Calculation.Selected) { _guideStartFailed=false;InvalidatePresentation(); }
         Render();
     }
     internal void ApplyUpdate(CrystalPredictionSession.Update update, bool render=true)
@@ -75,9 +76,10 @@ internal sealed partial class CrystalSphereAssistantPanel
         try
         {
             if(!EnsureCurrentScene()) return;
+            _guideStartFailed=false;
             GuideRequested?.Invoke(Calculation.Snapshot,Mode,plan);
         }
-        catch(Exception ex) { RuntimeLog.WarnException("crystalGuideStartFailed=true",ex);Invalidate(); }
+        catch(Exception ex) { RuntimeLog.WarnException("crystalGuideStartFailed=true",ex);_guideStartFailed=true;Render(); }
     }
     // Entering the previewed payment branch is an expected transition. Keep
     // its exact frozen solver/cache, while removing the no-longer-legal branch.

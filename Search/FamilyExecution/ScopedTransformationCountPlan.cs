@@ -46,17 +46,29 @@ internal sealed class ScopedTransformationCountPlan
         _ancient = ancient;
     }
 
-    internal static ScopedTransformationCountPlan? TryCreate(SearchModel model)
+    internal static ScopedTransformationCountPlan? TryCreate(SearchModel model) => TryCreate(model, null);
+
+    // One impossible requirement disproves a conjunction. Other rows and all
+    // source witnesses are still checked on every surviving root.
+    internal static ScopedTransformationCountPlan? TryCreateNecessaryRow(SearchModel model)
+    {
+        if (model.Evaluation.TransformationAggregate?.ResultRequirements is not { Count: > 1 } rows) return null;
+        foreach (var row in rows)
+            if (TryCreate(model, row) is { } plan) return plan;
+        return null;
+    }
+
+    private static ScopedTransformationCountPlan? TryCreate(SearchModel model, TransformationResultRequirement? row)
     {
         var authority = model.Authority;
         if (model.Evaluation.TransformationAggregate is not { } condition ||
             !ScopedTransformationPools.Supports(model, condition)) return null;
 
         var sources = condition.SourceCounts().Keys.ToArray();
-        var requirement = condition.ResultRequirements.Count switch {
+        var requirement = row ?? (condition.ResultRequirements.Count switch {
             0 => new TransformationResultRequirement(sources, condition.Predicate, condition.MinimumRareCount, condition.TargetMultiset),
             1 => condition.ResultRequirements[0], _ => null
-        };
+        });
         if (requirement is not { Predicate: TransformationAggregatePredicate.ContainsMultiset or TransformationAggregatePredicate.ContainsMultisetAndRemainingRare, MinimumRareCount: 0 } ||
             requirement.Sources.Count == 0 || requirement.Sources.Any(source => !sources.Contains(source)) ||
             requirement.TargetMultiset.Count == 0 || requirement.TargetMultiset.Any(card => card != requirement.TargetMultiset[0]))
@@ -318,6 +330,40 @@ internal sealed class ScopedTransformationCountPlan
         }
     }
 
+    // The packed pools have one entry per possible numerical rank. A shared
+    // count can reject even when no single source supplies all the copies.
+    // The caller retains the scoped validator on every positive, including
+    // event occurrence, rarity restrictions and the Ancient offer.
+    internal Func<ulong, bool> CompileSupplyCheck()
+    {
+        int total = _streams.Sum(stream => stream.Blocks.Where(block => block.Contributes).Sum(block => block.Count));
+        return root =>
+        {
+            int needed = _requirement.TargetMultiset.Count;
+            int remaining = total;
+            foreach (var stream in _streams)
+            {
+                var rng = new Beta110FastRng(unchecked(root + stream.SeedOffset));
+                if (stream.PrefixRange != 0)
+                {
+                    int index = rng.NextInt(stream.PrefixRange);
+                    if (stream.RequiredPrefixIndex is int required && index != required) return false;
+                }
+                foreach (var block in stream.Blocks)
+                {
+                    for (int i = 0; i < block.Count; i++)
+                    {
+                        int index = rng.NextInt(block.Slots.Length);
+                        if (!block.Contributes) continue;
+                        if (block.Slots[index] == TargetSlot && --needed == 0) return true;
+                        if (--remaining < needed) return false;
+                    }
+                }
+            }
+            return false;
+        };
+    }
+
     internal DrawInterval? CompileDrawInterval()
     {
         // A single constant pool and a minimum copy count can be decided by
@@ -327,19 +373,30 @@ internal sealed class ScopedTransformationCountPlan
         if (RequiresRareRemainder ||
             _streams is not [{ PrefixRange: 0, Blocks: [var block] } stream] ||
             !block.Contributes || required < 1 || required > block.Count ||
-            !NeowStaticDrawGateCompiler.TryCompileRanks(block.Slots.Length,
-                i => block.Slots[i] == TargetSlot, 1, out var gate, binary64: true) ||
-            gate!.Intervals is not [var interval])
+            TargetInterval(block) is not { } interval)
             return null;
 
         return new(stream.SeedOffset, block.Count, required, interval.LowerInclusive, interval.UpperExclusive);
     }
 
-    internal uint[]? PackGpuIntervalMetadata() =>
-        CompileDrawInterval() is { } i
-            ? [(uint)i.Required, (uint)i.Draws, (uint)i.Offset, (uint)(i.Offset >> 32),
-                (uint)i.Lower, (uint)(i.Lower >> 32), (uint)i.Upper, (uint)(i.Upper >> 32)]
-            : null;
+    private static NeowStaticDrawGateCompiler.Interval? TargetInterval(DrawBlock block) =>
+        NeowStaticDrawGateCompiler.TryCompileRanks(block.Slots.Length, i => block.Slots[i] == TargetSlot,
+            1, out var gate, binary64: true) && gate!.Intervals is [var interval] ? interval : null;
+
+    internal TransformationCountPrefix? CompileRequiredDrawPrefix()
+    {
+        if (RequiresRareRemainder) return null;
+        int counted = _streams.Sum(s => s.Blocks.Where(b => b.Contributes).Sum(b => b.Count));
+        foreach (var stream in _streams)
+        {
+            if (stream.PrefixRange == 0 && stream.Blocks is [{ Contributes: true } first, ..] &&
+                TransformationCountPrefix.TryCompile(stream.SeedOffset, first.Count, counted,
+                    _requirement.TargetMultiset.Count, first.Slots.Length, i => first.Slots[i] == TargetSlot,
+                    maxIntervals: 1) is { } prefix)
+                return prefix;
+        }
+        return null;
+    }
 
     internal uint[][] PackGpu()
     {

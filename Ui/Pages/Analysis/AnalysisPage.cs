@@ -80,14 +80,15 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         };
         _neowChoiceStrip.SelectionRequested += ApplyOpeningSelection;
         BuildWorkbench(characterKeys);
-        _requestBar.InvalidSeedEdited += () =>
+        _requestBar.InvalidSeedEdited += text =>
         {
             ClearResultNavigation();
-            ClearWorkbenchResults("predictor.invalid_seed");
+            ClearWorkbenchResults(string.IsNullOrWhiteSpace(text) ? "" : "predictor.invalid_seed");
         };
         _requestBar.CommittedSeedRestored += () =>
         {
             if (LastDocument?.CanonicalSeed == _requestBar.CommittedSeed) ReformatDocumentOnly();
+            else SubmitSeedDraft(CurrentReactiveDraft);
         };
         _mapWorkspace = new MapWorkspace();
         _mapWorkspace.Closed += () => { EndMapWitness(); _workbenchRoot!.Show(); };
@@ -249,13 +250,15 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
 
     public void ShowRequestError(SeedPredictionRequestError error)
     {
-        ClearWorkbenchResults(UiTextKey.RequestError(error));
-        _requestBar.SetBusy(false);
+        ShowAnalysisFailure(UiTextKey.RequestError(error));
     }
 
-    public void ShowUnhandledError()
+    public void ShowUnhandledError() => ShowAnalysisFailure(Ui1TextKey.AnalysisFailed);
+
+    internal void ShowAnalysisFailure(string key)
     {
-        ClearWorkbenchResults(Ui1TextKey.AnalysisFailed);
+        ForgetAnalysisResult();
+        ClearWorkbenchResults(key);
         _requestBar.SetBusy(false);
     }
 
@@ -311,7 +314,15 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
 
     public void ShowEmpty()
     {
-        ClearWorkbenchResults("predictor.empty");
+        ClearWorkbenchResults("");
+    }
+
+    private void ForgetAnalysisResult()
+    {
+        LastFacts = null;
+        LastRequest = null;
+        LastDocument = null;
+        _viewModel = null;
     }
 
     private void ReformatDocumentOnly()
@@ -627,6 +638,11 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
     {
         AnalysisRequestDraft draft = requestBarDraft with { AncientOptionConditions = _ancientPremises };
         PredictorContextChanged?.Invoke(draft, _preferredOpeningRouteId, _preferredOpeningChoiceSlotIndex, _preferredRewardRouteGroupId);
+        if (!_requestBar.HasValidVisibleSeed)
+        {
+            ForgetAnalysisResult();
+            return;
+        }
         SubmitDraft(draft);
     }
 

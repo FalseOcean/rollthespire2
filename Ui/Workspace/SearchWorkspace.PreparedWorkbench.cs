@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using RolltheSpire2.Infrastructure.Persistence;
 
 namespace RolltheSpire2.Ui.Workspace;
 
@@ -61,7 +62,7 @@ internal sealed partial class SearchWorkspace
 
     private static (byte[]? Bytes, Exception? Error) ReadWorkbenchBytes(string path)
     {
-        try { return (File.ReadAllBytes(path), null); }
+        try { return (AtomicFile.ReadAllBytes(path), null); }
         catch (FileNotFoundException) { return (null, null); }
         catch (DirectoryNotFoundException) { return (null, null); }
         catch (Exception exception) { return (null, exception); }

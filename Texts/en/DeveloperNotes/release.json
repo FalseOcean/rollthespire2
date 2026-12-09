@@ -4,6 +4,20 @@
   "Blocks": [
     {
       "Type": "Heading",
+      "ReleaseVersion": "1.5.1",
+      "Text": "RT2 1.5.1 Release Notes"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Improved seed search performance.",
+        "Improved editing for search filters.",
+        "Made error messages easier to read.",
+        "Added a compatibility setting for graphics cards that can produce incorrect seed search results."
+      ]
+    },
+    {
+      "Type": "Heading",
       "ReleaseVersion": "1.5.0",
       "Text": "RT2 1.5.0 Release Notes"
     },

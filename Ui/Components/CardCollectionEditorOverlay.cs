@@ -1,6 +1,7 @@
 using Godot;
 using MegaCrit.Sts2.Core.Models;
 using RolltheSpire2.Core.Collections;
+using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Infrastructure.Diagnostics;
@@ -80,7 +81,7 @@ internal sealed partial class CardCollectionEditorOverlay : Control
         _filtersTitle = MainPanelTheme.Label("", Ui1TextRole.Meta, true); _filterRail.AddChild(_filtersTitle);
         _availableTitle = MainPanelTheme.Label("", Ui1TextRole.Meta, true); available.AddChild(_availableTitle);
         _selectedTitle = MainPanelTheme.Label("", Ui1TextRole.Meta, true); _selectedSide.AddChild(_selectedTitle);
-        _search = new LineEdit { Name = "CollectionCardSearch", SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _search = new LineEdit { Name = "CollectionCardSearch", ClearButtonEnabled = true, SizeFlagsHorizontal = SizeFlags.ExpandFill };
         MainPanelTheme.ApplyLineEdit(_search); _filterRail.AddChild(_search);
         _pool = Filter("CollectionPool"); _rarity = Filter("CollectionRarity"); _type = Filter("CollectionType");
         _poolLabel = MainPanelTheme.Label("", Ui1TextRole.Meta); _filterRail.AddChild(_poolLabel); _filterRail.AddChild(_pool);
@@ -242,14 +243,25 @@ internal sealed partial class CardCollectionEditorOverlay : Control
         _poolValues = _poolNames.Keys.Prepend("").ToArray();
         _poolSelection = _raritySelection = _typeSelection = 0;
         string all = _zh ? "全部" : "All";
+        using var characters = new NativeCharacterPoolIconProvider(_icons);
+        var icons = new CardPickerFilterIconProvider();
+        Texture2D? PoolIcon(string value)
+        {
+            if (value.StartsWith("pool:", StringComparison.Ordinal)) return characters.ResolveColorlessPoolVisual();
+            return value.StartsWith("character:", StringComparison.Ordinal) && ModelKey.TryParseExact(value[10..], out var key)
+                ? characters.Resolve(key).Texture : null;
+        }
         PopulateFilter(_pool, _poolValues.Select(value => (value, value.Length == 0 ? all : _poolNames[value])),
-            index => { _poolSelection = index; FiltersChanged(); });
+            PoolIcon, index => { _poolSelection = index; FiltersChanged(); });
         PopulateFilter(_rarity, _rarities.Prepend("").Select(value => (value, value.Length == 0 ? all : MetadataName(value))),
+            value => Enum.TryParse<EffectCardRarity>(value, out var rarity) ? icons.ResolveRarity(rarity) : null,
             index => { _raritySelection = index; FiltersChanged(); });
         PopulateFilter(_type, _types.Prepend("").Select(value => (value, value.Length == 0 ? all : MetadataName(value))),
+            value => Enum.TryParse<EffectCardType>(value, out var type) ? icons.ResolveType(type) : null,
             index => { _typeSelection = index; FiltersChanged(); });
     }
-    private static void PopulateFilter(VBoxContainer filter, IEnumerable<(string Value, string Label)> choices, Action<int> selected)
+    private static void PopulateFilter(VBoxContainer filter, IEnumerable<(string Value, string Label)> choices,
+        Func<string, Texture2D?> resolveIcon, Action<int> selected)
     {
         foreach (Node child in filter.GetChildren()) { filter.RemoveChild(child); child.QueueFree(); }
         var group = new ButtonGroup { AllowUnpress = false };
@@ -257,33 +269,36 @@ internal sealed partial class CardCollectionEditorOverlay : Control
         foreach (var (value, label) in choices)
         {
             int index = buttons.Count;
-            var button = new Button { Text = label, Name = filter.Name + "Choice" + index, ToggleMode = true, ButtonGroup = group,
-                Alignment = HorizontalAlignment.Left, ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
-                CustomMinimumSize = new(0, 28), SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            var button = WorkspacePalette.MainPanel.CompactButton(label, 32, 15);
+            button.Name = filter.Name + "Choice" + index;
+            button.ToggleMode = true;
+            button.ButtonGroup = group;
+            button.Alignment = HorizontalAlignment.Left;
+            foreach (string state in new[] { "normal", "hover", "pressed", "hover_pressed", "disabled" })
+            {
+                var style = (StyleBoxFlat)button.GetThemeStylebox(state);
+                MainPanelTheme.SetMargins(style, 36, 2, 8, 2);
+                if (state is "pressed" or "hover_pressed")
+                {
+                    style.BorderWidthLeft = 2;
+                    style.BorderColor = WorkspacePalette.MainPanel.Color(WorkspacePalette.MainPanel.Active);
+                    style.SetMeta("rt2_color_border", WorkspacePalette.MainPanel.Active);
+                }
+            }
+            if (resolveIcon(value) is { } texture)
+                button.AddChild(new TextureRect { Texture = texture, Position = new(9, 0), AnchorBottom = 1,
+                    OffsetRight = 29, OffsetBottom = 0, ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                    StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered, MouseFilter = MouseFilterEnum.Ignore });
             button.SetMeta("filter_value", value);
             button.SetPressedNoSignal(index == 0);
-            StyleFilterButton(button, index == 0);
             button.Pressed += () =>
             {
                 for (int i = 0; i < buttons.Count; i++)
-                {
                     buttons[i].SetPressedNoSignal(i == index);
-                    StyleFilterButton(buttons[i], i == index);
-                }
                 selected(index);
             };
             buttons.Add(button); filter.AddChild(button);
         }
-    }
-    private static void StyleFilterButton(Button button, bool selected)
-    {
-        MainPanelTheme.ApplyButton(button, selected ? Ui1ButtonRole.NavigationSelected : Ui1ButtonRole.Secondary);
-        foreach (string state in new[] { "normal", "hover", "pressed", "disabled" })
-            if (button.GetThemeStylebox(state) is StyleBoxFlat box)
-            {
-                box.ContentMarginTop = box.ContentMarginBottom = 3;
-                box.ContentMarginLeft = box.ContentMarginRight = 10;
-            }
     }
     private void FiltersChanged()
     {

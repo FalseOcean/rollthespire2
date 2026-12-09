@@ -13,10 +13,17 @@ internal sealed record FeedbackBundleRequest(string OutputDirectory, string Rt2D
     internal string? SearchEvidenceJson { get; init; }
     internal string? AnalysisEvidenceJson { get; init; }
     internal string? PlayEvidenceJson { get; init; }
+    internal bool? GodotFileLoggingEnabled { get; init; }
     internal IReadOnlyList<FeedbackInputAttachment> PredictionInputs { get; init; } = [];
 }
 internal sealed record FeedbackBundleResult(string Path, long Bytes, int Logs, int Warnings, bool Oversized,
-    FeedbackIssueText ChineseIssue, FeedbackIssueText EnglishIssue);
+    FeedbackIssueText ChineseIssue, FeedbackIssueText EnglishIssue)
+{
+    internal FeedbackBundleGaps Gaps { get; init; }
+}
+
+[Flags]
+internal enum FeedbackBundleGaps { None = 0, SearchInputs = 1, AnalysisInputs = 2, Rt2Log = 4, GodotLog = 8 }
 
 /// <summary>Local, bounded-at-open log snapshots. No network, save files or game state access.</summary>
 internal static class FeedbackBundle
@@ -40,6 +47,7 @@ internal static class FeedbackBundle
         var sources = new List<LogSource>();
         FeedbackIssueText chineseIssue = null!, englishIssue = null!;
         string? currentLogSeed = null;
+        var gaps = FeedbackBundleGaps.None;
         SelectLogs("rt2", request.Rt2Directory, "rt2_", ".log", request.CurrentRt2Log);
         if (!string.IsNullOrWhiteSpace(request.GodotLog))
             SelectLogs("godot", Path.GetDirectoryName(request.GodotLog)!,
@@ -84,8 +92,17 @@ internal static class FeedbackBundle
                         input = new("capture-failed", attachment.ExpectedId, null, ex.ToString());
                     }
                     if (input.Json is not null) Write(attachment.Entry, input.Json, predictionInput: true);
-                    if (input.Status == "capture-failed" || input.Json is not null && input.Reason is not null)
-                        warnings.Add(attachment.Entry + ": " + input.Reason);
+                    bool inputMissing = input.Status is "capture-failed" or "partial" ||
+                        attachment.ExpectedId is not null && input.Status == "not-observed";
+                    if (inputMissing)
+                        gaps |= attachment.Entry switch
+                        {
+                            "prediction-inputs/search.json" => FeedbackBundleGaps.SearchInputs,
+                            "prediction-inputs/analysis.json" => FeedbackBundleGaps.AnalysisInputs,
+                            _ => FeedbackBundleGaps.None
+                        };
+                    if (inputMissing || input.Json is not null && input.Reason is not null)
+                        warnings.Add(attachment.Entry + ": " + (input.Reason ?? input.Status));
                     inputReceipts[attachment.Entry] = new { input.Status, input.CorrelationId, input.Reason,
                         Selection = attachment.ExpectedId is null ? "last-recorded" : "matching-request" };
                 }
@@ -204,14 +221,21 @@ internal static class FeedbackBundle
             }
             File.Move(pending, path);
             long size = new FileInfo(path).Length;
+            if (!HasCompleteCurrentLog("rt2/")) gaps |= FeedbackBundleGaps.Rt2Log;
+            if (request.GodotFileLoggingEnabled == false || !HasCompleteCurrentLog("godot/"))
+                gaps |= FeedbackBundleGaps.GodotLog;
             return new(path, size, receipts.Count(x => x.Status == "complete"), warnings.Count, size > AttachmentLimit,
-                chineseIssue, englishIssue);
+                chineseIssue, englishIssue) { Gaps = gaps };
         }
         catch
         {
             try { File.Delete(pending); } catch { /* Preserve the original export failure. */ }
             throw;
         }
+
+        bool HasCompleteCurrentLog(string prefix) =>
+            receipts.Any(receipt => receipt.Current && receipt.Status == "complete" &&
+                receipt.Entry.StartsWith(prefix, StringComparison.Ordinal));
 
         void SelectLogs(string kind, string directory, string prefix, string extension, string current)
         {

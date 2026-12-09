@@ -1,3 +1,5 @@
+using RolltheSpire2.Search.Contracts;
+
 namespace RolltheSpire2.Search.FamilyExecution;
 
 // The invocation already owns its opening, routes and reward generator. Estimate
@@ -60,6 +62,21 @@ internal static class CombatRewardWorkEstimate
     internal static FamilyPhysicalQuote? Gpu(CombatRewardReplay replay, CombatRewardGpuPlan plan, FamilyPhysicalQuoteRequest g)
     {
         var w = Work(replay);
+        var p = replay.Plan;
+        if (g.CompactInput && g.PrivateInput && g.MeanInputPopulation >= 1 << 20 &&
+            plan.NumericalVariant == GpuNumericalVariant.NativeFloat64 && plan.HasPlainPotionAssignmentBody &&
+            !replay.IsMultiplayer && w.Routes == 1 && p.ExplicitContext.IsEmpty && replay.PrecedingNicheDraws == 0 &&
+            w.Horizon is 3 or 4 && p.PotionAssignmentWindow == w.Horizon && replay.Catalog.CombatRewardPotionPool.HasAtLeastPerRarity(16) &&
+            p.PotionAssignmentTargets.Length == w.Horizon && p.PotionAssignmentRequirements.All(
+                requirement => (CombatPotionSlotRequirement)requirement == CombatPotionSlotRequirement.DropSpecific) &&
+            p.Predicates.Length == w.Horizon && p.Predicates.All(row => row.IsAnyBattle && !row.HasGoldPredicate &&
+                row.PotionAny.Length == 1 && row.PotionAll.Length == 0 && row.PotionBan.Length == 0))
+        {
+            // Each battle has to advance the assignment. Most inputs stop at
+            // the first battle, which compares its potion to every requested slot.
+            return FamilyCoarsePricing.Gpu("C.CombatReward", "C.ResidentFullPotionAssignment", .10 + .15 * w.Horizon,
+                CombatRewardGpuExecutor.Capacity, g, $"C.ResidentFullPotionAssignment.20261209;Slots={w.Horizon};OneRoute;NoObservedCards;FullWindowFeasibility;BulkPrivateInput", 120);
+        }
         var pools = DescribePoolWork(replay, plan);
         // Existing HotLoop H1=.8/H3=1.0 and Generic H1/H2/H3=4.5/7.2/11.8
         // (two routes, shared root=1.6). Extend generation, not target identities.
@@ -88,6 +105,50 @@ internal static class CombatRewardWorkEstimate
             "NoTargetOrUnusedPoolKey;FullGenerationEnvelope;NoEarlyRejectDiscount", 120);
     }
 
+    // If each battle must supply a distinct specific-potion slot, all past battles
+    // on a surviving history dropped a potion. Pity and the remaining multiset
+    // therefore determine the work for the next battle without using card odds.
+    internal static (double Entered, double CardGroups)? PotionAssignmentWork(CombatRewardReplay replay)
+    {
+        var p = replay.Plan;
+        var targets = p.PotionAssignmentTargets;
+        if (!replay.UsesCpuAssignmentEarly || replay.ConservativelyKeeps || replay.UsesObservedOpening ||
+            replay.UsesNeutralWitness || replay.RouteCount != 1 || targets.Length is < 1 or > 6 ||
+            targets.Length != p.PotionAssignmentWindow || targets.Length != p.MaximumBattleOrdinal ||
+            p.PotionAssignmentRequirements.Any(r => (CombatPotionSlotRequirement)r != CombatPotionSlotRequirement.DropSpecific) ||
+            p.ExplicitContext.AdditionalCardRewardCount != 0 ||
+            (p.ExplicitContext.InfluenceFlags & ~Beta110CombatRewardFastStage.OrdinaryThreeCardFlags) != 0) return null;
+
+        var pool = replay.Catalog.CombatRewardPotionPool;
+        targets = targets.Order().ToArray();
+        var weights = targets.Select(id => .65 * pool.Common.Count(x => x == id) / pool.Common.Length +
+            .25 * pool.Uncommon.Count(x => x == id) / pool.Uncommon.Length + .10 * pool.Rare.Count(x => x == id) / pool.Rare.Length).ToArray();
+        var reach = new double[1 << targets.Length];
+        reach[0] = 1;
+        double entered = 0, groups = 0;
+        bool forced = (p.ExplicitContext.InfluenceFlags & Beta110CombatRewardInfluenceFlags.ForcePotionReward) != 0;
+        Span<double> dropByBattle = stackalloc double[targets.Length];
+        float odds = .4f;
+        for (int i = 0; i < targets.Length; i++, odds -= .1f)
+            dropByBattle[i] = forced ? 1 : Math.Clamp(odds, 0, 1);
+        for (int filled = 0; filled < reach.Length - 1; filled++)
+        {
+            entered += reach[filled];
+            double drop = dropByBattle[System.Numerics.BitOperations.PopCount((uint)filled)];
+            for (int i = 0; i < targets.Length; i++)
+            {
+                if ((filled & (1 << i)) != 0) continue;
+                // Assign each identity to its first remaining copy. Duplicate
+                // targets represent capacity, not disjoint random outcomes.
+                if (i > 0 && targets[i - 1] == targets[i] && (filled & (1 << (i - 1))) == 0) continue;
+                double pass = reach[filled] * drop * weights[i];
+                reach[filled | (1 << i)] += pass;
+                groups += pass;
+            }
+        }
+        return (entered, groups);
+    }
+
     internal static FamilyPhysicalQuote? Cpu(CombatRewardReplay replay, int workers, FamilyPhysicalQuoteRequest g,
         bool potionPrefix = false, int capacity = 65536)
     {
@@ -102,18 +163,24 @@ internal static class CombatRewardWorkEstimate
             // slow-side anchors are190/360. Retain pity work without a target grid.
             ns = identities ? 60 + 330 * Math.Max(0, first - 1) : 60 + 150 * (w.Horizon - 1);
         }
+        else if (replay.CpuPotionAssignmentWork is { } potions)
+            ns = 60 + 60 * potions.Entered + (w.Horizon > 3 ? 850 : 505) * potions.CardGroups +
+                8 * (Math.Max(0, w.Comparisons - w.Horizon) + w.Assignment) * potions.Entered / w.Horizon + 18 * w.Prefix;
         else ns = 60 + (w.Horizon > 3 ? 850 : 505) * w.Horizon * w.Routes * (1 + w.ExtraGroups) +
             8 * Math.Max(0, w.Comparisons - w.Horizon) + 8 * w.Assignment + 18 * w.Prefix;
         if (g.CompactInput) ns += 17; // Existing compact root-decoding envelope.
         int openingDraws = replay.ConservativelyKeeps ? 0 : replay.ObservedOpening?.BagShuffleDrawBound ?? 0;
         ns += 8 * w.Routes * openingDraws;
         if (replay.UsesNeutralWitness) ns += 8 * CombatRewardNeutralWitness.MaximumIdentityDraws;
+        string workBasis = !potionPrefix && replay.CpuPotionAssignmentWork is { } work
+            ? FormattableString.Invariant($"SpecificPotionAssignment;ExpectedBattlesEntered={work.Entered:G9};ExpectedCardGroups={work.CardGroups:G9};CapturedRarityAndPoolPositions;IndependentDrawApproximation;OtherPredicateSavingsExcluded")
+            : "FullGenerationEnvelope";
         return FamilyCoarsePricing.Cpu("C.CombatReward", (potionPrefix ? "C.PotionPrefix" : "C.FullReward") +
             (replay.UsesNeutralWitness ? CombatRewardNeutralWitness.Revision : ""),
             ns, workers, g, $"C.CpuHorizon505AndH4To6_850;PotionPrefix60_330_360;" +
             $"H={w.Horizon};Routes={w.Routes};Comparisons={w.Comparisons};Assignment={w.Assignment};" +
             $"Prefix={w.Prefix};" + (replay.UsesObservedOpening ? $"ObservedOpeningShuffleDraws={openingDraws};BagShuffleDrawBound;ObservedOpeningNotMeasured;" : "") +
             (replay.UsesNeutralWitness ? $"RealNeutralWitnessIdentityDrawEnvelope={CombatRewardNeutralWitness.MaximumIdentityDraws};OnFailureReachNotMeasured;NewBodyNotMeasured;" : "") +
-            "NoTargetOrPoolFingerprintKey;FullGenerationEnvelope", capacity);
+            "NoTargetOrPoolFingerprintKey;" + workBasis, capacity);
     }
 }

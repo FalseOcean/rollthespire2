@@ -48,10 +48,10 @@ internal sealed partial class InRunConsolePanel
             var label = _p.Label(CategoryTitle(tab), 17); label.Position = new(46, 4);
             label.VerticalAlignment = VerticalAlignment.Center; label.Size = new(112, 38); button.AddChild(label); _tabs[tab] = button;
         }
-        _status = _p.Label(T("console.choose.a.category"), 15, true);
+        _status = _p.Label("", 15, true);
         _status.Name = "ConsoleStatus"; _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _status.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        var statusScroll = new ScrollContainer { Name = "ConsoleStatusScroll", CustomMinimumSize = new(0, 70), HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        var statusScroll = new ScrollContainer { Name = "ConsoleStatusScroll", Visible = false, CustomMinimumSize = new(0, 70), HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         railBody.AddChild(statusScroll); statusScroll.AddChild(_status);
 
         _content = Surface(this, "ConsoleContent", new(1008, 760)); _content.Position = new(196, 0); _content.Hide();
@@ -69,7 +69,7 @@ internal sealed partial class InRunConsolePanel
         split.AddChild(filterScroll);
         _filters = new VBoxContainer { CustomMinimumSize = new(206, 0), SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _filters.AddThemeConstantOverride("separation", 10); filterScroll.AddChild(_filters);
-        _search = new LineEdit { Name = "ConsoleSearch", PlaceholderText = T("console.search.name.or.id"), CustomMinimumSize = new(0, 38) };
+        _search = new LineEdit { Name = "ConsoleSearch", ClearButtonEnabled = true, PlaceholderText = T("console.search.name.or.id"), CustomMinimumSize = new(0, 38) };
         _search.AddThemeStyleboxOverride("normal", _p.Box(_p.Surface)); _search.AddThemeStyleboxOverride("focus", _p.FocusRing()); _filters.AddChild(_search);
         _search.TextChanged += _ => { if (!_restoring) { _page = 0; RenderGrid(true); } };
         _holdings = new CheckButton { Name = "ConsoleHoldings", Text = T("console.holdings.remove") }; _filters.AddChild(_holdings);

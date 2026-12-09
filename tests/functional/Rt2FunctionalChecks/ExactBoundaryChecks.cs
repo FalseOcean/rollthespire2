@@ -410,19 +410,27 @@ internal static class ExactBoundaryChecks
             return root == tailRoots[2];
         }};
         var tailExecution = FamilyPlanner.InOrder([tailBody]) with { AllowSmallCandidateExact = true };
+        var issues = RolltheSpire2.Infrastructure.Diagnostics.RuntimeIssueLedger.Current;
+        var priorIssueRevision = issues.Revision;
         var tailSession = new ProductionSearchSession(tailRequest, tailExecution,
             FamilySearchEtaProjectorV1.Project(SearchEstimationPreparation.ForRun(tailRequest, tailExecution), tailExecution),
-            4, 8, null, "", exactEvaluator: (_, _) => { Interlocked.Increment(ref exactCalls); return unknown; });
+            4, 8, null, "", exactEvaluator: (_, input) => {
+                Interlocked.Increment(ref exactCalls);
+                if (input.RootHash == tailRoots[1]) throw new InvalidOperationException("InjectedFullExactFailure");
+                return unknown; });
         try
         {
             Check(tailSession.Completion.Wait(10000) && tailSession.GetProgress().State == SearchRunState.Completed,
                 "Small-tail filtering keeps independent candidates after a matcher failure");
-            Check(tailCalls == 8 && exactCalls == 1 && tailSession.GetSafeNextOrdinal() == start + 8 &&
+            Check(tailCalls == 8 && exactCalls == 2 && tailSession.GetSafeNextOrdinal() == start + 8 &&
                 tailSession.TryReadCandidate(out var kept) && kept!.ValidationDisposition == SearchDisposition.Unknown &&
                 !tailSession.TryReadCandidate(out _) && tailSession.GetProgress().MatchCount == 0,
-                "Only a surviving root reaches Exact and keeps its unknown result across two ordered batches");
-            Check(tailSession.CaptureContinuation()!.PendingCandidates.Any(candidate => candidate.Ordinal == start + 1),
-                "A failing root remains pending behind the committed cursor");
+                "Full Exact evaluates the failed fast check and the surviving root, retaining the semantic Unknown");
+            Check(tailSession.CaptureContinuation()!.PendingCandidates is [var pendingRoot] &&
+                pendingRoot.Ordinal == start + 1 && pendingRoot.ExceptionText.Contains("InjectedFullExactFailure"),
+                "Only the root whose complete Exact also failed remains pending with the actual cause");
+            Check(issues.Snapshot().All(issue => issue.Code != "SearchValidationIncomplete") && issues.Revision > priorIssueRevision,
+                "a genuine candidate failure is recorded while the semantic Unknown stays on its result row");
         }
         finally { tailSession.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
         var bypassPlan = plan with { RunOptions = plan.RunOptions with { SkipExactValidation = true, TargetMatchCount = 3, WorkerCount = 1 } };

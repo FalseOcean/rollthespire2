@@ -2,6 +2,16 @@ namespace RolltheSpire2.Infrastructure.Persistence;
 
 internal static class AtomicFile
 {
+    // Pin the version that was opened, while allowing another RT2 writer to
+    // atomically install the next one on Windows.
+    internal static byte[] ReadAllBytes(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        var bytes = new byte[checked((int)stream.Length)];
+        stream.ReadExactly(bytes);
+        return bytes;
+    }
+
     // Readers only open the destination. Each writer stages its complete payload
     // beside that file, even when two game processes share a data directory.
     internal static void WriteAllBytes(string path, byte[] payload, bool flushToDisk = true)

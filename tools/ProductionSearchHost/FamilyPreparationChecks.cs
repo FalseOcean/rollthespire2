@@ -60,10 +60,10 @@ internal static class FamilyPreparationChecks
                     off.BonesOptimized != on.BonesOptimized || off.FullTarget != on.FullTarget || off.PrefixReuse || on.PrefixReuse ||
                     unchanged && (!on.BonesOptimized || on.EntryIdentityTracked))
                     throw new InvalidDataException("TEntry.PlanScope:" + fixture.Name + ":" + string.Join(";",offFamily.Body.Preparation.Issues) + ":" + string.Join(";",onFamily.Body.Preparation.Issues));
-                string offSource = Capture("RT2_T_ENTRY_IDENTITY", "off", off.ShaderSource);
-                string onSource = Capture("RT2_T_ENTRY_IDENTITY", "track", on.ShaderSource);
-                if (Capture("RT2_T_ENTRY_IDENTITY", "track", off.ShaderSource) != offSource ||
-                    Capture("RT2_T_ENTRY_IDENTITY", "off", on.ShaderSource) != onSource ||
+                string offSource = Capture("RT2_T_ENTRY_IDENTITY", "off", () => off.ShaderSource());
+                string onSource = Capture("RT2_T_ENTRY_IDENTITY", "track", () => on.ShaderSource());
+                if (Capture("RT2_T_ENTRY_IDENTITY", "track", () => off.ShaderSource()) != offSource ||
+                    Capture("RT2_T_ENTRY_IDENTITY", "off", () => on.ShaderSource()) != onSource ||
                     (offSource == onSource) != unchanged ||
                     (off.Revision(false) == on.Revision(false)) != unchanged)
                     throw new InvalidDataException("TEntry.PlanFreezeOrRevision:" + fixture.Name);

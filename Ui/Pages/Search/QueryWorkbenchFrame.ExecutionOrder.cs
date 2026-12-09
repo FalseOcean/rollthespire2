@@ -24,6 +24,7 @@ internal sealed partial class QueryWorkbenchFrame
         section.AddThemeConstantOverride("separation", 5); sidebar.AddChild(section);
         var heading = new HBoxContainer(); heading.AddThemeConstantOverride("separation", 8); section.AddChild(heading);
         var title = _p.Label(_text.Get("workflow.execution_order"), 15, true);
+        title.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         title.SizeFlagsHorizontal = SizeFlags.ExpandFill; heading.AddChild(title);
         _executionOrderMode = ContextOptions(0, 0, 132); _executionOrderMode.Reparent(heading, false);
         _executionOrderMode.Name = "ExecutionOrderMode";
@@ -113,11 +114,11 @@ internal sealed partial class QueryWorkbenchFrame
             title.VerticalAlignment = VerticalAlignment.Center;
             title.ClipText = true; title.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis; row.AddChild(title);
             var up = _p.CompactButton(OrderText("up"), 30, 14); up.Name = "MoveOrderUp" + index; up.CustomMinimumSize = new(56, 30);
-            up.TooltipText = ""; up.ClipText = false;
+            up.TooltipText = ""; up.ClipText = false; up.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
             up.Disabled = running || index == 0 || _denseFirstOrderUnits.Contains(order[index - 1]);
             up.Pressed += () => MoveExecutionOrder(position, -1); row.AddChild(up);
             var down = _p.CompactButton(OrderText("down"), 30, 14); down.Name = "MoveOrderDown" + index; down.CustomMinimumSize = new(56, 30);
-            down.TooltipText = ""; down.ClipText = false;
+            down.TooltipText = ""; down.ClipText = false; down.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
             down.Disabled = running || firstOnly || index == order.Count - 1;
             down.Pressed += () => MoveExecutionOrder(position, 1); row.AddChild(down);
         }

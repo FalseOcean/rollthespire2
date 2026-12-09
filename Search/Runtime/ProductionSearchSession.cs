@@ -88,6 +88,8 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
     private int _cursorContinuityViolationCount;
     private int _boundedQueueViolationCount;
     private string _failureCode = string.Empty;
+    private string? _failedFilter;
+    private bool _gpuDeviceReleased;
     private readonly Func<SearchModel, TrustedRootHashInput, ProductionExactSearchResult>? _exactEvaluator;
     private readonly Action<CancellationToken>? _beforeExactEvaluate;
     private readonly Func<int, CancellationToken, ValueTask>? _beforeCandidatePublish;
@@ -132,7 +134,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         void CaptureSkippedTail(IReadOnlyList<string> skipped)
         {
             foreach (var body in cpuTailBodies)
-                if (skipped.Contains(body.FamilyId) && !_skippedCpuTail.Contains(body))
+                if (SmallCandidateExactPolicy.SkippedEntireBody(body.Coverage, skipped) && !_skippedCpuTail.Contains(body))
                     _skippedCpuTail.Add(body);
         }
         _smallCandidateExactPolicy = executionPlan.AllowSmallCandidateExact && !plan.RunOptions.SkipExactValidation
@@ -280,6 +282,8 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
             ReplayAssumptions = Volatile.Read(ref _replayAssumptions) ?? string.Empty,
             PendingCandidateCount = _recovery.PendingCount,
             CleanupIssue = Volatile.Read(ref _cleanupIssue),
+            FailedFilter = Volatile.Read(ref _failedFilter),
+            GpuDeviceReleased = Volatile.Read(ref _gpuDeviceReleased),
             ExecutionWarnings = CaptureExecutionWarnings(),
             ActiveGpuRootBatchSize = _usesGpu && Volatile.Read(ref _gpuCreationCpuRecovery) is null
                 ? (PlayingBudget ? Math.Min(ExecutionWindowSize, PlayingWindowLimit) : ExecutionWindowSize) : null,
@@ -407,9 +411,15 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         }
         catch (Exception ex)
         {
+            // A filter failure may already have recovered on CPU. Only attach its name
+            // if the very same exception actually stopped this search.
+            if (_executionContext.LastFilterFailure is { } failure && ReferenceEquals(failure.Cause, ex))
+                Volatile.Write(ref _failedFilter, failure.FamilyId);
+            bool deviceReleased = ex.GetBaseException() is ObjectDisposedException { ObjectName: "Godot.RenderingDevice" };
+            Volatile.Write(ref _gpuDeviceReleased, deviceReleased);
             Volatile.Write(ref _failureCode, "FamilyExecutionFault:" + ex.GetType().Name + ":" + ex.Message);
             Volatile.Write(ref _state, (int)SearchRunState.Faulted);
-            LogFault(ex, "Execution");
+            LogFault(ex, "Execution", deviceReleased ? "issues.gpu_device_released" : "issues.search_failed");
         }
         finally
         {
@@ -854,8 +864,14 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
                     cancellationToken.ThrowIfCancellationRequested();
                     bool survives;
                     try { survives = body.SmallTailCpuMatcher!(input.RootHash); }
-                    catch (Exception error) when (error is not OperationCanceledException)
-                    { throw new InvalidOperationException("SmallCandidateCpuTail:" + body.FamilyId, error); }
+                    catch (Exception error) when (error is not OperationCanceledException && !_executionContext.FailOnPhysicalRecovery)
+                    {
+                        // This optional rejection only saves work. The original root and
+                        // the complete Exact request are both available at this boundary.
+                        if (_reportedSmallTailFailures.TryAdd(body.FamilyId, 0))
+                            RuntimeLog.TryBackgroundWarning($"smallCandidateCpuTailFallback=true;family={body.FamilyId};seed={seed};plan={ExecutionPlan.PlanId};exception={error}");
+                        break;
+                    }
                     if (survives) continue;
                     Interlocked.Increment(ref _smallTailCpuRejected);
                     Interlocked.Increment(ref _scanned);

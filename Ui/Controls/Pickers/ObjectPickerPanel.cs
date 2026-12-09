@@ -15,6 +15,7 @@ internal sealed partial class ObjectPickerPanel : Control
 {
     private readonly WorkspacePalette _p = WorkspacePalette.MainPanel;
     private readonly Dictionary<BaseButton, bool> _blocked = [];
+    private Control? _returnFocus;
     private IGameContentNameResolver _names = null!;
     private IUiTextProvider _text = null!;
     private IGameIconResolver _icons = null!;
@@ -29,6 +30,7 @@ internal sealed partial class ObjectPickerPanel : Control
     public void Open(ObjectPickerRequest request)
     {
         ClosePicker();
+        _returnFocus = GetViewport().GuiGetFocusOwner();
         _names = request.Names; _text = request.Text; _icons = request.Icons;
         var pool = request.Candidates;
         var selected = request.Selected;
@@ -42,7 +44,7 @@ internal sealed partial class ObjectPickerPanel : Control
         var modal = new Panel { Position = new(160, 96), Size = new(1280, 708) };
         modal.AddThemeStyleboxOverride("panel", _p.Box(_p.Canvas, _p.Line, 1)); AddChild(modal);
         Text(modal, _text.Get("picker.title"), 24, 22, 220, 24);
-        Button(modal, "×", 1208, 12, 48, () => ClosePicker());
+        Button(modal, "×", 1208, 12, 48, () => ClosePicker()).AccessibilityName = _text.Get("picker.close");
         bool cards = request.CardContext is not null;
         var cardContext = request.CardContext;
         var filters = new CardPickerFilterState();
@@ -90,7 +92,7 @@ internal sealed partial class ObjectPickerPanel : Control
         const float filterRailWidth = 220, filterRailGap = 24;
         float browserLeft = 24 + filterRailWidth + filterRailGap;
         float browserWidth = 1256 - browserLeft;
-        var search = new LineEdit { Position = new(browserLeft, 14), Size = new(browserWidth - 64, 44), PlaceholderText = _text.Get("picker.search_name") };
+        var search = new LineEdit { ClearButtonEnabled = true, Position = new(browserLeft, 14), Size = new(browserWidth - 64, 44), PlaceholderText = _text.Get("picker.search_name") };
         search.AddThemeStyleboxOverride("normal", _p.Box(_p.Surface)); search.AddThemeStyleboxOverride("focus", _p.FocusRing()); modal.AddChild(search);
         float gridTop = 76;
         const int cardLeftOverhang = 16;
@@ -141,9 +143,9 @@ internal sealed partial class ObjectPickerPanel : Control
             {
                 float tileWidth = cards ? FullCardTileWidth : 146;
                 var b = _p.Button(""); b.CustomMinimumSize = new(tileWidth, cards ? FullCardTileHeight : 140); grid.AddChild(b);
+                b.AccessibilityName = NameOf(key);
                 if (cards)
                 {
-                    b.AccessibilityName = NameOf(key);
                     b.AddThemeStyleboxOverride("normal", new StyleBoxEmpty());
                     b.AddThemeStyleboxOverride("hover", _p.Box(_p.Hover));
                     nativeTiles.Add((b, key));
@@ -162,6 +164,8 @@ internal sealed partial class ObjectPickerPanel : Control
                     ClosePicker(); selected(key);
                 };
             }
+            if (grid.GetChildCount() == 0)
+                grid.AddChild(_p.Label(_text.Get("picker.no_matches"), 17, true));
             grid.QueueSort();
         }
         {
@@ -187,6 +191,7 @@ internal sealed partial class ObjectPickerPanel : Control
             {
                 var button = _p.Button("");
                 _p.SetModeActive(button, active());
+                button.AccessibilityName = title;
                 button.CustomMinimumSize = new(filterRailWidth - 16, 32); button.Disabled = disabled;
                 StyleChoice(button, active());
                 rail.AddChild(button);
@@ -274,7 +279,7 @@ internal sealed partial class ObjectPickerPanel : Control
                 Heading(_text.Get("picker.object.filter.rarity"));
                 Choice(_text.Get("common.all"), null, () => selectedRarity = null, () => selectedRarity is null);
                 HashSet<string> presentRarities = pool.Select(ObjectRarity).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                foreach (string rarity in new[] { "Common", "Uncommon", "Rare", "Ancient", "Event" }.Where(presentRarities.Contains))
+                foreach (string rarity in new[] { "Common", "Uncommon", "Rare", "Shop", "Ancient", "Event" }.Where(presentRarities.Contains))
                     Choice(RarityName(rarity), null, () => selectedRarity = selectedRarity == rarity ? null : rarity,
                         () => selectedRarity == rarity);
             }
@@ -287,7 +292,14 @@ internal sealed partial class ObjectPickerPanel : Control
         Hide();
         foreach (var (button, disabled) in _blocked)
             if (GodotObject.IsInstanceValid(button)) button.Disabled = disabled;
-        _blocked.Clear(); ModalChanged?.Invoke(false); return true;
+        _blocked.Clear();
+        ModalChanged?.Invoke(false);
+        if (GodotObject.IsInstanceValid(_returnFocus) && _returnFocus!.IsInsideTree() &&
+            _returnFocus.IsVisibleInTree() && !_returnFocus.IsQueuedForDeletion() && _returnFocus.FocusMode != FocusModeEnum.None &&
+            _returnFocus is not BaseButton { Disabled: true })
+            _returnFocus.GrabFocus();
+        _returnFocus = null;
+        return true;
     }
     private static void Clear(Node parent)
     { foreach (Node child in parent.GetChildren()) { parent.RemoveChild(child); child.QueueFree(); } }

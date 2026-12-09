@@ -25,7 +25,6 @@ internal sealed partial class SeedLibraryCanvas
     private HBoxContainer _viewModes = null!;
     private HBoxContainer? _rangeControls;
     private (RecordDisplayPage Page, RecordDisplayRange Range, string Language)? _rangeState;
-    private Label _checkStatus = null!;
     private Button? _clearScope;
     internal LibrarySection Section => _section;
     internal Func<bool>? SearchBusy { get; set; }
@@ -70,7 +69,7 @@ internal sealed partial class SeedLibraryCanvas
         row.AddChild(_scope);
         _clearScope = AddAction(row, "", () => { _queryFilter = null; _sourceHistoryId = ""; _selectedHistory = ""; RefreshEntries(); });
         _clearScope.Name = "ClearHistoryFilter";
-        _importShare = AddAction(row, "", () => PreviewSharedPreset(DisplayServer.ClipboardGet()));
+        _importShare = AddAction(row, "", () => PreviewSharedPreset());
         _importShare.Name = "ImportSharedPreset";
         _newCardCollection = AddAction(row, "", () => EditCardCollection(null), true);
         _newCardCollection.Name = "NewCardCollection";
@@ -78,7 +77,6 @@ internal sealed partial class SeedLibraryCanvas
         _returnFromCollections.Name = "ReturnToSearchFromCollections";
         _viewModes = new HBoxContainer { Name = "LibraryViewModes" };
         _viewModes.AddThemeConstantOverride("separation", 12); body.AddChild(_viewModes);
-        _checkStatus = Text("", 16, true); _checkStatus.Name = "LibraryCheckStatus"; _viewModes.AddChild(_checkStatus);
     }
 
     private RecordDisplayPage DisplayPage => _section == LibrarySection.History ? RecordDisplayPage.History : RecordDisplayPage.Favorites;
@@ -102,7 +100,11 @@ internal sealed partial class SeedLibraryCanvas
         ResetChecks(); RefreshEntries();
     }
 
-    internal void LeaveLibraryView() => ResetChecks();
+    internal void LeaveLibraryView()
+    {
+        ResetChecks();
+        HideReceipt();
+    }
 
     internal void ShowSection(LibrarySection section)
     {
@@ -127,7 +129,6 @@ internal sealed partial class SeedLibraryCanvas
             _viewModes.MoveChild(_rangeControls, 0);
             _rangeState = (DisplayPage, DisplayRange, _language);
         }
-        UpdateCheckStatus();
         _importShare.Text = T("从剪贴板导入", "Import from clipboard");
         _importShare.Visible = _section == LibrarySection.Presets;
         _newCardCollection!.Text = T("新建牌集", "New collection");
@@ -135,10 +136,6 @@ internal sealed partial class SeedLibraryCanvas
         _returnFromCollections!.Text = T("返回筛种", "Back to Search");
         _returnFromCollections.Visible = _section == LibrarySection.CardCollections && _collectionReturnToSearch;
         foreach (var (section, button) in _tabs) { button.Disabled = false; _palette.SetActive(button, section == _section); }
-        _description.Visible = _section == LibrarySection.CardCollections;
-        if (_description.Visible)
-            _description.Text = T("修改牌集后，已保存的搜索条件仍使用原来的卡牌。",
-                "Saved search conditions keep their original cards when you edit a collection.");
         _filter.PlaceholderText = _section switch
         {
             LibrarySection.CardCollections => T("查找牌集名称", "Find a collection"),
@@ -155,7 +152,7 @@ internal sealed partial class SeedLibraryCanvas
     internal void ShowPresetResults(SearchPresetDefinition preset)
     {
         _section = LibrarySection.History; ResetChecks(); _queryFilter = preset; _sourceHistoryId = "";
-        _selectedHistory = ""; ClearFilter(); RefreshEntries();
+        _selectedHistory = ""; ClearFilter(); HideReceipt(); RefreshEntries();
     }
 
     private string QueryTitle(QueryHistoryEntry query)
@@ -202,8 +199,6 @@ internal sealed partial class SeedLibraryCanvas
     private SearchPresetDefinition? RenderQueryHistory(out bool showOriginal)
     {
         showOriginal = false;
-        if (_historyStore!.QueryHistoryIssue.Length > 0)
-            ShowIssue(IssueText(_historyStore.CanSaveQueryHistory ? "issues.history_partial_backup" : "issues.history_write_protected"));
         var selected = _visibleQueries.FirstOrDefault(q => q.Id == _selectedHistory);
         var old = _visibleLegacyQueries.FirstOrDefault(p => p.Id == _selectedHistory);
         if (selected is null && old is null)
@@ -248,6 +243,8 @@ internal sealed partial class SeedLibraryCanvas
 
     private IEnumerable<bool> RenderHistoryResults(QueryHistoryEntry? query, bool showOriginal)
     {
+        if (showOriginal && query is not null)
+            foreach (bool step in RenderHistoryPending(query)) yield return step;
         if (query is null || query.Results.Count == 0)
         { _detail.AddChild(Text(T("这条记录没有保存的结果。", "This record has no saved results."), 18, true)); yield break; }
         // Search can append while this view spans frames. Copy record references,
@@ -259,6 +256,50 @@ internal sealed partial class SeedLibraryCanvas
             var archived = results[index];
             RenderHistoryResult(query, archived, showOriginal);
             yield return true;
+        }
+    }
+
+    private IEnumerable<bool> RenderHistoryPending(QueryHistoryEntry query)
+    {
+        var scans = query.RetainedContinuations
+            .Concat(query.Continuation is { } current ? [current] : [])
+            .Select(scan => scan.PendingCandidates.Where(candidate => candidate.Stage != "ManualCandidateCheck").ToArray())
+            .Where(candidates => candidates.Length > 0).ToArray();
+        var manual = SearchWorkspace.PendingForHistory(query).Where(candidate => candidate.Stage == "ManualCandidateCheck")
+            .Select(candidate => candidate.Seed).Distinct(StringComparer.Ordinal).ToArray();
+        if (scans.Length == 0 && manual.Length == 0) yield break;
+
+        var pending = new VBoxContainer { Name = "HistoryPendingSeeds" };
+        _detail.AddChild(pending);
+        pending.AddChild(Text(T("待重试的种子", "Seeds to retry"), 19));
+        if (scans.Length > 0)
+        {
+            pending.AddChild(Text(T("重载条件后，使用原来的设置从上次位置继续。每次续搜只重试与当时设置一致的记录。",
+                "Load the conditions, then resume from the last position with the original settings. Each resume retries only the records with matching settings."), 16, true));
+            foreach (var candidates in scans)
+            {
+                if (scans.Length > 1)
+                {
+                    string firstFailure = candidates.Min(candidate => candidate.FirstFailedAtUtc).ToLocalTime().ToString("g");
+                    pending.AddChild(Text(T("首次失败 · ", "First failure · ") + firstFailure, 16, true));
+                    yield return true;
+                }
+                foreach (var candidate in candidates)
+                {
+                    pending.AddChild(Text(candidate.Seed, 17));
+                    yield return true;
+                }
+            }
+        }
+        if (manual.Length > 0)
+        {
+            pending.AddChild(Text(T("手动核验未完成。重载条件后，可从筛种结果的待重试列表再次核验。",
+                "Manual validation did not finish. Load the conditions and retry from the pending list in Search results."), 16, true));
+            foreach (var seed in manual)
+            {
+                pending.AddChild(Text(seed, 17));
+                yield return true;
+            }
         }
     }
 
@@ -277,7 +318,7 @@ internal sealed partial class SeedLibraryCanvas
         if (showOriginal)
             row.AddChild(Text(T("当时", "Originally ") + text.Get(SearchResultValidationDisplay.StatusKey(saved, historicalTrial)), 17, true));
         PersistedSearchResult? Current() => window == SavedSeedCheckWindow.Recent ? _verdicts.GetValueOrDefault((key, saved.Seed)) : null;
-        AddAction(row, T("复制", "Copy"), () => DisplayServer.ClipboardSet(saved.Seed));
+        AddAction(row, T("复制", "Copy"), () => CopySeed(saved.Seed));
         var predict = AddAction(row, T("按当前规则预测", "Predict with current rules"), () =>
         {
             if (HistoryResultsOpenRequested is null) return;

@@ -72,6 +72,31 @@ internal static partial class UiSurfaceChecks
         }
         var transform = Field<TransformationSearchEditor>(frame, "_transformationEditor");
         var original = frame.CaptureDraft();
+        {
+            var lockedStore = new SearchWorkspace(Path.Combine(output, "locked-workbench"), false);
+            lockedStore.SetSearchEnvironment(store.SearchEnvironment);
+            lockedStore.SaveWorkbench(original with { Ascension = 7, Environment = store.SearchEnvironment });
+            string savedFile = Path.Combine(Field<string>(lockedStore, "_directory"),
+                store.SearchEnvironment == SeedSearchEnvironment.Ordinary ? "query_workbench.ordinary.json" : "query_workbench.json");
+            var retryFrame = new QueryWorkbenchFrame(Field<RolltheSpire2.Bootstrap.ModRuntimeSnapshot>(frame, "_runtime"), lockedStore);
+            root.AddChild(retryFrame);
+            try
+            {
+                using (var locked = new FileStream(savedFile, FileMode.Open, System.IO.FileAccess.ReadWrite, FileShare.None))
+                {
+                    retryFrame.Refresh("zh", JsonUiTextProvider.CreateUi13("zh"));
+                    Check(retryFrame.FindChild("RetryWorkbenchRead", true, false) is Button { Text: "重新读取原条件" } &&
+                        retryFrame.FindChild("RecoverWorkbenchDraft", true, false) is null,
+                        "a temporary file lock offers reading the original draft, without replacing it");
+                }
+                ((Button)retryFrame.FindChild("RetryWorkbenchRead", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+                Check(retryFrame.CaptureDraft().Ascension == 7 && !Field<Button>(retryFrame, "_start").Disabled &&
+                    retryFrame.FindChild("RetryWorkbenchRead", true, false) is null,
+                    "re-reading restores the saved conditions and enables Start in the open workbench");
+                GD.Print("WORKBENCH_LOCK_RETRY_PASS restoredAscension=7;startEnabled=true");
+            }
+            finally { root.RemoveChild(retryFrame); retryFrame.Free(); }
+        }
         string state = Field<string>(store, "_directory");
         string userData = Directory.GetParent(Directory.GetParent(state)!.FullName)!.FullName;
         string history = JsonSerializer.Serialize(store.Workspace.QueryHistory);

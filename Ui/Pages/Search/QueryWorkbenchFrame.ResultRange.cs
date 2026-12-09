@@ -180,7 +180,7 @@ internal sealed partial class QueryWorkbenchFrame
         var copy = _p.Button(_text.Get("integration.copy"));
         copy.CustomMinimumSize = new Vector2(72, 32);
         copy.AddThemeFontSizeOverride("font_size", 14);
-        copy.Pressed += () => { DisplayServer.ClipboardSet(seed); if(_status is not null) _status.Text=_text.Get("integration.copied"); };
+        copy.Pressed += () => { DisplayServer.ClipboardSet(seed); Receipt("integration.copied"); };
         row.AddChild(copy);
         row.AddChild(FavoriteResultButton(action));
         var analyze = _p.Button(_text.Get("integration.analyze"));

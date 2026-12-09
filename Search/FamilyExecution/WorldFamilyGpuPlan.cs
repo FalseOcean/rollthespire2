@@ -24,9 +24,12 @@ internal sealed class WorldFamilyGpuPlan
     private readonly bool _childShuffle;
     private readonly bool _needsSharedAncientIds;
     private readonly bool _trimmedEventScratch;
+    private readonly Dictionary<WorldFastActPlan, double> _eventPrefixReach = new();
     private readonly Dictionary<WorldFastActPlan, double> _eventPairReach = new();
     internal double? EventPairPassBound(WorldFastActPlan act) =>
         _eventPairReach.TryGetValue(act, out double reach) ? reach : null;
+    internal double? PackedEventPassBound(WorldFastActPlan act) =>
+        _eventPrefixReach.TryGetValue(act, out double reach) ? reach : EventPairPassBound(act);
     internal bool UsesEncounterRankMask { get; }
     internal long ScratchBytes => Math.Max(4, Capacity * ScratchWords * 4L);
     internal long WorkspaceBytes => Capacity * 8L + ScratchBytes + 64 + GroupingWorkspaceBytes +
@@ -40,7 +43,8 @@ internal sealed class WorldFamilyGpuPlan
         (UsesSharedAncientCountOnly ? ".SharedAncientsCountOnly.20261114.v1" : "") +
         (_trimmedEventScratch ? ".ObservedEventScratch.20261115.v1" : "") +
         (UsesEncounterRankMask ? ".EncounterRankMask.20261115.v1" : "") +
-        (_eventPairReach.Count > 0 ? ".EffectiveEventPair.20261119.v1" : "") + GpuRngRotation.Revision;
+        (_eventPairReach.Count > 0 ? ".EffectiveEventPair.20261119.v1" : "") +
+        (_eventPrefixReach.Count > 0 ? ".EffectiveEventPrefix.20261209.v1" : "") + GpuRngRotation.Revision;
     internal bool VariantOnly { get; }
     internal bool UsesSharedAncientCountOnly => _childShuffle && !VariantOnly && !_needsSharedAncientIds;
     internal WorldFamilyGpuPlan(WorldFamilyReplay replay, bool specializeSolo = false,
@@ -74,8 +78,9 @@ internal sealed class WorldFamilyGpuPlan
         }
         // Per Act: variantAllowed, eventOffset/count, H, eventPredOffset/count,
         // ancientOffset, ancientPredOffset/count, branchOffset/count, hasBoss.
-        foreach (var act in w.Acts)
+        for (int actIndex = 0; actIndex < w.Acts.Length; actIndex++)
         {
+            var act = w.Acts[actIndex];
             uint events;
             if (enableEventPair && TryPackEventPair(act, out uint[] pair))
             {
@@ -87,6 +92,11 @@ internal sealed class WorldFamilyGpuPlan
                 int count = BitOperations.PopCount(pair[0]);
                 _eventPairReach[act] = pair[1] == uint.MaxValue || pair[2] == uint.MaxValue
                     ? 0 : 1d / (count * (count - 1));
+            }
+            else if (enableEventPair && w.FamilyEventPrefixes?[actIndex] is { } prefix)
+            {
+                events = Store(prefix.Pack()) | 0x40000000u;
+                _eventPrefixReach[act] = prefix.PassBound;
             }
             else
             {
@@ -180,6 +190,8 @@ internal sealed class WorldFamilyGpuPlan
         string numerical = donor[donor.IndexOf("bool encounter_eligible",StringComparison.Ordinal)..donor.IndexOf("void main()",StringComparison.Ordinal)];
         string body=FamilyGpuComputeUtility.LoadFamilyShaderWithVisibleSeedRootHash("WorldFamily.comp.glsl")
             .Replace("/*__W_DONOR__*/",rng+numerical,StringComparison.Ordinal)
+            .Replace("/*__W_EVENT_PREFIX__*/", _eventPrefixReach.Count > 0
+                ? FamilyGpuComputeUtility.LoadEmbeddedShader("WorldEffectiveEventPrefix.glsl") : "", StringComparison.Ordinal)
             .Replace("/*__W_EVENT_PAIR__*/", _eventPairReach.Count > 0
                 ? FamilyGpuComputeUtility.LoadEmbeddedShader("WorldEffectiveEventPair.glsl") : "", StringComparison.Ordinal)
             .Replace("#define RT2_W_CHILD_SHUFFLE 0", "#define RT2_W_CHILD_SHUFFLE " + (_childShuffle ? "1" : "0"), StringComparison.Ordinal)

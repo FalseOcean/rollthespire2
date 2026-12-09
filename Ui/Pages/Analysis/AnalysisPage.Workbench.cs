@@ -35,8 +35,7 @@ internal sealed partial class AnalysisPage
     private bool _openingSubview = true;
     private bool _shopFullQueue;
     private bool _wbHasResult;
-    private Label _modelScope = null!;
-    private string _wbStatusKey = "predictor.empty";
+    private string _wbStatusKey = "";
     private SeedLibraryResultProvenance? _resultOrigin;
     private IReadOnlyList<ModelKey> _declaredCapsulePickups = [];
     internal void SetSearchSource(SeedLibraryResultProvenance? provenance, IReadOnlyList<ModelKey>? pickups = null)
@@ -79,8 +78,6 @@ internal sealed partial class AnalysisPage
         _requestBar.Reparent(rail);
         _requestBar.UseRail(characters);
         BuildFavoriteSeed(rail);
-        _modelScope = WNote("");
-        rail.AddChild(_modelScope);
         var navigationInset = WorkbenchInset("PredictorNavigationInset", WorkspaceLayout.CenterLeft,
             WorkspaceLayout.CanvasWidth - WorkspaceLayout.CenterLeft, height: WorkspaceLayout.HeaderHeight);
         _workbenchRoot.AddChild(navigationInset);
@@ -99,32 +96,43 @@ internal sealed partial class AnalysisPage
         _wbMainInset = WorkbenchInset("PredictorMainInset", WorkspaceLayout.CenterLeft, WorkspaceLayout.CenterWidth,
             WorkspaceLayout.HeaderHeight, WorkspaceLayout.CanvasHeight - WorkspaceLayout.HeaderHeight);
         _workbenchRoot.AddChild(_wbMainInset);
-        var workspace = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        workspace.AddThemeConstantOverride("separation", 0); _wbMainInset.AddChild(workspace);
-        _liveRunNotice = WNote("");
-        _liveRunNotice.Name = "LiveRunPredictionScope";
-        _liveRunNotice.Visible = false;
-        workspace.AddChild(_liveRunNotice);
         var centerScroll = WScroll(); centerScroll.Name = "PredictorMainScroll";
         // A wide result must scroll inside the column. Disabled propagates its
         // minimum width to the inset and moves the vertical thumb behind the map.
         centerScroll.HorizontalScrollMode = ScrollContainer.ScrollMode.Auto;
-        centerScroll.VerticalScrollMode = ScrollContainer.ScrollMode.ShowAlways;
-        workspace.AddChild(centerScroll);
+        centerScroll.VerticalScrollMode = ScrollContainer.ScrollMode.Reserve;
+        _wbMainInset.AddChild(centerScroll);
+        var thumb = centerScroll.GetVScrollBar();
+        foreach (var (part, color) in new[] { ("scroll", _palette.ContentSurface), ("grabber", _palette.Disabled),
+                     ("grabber_highlight", _palette.Secondary), ("grabber_pressed", _palette.Active) })
+        {
+            var box = _palette.Box(color);
+            MainPanelTheme.SetMargins(box, 6, 8, 6, 8);
+            thumb.AddThemeStyleboxOverride(part, box);
+        }
         var contentInset = new MarginContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         contentInset.AddThemeConstantOverride("margin_right", 12);
         centerScroll.AddChild(contentInset);
+        var report = WColumn();
+        report.AddThemeConstantOverride("separation", 0);
+        contentInset.AddChild(report);
+        _liveRunNotice = WNote("");
+        _liveRunNotice.Name = "LiveRunPredictionScope";
+        _liveRunNotice.Visible = false;
+        report.AddChild(_liveRunNotice);
         _wbCenter = WColumn();
         _wbCenter.AddThemeConstantOverride("separation", 18);
-        contentInset.AddChild(_wbCenter);
+        report.AddChild(_wbCenter);
         _wbAuxiliaryInset = WorkbenchInset("PredictorAuxiliaryInset", WorkspaceLayout.RightRailLeft, WorkspaceLayout.RightRailWidth,
             WorkspaceLayout.HeaderHeight, WorkspaceLayout.CanvasHeight - WorkspaceLayout.HeaderHeight);
         _workbenchRoot.AddChild(_wbAuxiliaryInset);
-        // Wrapped map notes can change their minimum after Godot has assigned a width.
-        _wbAuxiliaryInset.MinimumSizeChanged += () => Callable.From(FitMapRail).CallDeferred();
+        var mapScroll = WScroll();
+        mapScroll.Name = "PredictorMapScroll";
+        mapScroll.HorizontalScrollMode = ScrollContainer.ScrollMode.Auto;
+        _wbAuxiliaryInset.AddChild(mapScroll);
         _wbRight = WColumn(); _wbRight.Name = "PredictorAuxiliaryRail";
         _wbRight.AddThemeConstantOverride("separation", 12);
-        _wbRight.SizeFlagsVertical = SizeFlags.ExpandFill; _wbAuxiliaryInset.AddChild(_wbRight);
+        _wbRight.SizeFlagsVertical = SizeFlags.ExpandFill; mapScroll.AddChild(_wbRight);
         WorkbenchDivider("PredictorContextDivider", WorkspaceLayout.LeftRailWidth + WorkspaceLayout.RailGap / 2,
             WorkspaceLayout.DividerTop, WorkspaceLayout.DividerHeight);
         _wbAuxiliaryDivider = WorkbenchDivider("PredictorAuxiliaryDivider", WorkspaceLayout.RightRailLeft - WorkspaceLayout.RailGap / 2,
@@ -158,18 +166,11 @@ internal sealed partial class AnalysisPage
         return divider;
     }
 
-    private void FitMapRail()
-    {
-        if (!IsInstanceValid(this) || !IsInsideTree() || !IsInstanceValid(_wbAuxiliaryInset)) return;
-        _wbAuxiliaryInset.Size = new(WorkspaceLayout.RightRailWidth, WorkspaceLayout.CanvasHeight - WorkspaceLayout.HeaderHeight);
-    }
-
     private void RefreshWorkbenchColumns()
     {
         bool shops = _wbPage == 3;
         _wbMainInset.Size = new(shops ? WorkspaceLayout.CanvasWidth - WorkspaceLayout.CenterLeft : WorkspaceLayout.CenterWidth,
             WorkspaceLayout.CanvasHeight - WorkspaceLayout.HeaderHeight);
-        FitMapRail();
         _wbAuxiliaryInset.Visible = _wbAuxiliaryDivider.Visible = !shops;
     }
 
@@ -205,7 +206,7 @@ internal sealed partial class AnalysisPage
         ShowMapRail(false);
         DetachOpeningDonors(); WClear(_wbCenter); WClear(_wbRight);
         RefreshWorkbenchColumns();
-        _wbCenter.AddChild(WLabel(Text(status)));
+        if (status.Length > 0) _wbCenter.AddChild(WLabel(Text(status)));
     }
     private void DetachOpeningDonors()
     {
@@ -215,7 +216,6 @@ internal sealed partial class AnalysisPage
     }
     private void RefreshWorkbenchLabels()
     {
-        _modelScope.Text = Text("predictor.model_scope");
         RefreshWorkbenchColumns();
         RefreshFavoriteSeed();
         RefreshLiveRunNotice();
@@ -814,6 +814,9 @@ internal sealed partial class AnalysisPage
         { _wbRight.AddChild(WNote(Text("predictor.map_act_unknown"))); return; }
         var routeStatus = WNote(Text("predictor.design.map_draw")); routeStatus.Name = "MapRouteStatus";
         routeStatus.TooltipText = Text("predictor.design.map_ordinary"); _wbRight.AddChild(routeStatus);
+        var saveNotice = WNote(""); saveNotice.Name = "MapRouteSaveNotice";
+        _wbRight.AddChild(saveNotice);
+        saveNotice.Hide();
         var mapStats = new GridContainer { Name = "MapMaximums", Columns = 4, CustomMinimumSize = new Vector2(0, 34) };
         mapStats.AddThemeConstantOverride("h_separation", 4);
         mapStats.AddThemeConstantOverride("v_separation", 4);
@@ -832,11 +835,11 @@ internal sealed partial class AnalysisPage
         mapPanel.AddThemeStyleboxOverride("panel", new StyleBoxFlat { BgColor = actModel.MapBgColor,
             CornerRadiusTopLeft = 6, CornerRadiusTopRight = 6, CornerRadiusBottomLeft = 6, CornerRadiusBottomRight = 6 });
         _wbRight.AddChild(mapPanel);
-        var surface = new VerticalMapView { Name = $"Act{act}OverviewMap" };
+        var surface = new VerticalMapView { Name = $"Act{act}OverviewMap", PreferredRoomSize = 30 };
         surface.SetBackgroundColor(actModel.MapBgColor);
-        mapPanel.AddChild(surface); LoadOverviewMap(act, actKey, surface, mapStats, clearRoute, routeStatus, routeBrowser);
+        mapPanel.AddChild(surface); LoadOverviewMap(act, actKey, surface, mapStats, clearRoute, routeStatus, saveNotice, routeBrowser);
     }
-    private async void LoadOverviewMap(int act, ModelKey actKey, VerticalMapView surface, GridContainer mapStats, Button clearRoute, Label routeStatus, HBoxContainer routeBrowser)
+    private async void LoadOverviewMap(int act, ModelKey actKey, VerticalMapView surface, GridContainer mapStats, Button clearRoute, Label routeStatus, Label saveNotice, HBoxContainer routeBrowser)
     {
         var request = LastRequest!;
         var cancellation = (_overviewLifetime ??= new CancellationTokenSource()).Token;
@@ -852,7 +855,7 @@ internal sealed partial class AnalysisPage
             surface.Bind(map, bosses.Select(b => _icons.Resolve(b.BossDisplay.ModelKey, GameContentKind.Encounter, IconVariant.WorldCompendiumBossIcon).Texture).ToArray(),
                 ancient is null ? null : _icons.Resolve(ancient.AncientDisplay.ModelKey, GameContentKind.Ancient, IconVariant.WorldCompendiumAncientIcon).Texture, _uiText!);
             RestoreDrawnRoute(map);
-            RenderMapStats(map, surface, mapStats, clearRoute, routeStatus, routeBrowser);
+            RenderMapStats(map, surface, mapStats, clearRoute, routeStatus, saveNotice, routeBrowser);
             PopulateCombatDetails(act, map);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
@@ -868,7 +871,7 @@ internal sealed partial class AnalysisPage
             }
         }
     }
-    private void RenderMapStats(MapPrediction map, VerticalMapView surface, GridContainer row, Button clearRoute, Label routeStatus, HBoxContainer routeBrowser)
+    private void RenderMapStats(MapPrediction map, VerticalMapView surface, GridContainer row, Button clearRoute, Label routeStatus, Label saveNotice, HBoxContainer routeBrowser)
     {
         int act = map.ActIndex + 1;
         var allRoutes = new MapRouteSet(map);
@@ -896,6 +899,7 @@ internal sealed partial class AnalysisPage
             surface.SetWalkedRoute(SeenMap(act));
             routeStatus.Text = Text(SeenMap(act) is null ? "predictor.design.map_draw" : "predictor.map.walked");
             clearRoute.Disabled = route is null;
+            RefreshRouteSaveNotice(act, saveNotice, clearRoute);
             routeBrowser.Visible = optimalRoutes is not null;
             previous.Disabled = next.Disabled = optimalRoutes is null || optimalRoutes.Count <= 1;
             if (optimalRoutes is not null)
@@ -934,7 +938,7 @@ internal sealed partial class AnalysisPage
             surface.SetUnknownRooms(sequence.Steps);
             routeStatus.Text = Text("predictor.design.map_drawn");
         }
-        void SelectMetric(MapPointType? type)
+        void SelectMetric(MapPointType? type, bool save = false)
         {
             selected = type;
             optimalRoutes = type is { } value ? extrema[value] : null;
@@ -942,6 +946,7 @@ internal sealed partial class AnalysisPage
             else _overviewRouteMetrics.Remove(act);
             if (optimalRoutes is not null && (!_overviewRoutes.TryGetValue(act, out var current) || !optimalRoutes.IsLegal(current.Coordinates)))
                 _overviewRoutes[act] = new MapRouteCommitment(map, optimalRoutes.At(0));
+            if (save) StoreDrawnRoute(act);
             PresentRoute();
         }
         void Browse(int delta)
@@ -988,7 +993,7 @@ internal sealed partial class AnalysisPage
             button.AddThemeFontSizeOverride("font_size", 15);
             button.TooltipText = _uiText!.Format("ui1.map.route.max", Text(textKey), maximum) + "\n" + Text("predictor.design.map_scope");
             button.CustomMinimumSize = new Vector2(54, 34);
-            button.Pressed += () => { SelectMetric(selected == type ? null : type); StoreDrawnRoute(act); };
+            button.Pressed += () => SelectMetric(selected == type ? null : type, save: true);
             row.AddChild(button);
             buttons.Add((type, button));
         }

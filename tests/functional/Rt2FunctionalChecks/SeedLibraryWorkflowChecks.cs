@@ -165,7 +165,7 @@ internal static class SeedLibraryWorkflowChecks
                     labels.Contains(note) && labels.Contains(verdict) && library.FindChild("ViewFavoriteSource", owned: false) is null,
                     "Default favorite details preserve title, seed, original version, note, and source-check verdict");
             }
-            check(HarmonyLib.AccessTools.Field(typeof(SeedLibraryCanvas), "_checkStatus").GetValue(library) is Label { Visible: false },
+            check(library.FindChild("LibraryCheckStatus", true, false) is null,
                 "Finished favorite checks leave no aggregate count");
             library.ShowSection(SeedLibraryCanvas.LibrarySection.History);
             ChooseRange(library, RecordDisplayRange.All);
@@ -212,7 +212,17 @@ internal static class SeedLibraryWorkflowChecks
     {
         string root = Path.Combine(directory, "real-library-views"), state = Path.Combine(root, "RolltheSpire2", "state");
         Directory.CreateDirectory(state);
-        var source = JsonNode.Parse(File.ReadAllBytes(Path.Combine(sample, "RolltheSpire2", "state", "search_workspace.json")))!.AsObject();
+        string sourceState = Path.Combine(sample, "RolltheSpire2", "state");
+        foreach (var name in new[] { "search_workspace.json", "search_cursor.json", "search_run_update.json" })
+            if (File.Exists(Path.Combine(sourceState, name))) File.Copy(Path.Combine(sourceState, name), Path.Combine(state, name));
+        string recordRoot = Path.Combine(sourceState, "search_records");
+        if (Directory.Exists(recordRoot))
+            foreach (string original in Directory.EnumerateFiles(recordRoot, "*.json", SearchOption.AllDirectories))
+            {
+                string copy = Path.Combine(state, Path.GetRelativePath(sourceState, original));
+                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+                File.Copy(original, copy);
+            }
         var prefs = Path.Combine(sample, "RolltheSpire2", "state", "user_preferences.json");
         if (File.Exists(prefs))
         {
@@ -221,8 +231,6 @@ internal static class SeedLibraryWorkflowChecks
             beforeRanges.Remove(nameof(UserPreferencesDocument.SearchHistoryRange));
             File.WriteAllText(Path.Combine(state, "user_preferences.json"), beforeRanges.ToJsonString());
         }
-        source["ActiveHistoryId"] = records[0].Id;
-        File.WriteAllText(Path.Combine(state, "search_workspace.json"), source.ToJsonString());
         var favorites = new SeedLibraryStore(state, []);
         var bookmarks = new Dictionary<string, SeedLibraryEntry>();
         foreach (var record in records)
@@ -251,6 +259,9 @@ internal static class SeedLibraryWorkflowChecks
         var shell = new WorkspaceShell();
         try
         {
+            // The original 1-hit/6-miss observation was checked against the running
+            // game's catalogue and unlocks. The ordinary full-unlock dataset differs.
+            SearchWorkspace.Open(root).SetSearchEnvironment(SeedSearchEnvironment.Compatible);
             shell.InitializeWithPersistence(runtime, root); canvas.AddChild(shell); shell.Open();
             var workspace = SearchWorkspace.Open(root);
             string receipts = JsonSerializer.Serialize(workspace.Workspace.QueryHistory);
@@ -279,9 +290,10 @@ internal static class SeedLibraryWorkflowChecks
             check(workspace.GetDisplayRange(RecordDisplayPage.Favorites) == RecordDisplayRange.SameRules, "Favorites default to the current rules");
             ChooseRange(library, RecordDisplayRange.All);
             for (int i = 0; i < 30 && !pendingToken.CanBeCanceled; i++) library._Process(0.016);
-            var progress = ((Label)library.FindChild("LibraryCheckStatus", true, false)).Text;
-            check(pendingToken.CanBeCanceled && (progress.Contains("正在核验") || progress.Contains("Checking")),
-                "An in-flight favorite check shows progress before it produces any matches");
+            PresentOriginal();
+            check(pendingToken.CanBeCanceled && library.FindChild("LibraryCheckStatus", true, false) is null &&
+                library.FindChildren("*", "Label", true, false).OfType<Label>().Any(label => label.Text is "正在核验" or "Checking"),
+                "An in-flight favorite check shows its pending group without an aggregate count");
             ChooseRange(library, RecordDisplayRange.Current); PresentOriginal();
             check(pendingToken.IsCancellationRequested && bookmarks.Values.All(b => !RowIds().Contains(b.Id)),
                 "Narrowing the range cancels out-of-range checks and releases their rows");
@@ -293,28 +305,29 @@ internal static class SeedLibraryWorkflowChecks
             check(RowIds().Contains(bookmarks[hit].Id) && misses.All(seed => RowIds().Contains(bookmarks[seed].Id)) &&
                 RowIds().Contains(manual.Id) && RowIds().Contains(unresolved.Id),
                 "Reopening remembers the range and shows matched, ruled out, manual and unconfirmed favorites");
-            void CheckUnconfirmedFavorite(string id, string reasonZh, string reasonEn)
+            void CheckUnconfirmedFavorite(string id, string reasonKey)
             {
+                string reasonZh = JsonUiTextProvider.CreateUi13("zh").Get(reasonKey);
+                string reasonEn = JsonUiTextProvider.CreateUi13("en").Get(reasonKey);
                 Select(id);
                 ProcessLibraryChecks(library);
                 Node detail = library.FindChild("LibraryDetailPanel", true, false);
                 bool Shows(string zh, string en) => detail.FindChildren("*", "Label", owned: false).OfType<Label>()
                     .Any(label => label.Text.Contains(zh) || label.Text.Contains(en));
-                check(Shows("当前未确认", "Unconfirmed now") && !Shows(reasonZh, reasonEn),
-                    "A favorite without a readable query displays its current verdict by default");
-                Click("LibraryOriginalRecord");
-                ProcessLibraryChecks(library);
                 check(Shows("当前未确认", "Unconfirmed now") && Shows(reasonZh, reasonEn),
-                    "Original record reveals why the favorite could not be rechecked");
+                    "A favorite without a readable query shows the verdict and reason together");
             }
-            CheckUnconfirmedFavorite(unresolved.Id, "原筛选条件未保存", "original conditions are unavailable");
-            CheckUnconfirmedFavorite(unreadable.Id, "无法读取已保存的筛选条件", "conditions could not be read");
+            CheckUnconfirmedFavorite(unresolved.Id, "issues.saved_query_missing");
+            CheckUnconfirmedFavorite(unreadable.Id, "issues.saved_query_read_failed");
             check(bookmarks.Values.All(b => RowIds().Contains(b.Id)), "Original favorites retain all seven archived results");
             int historyChecks = 0;
             library.CheckSavedSeeds = (query, key, seeds, cancel) => { historyChecks++; return productionCheck!(query, key, seeds, cancel); };
             Click("SeedLibraryHistory"); ProcessLibraryChecks(library);
             check(workspace.GetDisplayRange(RecordDisplayPage.History) == RecordDisplayRange.SameRules &&
-                !RowIds().Contains(records[0].Id), "History uses its own current-rules range");
+                RowIds().Contains(records[0].Id) && workspace.Workspace.QueryHistory
+                    .Where(record => record.Context?.GameVersion.StartsWith("0.111.") == true)
+                    .All(record => !RowIds().Contains(record.Id)),
+                "History defaults to the current rules, including the archived 0.113 search in 0.114");
             ChooseRange(library, RecordDisplayRange.All); ProcessLibraryChecks(library);
             var originalIds = RowIds();
             Label Mark(string seed) => (Label)library.FindChild("HistorySeedStatus" + seed, true, false);
@@ -329,11 +342,13 @@ internal static class SeedLibraryWorkflowChecks
                 .Where(label => label.IsVisibleInTree()).Select(label => label.Text).ToArray();
             bool IsRecordedEnvironment(string line) => line.StartsWith("记录时的环境") || line.StartsWith("Recorded environment");
             bool IsRecordedMods(string line) => line.StartsWith("记录时的模组") || line.StartsWith("Recorded mods");
-            check(misses.All(seed => Says(seed, "不符合", "No longer matches")) && originalIds.SequenceEqual(RowIds()) &&
-                library.FindChildren("HistoryResultRow*", "HBoxContainer", true, false).Select(row => row.Name.ToString())
-                    .SequenceEqual(misses.AsEnumerable().Reverse().Select(seed => "HistoryResultRow" + seed)) &&
-                !Labels().Any(line => IsRecordedEnvironment(line) || IsRecordedMods(line)),
-                "All six nonmatches stay in their original order with original environment details folded");
+            var verdicts = misses.Select(seed => Mark(seed).Text).ToArray();
+            check(misses.All(seed => Says(seed, "不符合", "No longer matches")),
+                "All six archived seeds still receive their individual negative verdicts: " + string.Join(" / ", verdicts));
+            check(originalIds.SequenceEqual(RowIds()), "Checking the saved seeds preserves the history list order");
+            check(library.FindChildren("HistoryResultRow*", "HBoxContainer", true, false).Select(row => row.Name.ToString())
+                .SequenceEqual(misses.AsEnumerable().Reverse().Select(seed => "HistoryResultRow" + seed)), "Result rows preserve their saved order");
+            check(!Labels().Any(line => IsRecordedEnvironment(line) || IsRecordedMods(line)), "Original environment details are folded");
             Click("LibraryOriginalRecord"); PresentOriginal();
             var originalLabels = Labels();
             check(originalLabels.Any(line => IsRecordedEnvironment(line) && line.Contains("0.113.0")) &&
@@ -379,7 +394,7 @@ internal static class SeedLibraryWorkflowChecks
             Select(durable.Id); ProcessLibraryChecks(library);
             var details = library.FindChild("LibraryDetailPanel", true, false);
             check(details.FindChildren("*", "Label", owned: false).OfType<Label>().Any(label => label.Text is "当前命中" or "Matches now") &&
-                library.FindChild("LibraryCheckStatus", true, false) is Label { Visible: false },
+                library.FindChild("LibraryCheckStatus", true, false) is null,
                 "The retained query still confirms the favorite without an aggregate result count");
             Click("LibraryOriginalRecord"); PresentOriginal();
             check(durable.ResultProvenance?.RecordedEnvironment is not null &&

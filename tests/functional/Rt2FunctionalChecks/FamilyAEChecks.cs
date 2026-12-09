@@ -34,6 +34,17 @@ internal static class FamilyAEChecks
     new("0.111.0","0.111.0","beta","AE-synthetic",true,""),SearchEvaluationAssumptions.BroadDefault);
   PreparedSearch Request(NeowSearchFilter f){var c=SearchCompiler.Compile(LegacySearchQueryAdapter.FromFilter(f),context);return new(new SearchModel(c,CompiledSearchEvaluationProjector.Project(c).Evaluation,CombatRewardRoutePolicyContract.None,c.SemanticFingerprint),new("000000000000",10000,30,1),"000000000000",10000,c.SemanticFingerprint);}
   var empty=NeowSearchFilter.Empty;
+  var darvContext = g.AncientEventContexts.First(c => c.AncientKey.Entry == "DARV");
+  var pandora = new ModelKey("RELIC", "PANDORAS_BOX");
+  var requiredBox = new ActModelKeySetFilter(darvContext.Act, new([], [pandora], []));
+  var menuRequest = Request(empty with { AncientOptionFilters = [requiredBox] }).Model;
+  var owners = g.AncientEventContexts.Where(c => c.Act == darvContext.Act).Select(c => c.AncientKey).Distinct().ToArray();
+  var darvPools = darvContext.Catalog!.PoolsWithPrefix("darv.valid.").Where(p => p.OrderedOptions.Count > 0).ToArray();
+  double boxProbability = 2.5 / darvPools.Length *
+      darvPools.Sum(p => p.OrderedOptions.Count(k => k == pandora) / (double)p.OrderedOptions.Count);
+  var unscoped = AncientOptionPhysicalPricing.ResolveUnscopedOffer(menuRequest, darvContext.Act, owners);
+  if (unscoped.SurvivalProbability is not { } boxPass || boxProbability <= 0 || Math.Abs(boxPass - boxProbability) > 1e-12)
+      throw new Exception("Unscoped offer should count the only possible Pandora menu independently of world identity");
   // Same-offer All must use the source distribution, not a product of marginals.
   foreach(var ancient in g.AncientEventContexts.Where(c=>c.AncientKey.Entry is "NONUPEIPE" or "TANX")) {
    var row=new AncientSearchBranchCondition(ancient.Act,ancient.AncientKey,[],[]);
@@ -250,7 +261,7 @@ internal static class FamilyAEChecks
   A("SeaGlass",new AncientSearchBranchCondition(2,new("EVENT","OROBAS"),[],[BaseGameModelKeys.Characters.Silent]));
   cases.Add(("LegacyAnyAllBan","A",empty with {AncientOptionFilters=[new(2,new([o2],[],[new("RELIC","DUSTY_TOME")]))]}));
   cases.Add(("LegacySea","A",empty with {AncientSeaGlassTargetFilters=[new(2,new([BaseGameModelKeys.Characters.Silent],[],[]))]}));
-  int checks=CheckAuthoredShape(context)+CheckDonorAvailability(context)+CheckOrdinaryCompilation(context)+CheckEventGpuGeometry();var fixtures=new List<object>();
+  int checks=CheckAuthoredShape(context)+CheckDonorAvailability(context)+CheckOrdinaryCompilation(context)+CheckEventGpuGeometry()+CheckDarvDraws();var fixtures=new List<object>();
   checks+=CheckAncientReferenceBindings(context);
   checks+=CheckAncientLegacyNumerical(context);
   // A contradictory Variant alternative must not invalidate its sibling OR row.
@@ -407,6 +418,29 @@ internal static class FamilyAEChecks
   // Reproduce the live capture shape: no pre-materialized World SelectedActs.
   // Compare the same canonical numerical core against a fully projected snapshot.
   var raw=g with {SelectedActs=[],SelectedActsExact=false,SelectedActProvenance=SelectedActProvenance.Missing};
+  var pael = raw.AncientEventContexts.First(c => c.AncientKey.Entry == "PAEL");
+  var extraOption = new ModelKey("RELIC", "RT2_EXTRA_MENU_OPTION");
+  var optionRequest = empty with {AncientBranchConditions = [new(pael.Act, pael.AncientKey, [extraOption], [])]};
+  context = savedContext with {Authority = authority.WithWorldAuthority(world with {Beta109Generation = raw})};
+  var noSupplier = new AncientOptionFamilyPlan(Request(optionRequest).Model, prepareGpu:false);
+  if (!noSupplier.HasOnlyNumericalRows || noSupplier.CpuOptionPlans.Count != 0 || noSupplier.Matches(42))
+   throw new Exception("Complete menu lacking the authored option can be excluded");
+  var extraPool = pael.Catalog! with { Pools = pael.Catalog.Pools.Select(p => p.PoolId == "pael.pool1"
+      ? p with { OrderedOptions = [..p.OrderedOptions, extraOption] } : p).ToArray() };
+  var withSupplier = raw with {AncientEventContexts = raw.AncientEventContexts.Select(c => c == pael
+      ? c with {Catalog = extraPool} : c).ToArray()};
+  context = savedContext with {Authority = authority.WithWorldAuthority(world with {Beta109Generation = withSupplier})};
+  var extraPlan = new AncientOptionFamilyPlan(Request(optionRequest).Model, prepareGpu:false);
+  int extraMatches = 0;
+  for (ulong root = 0; root < 256; root++)
+  {
+   bool match = extraPlan.Matches(root);
+   if (match != extraPlan.Reference(root)) throw new Exception("Captured mod option lost its supplying menu");
+   if (match) extraMatches++;
+  }
+  if (extraPlan.CpuOptionPlans.Count != 1 || extraMatches is 0 or 256) throw new Exception("Expected an exact supplying menu and mixed results");
+  checks += 258;
+  context = savedContext;
   foreach(var ctx in g.AncientEventContexts.Where(c=>c.Act>=2))for(ulong i=0;i<67;i++){
    ulong root=Beta111Profile.Instance.ComputeRootSeed(Beta110SeedCodec.FormatOrdinal(i));
    var local=ctx with {EventRngRoot=Beta109WorldRng.DeriveEventLocalSeed(root,ctx.PlayerSlot,ctx.IsShared,ctx.EventIdEntry)};
@@ -440,7 +474,7 @@ internal static class FamilyAEChecks
   var missingActContexts=raw with {AncientEventContexts=raw.AncientEventContexts.Where(c=>c.Act!=2).ToArray()};
   context=savedContext with {Authority=authority.WithWorldAuthority(world with {Beta109Generation=missingActContexts})};
   var missingActPlan=new AncientOptionFamilyPlan(Request(empty with {AncientOptionFilters=[new(2,new([o2],[],[]))]}).Model);
-  if(missingActPlan.GpuSupported || missingActPlan.ReferenceDisposition(1)!=SearchDisposition.Unknown || !missingActPlan.Matches(1))
+  if(missingActPlan.GpuSupported || missingActPlan.Survival.IsResolved || missingActPlan.ReferenceDisposition(1)!=SearchDisposition.Unknown || !missingActPlan.Matches(1))
    throw new Exception("Missing unscoped A contexts falsely proved an empty offer set");
   checks++;
   // An unresolved first Ancient does not block a later independently replayed row.
@@ -576,6 +610,44 @@ internal static class FamilyAEChecks
   Console.WriteLine($"AE_CPU_SUMMARY cases={cases.Count};checks={checks};gpuFixtures={fixtures.Count};failures=0");
   return 0;
  }
+ private static int CheckDarvDraws()
+ {
+  var pools = Enumerable.Range(1, 11).Select(id => new WorldFastAncientOptionPool(
+      WorldFastAncientOptionPoolRole.DarvValid, id, [(ushort)id])).Append(
+      new(WorldFastAncientOptionPoolRole.DarvDustyTome, 12, [42])).ToArray();
+  var menu = new WorldFastAncientOptionPlan(1, WorldFastAncientOptionGeneratorKind.Darv, 2, false,
+      ulong.MaxValue - 999, pools, 0, [], ushort.MaxValue, false, 11, "test") { RngSemantics = RngSemanticProfileId.Modern113 };
+  WorldFastActPlan Row(ushort[] required) => new(2, 0, 0, 0, 0, [], 0, [], [], [], [], [], [], [], [], [], [], [],
+      [menu], [], [new([], required, [], false)], [], []);
+  int checks = 0;
+  foreach (var source in new[] { menu, menu with { IsShared = true } })
+  foreach (ushort[] required in new ushort[][] { [1], [11], [1,10], [1,10,11], [42], [1,11,42] })
+  {
+   var draw = AncientOptionDarvDraw.Compile(Row(required), source) ?? throw new Exception("Missing Darv group draw");
+   int hits = 0;
+   for (ulong i=0; i<4096; i++)
+   {
+    ulong root = unchecked(i * 11400714819323198485UL);
+    if (!Beta110AncientOptionFastStage.TryProjectForGpuParity(root, source, out var p, out _) ||
+        draw.Matches(root) != required.All(id => id == p.Option0 || id == p.Option1 || id == p.Option2))
+     throw new Exception("Darv required groups disagree with full menu");
+    if(draw.Matches(root)) hits++;
+    checks++;
+   }
+   if(hits is 0 or 4096) throw new Exception("Darv sample needs hits and misses");
+  }
+  foreach (var replacement in new ushort[][] { [1,71], [2], [42] })
+  {
+   var edited = (WorldFastAncientOptionPool[])pools.Clone();
+   edited[0] = edited[0] with { Values = replacement };
+   var target = replacement[^1] == 71 ? (ushort)1 : replacement[0];
+   if (AncientOptionDarvDraw.Compile(Row([target]), menu with { Pools = edited }) is not null)
+    throw new Exception("Variable, duplicate or alternate Tome supplier must use the full menu");
+   checks++;
+  }
+  return checks;
+ }
+
  private static int CheckEventGpuGeometry()
  {
   var trash=new EventResultSearchCondition(EventResultConditionKind.TrashHeapGrabCard,Beta111EventResultCatalog.TrashHeapGrabCards[0]);

@@ -138,6 +138,27 @@ internal static class Beta110CombatRewardFastStage
                 battlePotions[battleIndex] = pool[rewards.NextInt(pool.Length)];
             }
 
+            // The prepared ordinary pools guarantee that the unobserved card group cannot fail.
+            if (streamAssignments && battleOrdinal <= plan.PotionAssignmentWindow)
+            {
+                uint matches = 0;
+                for (int target = 0; target < plan.PotionAssignmentTargets.Length; target++)
+                {
+                    bool match = (CombatPotionSlotRequirement)plan.PotionAssignmentRequirements[target] switch
+                    {
+                        CombatPotionSlotRequirement.NoDrop => !potionDropped,
+                        CombatPotionSlotRequirement.DropAny => potionDropped,
+                        CombatPotionSlotRequirement.DropSpecific => potionDropped && battlePotions[battleIndex] == plan.PotionAssignmentTargets[target],
+                        _ => true
+                    };
+                    if (match) matches |= 1u << target;
+                }
+                streamingPotionStates = AdvanceAssignmentStates(streamingPotionStates, matches, plan.PotionAssignmentTargets.Length);
+                if ((streamingPotionStates & assignmentEarly!.PotionFeasible[battleOrdinal]) == 0)
+                    return new(Beta110CombatRewardRouteProjectionStatus.Rejected,
+                        1, battleOrdinal >= 2 ? 1 : 0, battleOrdinal >= 3 ? 1 : 0, "DistinctBattleAssignmentRejected");
+            }
+
             if (potionPrefix)
             {
                 // CPU binding admits only fixed, card-free predicates. The
@@ -222,27 +243,10 @@ internal static class Beta110CombatRewardFastStage
                         if (output[..outputCount].Contains(plan.CardAssignmentTargets[target])) matches |= 1u << target;
                     streamingCardStates = AdvanceAssignmentStates(streamingCardStates, matches, plan.CardAssignmentTargets.Length);
                 }
-                if (battleOrdinal <= plan.PotionAssignmentWindow)
-                {
-                    uint matches = 0;
-                    for (int target = 0; target < plan.PotionAssignmentTargets.Length; target++)
-                    {
-                        bool match = (CombatPotionSlotRequirement)plan.PotionAssignmentRequirements[target] switch
-                        {
-                            CombatPotionSlotRequirement.NoDrop => !potionDropped,
-                            CombatPotionSlotRequirement.DropAny => potionDropped,
-                            CombatPotionSlotRequirement.DropSpecific => potionDropped && battlePotions[battleIndex] == plan.PotionAssignmentTargets[target],
-                            _ => true
-                        };
-                        if (match) matches |= 1u << target;
-                    }
-                    streamingPotionStates = AdvanceAssignmentStates(streamingPotionStates, matches, plan.PotionAssignmentTargets.Length);
-                }
                 // One later battle can fill at most one target in each domain.
                 // These masks are optimistic: only impossibility rejects; full
                 // generation and all final predicates still own every success.
-                if ((streamingCardStates & assignmentEarly!.CardFeasible[battleOrdinal]) == 0 ||
-                    (streamingPotionStates & assignmentEarly.PotionFeasible[battleOrdinal]) == 0)
+                if ((streamingCardStates & assignmentEarly!.CardFeasible[battleOrdinal]) == 0)
                     return new(Beta110CombatRewardRouteProjectionStatus.Rejected,
                         battle1, battle2, battle3, "DistinctBattleAssignmentRejected");
             }
@@ -378,10 +382,12 @@ internal static class Beta110CombatRewardFastStage
         return new(plan, catalog, cardFeasible, potionFeasible);
     }
 
+    internal const Beta110CombatRewardInfluenceFlags OrdinaryThreeCardFlags =
+        Beta110CombatRewardInfluenceFlags.ForcePotionReward | Beta110CombatRewardInfluenceFlags.AmethystAubergineFixedGold |
+        Beta110CombatRewardInfluenceFlags.DeterministicUpgradeOnly | Beta110CombatRewardInfluenceFlags.DeterministicEnchantmentOnly;
+
     private static bool OrdinaryThreeCardStructure(Beta110CombatRewardInfluenceFlags flags, byte additionalRewards) =>
-        additionalRewards == 0 && (flags & ~(Beta110CombatRewardInfluenceFlags.ForcePotionReward |
-            Beta110CombatRewardInfluenceFlags.AmethystAubergineFixedGold | Beta110CombatRewardInfluenceFlags.DeterministicUpgradeOnly |
-            Beta110CombatRewardInfluenceFlags.DeterministicEnchantmentOnly)) == 0;
+        additionalRewards == 0 && (flags & ~OrdinaryThreeCardFlags) == 0;
 
     internal static ulong AdvanceAssignmentStates(ulong states, uint matches, int count)
     {

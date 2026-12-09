@@ -297,7 +297,7 @@ internal static class PersistenceChecks
                 "Restart and module-only changes preserve current history and captured provenance");
             store.FlushAll();
             string state = Path.Combine(directory, "RolltheSpire2", "state");
-            var workspaceJson = JsonNode.Parse(File.ReadAllText(Path.Combine(state, "search_workspace.json")))!;
+            var workspaceJson = LegacyWorkspaceJson(store);
             workspaceJson["QueryHistory"]![0]!.AsObject().Remove("EnvironmentSignature");
             File.WriteAllText(Path.Combine(state, "search_workspace.json"), workspaceJson.ToJsonString());
             var environmentJson = JsonNode.Parse(File.ReadAllText(Path.Combine(state, "search_environment.json")))!.AsObject();
@@ -857,13 +857,13 @@ internal static class PersistenceChecks
             store.BindPreparedResultWorkspace(store.PrepareResultWorkspace("old", Workbench()));
             store.AppendResult(PersistableCandidate("000000000001"), "old"); store.FlushAll();
             string file = Path.Combine(directory, "RolltheSpire2", "state", "search_workspace.json");
-            var old = JsonNode.Parse(File.ReadAllText(file))!.AsObject(); old.Remove("QueryHistory"); old.Remove("ActiveHistoryId");
+            var old = LegacyWorkspaceJson(store); old.Remove("QueryHistory"); old.Remove("ActiveHistoryId");
             File.WriteAllText(file, old.ToJsonString()); store = Workspace(directory);
             Check(store.RecentQueries.Single().Results.Single().Seed == "000000000001", "Pre-history latest batch migrates without losing its seed");
             Check(store.RecentQueries.Single().IdentityVersion == 1 && !store.RecentQueries.Single().EnvironmentKnown,
                 "Migration does not assign current environment evidence to old results");
             store.FlushAll();
-            var future = JsonNode.Parse(File.ReadAllText(file))!;
+            var future = LegacyWorkspaceJson(store);
             var rows = future["QueryHistory"]!.AsArray();
             var good = rows[0]!;
             var unknown = good.DeepClone();
@@ -1269,7 +1269,7 @@ internal static class PersistenceChecks
             var continuation = new SearchContinuationSnapshot("projection-query", "projection-snapshot", 17, [], [11UL]);
             store.SaveCheckpoint(progress, continuation, 17UL); store.FlushAll();
             string path = Path.Combine(directory, "RolltheSpire2", "state", "search_workspace.json");
-            string original = File.ReadAllText(path);
+            string original = LegacyWorkspaceJson(store).ToJsonString();
             var node = JsonNode.Parse(original)!;
             node["Results"] = new JsonArray(); node["ResultProgress"] = null; node["ResultContinuation"] = null;
             File.WriteAllText(path, node.ToJsonString());
@@ -1456,14 +1456,14 @@ internal static class PersistenceChecks
             string currentFailure;
             using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
-                store.Tick(SearchWorkspace.WorkspaceDebounceSeconds);
+                store.Tick(SearchWorkspace.SearchCheckpointSeconds);
                 Check(store.HasUnsavedSearchState && store.LastPersistenceFailure is IOException or UnauthorizedAccessException &&
                     store.Workspace.AuxiliaryIssues.Contains(legacy) && store.Workspace.AuxiliaryIssues.Count == 4,
                     "A real failed replacement keeps both the legacy notice and the current write failure visible");
                 currentFailure = store.Workspace.AuxiliaryIssues.Last();
             }
             long revision = store.ResultsRevision;
-            store.Tick(SearchWorkspace.WorkspaceDebounceSeconds);
+            store.Tick(SearchWorkspace.SearchCheckpointSeconds);
             Check(!store.HasPendingWorkspaceCommit && !store.HasUnsavedSearchState && store.LastPersistenceFailure is null &&
                 store.ResultsRevision > revision && store.Workspace.AuxiliaryIssues.SequenceEqual([readFailure, otherFailure]),
                 "One successful retry refreshes the current notices and keeps unrelated failures in order");
@@ -1533,26 +1533,31 @@ internal static class PersistenceChecks
             Checkpoint(run, first, 108, SearchRunState.Cancelled, awaitingReceipt: 105, scannedPastGap: 2);
             store.FlushAll();
             store = Workspace(directory);
-            var cancelled = store.RecentQueries.Single();
+            var cancelled = store.RecentQueries.First();
             Check(cancelled.SeedCoverage?.Count == 8 && cancelled.Progress?.ScannedCount == 10 &&
                 cancelled.Continuation?.NextOrdinal == 105, "Cancellation preserves the eight contiguous seeds independently of the held receipt and two out-of-order scans");
             run = Start(null);
             Checkpoint(run, 105, 110, SearchRunState.Completed);
+            Check(run.History!.Id == cancelled.Id && run.History.SeedCoverage?.Count == 10,
+                "Resuming the previous position preserves its accumulated coverage");
             run = Start(first);
             Checkpoint(run, first, 108, SearchRunState.Completed);
-            Check(run.History!.SeedCoverage?.Count == 10, "Resuming from the held receipt fills the gap and an identical earlier scan adds zero");
+            Check(run.History!.Id != cancelled.Id && run.History.SeedCoverage?.Count == 8,
+                "A deliberately earlier start owns its own interval");
             run = Start(120);
             Checkpoint(run, 120, 125, SearchRunState.Completed);
-            Check(run.History!.SeedCoverage?.Count == 15, "Changing origin leaves unscanned gaps out of the count");
+            Check(run.History!.SeedCoverage?.Count == 5, "An independent origin only counts its own scan");
             run = Start(107);
             Checkpoint(run, 107, 123, SearchRunState.Completed);
             store.FlushAll();
             store = Workspace(directory);
-            var coverage = store.RecentQueries.Single().SeedCoverage;
-            Check(coverage?.Count == 25 && coverage.Ranges.Count == 1, "A partially overlapping scan bridges the two covered intervals durably");
-            run = Start(125);
-            Checkpoint(run, 125, 128, SearchRunState.Completed);
-            Check(run.History!.SeedCoverage is { Count: 28 } joined && joined.Ranges.Count == 1, "An adjacent scan extends the existing interval");
+            var latest = store.RecentQueries.First();
+            Check(latest.SeedCoverage?.Count == 16 && store.RecentQueries.Any(q => q.Id == cancelled.Id && q.SeedCoverage?.Count == 10),
+                "Overlapping independent scans survive reopen separately");
+            run = Start(123);
+            Checkpoint(run, 123, 128, SearchRunState.Completed);
+            Check(run.History!.Id == latest.Id && run.History.SeedCoverage is { Count: 21 } joined && joined.Ranges.Count == 1,
+                "Choosing the actual next position extends the original record");
         });
 
         Case("treasure-claim-rule-history-and-frontier", directory =>
@@ -2227,34 +2232,240 @@ internal static class PersistenceChecks
                     "Recovery retry never replaces previous backup evidence");
             });
 
+        Case("workbench-read-lock-retry-without-reset", directory =>
+        {
+            var store = Workspace(directory);
+            var draft = Workbench() with { Ascension = 7 };
+            store.SaveWorkbench(draft);
+            string path = WorkbenchPath(directory);
+            byte[] saved = File.ReadAllBytes(path);
+            using (var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                bool canRetry = false;
+                try { store.LoadWorkbench(); }
+                catch (IOException error) { canRetry = error.Message == "integration.draft_read_unavailable"; }
+                Check(canRetry, "Temporary read lock has a retryable cause");
+            }
+            bool protectedUntilRead = false;
+            try { store.SaveWorkbench(draft with { Ascension = 1 }); }
+            catch (IOException) { protectedUntilRead = true; }
+            Check(protectedUntilRead && File.ReadAllBytes(path).SequenceEqual(saved) &&
+                !Directory.GetFiles(Path.GetDirectoryName(path)!, Path.GetFileName(path) + ".corrupt-*").Any(),
+                "a failed read never quarantines or overwrites the original conditions");
+            Check(store.LoadWorkbench()?.Ascension == 7, "retry reads the original conditions after the lock clears");
+            store.SaveWorkbench(draft with { Ascension = 3 });
+            Check(Workspace(directory).LoadWorkbench()?.Ascension == 3, "a successful retry releases temporary write protection");
+        });
+
         Case("cursor-continuous-checkpoint", directory =>
         {
             var store = Workspace(directory);
             string path = Path.Combine(directory, "RolltheSpire2", "state", "search_cursor.json");
-            for (ulong i = 1; i <= 16; i++) { store.ObserveSafeNextCursor(i); store.Tick(0.1); }
+            for (ulong i = 1; i <= 4; i++) { store.ObserveSafeNextCursor(i); store.Tick(0.25); }
             ulong first = Workspace(directory).CurrentNextCursorOrdinal;
-            Check(first is >= 15 and <= 16, "Continuous 0.1s progress still checkpoints within 1.5s");
-            for (ulong i = 17; i <= 32; i++) { store.ObserveSafeNextCursor(i); store.Tick(0.1); }
-            Check(Workspace(directory).CurrentNextCursorOrdinal is >= 30 and <= 32, "Checkpoint clock restarts after successful flush");
+            Check(first == 4, "continuous cursor progress reaches disk after one second");
+            for (ulong i = 5; i <= 7; i++) { store.ObserveSafeNextCursor(i); store.Tick(0.25); }
+            Check(Workspace(directory).CurrentNextCursorOrdinal == 4, "an interruption before the next checkpoint reopens the previous position");
+            store.ObserveSafeNextCursor(8); store.Tick(0.25);
+            Check(Workspace(directory).CurrentNextCursorOrdinal == 8, "second one-second checkpoint advances once");
             using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 store.ObserveSafeNextCursor(33); store.Tick(1.5);
                 Check(JsonSerializer.Deserialize<SearchCursorDocument>(File.ReadAllText(path), Json)!.NextCursor < 33,
-                    "Failed cursor mirror write preserves its old bytes");
-                Check(Workspace(directory).CurrentNextCursorOrdinal == 33,
-                    "Workspace commit is authoritative when the cursor mirror write fails");
+                    "Failed position write preserves its old bytes");
+                Check(Workspace(directory).CurrentNextCursorOrdinal == 8 && store.HasUnsavedSearchState,
+                    "An interrupted bookmark retries from the last saved position");
             }
-            for (ulong i = 34; i <= 49; i++) { store.ObserveSafeNextCursor(i); store.Tick(0.1); }
-            Check(Workspace(directory).CurrentNextCursorOrdinal is >= 48 and <= 49, "Dirty checkpoint retries despite continuing progress");
+            string primary = Path.Combine(Path.GetDirectoryName(path)!, "search_workspace.json");
+            var stamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(primary, stamp);
+            store.Tick(1);
+            Check(File.GetLastWriteTimeUtc(primary) == stamp && JsonSerializer.Deserialize<SearchCursorDocument>(File.ReadAllText(path), Json)!.NextCursor == 33,
+                "repairing only the mirror does not rewrite the search history");
+            for (ulong i = 34; i <= 37; i++) { store.ObserveSafeNextCursor(i); store.Tick(0.25); }
+            Check(Workspace(directory).CurrentNextCursorOrdinal == 37, "dirty checkpoint retries despite continuing progress");
+        });
+
+        Case("search-bookmark-skips-unchanged-history-and-results", directory =>
+        {
+            var store = Workspace(directory);
+            store.EnsureEnvironment(new() { CaptureComplete = true, Fingerprint = "bookmark-test" });
+            var old = store.PrepareResultWorkspace("older-query", Workbench() with { Ascension = 3 });
+            store.BindPreparedResultWorkspace(old);
+            store.AppendResult(PersistableCandidate("000000000001"), "older-query");
+            var run = store.PrepareResultWorkspace("running-query", Workbench());
+            store.BindPreparedResultWorkspace(run);
+            var frontier = new SearchContinuationSnapshot("running-query", "snapshot", 10, [], []) { UnreceivedOrdinals = [] };
+            var progress = new SearchProgressSnapshot(SearchRunState.Running, 10, 0, 100, 10, 1, 10, SearchDisposition.NoMatch, "", false);
+            void Advance(ulong end) => store.SaveCheckpoint(progress with { ScannedCount = (long)end },
+                frontier with { NextOrdinal = end }, end, targetHistory: run.History, targetBatch: run.Batch);
+            Advance(10);
+            store.FlushAll();
+            string state = Path.Combine(directory, "RolltheSpire2", "state");
+            string archive = Path.Combine(state, "search_workspace.json");
+            var recordFiles = new SearchHistoryFiles(state, Json);
+            string update = recordFiles.StateFile(run.History!.Id, store.Workspace.HistoryFiles![run.History.Id]);
+            string initialState = File.ReadAllText(update);
+            string bookmark = Path.Combine(state, "search_cursor.json");
+            using var historyLock = new FileStream(archive, FileMode.Open, FileAccess.Read, FileShare.Read);
+            Advance(20); store.Tick(1);
+            var reopened = Workspace(directory);
+            Check(File.ReadAllText(update) == initialState && reopened.CurrentNextCursorOrdinal == 20 &&
+                reopened.Workspace.ResultContinuation?.NextOrdinal == 20 && reopened.Workspace.ResultProgress?.ScannedCount == 20,
+                "Only the bookmark advances on a no-hit second even while the history file is locked");
+            string earlier = File.ReadAllText(bookmark);
+            store.AppendResult(PersistableCandidate("000000000021"), "running-query", run.History, run.Batch);
+            Advance(30); store.Tick(1);
+            string saved = File.ReadAllText(update);
+            Check(!saved.Contains("older-query") && !saved.Contains("000000000001") &&
+                Workspace(directory).Workspace.Results.Single().Seed == "000000000021", "New results commit independently of archived searches");
+            File.WriteAllText(bookmark, earlier);
+            Check(Workspace(directory).CurrentNextCursorOrdinal == 30, "A crash between the result and cursor replacements retains the result's frontier");
+            using var updateLock = new FileStream(update, FileMode.Open, FileAccess.Read, FileShare.Read);
+            Advance(40); store.Tick(1);
+            var after = Workspace(directory);
+            Check(after.CurrentNextCursorOrdinal == 40 && after.Workspace.ResultContinuation?.NextOrdinal == 40 &&
+                after.Workspace.Results.Single().Seed == "000000000021" &&
+                after.Workspace.QueryHistory.Single(h => h.Id == old.History!.Id).Results.Single().Seed == "000000000001",
+                "Both histories and the current query's frontier reopen with both larger documents locked");
+            long bytes = new FileInfo(bookmark).Length;
+            Check(bytes < 1024 && store.LastPersistenceFailure is null, "A position-only checkpoint is bounded independently of search history");
+            var stamp = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(bookmark, stamp);
+            Advance(40); store.Tick(1);
+            Check(File.GetLastWriteTimeUtc(bookmark) == stamp,
+                "An idle second does not rewrite even the bookmark");
+            var pending = new SearchPendingCandidate(42, "000000000042", "Exact", "test", "original failure",
+                "running-query", "snapshot", Captured);
+            frontier = frontier with { PendingCandidates = [pending] };
+            store.AppendResult(PersistableCandidate("000000000044"), "running-query", run.History, run.Batch);
+            Advance(50); store.Tick(1);
+            Check(store.HasUnsavedSearchState && Workspace(directory).CurrentNextCursorOrdinal == 40 &&
+                Workspace(directory).Workspace.Results.Count == 1, "A failed result write holds the durable bookmark back");
+            updateLock.Dispose();
+            store.Tick(1);
+            var recovered = Workspace(directory);
+            Check(recovered.CurrentNextCursorOrdinal == 50 && recovered.Workspace.Results.Count == 2 &&
+                recovered.DisplayPendingCandidates.Single().Seed == pending.Seed && !store.HasUnsavedSearchState,
+                "Retry commits the new result and pending seed together before advancing the bookmark");
+            Console.WriteLine($"BOOKMARK_BYTES={bytes};unchangedHistoryWrites=0;unchangedResultWrites=0");
+        });
+
+        Case("independent-search-records-shared-inputs-and-read-only-view", directory =>
+        {
+            var store = Workspace(directory);
+            store.EnsureEnvironment(new() { CaptureComplete = true, Fingerprint = "separate-records" });
+            var context = new SeedLibraryContext("0.114.0", RuntimeProfileId.Beta111, WorldGameMode.Singleplayer, 10,
+                [new SeedLibraryPlayer(0, Character, JsonSerializer.Deserialize<MegaCrit.Sts2.Core.Unlocks.SerializableUnlockState>("{}")!,
+                    "captured-unlocks", AncientOptionConditionProfile.BroadDefault, SearchQuery.Empty, null)]);
+            var a = store.PrepareResultWorkspace("first-run", Workbench() with { Ascension = 3 }, context);
+            store.BindPreparedResultWorkspace(a);
+            store.AppendResult(PersistableCandidate("000000000001"), "first-run");
+            store.FlushAll();
+            string state = Path.Combine(directory, "RolltheSpire2", "state");
+            var files = new SearchHistoryFiles(state, Json);
+            Dictionary<string, DateTime> Stamps(string folder) => Directory.GetFiles(folder, "*.json", SearchOption.AllDirectories)
+                .ToDictionary(file => file, File.GetLastWriteTimeUtc);
+            var older = Stamps(files.Folder(a.History!.Id));
+            var b = store.PrepareResultWorkspace("second-run", Workbench(), context);
+            store.BindPreparedResultWorkspace(b);
+            store.AppendResult(PersistableCandidate("000000000002"), "second-run");
+            store.FlushAll();
+            var snapshots = Stamps(files.Folder(b.History!.Id));
+            string recordPath = files.StateFile(b.History.Id, store.Workspace.HistoryFiles![b.History.Id]);
+            snapshots.Remove(recordPath);
+            store.AppendResult(PersistableCandidate("000000000003"), "second-run");
+            store.Tick(1);
+            var packed = JsonNode.Parse(File.ReadAllText(recordPath))!["History"]!;
+            var payloads = JsonNode.Parse(File.ReadAllText(recordPath))!["Objects"]!.AsArray()
+                .SelectMany(pack => JsonNode.Parse(File.ReadAllText(Path.Combine(files.Folder(b.History.Id),
+                    pack!.GetValue<string>() + ".json")))!.AsObject()).ToDictionary();
+            var receipts = packed["Results"]!.AsArray().Select(row => payloads[row!["$searchValue"]!.GetValue<string>()]!).ToArray();
+            Check(receipts.Length == 2 && JsonNode.DeepEquals(receipts[0]["Context"], receipts[1]["Context"]) &&
+                JsonNode.DeepEquals(receipts[0]["Context"], packed["Context"]) &&
+                JsonNode.DeepEquals(receipts[0]["QueryFingerprint"], receipts[1]["QueryFingerprint"]),
+                "Both seeds point to their one stored player context and query identity");
+            Check(snapshots.All(item => File.GetLastWriteTimeUtc(item.Key) == item.Value) &&
+                older.All(item => File.GetLastWriteTimeUtc(item.Key) == item.Value), "A new seed leaves the previous receipts and unrelated record untouched");
+            var beforeView = Stamps(state);
+            store.ActivateQueryResults(a.History.Draft);
+            Check(store.DisplayResults.Single().Seed == "000000000001", "Viewing the earlier record selects its own seed");
+            store.Tick(2); store.FlushAll();
+            var reopened = Workspace(directory);
+            Check(beforeView.OrderBy(k => k.Key).SequenceEqual(Stamps(state).OrderBy(k => k.Key)) &&
+                reopened.Workspace.ResultBatchId == b.Batch.Id && reopened.DisplayResults.Count == 2,
+                "Viewing and closing history writes zero files and preserves the last execution on restart");
+            string damaged = files.StateFile(a.History.Id, store.Workspace.HistoryFiles[a.History.Id]);
+            File.WriteAllText(damaged, "{");
+            reopened = Workspace(directory);
+            Check(reopened.QueryHistoryIssue.Length > 0 && reopened.DisplayResults.Count == 2,
+                "A damaged older record leaves the current search readable");
+            reopened.BindPreparedResultWorkspace(reopened.PrepareResultWorkspace("third", Workbench() with { Ascension = 7 }));
+            reopened.FlushAll();
+            Check(File.ReadAllText(damaged) == "{" && Workspace(directory).RecentQueries.Count == 2,
+                "A subsequent search preserves the unavailable original while committing independent work");
+        });
+
+        Case("stale-record-writer-preserves-another-sessions-delivery", directory =>
+        {
+            var first = Workspace(directory);
+            first.BindPreparedResultWorkspace(first.PrepareResultWorkspace("shared", Workbench()));
+            first.FlushAll();
+            var other = Workspace(directory);
+            first.AppendResult(PersistableCandidate("000000000001"), "shared");
+            first.FlushAll();
+            other.AppendResult(PersistableCandidate("000000000002"), "shared");
+            other.FlushAll();
+            Check(other.HasUnsavedSearchState && Workspace(directory).DisplayResults.Single().Seed == "000000000001",
+                "A concurrent reader cannot overwrite a newer result with its stale record");
+        });
+
+        Case("pruned-history-identities-stay-retired", directory =>
+        {
+            var store = Workspace(directory);
+            store.EnsureEnvironment(new() { CaptureComplete = true, Fingerprint = "retired" });
+            store.SetQueryHistoryLimit(1);
+            var old = store.PrepareResultWorkspace("old", Workbench());
+            store.BindPreparedResultWorkspace(old);
+            store.AppendResult(PersistableCandidate("000000000001"), "old");
+            store.BindPreparedResultWorkspace(store.PrepareResultWorkspace("other", Workbench() with { Ascension = 6 }));
+            var again = store.PrepareResultWorkspace("new", Workbench());
+            Check(store.RecentQueries.All(record => record.Id != old.History!.Id) && again.History!.Id != old.History!.Id &&
+                again.Batch.Results.Count == 0, "A fresh record cannot inherit a pruned search's identity or its in-memory seed list");
+        });
+
+        Case("opening-another-search-commits-both-records-before-switching-the-index", directory =>
+        {
+            var store = Workspace(directory);
+            var first = store.PrepareResultWorkspace("before-switch", Workbench());
+            store.BindPreparedResultWorkspace(first);
+            store.AppendResult(PersistableCandidate("000000000001"), "before-switch");
+            store.FlushAll();
+            store.AppendResult(PersistableCandidate("000000000002"), "before-switch");
+            var next = store.PrepareResultWorkspace("after-switch", Workbench() with { Ascension = 6 });
+            store.BindPreparedResultWorkspace(next);
+            string path = Path.Combine(directory, "RolltheSpire2", "state", "search_workspace.json");
+            using (var locked = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                store.FlushAll();
+                var beforeSwitch = Workspace(directory);
+                Check(store.HasUnsavedSearchState && beforeSwitch.Workspace.ResultBatchId == first.Batch.Id &&
+                    beforeSwitch.DisplayResults.Count == 1, "Interrupted publication leaves the previous record and its results intact");
+            }
+            store.FlushAll();
+            var afterSwitch = Workspace(directory);
+            Check(!store.HasUnsavedSearchState && afterSwitch.Workspace.ResultBatchId == next.Batch.Id &&
+                afterSwitch.Workspace.QueryHistory.Single(history => history.Id == first.History!.Id).Results.Count == 2,
+                "Retry publishes both changed histories and switches to the new batch");
         });
 
         Case("workspace-continuous-results", directory =>
         {
             var store = Workspace(directory);
-            for (int i = 1; i <= 8; i++) { store.AppendResult(PersistableCandidate(i.ToString("D12")), "fixture"); store.Tick(0.1); }
-            Check(Workspace(directory).Workspace.Results.Count >= 6, "Incoming results persist without waiting for an idle interval");
-            for (int i = 9; i <= 16; i++) { store.AppendResult(PersistableCandidate(i.ToString("D12")), "fixture"); store.Tick(0.1); }
-            Check(Workspace(directory).Workspace.Results.Count >= 12, "Workspace checkpoint repeats during ongoing delivery");
+            for (int i = 1; i <= 8; i++) { store.AppendResult(PersistableCandidate(i.ToString("D12")), "fixture"); store.Tick(0.125); }
+            Check(Workspace(directory).Workspace.Results.Count == 8, "incoming results persist together at the one-second checkpoint");
+            for (int i = 9; i <= 16; i++) { store.AppendResult(PersistableCandidate(i.ToString("D12")), "fixture"); store.Tick(0.125); }
+            Check(Workspace(directory).Workspace.Results.Count == 16, "workspace checkpoint repeats during ongoing delivery");
             store.FlushWorkspace();
             Check(Workspace(directory).Workspace.Results.Count == 16, "Final flush persists the remaining results exactly once");
             for (int i = 0; i < 8; i++) { store.SetLastPage("page-" + i); store.Tick(0.1); }
@@ -2651,6 +2862,14 @@ internal static class PersistenceChecks
             Model = ContinuationFixture.Value.Model with {
                 CompiledSearch = ContinuationFixture.Value.Model.CompiledSearch with { SemanticFingerprint = semanticFingerprint } } };
     private static SearchWorkspace Workspace(string directory) => new(directory, false);
+
+    private static JsonObject LegacyWorkspaceJson(SearchWorkspace store)
+    {
+        var node = JsonSerializer.SerializeToNode(store.Workspace, Json)!.AsObject();
+        node.Remove("HistoryFiles");
+        node["SchemaVersion"] = 1;
+        return node;
+    }
     private static string WorkbenchPath(string directory, SeedSearchEnvironment environment = SeedSearchEnvironment.Ordinary) =>
         Path.Combine(directory, "RolltheSpire2", "state", environment == SeedSearchEnvironment.Ordinary
             ? "query_workbench.ordinary.json" : "query_workbench.json");

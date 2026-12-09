@@ -128,10 +128,11 @@ internal sealed partial class InRunPredictionLauncher : Button
     private void OpenPrediction()
     {
         if (!_enabledByPreference || Disabled || _opening || NOverlayStack.Instance is not { } stack) return;
+        InRunLauncherNotice.Clear(this);
         _opening = true;
         try
         {
-            if (!TryGetCurrentEvent(_run, out var currentEvent)) return;
+            if (!TryGetCurrentEvent(_run, out var currentEvent)) { InRunLauncherNotice.Show(this, "predictor.launch_failed"); return; }
             if (_surface is not null && (!IsInstanceValid(_surface) ||
                 !_surface.Matches(_run, _runtime, stack, currentEvent))) DiscardSurface();
             if (_surface is null)
@@ -151,8 +152,9 @@ internal sealed partial class InRunPredictionLauncher : Button
         }
         catch (Exception ex)
         {
-            DiscardSurface();
             RuntimeLog.WarnException("runPredictionOpenFailed=true", ex);
+            try { DiscardSurface(); }
+            finally { InRunLauncherNotice.Show(this, "predictor.launch_failed"); }
         }
         finally { _opening = false; }
     }

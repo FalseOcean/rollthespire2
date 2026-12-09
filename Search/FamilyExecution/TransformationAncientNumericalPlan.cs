@@ -106,6 +106,36 @@ internal sealed partial class TransformationAncientNumericalPlan
         return new(streamSeedOffset, drawCount, candidateRules, counterCount, (int)minimumTargets, minimumRare, requiresRareRemainder, openingDraws);
     }
 
+    internal TransformationCountPrefix? CompileRequiredDrawPrefix() =>
+        _openingDraws == 0 && _drawCount == 3 && _counterCount == 2 && _minimumTargets == 2 &&
+            _minimumRare == 0 && !_requiresRareRemainder
+            ? TransformationCountPrefix.TryCompile(_streamSeedOffset, _drawCount, _drawCount, _minimumTargets,
+                _candidateRules.Length, i => _candidateRules[i].Minimum > 0, maxIntervals: 2)
+            : null;
+
+    internal Func<ulong, bool>? CompileDistinctCardMatcher()
+    {
+        if (_counterCount is < 2 or > 32 || _minimumTargets != _counterCount || _minimumRare != 0 ||
+            _requiresRareRemainder || _candidateRules.Any(rule => rule.Minimum > 1 || rule.Maximum < _drawCount))
+            return null;
+        var slots = _candidateRules.Select(rule => rule.Counter < 0 ? 0u : 1u << rule.Counter).ToArray();
+        return root =>
+        {
+            var rng = new Beta110FastRng(unchecked(root + _streamSeedOffset));
+            for (int i = 0; i < _openingDraws; i++) rng.NextDouble();
+            uint seen = 0;
+            int missing = _minimumTargets;
+            for (int left = _drawCount; missing <= left; left--)
+            {
+                uint target = slots[rng.NextInt(slots.Length)];
+                if (target == 0 || (seen & target) != 0) continue;
+                seen |= target;
+                if (--missing == 0) return true;
+            }
+            return false;
+        };
+    }
+
     internal bool Matches(ulong root)
     {
         if (_drawCount == 0) return false;

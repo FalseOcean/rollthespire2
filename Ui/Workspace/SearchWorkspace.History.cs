@@ -120,7 +120,7 @@ internal sealed partial class SearchWorkspace
             : record.IdentityVersion == 2 && record.EnvironmentKnown
                 ? SeedQueryAssociationKind.VerifiedFromSearch : SeedQueryAssociationKind.LegacyUnspecified,
             record.EnvironmentFingerprint, record.Id);
-    private QueryHistoryEntry? ActiveHistory => _workspace.QueryHistory.FirstOrDefault(q => q.Id == _workspace.ActiveHistoryId);
+    internal QueryHistoryEntry? ActiveHistory => _workspace.QueryHistory?.FirstOrDefault(q => q.Id == _workspace.ActiveHistoryId);
     internal bool DisplaysPreviousRngRules => ActiveHistory is { } history &&
         EnvironmentComparison(history).Reasons.Contains(SearchEnvironmentIdentity.RngRulesChanged);
     internal bool DisplaysPreviousTreasureRules => ActiveHistory is { } history && QueryHistoryIdentity.UsesPreviousTreasureRules(history);
@@ -171,6 +171,7 @@ internal sealed partial class SearchWorkspace
         if (record is not null) return record;
         record = SearchQueryProjection.Create(FreezeDraft(draft), context is null ? null : SeedLibraryStore.CloneContext(context),
             _environment, _workspace.ResultBatchId, _workspace.QueryHistory);
+        if (_unreadableHistories.ContainsKey(record.Id)) record.Id += ":" + Guid.NewGuid().ToString("N");
         _workspace.QueryHistory.Add(record); MarkWorkspaceDirty();
         return record;
     }
@@ -184,7 +185,7 @@ internal sealed partial class SearchWorkspace
     {
         if (!SearchEnvironmentIdentity.IsComparable(_environment)) return null;
         string key = QueryHistoryIdentity.Key(draft), environment = QueryHistoryIdentity.EnvironmentKey(draft, _environment);
-        return SearchQueryProjection.Find(_workspace.QueryHistory.Where(record => record.IdentityVersion == 2), key, environment, _environment, known: true);
+        return SearchQueryProjection.Find(_workspace.QueryHistory.Where(record => record.IdentityVersion == 2), key, environment, _environment, known: true, PreferredHistoryId);
     }
 
     internal int ResultCountForQuery(WorkbenchSearchDraft draft)
@@ -200,6 +201,11 @@ internal sealed partial class SearchWorkspace
         string selection = record?.Id ?? "empty:" + QueryHistoryIdentity.RecordId(QueryHistoryIdentity.Key(draft),
             QueryHistoryIdentity.EnvironmentKey(draft, _environment));
         if (_workspace.ResultBatchId == selection || record is not null && record.Id == _workspace.ActiveHistoryId) return;
+        if (_lastSearch is null)
+        {
+            _lastSearch = _workspace;
+            _workspace = _workspace.ForDisplay();
+        }
         ProjectActiveHistory(_workspace, record);
         _workspace.ResultBatchId = selection;
         if (record is not null && _processBatches.TryGetValue(record.Id, out var batch)) InstallBatch(batch);
@@ -207,7 +213,7 @@ internal sealed partial class SearchWorkspace
         _workspace.ResultDraft = record?.Draft ?? draft.ToPresetIntent();
         _workspace.ResultContext = record?.Context;
         _workspace.ResultsSkipExactValidation = _workspace.Results.Any(r => r.IsUnverified);
-        ResultsRevision++; MarkWorkspaceDirty(); FlushWorkspace();
+        ResultsRevision++;
     }
 
     internal void TrimQueryHistory()
@@ -216,12 +222,19 @@ internal sealed partial class SearchWorkspace
         var pinned = userPresets.Select(QueryKeyForPreset).Where(k => k.Length > 0).ToHashSet(StringComparer.Ordinal);
         // Historical preset links remain archived data, not current intent proof.
         var recent = RecentQueries.Select(q => q.Id).ToHashSet(StringComparer.Ordinal);
-        _workspace.QueryHistory.RemoveAll(q => !recent.Contains(q.Id) && !pinned.Contains(q.QueryKey) && q.Id != _workspace.ActiveHistoryId && q.Continuation?.PendingCandidates.Count is not > 0 && !q.RetainedContinuations.Any(c => c.PendingCandidates.Count > 0) &&
+        int removed = _workspace.QueryHistory.RemoveAll(q => !recent.Contains(q.Id) && !pinned.Contains(q.QueryKey) &&
+            q.Id != _workspace.ActiveHistoryId && q.Id != _lastSearch?.ActiveHistoryId &&
+            q.Continuation?.PendingCandidates.Count is not > 0 && !q.RetainedContinuations.Any(c => c.PendingCandidates.Count > 0) &&
             !q.ManualValidationCandidates.Any(c => c.Continuation.PendingCandidates.Count > 0) &&
             q.Continuation?.UnreceivedOrdinals?.Count is not > 0 && !q.RetainedContinuations.Any(c => c.UnreceivedOrdinals?.Count > 0));
         foreach (var query in _workspace.QueryHistory)
-            if (query.Results.Count > ResultsPerQuery) query.Results.RemoveRange(0, query.Results.Count - ResultsPerQuery);
-        MarkWorkspaceDirty();
+            if (query.Results.Count > ResultsPerQuery)
+            {
+                query.Results.RemoveRange(0, query.Results.Count - ResultsPerQuery);
+                _changedHistories.Add(query.Id);
+                MarkWorkspaceDirty();
+            }
+        if (removed != 0) MarkWorkspaceDirty();
     }
 
     private void RecordHistoryResult(PersistedSearchResult result, QueryHistoryEntry? targetHistory = null, SearchResultBatch? targetBatch = null)
@@ -229,7 +242,12 @@ internal sealed partial class SearchWorkspace
         var history = targetBatch is not null ? targetHistory : ActiveHistory;
         if (history is { } record)
         {
-            if (!_workspace.QueryHistory.Any(entry => entry.Id == record.Id)) _workspace.QueryHistory.Add(record);
+            _changedHistories.Add(record.Id);
+            if (!_workspace.QueryHistory.Any(entry => entry.Id == record.Id))
+            {
+                _workspace.QueryHistory.Add(record);
+                MarkWorkspaceDirty();
+            }
             result.SourceAssociation = AssociationFor(record, result);
             Accumulate(record.Results, result);
             if (record.Results.Count > ResultsPerQuery) record.Results.RemoveAt(0);
@@ -243,7 +261,19 @@ internal sealed partial class SearchWorkspace
         if (_resultBatch is null) InstallBatch(new(_workspace.ResultBatchId, _workspace.ActiveHistoryId,
             _workspace.ResultDraft, _workspace.ResultContext, _workspace.Results));
         Accumulate((targetBatch ?? _resultBatch)!.Results, result);
-        ResultsRevision++; MarkWorkspaceDirty();
+        ResultsRevision++;
+        if ((targetBatch is null || ReferenceEquals(targetBatch, _resultBatch)) && (history?.Id ?? "") == _workspace.ActiveHistoryId)
+        {
+            if (history is null)
+            {
+                _receivedSinceWorkspace.RemoveAll(previous => previous.Seed == result.Seed);
+                _receivedSinceWorkspace.Add(_workspace.Results[^1]);
+                if (_receivedSinceWorkspace.Count > ResultsPerQuery) _receivedSinceWorkspace.RemoveAt(0);
+            }
+            if (_lastSearch is null) _runDirty = true;
+            else MarkWorkspaceDirty();
+        }
+        else MarkWorkspaceDirty();
     }
 
     private static void Accumulate(List<PersistedSearchResult> rows, PersistedSearchResult result)

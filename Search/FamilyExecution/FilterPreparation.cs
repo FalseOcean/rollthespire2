@@ -9,7 +9,7 @@ internal sealed record FilterPreparationIssue(string Stage, string Cause, string
 internal sealed record FilterObligation(string Domain, int? PlayerSlot = null, int? ThroughOrdinal = null);
 internal sealed record PartyChildCostDescription(double? WorkUnits = null, bool AllowsHistoricalEnvelope = true,
     string NumericalRevision = "", string CapacityRevision = "", bool CompleteCombatMatching = false,
-    bool QueryLiteralCombatOpening = false, bool ShopPrefixChanged = false);
+    bool QueryLiteralCombatOpening = false, bool ShopPrefixChanged = false, string ResidentInputRevision = "");
 
 // Domain preparation has no execution lifetime. Its projections and numerical
 // inputs can be shared by planning, Exact and other prediction consumers.

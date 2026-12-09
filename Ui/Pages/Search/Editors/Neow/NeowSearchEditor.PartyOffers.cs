@@ -66,7 +66,7 @@ internal sealed partial class NeowSearchEditor
     private void RenderPartyOffers()
     {
         _presentation.Begin();
-        Clear(_body); _body.Size = Size;
+        SearchEditorViewport.ClearPage(_body, keepViewports: PartyMode > 0); _body.Size = Size;
         var header = new VBoxContainer { Size = new(Size.X - 20, 0) };
         _body.AddChild(header);
         var modes = new HBoxContainer(); header.AddChild(modes);

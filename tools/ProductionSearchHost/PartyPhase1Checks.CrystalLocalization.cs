@@ -58,7 +58,7 @@ internal static partial class PartyPhase1Checks
             var status=(Label)Field(panel,"_status")!;
             var empty=(Label)Field(panel,"_emptyState")!;
             panel.ApplyLanguage("zh");
-            check(status.Text==Text("zh","refresh_first") && empty.Text==status.Text,
+            check(status.Text==Text("zh","refresh_first") && empty.Text==status.Text && empty.Visible && !status.Visible,
                 "Crystal existing no-snapshot status and empty surface refresh together");
             panel.Refresh();
             string captureKey=(string)Field(panel,"_emptyStatusKey")!;
@@ -122,7 +122,7 @@ internal static partial class PartyPhase1Checks
                 "Crystal guide uses the live RT2 override when the game locale differs");
             // A stopped guide returns before any board observation, and a
             // covered guide returns before polling. Both must still retranslate.
-            Call(guide,"Stop");guide.Hide();
+            Call(guide,"Stop","guide_stale");guide.Hide();
             foreach(string language in new[]{"zh","en"})
             {
                 workspace.SetLanguageOverride(language);TranslationServer.SetLocale(language=="en"?"zh":"en");

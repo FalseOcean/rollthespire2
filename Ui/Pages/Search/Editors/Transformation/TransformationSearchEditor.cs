@@ -88,9 +88,10 @@ internal sealed partial class TransformationSearchEditor : Control
     private void Render()
     {
         _presentation.Begin();
-        Clear(_body);
+        bool paused = StarterDeckReplaced?.Invoke() == true;
+        SearchEditorViewport.ClearPage(_body, keepViewports: !paused);
         _body.Size = Size;
-        if (StarterDeckReplaced?.Invoke() == true)
+        if (paused)
         {
             Text(_body, _text.Get("query.custom.starter_targets_paused"), 16, 16, Size.X - 32, 17, true);
             _presentation.Finish();
@@ -101,19 +102,8 @@ internal sealed partial class TransformationSearchEditor : Control
             [_text.Get("query.transform.guide.usage"), _text.Get("query.transform.guide.boundary"),
                 _text.Get("query.transform.guide.targets")],
             _guideExpanded, () => { _guideExpanded = !_guideExpanded; Render(); }, () => GuideRequested?.Invoke());
-        var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
-        void Layout()
-        {
-            float top = guide.Size.Y + 10;
-            scroll.Position = new(0, top);
-            scroll.Size = new(Size.X, Math.Max(0, Size.Y - top));
-        }
-        guide.Resized += Layout;
-        Layout();
-        _body.AddChild(scroll);
         float width = Size.X - 28;
-        var content = new Control { CustomMinimumSize = new(width, 1) };
-        scroll.AddChild(content);
+        var content = SearchEditorViewport.Rebuild(_body, guide, "ConditionViewport", 0, Size.X, width);
 
         var group = _draft;
         if (_sources.Count == 0 && !TakenOver.Any())
@@ -461,8 +451,4 @@ internal sealed partial class TransformationSearchEditor : Control
         parent.AddChild(new ColorRect { Position = new(8, y), Size = new(Math.Max(1, width - 16), 1), Color = color, MouseFilter = MouseFilterEnum.Ignore });
     }
 
-    private static void Clear(Node parent)
-    {
-        foreach (Node child in parent.GetChildren()) { parent.RemoveChild(child); child.QueueFree(); }
-    }
 }

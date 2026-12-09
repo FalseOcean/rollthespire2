@@ -29,6 +29,13 @@ internal static partial class SmallCandidateExactChecks
             return result.Plan!;
         }
         var plan = Compile(SearchQuery.Empty, 64);
+        const string treasure = InitialRoomsInvocation.TreasureCoverage;
+        Check(SmallCandidateExactPolicy.SkippedEntireBody([treasure], [treasure]) &&
+            SmallCandidateExactPolicy.SkippedEntireBody(["R.Relic"], ["R.Relic"]) &&
+            SmallCandidateExactPolicy.SkippedEntireBody(["R.Relic", treasure], [treasure, "R.Relic"]) &&
+            !SmallCandidateExactPolicy.SkippedEntireBody(["R.Relic", treasure], ["R.Relic"]) &&
+            !SmallCandidateExactPolicy.SkippedEntireBody(["R.Relic", treasure], [treasure]),
+            "A single-family tail accepts only its complete skipped coverage, including standalone room obligations");
         foreach (int count in new[] { 0, 1, 8, 9 })
         {
             var first = new FixtureFamily("prefix", count);
@@ -100,25 +107,26 @@ internal static partial class SmallCandidateExactChecks
         var throwingTail = forbiddenTail.Body with { SmallTailCpuMatcher = root =>
             neow.SmallTailCpuMatcher!(root) ? throw new InvalidDataException("Injected prepared matcher failure") : false };
         var retryPlan = FamilyPlanner.InOrder([prefix, throwingTail]) with { AllowSmallCandidateExact = true };
-        SearchContinuationSnapshot pending;
+        SearchContinuationSnapshot receipt;
         await using (var session = Start(actualPlan, retryPlan, 512))
         {
             await session.Completion.WaitAsync(TimeSpan.FromSeconds(20));
-            pending = session.CaptureContinuation()!;
-            Check(pending.NextOrdinal == 512 && pending.PendingCandidates is [var failed] &&
-                failed.Ordinal == match.Value && failed.ExceptionText.Contains("SmallCandidateCpuTail:not-run") &&
-                failed.ExceptionText.Contains("Injected prepared matcher failure") && Drain(session).Length == 0,
-                "matcher failure retains just the affected root with its stage and cause past the scan frontier");
+            var outputs = Drain(session);
+            Check(outputs is [var kept] && kept.Seed == Beta110SeedCodec.FormatOrdinal(match.Value) && !kept.IsUnverified &&
+                session.CaptureContinuation()!.PendingCandidates.Count == 0,
+                "a failed optional matcher hands the original root to full Exact in this search");
+            session.AcknowledgeCandidate(outputs[0].Seed);
+            receipt = session.CaptureContinuation()!;
+            Check(receipt.NextOrdinal == 512, "the fallback Match is included in the acknowledged checkpoint");
         }
-        await using (var retry = Start(actualPlan, retryPlan, 512, pending))
+        var resumedPlan = SearchPreparationCompiler.Compile(actualPlan.Model.CompiledSearch, actualPlan.RunOptions with
+            { StartSeed = Beta110SeedCodec.FormatOrdinal(receipt.NextOrdinal) }).Plan!;
+        await using (var retry = Start(resumedPlan, retryPlan, 512, receipt))
         {
             await retry.Completion.WaitAsync(TimeSpan.FromSeconds(20));
-            var recovered = Drain(retry);
-            Check(recovered.Length == 1 && recovered[0].Seed == Beta110SeedCodec.FormatOrdinal(match.Value) &&
-                !recovered[0].IsUnverified,
-                "retry uses the complete Exact request to recover the pending positive");
-            retry.AcknowledgeCandidate(recovered[0].Seed);
-            Check(retry.CaptureContinuation()!.PendingCandidates.Count == 0, "receipt clears the recovered root");
+            Check(Drain(retry).All(candidate => candidate.Seed != Beta110SeedCodec.FormatOrdinal(match.Value)) &&
+                retry.CaptureContinuation()!.PendingCandidates.Count == 0 && retry.GetSafeNextOrdinal() == 1024,
+                "resume does not deliver the acknowledged fallback Match twice");
         }
 
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

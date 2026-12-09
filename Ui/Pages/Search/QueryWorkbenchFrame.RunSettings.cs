@@ -13,7 +13,8 @@ internal sealed partial class QueryWorkbenchFrame
 
     private Action BuildRunSettings(VBoxContainer panel)
     {
-        _searchFrameRateToggle = new CheckButton { Name = "RunLowerFrameRate", Text = _text.Get("settings.search_fps.title") };
+        _searchFrameRateToggle = new CheckButton { Name = "RunLowerFrameRate", Text = _text.Get("settings.search_fps.title"),
+            AutowrapMode = TextServer.AutowrapMode.WordSmart };
         panel.AddChild(_searchFrameRateToggle);
         _searchFrameRateToggle.Toggled += _persistence.SetLowerSearchFrameRate;
         var settings = new VBoxContainer();
@@ -80,6 +81,16 @@ internal sealed partial class QueryWorkbenchFrame
         {
             _persistence.SetWorkbenchSearchMode(index == 1 ? "CPU" : "Auto");
             gpu.Visible = index != 1;
+            _analysisKey = "";
+        };
+
+        var compatibility = Field(settings, _text.Get("settings.search_compatibility.title"));
+        var compatibleHash = new CheckButton { Name = "RunCompatibleSeedHash", Text = _text.Get("settings.compatible_seed_hash"),
+            AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        compatibility.AddChild(compatibleHash);
+        compatibleHash.Toggled += enabled =>
+        {
+            _persistence.SetCompatibleSeedHash(enabled);
             _analysisKey = "";
         };
 
@@ -154,6 +165,7 @@ internal sealed partial class QueryWorkbenchFrame
         {
             gpu.Visible = _persistence.Preferences.SearchMode != "CPU";
             _searchFrameRateToggle.SetPressedNoSignal(_persistence.Preferences.LowerSearchFrameRate);
+            compatibleHash.SetPressedNoSignal(_persistence.Preferences.UseCompatibleSeedHash);
             batch.Select(batch.GetItemIndex(_persistence.Preferences.GpuRootBatchSize));
             budget.SetValueNoSignal(_persistence.SearchWorkers);
             automatic.SetPressedNoSignal(_persistence.Preferences.SearchWorkerBudget is null);

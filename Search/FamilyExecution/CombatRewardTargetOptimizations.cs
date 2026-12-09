@@ -39,7 +39,7 @@ internal static class CombatRewardTargetOptimizations
         return hot with {
             RareOnlyIdentityElisionEnabled = rareEligible,
             AssignmentEarlyRejectionEnabled = assignmentEligible,
-            AssignmentFeasibilitySource = assignmentEligible ? CompileAssignmentFeasibility(plan, hot.MaximumBattleOrdinal) : ""
+            AssignmentFeasibilitySource = assignmentEligible ? CompileAssignmentFeasibility(plan, hot.MaximumBattleOrdinal, "cr_hot_assignment_feasible") : ""
         };
     }
 
@@ -55,9 +55,10 @@ internal static class CombatRewardTargetOptimizations
         return allowed;
     }
 
-    private static string CompileAssignmentFeasibility(Beta110CombatRewardFastPlan plan, int horizon)
+    internal static string CompileAssignmentFeasibility(Beta110CombatRewardFastPlan plan, int horizon, string shaderFunction)
     {
-        var source = new StringBuilder("bool cr_hot_assignment_feasible(uint64_t cards,uint64_t potions,uint battle){switch(battle){\n");
+        var source = new StringBuilder("bool ").Append(shaderFunction)
+            .Append("(uint64_t cards,uint64_t potions,uint battle){switch(battle){\n");
         for (int battle = 1; battle <= horizon; battle++)
         {
             ulong cards = FeasibleAssignmentStates(plan.CardAssignmentTargets.Length, Math.Max(0, plan.CardAssignmentWindow - battle));

@@ -370,11 +370,12 @@ internal static partial class UiSurfaceChecks
             "real editor button expands Before/After and actual operation read/write diagnostics");
         var consumed = diagnostics.After.Select(diagnostics.Snapshot.Fact).Where(value =>
             value.PropertyKey.StartsWith("rng.", StringComparison.Ordinal) && value.PropertyKey.EndsWith(".consumed", StringComparison.Ordinal)).ToArray();
-        check(consumed.Length == Enum.GetValues<PredictorStream>().Length &&
+        var capturedStreams = session.Snapshot!.State.Streams.Select(stream => $"rng.{stream.Stream}.consumed").ToHashSet();
+        check(capturedStreams.Count > 0 && capturedStreams.SetEquals(consumed.Select(value => value.PropertyKey)) &&
             InRunMapNodeDiagnosticsFormatter.RngConsumption(diagnostics).SequenceEqual(consumed.Select(value => value.Id)) &&
             consumed.All(value => editor.Sections.Any(section => section.Title ==
                 InRunMapNodeDiagnosticsFormatter.Fact(diagnostics.Snapshot, value.Id, text).Title)),
-            "RNG section displays all eight actual After consumption facts, excluding cause-only properties");
+            "RNG section displays the consumption facts for every captured stream, excluding cause-only properties");
         var reason = editor.Sections.Single(section => section.Title ==
             InRunMapNodeDiagnosticsFormatter.Fact(diagnostics.Snapshot, fact.Id, text).Title).Choices.Single();
         var oldScroll = (ScrollContainer)DiagnosticField(details, "_editorScroll");

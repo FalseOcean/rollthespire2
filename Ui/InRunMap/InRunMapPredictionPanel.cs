@@ -65,7 +65,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
         CancelStroke(); _visuals.Clear();
         _drafts.Clear(); ResetInformation();
         _run = run; _actIndex = run.CurrentActIndex;
-        _message = null; _ink.Hide();
+        _message = null; _routeSaveNotice = null; _ink.Hide();
         OnMapChanged(); UpdateStatus();
     }
 
@@ -165,6 +165,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
             // A new actual Act owns a new live map and boundary. Old drafts
             // do not provide a route into an Act that has not been entered.
             foreach (int old in _drafts.Keys.Where(index => index != actual).ToArray()) _drafts.Remove(old);
+            if (_actIndex != actual) _routeSaveNotice = null;
             _actIndex = actual;
             var map = InRunMapSnapshot.Actual(_run);
             var previous = _run.CurrentMapCoord is { } coord ? InRunMapSnapshot.Position(coord) : (MapPosition?)null;
@@ -290,6 +291,8 @@ internal sealed partial class InRunMapPredictionPanel : Control
             _prediction.RoomChoiceInterrupted ? _text.Get("predictor.map.room_choice_interrupted") :
             _prediction.WaitingForBoundary && _prediction.Snapshot == null ? _text.Get(_prediction.WaitingForRoomChoice
                 ? "predictor.map.waiting_room_choice" : "predictor.map.waiting_boundary") : "";
+        if (_routeSaveNotice is not null)
+            _forecastStatus.Text = string.Join("\n", new[] { _forecastStatus.Text, _text.Get(_routeSaveNotice) }.Where(line => line.Length != 0));
         _forecastStatus.Visible = _forecastStatus.Text.Length > 0 && _featureEnabled && _screen.IsOpen;
         AlignStatus();
     }

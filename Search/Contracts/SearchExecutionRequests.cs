@@ -14,7 +14,8 @@ public sealed record SearchRunOptions(
     bool SkipExactValidation = false,
     IReadOnlyList<string>? ManualFamilyOrder = null,
     MapLossyOptions? MapLossy = null,
-    int GpuRootBatchSize = 0);
+    int GpuRootBatchSize = 0,
+    bool UseCompatibleSeedHash = false);
 
 public static class GpuRootBatchSizes
 {
@@ -61,11 +62,11 @@ public sealed record PreparedSearch(
 
 /// <summary>Physical preferences are captured once; they contain no authored query or scan range.</summary>
 internal sealed record FilterExecutionPreferences(int WorkerCount, bool SkipExactValidation,
-    MapLossyOptions MapLossy, int GpuRootBatchSize = 0)
+    MapLossyOptions MapLossy, int GpuRootBatchSize = 0, bool UseCompatibleSeedHash = false)
 {
     internal static FilterExecutionPreferences From(SearchRunOptions options) =>
         new(options.WorkerCount, options.SkipExactValidation, options.MapLossy ?? MapLossyOptions.Default,
-            GpuRootBatchSizes.Normalize(options.GpuRootBatchSize));
+            GpuRootBatchSizes.Normalize(options.GpuRootBatchSize), options.UseCompatibleSeedHash);
 }
 
 public sealed record SearchPreparationResult(

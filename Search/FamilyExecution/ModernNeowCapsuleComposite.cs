@@ -45,7 +45,7 @@ internal sealed record ModernNeowCapsuleComposite(ModernCapsuleGpuPlan Capsule, 
     }
 
     internal static bool TryCreate(SearchModel model, NeowReplayPlan n, FilterBodyDescription neow,
-        FilterBodyDescription relic, bool allowFloat64, out FilterBodyDescription? composite)
+        FilterBodyDescription relic, bool allowFloat64, out FilterBodyDescription? composite, bool useCompatibleSeedHash = false)
     {
         composite = null;
         if (!n.AuditedModern113IdentityReplay || n.Authority.PlayersCount != 1 || !n.Bones ||
@@ -70,7 +70,8 @@ internal sealed record ModernNeowCapsuleComposite(ModernCapsuleGpuPlan Capsule, 
         };
         var local = new ModernNeowCapsuleComposite(capsule, gpu.FixedPairLocalSourceMask);
         var profile = RuntimeProfileRegistry.Select(model.Detection);
-        var options = NeowGpuOptimizations.Capture().Applicable(gpu, false) with { CurseFirst = false };
+        var options = (NeowGpuOptimizations.Capture() with { CompatibleSeedHash = useCompatibleSeedHash }).Applicable(gpu, false)
+            with { CurseFirst = false, FourSuffixTiles = false };
         string RevisionFor(bool compact) => (compact ? NeowFamilyGpuPlan.CompactRevision :
             gpu.UsesStagedDense ? NeowFamilyGpuPlan.StagedDenseRevision : NeowFamilyGpuPlan.DenseRevision) +
             Revision + (capsule.UsesTrackedRanks ? ".TrackedRanks" : "") +

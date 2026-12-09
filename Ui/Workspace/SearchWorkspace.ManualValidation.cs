@@ -106,7 +106,7 @@ internal sealed partial class SearchWorkspace
         history.ManualValidationSources.RemoveAll(sourceIdentity => sourceIdentity.SemanticFingerprint == identity.SemanticFingerprint &&
             sourceIdentity.SnapshotFingerprint == identity.SnapshotFingerprint);
         history.ManualValidationSources.Add(identity);
-        MarkWorkspaceDirty();
+        MarkHistoryDirty(history);
         action ??= ResultAction(frozen, history.Id);
         var start = new SearchStartContext(action.Draft ?? FreezeDraft(history.Draft), plan, (sourceEnvironment ?? _environment).Snapshot(), history.QueryKey,
             history.EnvironmentFingerprint, history.Id, action.BatchId, DateTimeOffset.UtcNow,
@@ -241,7 +241,7 @@ internal sealed partial class SearchWorkspace
             if (_processBatches.TryGetValue(history.Id, out var batch)) Accumulate(batch.Results, observation);
             Accumulate(history.Results, observation);
             if (history.Results.Count > ResultsPerQuery) history.Results.RemoveAt(0);
-            ResultsRevision++; MarkWorkspaceDirty();
+            ResultsRevision++; MarkHistoryDirty(history);
         }
     }
 
@@ -261,7 +261,7 @@ internal sealed partial class SearchWorkspace
             history.Continuation = normal;
             history.RetainedContinuations = retained.ToList();
             if (ActiveHistory?.Id == history.Id) _workspace.ResultContinuation = normal;
-            ResultsRevision++; MarkWorkspaceDirty();
+            ResultsRevision++; MarkHistoryDirty(history);
             return false;
         }
         return true;
@@ -272,7 +272,7 @@ internal sealed partial class SearchWorkspace
         var needed = history.Results.Select(result => result.QueryFingerprint)
             .Concat(PendingForHistory(history).Select(pending => pending.QueryFingerprint)).ToHashSet(StringComparer.Ordinal);
         history.ManualValidationSources.RemoveAll(identity => !needed.Contains(identity.SemanticFingerprint));
-        MarkWorkspaceDirty();
+        MarkHistoryDirty(history);
     }
 
     private void StoreManualRecovery(QueryHistoryEntry history, PersistedSearchResult original, SearchContinuationSnapshot continuation)
@@ -286,7 +286,7 @@ internal sealed partial class SearchWorkspace
         // received publications and its cursor stay owned by the normal snapshot.
         RemoveManualPending(history, single, original.Seed);
         history.ManualValidationCandidates.Add(new(frozen, single));
-        ResultsRevision++; MarkWorkspaceDirty();
+        ResultsRevision++; MarkHistoryDirty(history);
     }
 
     private void RemoveManualPending(QueryHistoryEntry history, SearchContinuationSnapshot source, string seed)
@@ -303,6 +303,6 @@ internal sealed partial class SearchWorkspace
         if (history.Continuation is { } normal) history.Continuation = Clean(normal);
         history.RetainedContinuations = history.RetainedContinuations.Select(Clean).ToList();
         if (ActiveHistory?.Id == history.Id) _workspace.ResultContinuation = history.Continuation;
-        ResultsRevision++; MarkWorkspaceDirty();
+        ResultsRevision++; MarkHistoryDirty(history);
     }
 }

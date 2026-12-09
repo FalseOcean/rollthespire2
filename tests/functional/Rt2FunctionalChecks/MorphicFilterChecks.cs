@@ -69,6 +69,23 @@ internal static partial class MorphicFilterChecks
         Check(expected.Count > 1 && expected.Count < options.ScanCount, "Discriminating interval");
         double one = 1d / targets[0].OrderedSourceCandidates!.Count;
         Check(Math.Abs(plan.Survival.SurvivalProbability!.Value - (1 - (1 - one) * (1 - one))) < 1e-12, "Modeled two-draw survival");
+        var modern = RolltheSpire2.Tests.FastSearch.Beta110FastSearchFixtureAuthority.CreateBeta111(
+            context.CharacterKey, 10, 0, 1, "0.113.1");
+        var modernContext = context with { Authority = modern, Detection = new("0.113.1", "0.113.1", "beta", "grove-price", true, "") };
+        foreach (bool pair in new[] { false, true })
+        {
+            var filter = condition with { MorphicGroveScenario = new(modern, premises, targets),
+                MorphicGroveSecondCard = pair ? condition.TargetKey : null };
+            var compiled = SearchCompiler.Compile(query with { EventResultConditions = [filter] }, modernContext);
+            var model = SearchPreparationCompiler.Compile(compiled, options).Plan!.Model;
+            var cpuPlan = new EventResultFamilyPlan(model, prepareGpu: false);
+            var gpuPlan = new EventResultFamilyPlan(model);
+            double expectedReach = pair ? one : 1 - one;
+            Check(cpuPlan.CpuTwoDrawReach == expectedReach && !cpuPlan.UsesTransformIntervals &&
+                gpuPlan.TransformIntervalSecondDrawReach == expectedReach, "Two-draw CPU price is independent of GPU preparation");
+            var quote = EventResultWorkEstimate.Cpu(cpuPlan, 1, new(false, false, 65536));
+            Check(quote?.NanosecondsPerInput == 30 + 8 * expectedReach, "Only reachable second Grove draws are charged");
+        }
         Console.WriteLine($"MORPHIC_E_PARITY roots={options.ScanCount};accepted={expected.Count};falseNegative=0;referenceMs={watch.Elapsed.TotalMilliseconds:F2}");
 
         var execution = new FilterRuntimeServices(false);

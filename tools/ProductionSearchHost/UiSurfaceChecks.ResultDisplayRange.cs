@@ -67,18 +67,20 @@ internal static partial class UiSurfaceChecks
             QueryHistoryEntry Archive(string version, SearchDisposition verdict, WorkbenchSearchDraft intent)
             {
                 var archiveDraft = intent with { GameVersion = version };
-                var record = SearchQueryProjection.Create(archiveDraft, captured with { GameVersion = version }, Older(version),
-                    version, store.Workspace.QueryHistory);
+                store.EnsureEnvironment(Older(version));
+                // Register the fixture through the workspace so the history
+                // checkpoint sees a new record, just as it does for a saved search.
+                var record = store.EnsureQuery(archiveDraft, captured with { GameVersion = version });
                 record.RunCount = 1;
                 record.LastUsedAtUtc = DateTimeOffset.UtcNow;
                 record.Results.Add(new() { Seed = seed, ValidationDisposition = verdict, QueryFingerprint = "fixture-" + version });
-                store.Workspace.QueryHistory.Add(record);
                 return record;
             }
             var same = Archive("0.113.0", SearchDisposition.Unknown, draft);
             same.Results.Add(new() { Seed = rejected, ValidationDisposition = SearchDisposition.Unknown });
             var other = Archive("0.107.0", SearchDisposition.Match, draft);
             Archive("0.108.0", SearchDisposition.Match, draft with { Ascension = draft.Ascension == 0 ? 1 : 0 });
+            store.EnsureEnvironment(env);
             store.PruneAndFlushQueryHistory();
             frame.ShowLastResults();
             string before = State();

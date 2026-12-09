@@ -46,11 +46,15 @@ internal static partial class RelicFamily
         string identity = model.SnapshotFingerprint;
         var cpu = PrepareCpu(preparation, plan, reference, authority, profile, identity, workers);
         if (!preferGpu) { prepared = new(plan, cpu); return true; }
-        bool shopFirstTail = plan.Pool.UsesChildShuffle && !plan.AlwaysReject &&
+        int directShop = plan.CompileOrderedShopDraws()?.Length ?? 0;
+        bool shopFirstTail = directShop == 0 && plan.Pool.UsesChildShuffle && !plan.AlwaysReject &&
             plan.ShopPredicates is [{ OrderMode: 0 } shop] && shop.TargetIds[0] != ushort.MaxValue &&
             !plan.Predicates.Any(predicate => predicate.Lane == 3) &&
             string.Equals(Environment.GetEnvironmentVariable("RT2_R_SHOP_FIRST_TAIL"), "on", StringComparison.OrdinalIgnoreCase);
         string ruleRevision = plan.Pool.UsesChildShuffle ? ".Modern113" : "";
+        string prefixRevision = directShop > 0 ? ".OrderedShopDraws.v1" :
+            plan.RequiredPrefixMask() != 0 ? ".RequiredPrefixMask.v1" : "";
+        ruleRevision += prefixRevision;
         if (shopFirstTail) ruleRevision += RelicFamilyGpuExecutor.ShopFirstTailRevision;
         var dense = RelicConditionPerformance.Project(plan, FamilyPhysicalImplementationRevisions.RelicDensePerformance + ruleRevision);
         var compact = RelicConditionPerformance.Project(plan, FamilyPhysicalImplementationRevisions.RelicCompactPerformance + ruleRevision);
@@ -61,13 +65,14 @@ internal static partial class RelicFamily
             WindowCapacity = RelicFamilyGpuExecutor.Capacity, PreferredRootWindowSize = RelicFamilyGpuExecutor.Capacity, CpuAlternatives = [cpu],
             PerformanceProjection = isCompact => isCompact ? compact : dense,
             Cost = new() {
+                PartyChild = new(AllowsHistoricalEnvelope: prefixRevision.Length == 0, NumericalRevision: prefixRevision),
                 CanonicalScope = authority.PlayersCount == 1,
                 CanonicalWorkShape = _ => FamilyCanonicalCostShape.DescribeRelic(plan),
                 MinimumComparableInput = isCompact => isCompact
                     ? FamilyPerformanceEvidenceEligibility.MinimumDurableCompactInput(RelicFamilyGpuExecutor.CompactInputCapacity)
                     : RelicFamilyGpuExecutor.Capacity,
                 Quote = (selected, geometry, _) => FamilyGpuReadback.Reference(selected,
-                    FamilyCanonicalMeasuredCost.TryDenseQuote(selected, geometry) ?? RelicPhysicalPricing.Quote(authority, plan, geometry, expected))
+                    FamilyCanonicalMeasuredCost.TryDenseQuote(selected, geometry) ?? RelicPhysicalPricing.Quote(authority, plan, geometry, expected, directShop))
             },
             CreateExecution = (selected, _) => new GpuFilterExecution<RelicFamilyGpuExecutor>(selected,
                 device => RelicFamilyGpuExecutor.Create(device, identity, plan, null, null, shopFirstTail), (resource, input, token) => {

@@ -115,6 +115,21 @@ internal static class FeedbackBundleChecks
                 evidence.GetProperty("play-evidence.json").GetString() == "not-observed" &&
                 archive.GetEntry("analysis-evidence.json") is not null, "capture failure isolated from available and unobserved evidence");
         }
+        Check(result.Gaps == FeedbackBundleGaps.None, "unobserved prediction does not create a warning");
+        var capturedPartial = FeedbackBundle.Export(request with
+        {
+            PredictionInputs = [
+                new("prediction-inputs/search.json", "partial-request", () => new("partial", "partial-request",
+                    """{"Status":"partial","Missing":[{"Field":"Seats[0].Observed","Reason":"Unavailable"}]}""")),
+                new("prediction-inputs/analysis.json", "expected", () => new("not-observed", "expected", null, "MissingArchive"))]
+        });
+        Check(capturedPartial.Gaps == (FeedbackBundleGaps.SearchInputs | FeedbackBundleGaps.AnalysisInputs),
+            "partial structured inputs and missing expected requests are distinct from optional unobserved evidence");
+        var completeWithDiagnosticWarning = FeedbackBundle.Export(request with { CaptureWarnings = ["OldFileLogFailure"] });
+        Check(completeWithDiagnosticWarning.Warnings > 0 && completeWithDiagnosticWarning.Gaps == FeedbackBundleGaps.None,
+            "old diagnostics do not claim evidence is missing from the current bundle");
+        var disabledLogging = FeedbackBundle.Export(request with { GodotFileLoggingEnabled = false });
+        Check(disabledLogging.Gaps == FeedbackBundleGaps.GodotLog, "old game log is not claimed as evidence from the current run");
         string blocked = Path.Combine(root, "not-a-directory"); File.WriteAllText(blocked, "keep");
         bool failed = false;
         try { FeedbackBundle.Export(request with { OutputDirectory = blocked }); } catch (IOException) { failed = true; }

@@ -45,7 +45,7 @@ internal static partial class UiSurfaceChecks
         void Navigate(string page)
         {
             var method = typeof(WorkspaceShell).GetMethod("SelectTask", flags)!;
-            method.Invoke(shell, [Enum.Parse(method.GetParameters()[0].ParameterType, page), null, null]);
+            method.Invoke(shell, [Enum.Parse(method.GetParameters()[0].ParameterType, page), null, null, false]);
         }
         try
         {
@@ -188,7 +188,7 @@ internal static partial class UiSurfaceChecks
         Call(abandoned, "RefreshPageTextContext");
         Field<HashSet<int>>(abandoned, "_preparedPageText").Add(4);
         var task = typeof(WorkspaceShell).GetMethod("SelectTask", flags)!;
-        task.Invoke(abandoned, [Enum.Parse(task.GetParameters()[0].ParameterType, "Feedback"), null, null]);
+        task.Invoke(abandoned, [Enum.Parse(task.GetParameters()[0].ParameterType, "Feedback"), null, null, false]);
         Check(!abandoned.IsCurrentPageReady && Field<Action?>(abandoned, "_pendingPageNavigation") is not null,
             "retirement fixture has actual unfinished construction or native layout delivery");
         abandonedSurface.Free(); await Frames(4);
@@ -204,7 +204,7 @@ internal static partial class UiSurfaceChecks
         boundary.InitializeWithPersistence(runtime, state + "-boundary"); boundarySurface.AddChild(boundary); boundary.Open();
         Call(boundary, "RefreshPageTextContext");
         Field<HashSet<int>>(boundary, "_preparedPageText").UnionWith([0, 1, 2, 3, 4]);
-        void BoundaryNavigate(string page) => task.Invoke(boundary, [Enum.Parse(task.GetParameters()[0].ParameterType, page), null, null]);
+        void BoundaryNavigate(string page) => task.Invoke(boundary, [Enum.Parse(task.GetParameters()[0].ParameterType, page), null, null, false]);
         async Task BoundaryReady()
         { for (int i = 0; i < 1800 && !boundary.IsCurrentPageReady; i++) await Frames(); Check(boundary.IsCurrentPageReady, "boundary fixture completes real rendering"); }
         bool cancelledAtDraw = false;

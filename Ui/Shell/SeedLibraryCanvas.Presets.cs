@@ -12,11 +12,11 @@ internal sealed partial class SeedLibraryCanvas
     private Button _importShare = null!;
     private SearchPresetDefinition? _sharePreview;
 
-    internal void PreviewSharedPreset(string code)
+    internal void PreviewSharedPreset(string? code = null)
     {
         try
         {
-            var preview = SearchPresetShare.Decode(code, _language);
+            var preview = SearchPresetShare.Decode(code ?? DisplayServer.ClipboardGet(), _language);
             _sharePreview = preview;
             _selectedPreset = preview.Id;
             ClearFilter(); HideReceipt(); RefreshEntries();
@@ -55,7 +55,11 @@ internal sealed partial class SeedLibraryCanvas
             ClearFilter(); RefreshEntries();
             ShowReceipt(T("已保存到我的预设。", "Saved to My presets."));
         }
-        catch (Exception error) { ShowIssue(Failure(error), error.ToString()); }
+        catch (Exception error)
+        {
+            RecordLibraryIssue(error, "SaveSharedPreset");
+            ShowIssue(T("未能保存预设。可在分享预览中重试。", "Preset not saved. You can retry from the share preview."), error.ToString());
+        }
     }
 
     private string _selectedPreset = "";
@@ -182,9 +186,18 @@ internal sealed partial class SeedLibraryCanvas
         if (_confirmation is null) return;
         _confirmed = () =>
         {
-            if (!_historyStore!.Presets.DeleteUserPreset(preset.Id)) throw new IOException("PresetDeleteFailed");
+            try
+            {
+                if (!_historyStore!.Presets.DeleteUserPreset(preset.Id)) throw new IOException("PresetMissing");
+            }
+            catch (Exception error)
+            {
+                RecordLibraryIssue(error, "DeletePreset");
+                ShowIssue(T("未能删除预设。请重试。", "Could not delete the preset. Try again."), error.ToString());
+                return;
+            }
             _historyStore.TrimQueryHistory(); _historyStore.FlushWorkspace();
-            RefreshEntries(); ShowReceipt(T("已删除预设。", "Preset deleted."));
+            HideReceipt(); RefreshEntries();
         };
         BeginModal();
         _confirmation.Open(T("删除预设", "Delete preset"), preset.Title, T("删除", "Delete"), T("取消", "Cancel"));

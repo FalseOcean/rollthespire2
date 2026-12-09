@@ -235,6 +235,16 @@ internal static partial class UiSurfaceChecks
         { for (int i = 0; i < count; i++) await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame); }
         async Task Stroke(IReadOnlyList<Vector2> positions, MouseButton button = MouseButton.Right)
         {
+            // The fixture selects map nodes by row. Pan the native map before
+            // issuing a gesture when its starting node is outside the viewport.
+            Rect2 visible = screen.GetGlobalRect().Intersection(root.GetViewport().GetVisibleRect());
+            if (positions[0].Y < visible.Position.Y + 100 || positions[0].Y > visible.End.Y - 32)
+            {
+                Vector2 delta = new(0, visible.GetCenter().Y - positions[0].Y);
+                var inverse = map.GetParent<Control>().GetGlobalTransform().AffineInverse();
+                MoveMap(map.Position + (inverse * (positions[0] + delta) - inverse * positions[0]));
+                positions = positions.Select(p => p + delta).ToArray();
+            }
             var samples = new List<object>();
             void Sample(string stage) => samples.Add(new {
                 Stage = stage, Map = map.Position.ToString(), Target = Field(screen, "_targetDragPos").ToString(),
@@ -251,7 +261,7 @@ internal static partial class UiSurfaceChecks
                     Position = positions[0], GlobalPosition = positions[0] });
                 await Frame(1);
                 Check(NativeDrawingInput() is NMouseHeldMapDrawingInput && screen.Drawings.IsLocalDrawing(),
-                    "native right/middle dispatch creates held input and starts an ordinary native line");
+                    $"native {button} dispatch starts a held drawing at {positions[0]} inside {visible}");
             }
             finally { _inRunMapFixtureNativeStart = null; }
             Sample("started");
@@ -514,6 +524,48 @@ internal static partial class UiSurfaceChecks
             var a = InRunMapSnapshot.Position(first.coord); var b = InRunMapSnapshot.Position(second.coord);
             await Stroke([At(b), At(a)]);
             Check(panel.DisplayedDraft!.Selected.SequenceEqual([a, b]), "one reverse native segment selects both crossed native regions");
+            if (OS.GetCmdlineUserArgs().Contains("--native-route-save-notices-only"))
+            {
+                var storage = Path.Combine(OS.GetUserDataDir(), "RolltheSpire2", "state", "map-routes.json");
+                var status = (Label)panel.FindChild("ForecastStatus", true, false);
+                var preferences = RolltheSpire2.Ui.Workspace.SearchWorkspace.Open(OS.GetUserDataDir());
+                var messages = new List<string>();
+                foreach (string language in new[] { "zh", "en" })
+                {
+                    preferences.SetLanguageOverride(language); await Frame();
+                    var text = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreatePredictorUi13(language);
+                    var nextPlan = language == "zh" ? new[] { a } : new[] { a, b };
+                    var nextStroke = nextPlan.Select(At).ToArray();
+                    var beforeClear = File.ReadAllBytes(storage);
+                    using (var locked = new FileStream(storage, FileMode.Open, System.IO.FileAccess.Read, FileShare.None))
+                    {
+                        screen.Drawings.ClearDrawnLinesLocal(); await Frame();
+                        Check(panel.DisplayedDraft.Selected.IsEmpty && status.IsVisibleInTree() && status.Text.Contains(text.Get("predictor.map.clear_unsaved")),
+                            language + " local clear warns while route storage locked; observed " + status.Text);
+                        messages.Add(status.Text);
+                        await Stroke(nextStroke);
+                        Check(panel.DisplayedDraft.Selected.SequenceEqual(nextPlan) && status.IsVisibleInTree() && status.Text.Contains(text.Get("predictor.map.route_unsaved")),
+                            language + " native stroke retained while save blocked; observed " + status.Text);
+                        messages.Add(status.Text);
+                    }
+                    Check(beforeClear.SequenceEqual(File.ReadAllBytes(storage)), language + " locked disk route retained");
+                    await Stroke(nextStroke);
+                    var bookKey = RolltheSpire2.Ui.Persistence.RouteBookKey.ForRun(run);
+                    var written = RolltheSpire2.Ui.Persistence.MapRouteNotebook.Local().Read(bookKey).NativeDrawn[run.CurrentActIndex];
+                    Check(written.SequenceEqual(nextPlan) && !beforeClear.SequenceEqual(File.ReadAllBytes(storage)) &&
+                        !status.Text.Contains(text.Get("predictor.map.route_unsaved")), language + " same stroke persisted the changed route after unlock");
+                }
+                using (var locked = new FileStream(storage, FileMode.Open, System.IO.FileAccess.Read, FileShare.None))
+                {
+                    screen.Drawings.ClearDrawnLinesLocal(); await Frame();
+                    Check(panel.DisplayedDraft.Selected.IsEmpty && status.Text.Contains("Try clearing again"), "empty local drawing retains its retry");
+                }
+                screen.Drawings.ClearDrawnLinesLocal(); await Frame();
+                Check(!RolltheSpire2.Ui.Persistence.MapRouteNotebook.Local().Read(RolltheSpire2.Ui.Persistence.RouteBookKey.ForRun(run))
+                    .NativeDrawn.ContainsKey(run.CurrentActIndex) && !status.Text.Contains("Try clearing again"), "repeat clear removes the last disk route");
+                File.WriteAllText(Path.Combine(output, "native-route-save-notices.json"), JsonSerializer.Serialize(new { passed = true, checks, messages }));
+                return;
+            }
             if (drawingOnly)
             {
                 await RunDrawingForecastUi(root, output, screen, panel, run, runtime.Detection.NormalizedVersion, a, b, Signature, Check);
@@ -727,7 +779,7 @@ internal static partial class UiSurfaceChecks
                 }
             }
             finally { managerState.SetValue(RunManager.Instance, run); }
-            var newPlayer = Player.CreateForNewRun<Ironclad>(UnlockState.all, 2);
+            var newPlayer = Player.CreateForNewRun<Ironclad>(UnlockState.all, player.NetId);
             var newRun = RunState.CreateForTest([newPlayer], seed: "000000001234", ascensionLevel: 10);
             newRun.Map = StandardActMap.CreateFor(newRun, false);
             InRunMapPredictionPanel.EnsureAttached(screen, newRun, runtime);

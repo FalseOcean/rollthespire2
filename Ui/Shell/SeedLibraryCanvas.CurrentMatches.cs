@@ -14,15 +14,7 @@ internal sealed partial class SeedLibraryCanvas
             history.EnvironmentSignature, history.Context?.GameVersion ?? history.Draft.GameVersion);
         _section = LibrarySection.History; ResetChecks();
         _selectedHistory = history.Id; _expandedOriginal = null;
-        ClearFilter(); RefreshEntries();
-    }
-
-    private void UpdateCheckStatus()
-    {
-        int pending = _totalChecks - _verdicts.Count;
-        _checkStatus.Visible = _section == LibrarySection.Favorites && HasCurrentView && (pending > 0 || _planNeeded);
-        if (_checkStatus.Visible)
-            _checkStatus.Text = pending > 0 ? T($"正在核验 {pending}…", $"Checking {pending}…") : T("正在核验…", "Checking…");
+        ClearFilter(); HideReceipt(); RefreshEntries();
     }
 
     private IEnumerable<(string Key, PersistedSearchResult? Result)> FavoriteChecks(SeedLibraryEntry entry)
@@ -92,26 +84,22 @@ internal sealed partial class SeedLibraryCanvas
         var checks = FavoriteChecks(entry).ToArray();
         if (checks.Length == 0) return;
         string Status(PersistedSearchResult? result) => result is null ? T("正在核验…", "Checking…") : CurrentCheckStatus(result);
-        if (checks.Select(check => Status(check.Result)).Distinct().Count() == 1)
+        string? Reason(PersistedSearchResult? result) => result is { HasIncompleteValidation: true }
+            ? DescribeSavedIssue(result.ValidationIssue) ?? IssueText("workflow.incomplete_detail") : null;
+        bool sharedStatus = checks.Select(check => (Status(check.Result), Reason(check.Result))).Distinct().Count() == 1;
+        foreach (var (key, result) in sharedStatus ? checks.Take(1) : checks)
         {
-            _detail.AddChild(Text(Status(checks[0].Result), 18));
-            return;
-        }
-        foreach (var (key, result) in checks)
-        {
-            string? title = _historyStore!.PresetsForQuery(key).FirstOrDefault()?.TitleFor(_language);
-            if (title is null && _historyStore.Workspace.QueryHistory.FirstOrDefault(h => HistoryKey(h) == key) is { } query)
-                title = QueryTitle(query);
+            string? title = null;
+            if (!sharedStatus)
+            {
+                title = _historyStore!.PresetsForQuery(key).FirstOrDefault()?.TitleFor(_language);
+                if (title is null && _historyStore.Workspace.QueryHistory.FirstOrDefault(h => HistoryKey(h) == key) is { } query)
+                    title = QueryTitle(query);
+            }
             string status = Status(result);
             _detail.AddChild(Text(string.IsNullOrWhiteSpace(title) ? status : title + " · " + status, 18));
+            if (Reason(result) is { } reason) _detail.AddChild(Text(reason, 16, true));
         }
-    }
-
-    private void AddFavoriteCheckIssues(SeedLibraryEntry entry)
-    {
-        foreach (var issue in FavoriteChecks(entry).Select(check => check.Result?.ValidationIssue)
-            .Where(issue => !string.IsNullOrWhiteSpace(issue)).Distinct())
-            _detail.AddChild(Text(DescribeSavedIssue(issue!) ?? IssueText("workflow.incomplete_detail"), 16, true));
     }
 
     private string? DescribeSavedIssue(string issue)
@@ -120,6 +108,8 @@ internal sealed partial class SeedLibraryCanvas
             return T("这组条件需要兼容环境。", "These conditions require the compatible environment.");
         if (issue == "query.environment.ordinary_data_unavailable")
             return T("当前版本缺少普通环境数据。", "Ordinary environment data is unavailable for this version.");
+        if (issue == "SavedSeedRecheckFailed")
+            return T("这次核验未能完成。可重新打开资料库再试。", "The check could not finish. Reopen the Library to try again.");
         string? key = issue.Split(':', 2)[0] switch
         {
             "SavedQueryUnavailable" => "issues.saved_query_missing",

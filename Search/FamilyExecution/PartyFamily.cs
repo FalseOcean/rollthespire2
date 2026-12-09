@@ -13,6 +13,7 @@ internal sealed class PartyFamily
 {
     private static readonly IReadOnlySet<string> NoPassedPersonalCoverage = new HashSet<string>(StringComparer.Ordinal);
     private readonly PartyFilterStage[] _stages;
+    private readonly PartyFilterStage[] _dense, _compact;
     private readonly GpuCostSnapshot? _costs;
     private readonly FamilySurvivalProjection? _sharedSurvival;
     private readonly string _identity;
@@ -49,8 +50,12 @@ internal sealed class PartyFamily
     private PartyFamily(PartyFilterStage[] stages, GpuCostSnapshot? costs, FamilySurvivalProjection? shared,
         string identity, int workers, int players, RolltheSpire2.Compatibility.RuntimeProfileId profile,
         double worldBagScale, bool smallConfiguredShopCpu = false)
-    { _stages = stages; _costs = costs; _sharedSurvival = shared; _identity = identity; _workers = workers;
-        _players = players; _profile = profile; _worldBagScale = worldBagScale; _smallConfiguredShopCpu = smallConfiguredShopCpu; }
+    {
+        _stages = stages; _costs = costs; _sharedSurvival = shared; _identity = identity; _workers = workers;
+        _players = players; _profile = profile; _worldBagScale = worldBagScale; _smallConfiguredShopCpu = smallConfiguredShopCpu;
+        _dense = OrderPersonalStages(false, NoPassedPersonalCoverage);
+        _compact = OrderPersonalStages(true, NoPassedPersonalCoverage);
+    }
 
     private FilterBodyDescription Describe()
     {
@@ -73,13 +78,11 @@ internal sealed class PartyFamily
         }
         // Execution chooses the first input mode once, using the same frozen
         // unconditional player facts used by the price projection.
-        var dense = OrderPersonalStages(false, NoPassedPersonalCoverage);
-        var compact = OrderPersonalStages(true, NoPassedPersonalCoverage);
         bool expandedDense = UsesPrivate
-            ? GpuRootWindow.MaximumFor(dense.Select(s => s.Body).ToArray()) > PrivateOrdinalBuffer.Capacity
-            : dense.All(s => s.Body.UsesGpu && s.Body.MaximumRootWindowSize is null) &&
-                dense[0].Body.SupportsStandaloneLargeWindow &&
-                dense[0].Body.LargeWindowRole.HasFlag(GpuLargeWindowRole.Dense);
+            ? GpuRootWindow.MaximumFor(_dense.Select(s => s.Body).ToArray()) > PrivateOrdinalBuffer.Capacity
+            : _dense.All(s => s.Body.UsesGpu && s.Body.MaximumRootWindowSize is null) &&
+                _dense[0].Body.SupportsStandaloneLargeWindow &&
+                _dense[0].Body.LargeWindowRole.HasFlag(GpuLargeWindowRole.Dense);
         return new(prepared, Condition(false).PhysicalImplementationRevision, _profile)
         {
             UsesGpu = UsesGpu, CpuWorkers = _workers, PlayersCount = _players, InputIdentity = _identity,
@@ -95,7 +98,7 @@ internal sealed class PartyFamily
                 CompleteCallQuote = (geometry, passed) => QuoteUnit(geometry.MeanInputPopulation, geometry.CompactInput, passed),
                 Quote = (self, geometry, passed) => Quote(self, geometry, passed)
             },
-            CreateExecution = RuntimeFactory(dense, compact, UsesPrivate)
+            CreateExecution = RuntimeFactory(_dense, _compact, UsesPrivate)
         };
     }
     private static Func<FilterBodyDescription, FilterRuntimeServices, IFilterExecution> RuntimeFactory(
@@ -155,9 +158,11 @@ internal sealed class PartyFamily
     private FamilyUnitCost? QuoteUnit(double inputs, bool compact, IReadOnlySet<string> passed,
         bool computationOnly = false, GpuCostSnapshot? costs = null)
     {
-        var children = OrderPersonalStages(compact, NoPassedPersonalCoverage).Select(s => s.Body).ToArray();
+        var children = (compact ? _compact : _dense).Select(s => s.Body).ToArray();
         bool gpu = children.All(c => c.UsesGpu), cpu = children.All(c => !c.UsesGpu);
-        if (!computationOnly && HistoricalEnvelope && (gpu || cpu))
+        bool revisedResidentInput = UsesPrivate && children.Skip(compact ? 0 : 1)
+            .Any(child => child.Cost.PartyChild.ResidentInputRevision.Length != 0);
+        if (!computationOnly && HistoricalEnvelope && (gpu || cpu) && !revisedResidentInput)
         {
             double work = 0, reach = 1;
             foreach (var child in children)
@@ -226,7 +231,18 @@ internal sealed class PartyFamily
         string numerical = UsesGpu && ShopPrefixChanged ? FamilyPhysicalImplementationRevisions.MerchantShopColorlessPartyPrefix : "";
         bool unmeasuredInteger = _stages.Any(s => s.Body.UsesGpu &&
             s.Body.Cost.PartyChild.NumericalRevision.Contains(".IntegerRne.", StringComparison.Ordinal));
-        if (unmeasuredInteger) numerical += ".IntegerRne.20261025.v1";
+        const string integerRevision = ".IntegerRne.20261025.v1";
+        if (unmeasuredInteger) numerical += integerRevision;
+        var stages = compact ? _compact : _dense;
+        for (int index = 0; index < stages.Length; index++)
+        {
+            var stage = stages[index];
+            var cost = stage.Body.Cost.PartyChild;
+            string revision = cost.NumericalRevision.Replace(integerRevision, "", StringComparison.Ordinal);
+            if (UsesPrivate && (compact || index > 0)) revision += cost.ResidentInputRevision;
+            if (revision.Length != 0)
+                numerical += $".Slot{stage.Slot}{revision}";
+        }
         return new(FamilyId, FamilyId + (UsesGpu ? ".Party.20260922.v1." : ".Party.20261013.v2.") +
             (UsesPrivate ? "PrivateOrdinal" : "Public") + (compact ? ".CompactAbi1" : ".Dense") + numerical +
             (UsesPrivate && compact ? ".DirectCompactCast.20261016.v1" : "") + (UsesGpu ? CapacityRevision : "") +

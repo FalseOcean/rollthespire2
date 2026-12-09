@@ -19,9 +19,9 @@ internal static partial class RelicPhysicalPricing
             "ClassicProductMatrix.20260910.SourceCapsules;MeasuredRarityBand;ArrivalRarityTrackedRank;NoPublicMaterialization");
     }
     internal static FamilyPhysicalQuote? Quote(FilterPricingAuthority request, RelicFamilyPlan plan,
-        FamilyPhysicalQuoteRequest geometry, FamilyExpectedFilteringCostProjection expected) =>
+        FamilyPhysicalQuoteRequest geometry, FamilyExpectedFilteringCostProjection expected, int? directShop = null) =>
         QuoteMeasured(request, plan, geometry) ??
-        RelicWorkEstimate.Ordinary(plan, geometry, expected, cpu: false);
+        RelicWorkEstimate.Ordinary(plan, geometry, expected, cpu: false, preparedOrderedShop: directShop);
 
     private static FamilyPhysicalQuote? QuoteMeasured(FilterPricingAuthority request, RelicFamilyPlan plan,
         FamilyPhysicalQuoteRequest geometry)

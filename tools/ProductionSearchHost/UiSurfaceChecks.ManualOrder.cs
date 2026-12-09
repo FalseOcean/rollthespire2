@@ -8,6 +8,7 @@ using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Pages.Search;
+using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Workspace;
 
@@ -21,7 +22,21 @@ internal static partial class UiSurfaceChecks
         void Call(string name, params object?[] values) => typeof(QueryWorkbenchFrame).GetMethod(name, flags)!.Invoke(frame, values);
         void Require(bool value, string why) { if (!value) throw new InvalidOperationException("ManualOrderUi: " + why); }
         shell.Open(); await AwaitPageReady(root, shell);
+        if (shell.FindChild("ConfirmSearchEnvironment", true, false) is Button confirm)
+            confirm.EmitSignal(Button.SignalName.Pressed);
         frame.SetProcess(false); Call("SuspendProbabilityPreview");
+        var preset = persistence.Presets.GetAll().First(p => p.Source == SearchPresetSource.BuiltIn);
+        string ShareCurrentConditions() => SearchPresetShare.Encode(preset with { Workbench = frame.CaptureDraft() });
+        var hashToggle = (CheckButton)frame.FindChild("RunCompatibleSeedHash", true, false);
+        Require(!hashToggle.ButtonPressed && !persistence.Preferences.UseCompatibleSeedHash, "new profiles default to the fast hash");
+        string share = ShareCurrentConditions();
+        foreach (bool enabled in new[] { true, false })
+        {
+            hashToggle.ButtonPressed = enabled;
+            var reloaded = new SearchWorkspace(Path.Combine(output, "ui-state"), false);
+            Require(reloaded.Preferences.UseCompatibleSeedHash == enabled && ShareCurrentConditions() == share,
+                "local hash preference survives reopening without changing the shared conditions");
+        }
         string corpus = ProjectSettings.GlobalizePath("res://Corpus/owner-nwae-v1");
         var context = ProductionSearchReplay.Read<ProductionSearchReplayContext>(Path.Combine(corpus, "context.json"));
         var workload = ProductionSearchReplay.Read<ProductionSearchReplayWorkload>(Path.Combine(corpus, "NWAE_01.json"));
@@ -56,6 +71,7 @@ internal static partial class UiSurfaceChecks
             persistence.SetLanguageOverride(language);
             typeof(WorkspaceShell).GetMethod("RefreshLanguage", flags)!.Invoke(shell, null);
             frame.Refresh(language, JsonUiTextProvider.CreateUi13(language)); frame.SetProcess(false); Call("SuspendProbabilityPreview");
+            ((Button)frame.FindChild("OpenSearchSettings", true, false)).ButtonPressed = true;
             Call("ApplyExecutionOrderPreview", automatic);
             mode = (OptionButton)Field("_executionOrderMode");
             mode.Select(1); mode.EmitSignal(OptionButton.SignalName.ItemSelected, 1L);
@@ -64,13 +80,16 @@ internal static partial class UiSurfaceChecks
             await root.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             var start = (Button)Field("_start");
             var list = (ScrollContainer)Field("_executionOrderScroll");
-            Require(start.IsVisibleInTree() && start.GetGlobalRect().Position.Y >= list.GetGlobalRect().End.Y &&
+            Require(start.IsVisibleInTree() && list.IsVisibleInTree() && frame.GetGlobalRect().Encloses(start.GetGlobalRect()) &&
+                start.GetGlobalRect().Position.Y >= list.GetGlobalRect().End.Y &&
                 list.Size.Y <= 134, "bounded order list leaves Start visible/" + language);
             var orderRow = (HBoxContainer)frame.FindChild("ExecutionOrderUnit0", true, false)!;
             var unitTitle = (Label)orderRow.GetChild(0);
             var moveDown = (Button)orderRow.GetChild(2);
             Require(unitTitle.IsVisibleInTree() && unitTitle.Size.X >= 80 && unitTitle.Size.Y >= 20 &&
-                moveDown.GetGlobalRect().End.X <= list.GetGlobalRect().End.X,
+                moveDown.GetGlobalRect().End.X <= list.GetGlobalRect().End.X &&
+                moveDown.Size.X >= moveDown.GetThemeStylebox("normal").GetMinimumSize().X +
+                    moveDown.GetThemeFont("font").GetStringSize(moveDown.Text, fontSize: moveDown.GetThemeFontSize("font_size")).X,
                 "family title has a visible text area and move buttons fit/" + language);
             var live = (GridContainer)Field("_liveReadings");
             Require(live.GetParent() == (Control)Field("_runtimeSurface") && live.Columns == 3,
@@ -80,8 +99,7 @@ internal static partial class UiSurfaceChecks
             Call("LockForRun", false); Call("UpdateRuntimeVisibility");
             await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
             await root.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
-            Require(live.IsVisibleInTree() && live.GetGlobalRect().Position.X < start.GetGlobalRect().Position.X,
-                "live readings are visible in the middle results area");
+            Require(!live.IsVisibleInTree(), "a results page with no scan has no live readings");
             using var runtimeImage = root.GetViewport().GetTexture().GetImage();
             runtimeImage.SavePng(Path.Combine(output, "manual-order-runtime-" + language + ".png"));
             typeof(QueryWorkbenchFrame).GetField("_showResults", flags)!.SetValue(frame, false);

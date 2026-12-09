@@ -153,9 +153,10 @@ internal static partial class CombatRewardFamily
             PerformanceProjection = compact => new(Id, gpuPlan.Revision(compact), "C.Neutral.20260907.v1", 1,
                 "NoAcceptedWithinPathCurve;CanonicalAbi1Ready", true),
             Cost = new() {
-                ObservationRevision = geometry => geometry.PrivateInput && !geometry.PrivateOutput
-                    ? ".CompactFinalHeaderPrefix.20261206.v1" : "",
-                PartyChild = new(AllowsHistoricalEnvelope: !replay.UsesChildShuffle && gpuPlan.NumericalVariant != GpuNumericalVariant.IntegerRne && !replay.Plan.NeedsCompleteMatchingReference && !replay.UsesQueryLiteralPartyOpening && !replay.UsesObservedOpening && !replay.UsesNeutralWitness, NumericalRevision: gpuPlan.NumericalVariant == GpuNumericalVariant.IntegerRne ? ".IntegerRne.20261025.v1" : "", CapacityRevision: gpuPlan.BagCapacityRevision, CompleteCombatMatching: replay.Plan.NeedsCompleteMatchingReference, QueryLiteralCombatOpening: replay.UsesQueryLiteralPartyOpening),
+                ObservationRevision = geometry => !geometry.PrivateInput ? "" : gpuPlan.ResidentInputRevision +
+                    (!geometry.PrivateOutput ? ".CompactFinalHeaderPrefix.20261206.v1" : ""),
+                PartyChild = new(AllowsHistoricalEnvelope: !replay.UsesChildShuffle && gpuPlan.NumericalVariant != GpuNumericalVariant.IntegerRne && !replay.Plan.NeedsCompleteMatchingReference && !replay.UsesQueryLiteralPartyOpening && !replay.UsesObservedOpening && !replay.UsesNeutralWitness, NumericalRevision: gpuPlan.NumericalVariant == GpuNumericalVariant.IntegerRne ? ".IntegerRne.20261025.v1" : "", CapacityRevision: gpuPlan.BagCapacityRevision, CompleteCombatMatching: replay.Plan.NeedsCompleteMatchingReference, QueryLiteralCombatOpening: replay.UsesQueryLiteralPartyOpening,
+                    ResidentInputRevision: gpuPlan.ResidentInputRevision),
                 MinimumComparableInput = _ => 1,
                 CanonicalScope = pricing.Authority.PlayersCount == 1 && !replay.UsesChildShuffle,
                 CanonicalWorkShape = _ => FamilyCanonicalCostShape.DescribeCombat(replay, gpuPlan),

@@ -35,6 +35,9 @@ internal static partial class UiSurfaceChecks
 
         string state = Path.Combine(output, "library-lifecycle-state", Guid.NewGuid().ToString("N"));
         var persistence = new SearchWorkspace(state, false);
+        // This fixture includes undated records from before environment tracking.
+        persistence.SetDisplayRange(RecordDisplayPage.Favorites, RecordDisplayRange.All);
+        persistence.SetDisplayRange(RecordDisplayPage.History, RecordDisplayRange.All);
         var entries = Enumerable.Range(0, 96).Select(i => new SeedLibraryEntry("lifecycle:" + i.ToString("D3"),
             SeedLibrarySource.Developer, "LIFECYCLE" + i.ToString("D3"), "", null, DateTimeOffset.UtcNow.AddSeconds(-i))
             { Title = "Lifecycle " + i.ToString("D3") }).ToArray();
@@ -138,12 +141,22 @@ internal static partial class UiSurfaceChecks
         string root = Path.Combine(output, "archived-layout-state", Guid.NewGuid().ToString("N"));
         string state = Path.Combine(root, "RolltheSpire2", "state");
         Directory.CreateDirectory(state);
-        foreach (string file in new[] { "search_workspace.json", "user_preferences.json" })
+        string sourceState = Path.Combine(sample, "RolltheSpire2", "state");
+        foreach (string file in new[] { "search_workspace.json", "search_run_update.json", "search_cursor.json", "user_preferences.json" })
         {
-            string source = Path.Combine(sample, "RolltheSpire2", "state", file);
+            string source = Path.Combine(sourceState, file);
             if (File.Exists(source)) File.Copy(source, Path.Combine(state, file));
         }
+        string records = Path.Combine(sourceState, "search_records");
+        if (Directory.Exists(records))
+            foreach (string file in Directory.EnumerateFiles(records, "*.json", SearchOption.AllDirectories))
+            {
+                string copy = Path.Combine(state, Path.GetRelativePath(sourceState, file));
+                Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+                File.Copy(file, copy);
+            }
         var workspace = SearchWorkspace.Open(root);
+        workspace.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
         workspace.SetLanguageOverride("zh");
         MegaCrit.Sts2.Core.Localization.LocManager.Instance.SetLanguage("zhs");
         WorkspaceShell.InitializeSearchEvidenceOnMainThread();

@@ -515,6 +515,15 @@ internal static class NeowIdentityCpuChecks
                 var request = SearchPreparationCompiler.Compile(SearchCompiler.Compile(query, context), new("000000000000", 64, 1, 1));
                 var plan = NeowReplayPlan.Compile((request.Plan ?? throw new InvalidDataException(request.Issue)).Model, false);
                 var local = NeowSingleplayerLocalCpuPlan.TryCompile(plan) ?? throw new InvalidDataException("CPU Kaleidoscope shape missing");
+                if (!ordered && slots.Length == 1)
+                {
+                    var run = request.Plan!;
+                    var body = new NeowFamily(run.Model, plan, preferGpu: false)
+                        .Describe(FilterExecutionPreferences.From(run.RunOptions)).CpuAlternatives.Single();
+                    var quote = body.QuotePhysicalWork(new(true, false, 65536));
+                    if (quote is null || quote.Shape.Contains("TrackedPairWithResults", StringComparison.Ordinal) != companion.HasValue)
+                        throw new InvalidDataException("Only a fixed-pair result replay receives the pair-gated CPU quote");
+                }
                 if (local.Revision.Contains(".KaleidoscopeGroupDraws.v1") != (companion != BaseGameModelKeys.Relics.ArcaneScroll))
                     throw new InvalidDataException("CPU Kaleidoscope gate used the wrong Rewards arrival");
                 var gate = NeowCpuKaleidoscopeDrawGate.TryCompile(plan)!;

@@ -93,7 +93,7 @@ internal sealed partial class QueryWorkbenchFrame
             _text.Format("workflow.days",CompactNumber(seconds/86400));
     }
     private string AnalysisKey(string query) => query+_editorInputs.Freshness+_language+":"+_target+":"+_persistence.Preferences.SearchMode+":"+_persistence.SearchWorkers+
-        ":gpu="+FamilyDeviceProfileFoundation.Initialization.Capture().Revision+":map="+_persistence.MapLossyPreferences.Identity+":gpuRootBatch="+_persistence.Preferences.GpuRootBatchSize;
+        ":gpu="+FamilyDeviceProfileFoundation.Initialization.Capture().Revision+":map="+_persistence.MapLossyPreferences.Identity+":gpuRootBatch="+_persistence.Preferences.GpuRootBatchSize+":compatibleHash="+_persistence.Preferences.UseCompatibleSeedHash;
     private string _draftCompileIssue="";
     private bool UpdateProbabilityPanel(WorkbenchSearchDraft draft,string serialized)
     {
@@ -127,7 +127,7 @@ internal sealed partial class QueryWorkbenchFrame
         }
         PresentPendingProbabilityPreview();
         _probabilityPreview.Submit(new(_analysisKey, compiled, _target, _persistence.SearchWorkers, _persistence.Preferences.SearchMode == "CPU",
-            _manualFamilyOrder?.ToArray(), _persistence.MapLossyPreferences, _persistence.Preferences.GpuRootBatchSize));
+            _manualFamilyOrder?.ToArray(), _persistence.MapLossyPreferences, _persistence.Preferences.GpuRootBatchSize, _persistence.Preferences.UseCompatibleSeedHash));
         // Estimate failures do not change admission; canonical compile failures do.
         return true;
     }
@@ -164,7 +164,7 @@ internal sealed partial class QueryWorkbenchFrame
 
     internal string DescribeProbability(CompiledSearch compiled) => DescribeProbability(compiled,
         WorkbenchProbabilityPreview.Compute(compiled, _target, _persistence.SearchWorkers, _persistence.Preferences.SearchMode == "CPU",
-            _manualFamilyOrder, _persistence.MapLossyPreferences, _persistence.Preferences.GpuRootBatchSize));
+            _manualFamilyOrder, _persistence.MapLossyPreferences, _persistence.Preferences.GpuRootBatchSize, _persistence.Preferences.UseCompatibleSeedHash));
 
     internal string DescribeProbability(CompiledSearch compiled, WorkbenchProbabilityPreview preview)
     {

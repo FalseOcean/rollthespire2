@@ -106,9 +106,11 @@ internal sealed partial class QueryWorkbenchFrame
         };
         _sidebarSettingsEntry = settingsEntry;
         if (settingsWereOpen) settingsEntry.ButtonPressed = true;
+        var sidebarContent = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        sidebarContent.AddThemeConstantOverride("separation", 16); scroll.AddChild(sidebarContent);
+        sidebarContent.AddChild(new RolltheSpire2.Ui.Components.GpuInitializationPanel(_language, () => HasActiveSearch, compact: true));
         var content = new VBoxContainer { Name = "SearchEstimateContent", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        content.AddThemeConstantOverride("separation", 16); scroll.AddChild(content); _estimateContent = content;
-        content.AddChild(new RolltheSpire2.Ui.Components.GpuInitializationPanel(_language, () => HasActiveSearch, compact: true));
+        content.AddThemeConstantOverride("separation", 16); sidebarContent.AddChild(content); _estimateContent = content;
         content.AddChild(_p.Label(_text.Get("layout.estimates"), 17, heading: true));
         var statistics = new PanelContainer { Name = "SearchEstimateStatistics" };
         var statisticsStyle = _p.ContentBox(0);

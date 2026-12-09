@@ -30,7 +30,7 @@ internal sealed record WorkbenchProbabilityPreview(
     internal bool? TransformUsesGpu { get; init; }
 
     internal static WorkbenchProbabilityPreview Compute(CompiledSearch compiled, int target, int workers, bool cpuOnly,
-        IReadOnlyList<string>? manualFamilyOrder = null, MapLossyOptions? mapLossy = null, int gpuRootBatchSize = 0)
+        IReadOnlyList<string>? manualFamilyOrder = null, MapLossyOptions? mapLossy = null, int gpuRootBatchSize = 0, bool useCompatibleSeedHash = false)
     {
         var input = SearchSelectivityInput.From(compiled);
         var joint = JointSelectivityEstimator.EstimateQuery(input);
@@ -52,7 +52,7 @@ internal sealed record WorkbenchProbabilityPreview(
         {
             var execution = SearchPreparationCompiler.Compile(compiled,
                 new("000000000000", long.MaxValue, target, workers, ManualFamilyOrder: manualFamilyOrder, MapLossy: mapLossy,
-                    GpuRootBatchSize: gpuRootBatchSize));
+                    GpuRootBatchSize: gpuRootBatchSize, UseCompatibleSeedHash: useCompatibleSeedHash));
             if (execution.Success && execution.Plan is { } request)
             {
                 var selected = FamilyExecutionCoordinator.Plan(request, cpuOnly ? false : null);
@@ -177,14 +177,14 @@ internal sealed record WorkbenchProbabilityPreview(
 internal sealed class WorkbenchProbabilityPreviewQueue
 {
     internal sealed record Request(string Key, CompiledSearch Compiled, int Target, int Workers, bool CpuOnly,
-        IReadOnlyList<string>? ManualFamilyOrder = null, MapLossyOptions? MapLossy = null, int GpuRootBatchSize = 0);
+        IReadOnlyList<string>? ManualFamilyOrder = null, MapLossyOptions? MapLossy = null, int GpuRootBatchSize = 0, bool UseCompatibleSeedHash = false);
     internal sealed record Completion(Request Request, WorkbenchProbabilityPreview? Preview, Exception? Error, double Milliseconds);
     private readonly Func<Request, WorkbenchProbabilityPreview> _compute;
     private Request? _latest;
     private Task<Completion>? _running;
 
     internal WorkbenchProbabilityPreviewQueue(Func<Request, WorkbenchProbabilityPreview>? compute = null) =>
-        _compute = compute ?? (r => WorkbenchProbabilityPreview.Compute(r.Compiled, r.Target, r.Workers, r.CpuOnly, r.ManualFamilyOrder, r.MapLossy, r.GpuRootBatchSize));
+        _compute = compute ?? (r => WorkbenchProbabilityPreview.Compute(r.Compiled, r.Target, r.Workers, r.CpuOnly, r.ManualFamilyOrder, r.MapLossy, r.GpuRootBatchSize, r.UseCompatibleSeedHash));
 
     internal void Submit(Request request)
     {

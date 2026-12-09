@@ -1,3 +1,4 @@
+using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Selectivity;
@@ -140,6 +141,38 @@ internal static class AncientOptionPhysicalPricing
             ns.Value, 65536, null, "FamilyCostClosure.20260913;Model=BoundedCoarse;SingleGenerator;" +
             "Workers=1;MinInput=4096;CpuCanonicalAbi1;metric=ns/ActualStageInput",
             OutputElementBytes: 8, OutputAlreadyOrdered: true, PublicTransportClass: "CpuOrderedAbi1");
+    }
+
+    internal static FamilySurvivalProjection ResolveUnscopedOffer(SearchModel request, int act, ModelKey[] owners)
+    {
+        var input = SearchSelectivityInput.From(request);
+        var filters = request.Evaluation.AncientOptionFilters.Where(f => f.Act == act && !f.IsEmpty)
+            .Select(f => f.Keys).ToArray();
+        double probability = 0;
+        int possible = 0;
+        bool unknown = false;
+        foreach (var owner in owners)
+        {
+            // A tries every hypothetical owner on the same root. The actual
+            // world identity and its occurrence probability belong to W/Exact.
+            var estimate = AncientOptionProbabilityEstimator.EstimateConditionalConjunction(
+                input, act, owner, [], filters, []);
+            if (estimate is not { IsPriced: true, Probability: { } p })
+            {
+                unknown = true;
+                continue;
+            }
+            if (p == 1)
+                return FamilySurvivalProjection.Resolved("A.AncientOption", 1, "A.UnscopedOffer.UnconditionalOwner");
+            if (p == 0) continue;
+            possible++;
+            probability = p;
+        }
+        // A union with a single possible member has that member's probability.
+        // For overlapping possible owners their individual marginals are insufficient.
+        return !unknown && possible <= 1
+            ? FamilySurvivalProjection.Resolved("A.AncientOption", probability, "A.UnscopedOffer.AtMostOnePossibleOwner")
+            : FamilySurvivalProjection.Unresolved("A.AncientOption", "A.UnscopedOffer.JointGeneratorProjectionUnknown");
     }
 
     // Same distinct-event conditional projection formerly embedded in the private

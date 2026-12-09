@@ -82,23 +82,24 @@ internal static class TransformationAggregateFamily
         TransformationAggregateGpuPlan? gpu = null;
         FilterPreparationIssue[] issues = [];
         ScopedTransformationCountPlan? scopedCount = null;
+        ScopedTransformationCountPlan.DrawInterval? gpuInterval = null;
         ScopedTransformationGeneralPlan? joint = null;
         string gpuCoverageReason = "";
         if (preferGpu && model.Evaluation.TransformationAggregate?.AnyBonesCompanion != true)
         {
             try
             {
-                // An external opening previously used the scoped same-card GPU
-                // kernel. Keep its dispatch and cost history when a zero cursor
-                // also makes the general Ancient fixed-pool body available.
-                if (numerical is null || model.Evaluation.NeowRoute is not null)
-                    scopedCount = ScopedTransformationCountPlan.TryCreate(model);
-                if (numerical is not null && scopedCount is not { RequiresRareRemainder: false })
+                scopedCount = ScopedTransformationCountPlan.TryCreate(model);
+                gpuInterval = scopedCount?.CompileDrawInterval();
+                // A single counted interval also applies to Ancient-only searches.
+                // Keep the prior prepared body for other Ancient predicates.
+                if (numerical is not null && gpuInterval is null &&
+                    (model.Evaluation.NeowRoute is null || scopedCount is not { RequiresRareRemainder: false }))
                 {
                     scopedCount = null;
                     gpu = new(numerical, numericalVariant);
                 }
-                else if (scopedCount is not null) gpu = new(scopedCount, numericalVariant);
+                else if (scopedCount is not null) gpu = new(scopedCount, numericalVariant, gpuInterval);
                 else if ((joint = ScopedTransformationGeneralPlan.TryCreate(model, out gpuCoverageReason,
                     allowPartial: !preferences.SkipExactValidation)) is not null)
                     gpu = new(joint, numericalVariant);
@@ -121,8 +122,10 @@ internal static class TransformationAggregateFamily
         Func<ulong, bool> matches = numerical is null ? root => MatchesScoped(model, root, eventCheck) : numerical.Matches;
         Func<ulong, bool> cpuMatches = matches;
         Func<ulong, bool>? smallTail = numerical is null ? null : numerical.Matches;
+        var cpuCount = scopedCount ?? FamilyAuxiliaryEvidence.Read<ScopedTransformationCountPlan?>(Id, "CpuScopedCount",
+            () => ScopedTransformationCountPlan.TryCreate(model), null, model.SnapshotFingerprint);
         if (FamilyAuxiliaryEvidence.Read<ScopedTransformationCountPlan.DrawInterval?>(Id, "CpuSinglePoolInterval",
-                () => (scopedCount ?? ScopedTransformationCountPlan.TryCreate(model))?.CompileDrawInterval(),
+                () => gpuInterval ?? cpuCount?.CompileDrawInterval(),
                 null, model.SnapshotFingerprint) is { } interval)
         {
             revision += ".SinglePoolInterval.v1";
@@ -130,6 +133,18 @@ internal static class TransformationAggregateFamily
             // An Ancient-only numerical plan covers the same draws. Other scoped
             // CPU requests retain the existing offer and event checks on survivors.
             cpuMatches = numerical is null ? root => interval.Matches(root) && matches(root) : interval.Matches;
+        }
+        else if (numerical?.CompileDistinctCardMatcher() is { } distinctCards)
+        {
+            revision += ".DistinctCards.v1";
+            cpuMatches = smallTail = distinctCards;
+        }
+        else if (numerical is null && (cpuCount ?? FamilyAuxiliaryEvidence.Read<ScopedTransformationCountPlan?>(Id, "CpuNecessaryCountRow",
+                     () => ScopedTransformationCountPlan.TryCreateNecessaryRow(model), null, model.SnapshotFingerprint)) is { } supplyPlan)
+        {
+            var supply = supplyPlan.CompileSupplyCheck();
+            revision += ".ScopedSupply.v1";
+            cpuMatches = root => supply(root) && matches(root);
         }
         var estimate = numerical is null ? null : FamilyAuxiliaryEvidence.Read<TransformationAncientNumericalPlan.WorkEstimate?>(
             Id, "AncientFixedPoolEstimate", () => numerical.EstimateWork(), null, model.SnapshotFingerprint);
@@ -336,6 +351,17 @@ internal static class TransformationAggregateFamily
         double? jointSurvival = null)
     {
         if (gpuPlan.NumericalVariant == GpuNumericalVariant.IntegerRne && (geometry.PrivateInput || geometry.PrivateOutput)) return null;
+        if (!geometry.CompactInput && gpuPlan.NumericalVariant == GpuNumericalVariant.NativeFloat64 &&
+            gpuPlan.RequiredDrawPrefix is { } prefix && (scoped?.Survival ?? estimate?.Survival) is { } emissionRate)
+        {
+            // Dense RTX 4060 Laptop/D3D12. Only ranks inside the padded prefix
+            // reach the complete numerical replay. Compact inputs retain their own body.
+            double replay = prefix.EstimateReplayFraction();
+            double fullDraws = scoped?.Draws ?? estimate!.Value.ExpectedDraws;
+            double ns = .030 + .004 * prefix.Draws + replay * (.12 + .065 * fullDraws) + .22 * emissionRate;
+            return FamilyCoarsePricing.Gpu(Id, "T.DenseRequiredDrawPrefix", ns, gpuPlan.Capacity, geometry,
+                FormattableString.Invariant($"T.DenseRequiredDrawPrefix.20261209;PrefixDraws={prefix.Draws};Minimum={prefix.Minimum};ApproximateReplayFraction={replay:G9};BaseNs=0.030;PrefixDrawNs=0.004;FullDrawEnvelope={fullDraws:G9};Emission={emissionRate:G9};NoPayloadTransport"));
+        }
         // Rounded coefficients from independent fixed-pool Dense dispatch
         // slopes. Constant per-dispatch header work cancels at the two input
         // populations. Compact input has no fitted coefficients of its own.

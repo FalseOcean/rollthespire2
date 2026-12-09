@@ -67,7 +67,7 @@ internal sealed partial class QueryWorkbenchFrame
         // Historical builds authored searches against the installed game and profile.
         var original = record.Draft.Environment ?? SeedSearchEnvironment.Compatible;
         if (original != _persistence.SearchEnvironment) _persistence.SetSearchEnvironment(original);
-        ApplyPreset(record.AsPreset(title));
+        RestorePreset(record.AsPreset(title), render: true, historyId: record.Id);
     }
 
     internal void SetSearchMode(bool multiplayer, bool render = true)
@@ -347,7 +347,7 @@ internal sealed partial class QueryWorkbenchFrame
 
     internal void ApplyPreset(SearchPresetDefinition preset, bool render = true) => RestorePreset(preset, render);
 
-    private WorkbenchSearchDraft RestorePreset(SearchPresetDefinition preset, bool render)
+    private WorkbenchSearchDraft RestorePreset(SearchPresetDefinition preset, bool render, string? historyId = null)
     {
         if (_persistence.Runtime.Receiving) throw new InvalidOperationException("Stop the current search before applying a preset.");
         using var observation = _editorInputs.Observe(_runtime);
@@ -373,6 +373,7 @@ internal sealed partial class QueryWorkbenchFrame
         else _persistence.SaveWorkbench(draft);
         _lastSaved = JsonSerializer.Serialize(draft);
         RestoreDraft(draft, render: false);
+        _persistence.PreferredHistoryId = historyId;
         if (draft.Players.Any(p => p.UnlockSource == "CapturedLobbySlot"))
         {
             _readLobby = LobbyUnlockReadout.Find(GetTree().Root);

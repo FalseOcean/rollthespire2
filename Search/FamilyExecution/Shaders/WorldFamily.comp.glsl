@@ -65,8 +65,12 @@ bool event_contains(uint base,uint count,uint mode,uint limit,uint source,uint t
     }return false;
 }
 /*__W_EVENT_PAIR__*/
+/*__W_EVENT_PREFIX__*/
 bool events_match(uint invocation,uint x){
     uint count=extra.v[x+2u],offset=extra.v[x+1u],horizon=extra.v[x+3u];
+#ifdef RT2_W_EFFECTIVE_EVENT_PREFIX
+    if ((offset & 0x40000000u) != 0u) return effective_event_prefix(offset & 0x3fffffffu, count);
+#endif
 #ifdef RT2_W_EFFECTIVE_EVENT_PAIR
     if ((offset & 0x80000000u) != 0u) return effective_event_pair(offset & 0x7fffffffu, count);
 #endif

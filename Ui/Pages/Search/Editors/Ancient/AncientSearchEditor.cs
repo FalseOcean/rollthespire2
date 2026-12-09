@@ -25,7 +25,9 @@ internal sealed partial class AncientSearchEditor : Control
     private readonly ModRuntimeSnapshot _runtime;
     private readonly WorkspacePalette _p = WorkspacePalette.MainPanel;
     private readonly IGameIconResolver _icons = new ReflectionGameIconResolver("ancient-prototype");
-    private readonly Control _body = new();
+    private readonly Control _guideHost = new() { MouseFilter = MouseFilterEnum.Ignore };
+    private readonly ScrollContainer _scroll = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+    private readonly Control _content = new();
     private readonly AnchoredTooltipHost _eligibilityTooltip = new(new RuntimeRelicTooltipResolver(),
         new RuntimePotionTooltipResolver(), new RuntimeCardTooltipResolver());
     private readonly Dictionary<int, SeatDraft> _drafts = [];
@@ -98,7 +100,9 @@ internal sealed partial class AncientSearchEditor : Control
     public AncientSearchEditor(ModRuntimeSnapshot runtime)
     {
         _runtime = runtime;
-        AddChild(_body);
+        AddChild(_guideHost);
+        AddChild(_scroll);
+        _scroll.AddChild(_content);
         AddChild(_eligibilityTooltip);
         VisibilityChanged += () => { if (!IsVisibleInTree()) DismissEligibilityTooltip(); };
     }
@@ -193,25 +197,28 @@ internal sealed partial class AncientSearchEditor : Control
     {
         _presentation.Begin();
         DismissEligibilityTooltip();
-        Clear(_body);
-        _body.Size = Size;
-        var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
-        if (_showNeowResearch) scroll.Size = Size;
+        Clear(_guideHost);
+        Clear(_content);
+        if (_showNeowResearch)
+        {
+            _guideHost.Size = Vector2.Zero;
+            _scroll.Position = Vector2.Zero;
+            _scroll.Size = Size;
+        }
         else
         {
-            var guide = FamilyGuide(_body, Size.X - 20);
+            var guide = FamilyGuide(_guideHost, Size.X - 20);
             void Layout()
             {
+                _guideHost.Size = guide.Size;
                 float top = guide.Size.Y + 12;
-                scroll.Position = new(0, top);
-                scroll.Size = new(Size.X, Math.Max(0, Size.Y - top));
+                _scroll.Position = new(0, top);
+                _scroll.Size = new(Size.X, Math.Max(0, Size.Y - top));
             }
             guide.Resized += Layout;
             Layout();
         }
-        _body.AddChild(scroll);
-        var content = new Control { CustomMinimumSize = new(Size.X - 20, 1) };
-        scroll.AddChild(content);
+        var content = _content;
         float width = Size.X - 28;
         if (_showNeowResearch)
         {

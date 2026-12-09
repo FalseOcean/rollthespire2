@@ -43,7 +43,13 @@ internal sealed partial class QueryWorkbenchFrame
                     restoredDraft = true;
                 }
             }
-            catch (Exception ex) { _loadFailed = true; _restoreFailure = _lastIssue = ex.Message; _persistence.RecordPresentationFailure(ex, "WorkbenchRestore"); }
+            catch (Exception ex)
+            {
+                _loadFailed = true;
+                _restoreFailure = _lastIssue = ex.Message;
+                if (_restoreFailure != "integration.draft_read_unavailable")
+                    _persistence.RecordPresentationFailure(ex, "WorkbenchRestore");
+            }
         }
         SyncSavedResults();
         foreach (var child in GetChildren())
@@ -256,7 +262,7 @@ internal sealed partial class QueryWorkbenchFrame
         }
         if (_currentDomain is not null)
         {
-            _currentDomain.Text = !_multiplayer ? (_language == "zh" ? "单人条件" : "Single-player conditions") : id switch
+            _currentDomain.Text = !_multiplayer ? "" : id switch
             {
                 "boss" or "map" => _language == "zh" ? "全队共用条件" : "Shared party conditions",
                 "ancient" => _language == "zh" ? $"身份全队共用 · P{_seat + 1} 的选项" : $"Shared identities · P{_seat + 1}'s options",

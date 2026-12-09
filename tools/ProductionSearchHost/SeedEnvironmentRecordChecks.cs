@@ -13,6 +13,58 @@ using RolltheSpire2.Ui.Workspace;
 
 internal static class SeedEnvironmentRecordChecks
 {
+    internal static async Task QuitDuringNeowSearch(Node host, string output)
+    {
+        var runtime = ModRuntimeSnapshot.NotInitialized with { Profile = Beta111Profile.Instance,
+            Detection = new("0.114.0", "0.114.0", "beta", "SearchGameExit", true, "") };
+        RuntimeAuthorityEnvironment.CaptureOnMainThread(runtime);
+        var tree = host.GetTree();
+        string profile = Path.Combine(output, "profile-" + System.Environment.ProcessId);
+        string receipt = Path.Combine(output, "exit.json");
+        File.WriteAllText(receipt, """{"passed":false}""");
+        var store = new SearchWorkspace(profile, false);
+        store.SetSearchEnvironment(SeedSearchEnvironment.Ordinary);
+        store.SetPersistentSearch(true);
+        var args = OS.GetCmdlineUserArgs();
+        int workloadArg = Array.IndexOf(args, "--workload");
+        var workload = workloadArg >= 0 ? ProductionSearchReplay.Read<ProductionSearchReplayWorkload>(args[workloadArg + 1]) : null;
+        var query = workload?.Query ?? (SearchQuery.Empty with { OpeningRoute = new(BaseGameModelKeys.Relics.NeowsBones) });
+        if (!store.TrySetPersistentOrigin(workload?.Options.StartSeed ?? "000000000179", out _, out string issue))
+            throw new InvalidOperationException(issue);
+        var draft = new WorkbenchSearchDraft(BaseGameModelKeys.Characters.Ironclad, 10, query,
+            AncientOptionConditionProfile.BroadDefault) { UseFullUnlocks = true, Environment = SeedSearchEnvironment.Ordinary };
+        if (store.Runtime.Start(draft, runtime, workload?.Options.TargetMatchCount ?? 1000000,
+            workload?.Options.WorkerCount ?? 2, tree).IsImpossible)
+            throw new InvalidOperationException("Neow search was rejected");
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        while (store.Runtime.SessionProgress is not { ScannedCount: > 0, ActiveGpuRootBatchSize: > 0 } ||
+               (workload is null ? store.DisplayResults.Count == 0 : started.Elapsed.TotalSeconds < 30))
+        {
+            if (!store.Runtime.Receiving || started.Elapsed.TotalSeconds > 45)
+                throw new InvalidOperationException("Did not observe active GPU search with a delivered result");
+            await host.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        }
+        store.Runtime.Close(tree);
+        if (!store.Runtime.Receiving) throw new InvalidOperationException("Persistent search stopped on closing the workbench");
+        string history = store.Workspace.ActiveHistoryId;
+        tree.Root.TreeExiting += () =>
+        {
+            var reopened = new SearchWorkspace(profile, false);
+            var progress = reopened.Workspace.ResultProgress;
+            var expected = store.Workspace.QueryHistory.Single(h => h.Id == history);
+            bool passed = !store.Runtime.Receiving && progress?.State == SearchRunState.Cancelled &&
+                reopened.Workspace.ActiveHistoryId == history && (workload is not null || reopened.DisplayResults.Count > 0) &&
+                reopened.DisplayResults.Select(r => r.Seed).SequenceEqual(expected.Results.Select(r => r.Seed)) &&
+                reopened.Workspace.ResultContinuation?.NextOrdinal == store.Workspace.ResultContinuation?.NextOrdinal &&
+                reopened.Workspace.ResultContinuation is not null;
+            File.WriteAllText(receipt, JsonSerializer.Serialize(new {
+                passed, store.Runtime.Receiving, state = progress?.State.ToString(), seeds = reopened.DisplayResults.Count,
+                scanned = progress?.ScannedCount, next = reopened.Workspace.ResultContinuation?.NextOrdinal }));
+            if (!passed) tree.Quit(1);
+        };
+        // Main quits the real SceneTree once this check returns.
+    }
+
     internal static async Task Run(Node host, string output, string phase, string workload)
     {
         var runtime = ModRuntimeSnapshot.NotInitialized with { Profile = Beta111Profile.Instance,

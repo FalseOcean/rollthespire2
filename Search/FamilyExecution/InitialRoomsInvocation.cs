@@ -88,6 +88,7 @@ internal static class InitialRoomsInvocation
                 ? GpuLargeWindowRole.Dense | GpuLargeWindowRole.Compact : GpuLargeWindowRole.None,
             WindowCapacity = preferGpu ? InitialRoomsPlan.Capacity : 65536,
             CpuWorkers = count, PlayersCount = model.Authority.PlayersCount, InputIdentity = model.SnapshotFingerprint,
+            SmallTailCpuMatcher = child is null ? plan.Matches : null,
             NumericRequirements = (preferGpu ? plan.NumericRequirements : GpuNumericRequirements.None) |
                 (child?.NumericRequirements ?? GpuNumericRequirements.None),
             CpuAlternatives = cpus,

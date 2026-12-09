@@ -191,7 +191,27 @@ void process_candidate_with_root(uint logical, uint64_t root) {
     /*__RT2_RFULL_SEQUENCE_BEGIN__*/
     rng_initialize(root + make_u64(0xda243e80u, 0x1a8a7b60u));
 
-#ifdef RT2_R_CAPSULE_SHOP_FIRST
+#if defined(RT2_R_REQUIRED_PREFIX) || defined(RT2_R_ORDERED_SHOP_DRAWS)
+    uint bucket = plan_meta.values[1u];
+    for (uint i = 0u; i < bucket; i++) next_u64();
+    uint64_t child = next_u64();
+    rng_initialize(child);
+#ifdef RT2_R_ORDERED_SHOP_DRAWS
+    uint length = bucket_meta.values[bucket].y;
+    for (uint draw = 0u; draw < plan_meta.values[28u]; draw++, length--) {
+        uint selected = length > 1u ? next_int(length) : 0u;
+        if (selected != plan_meta.values[29u + draw]) return;
+    }
+#else
+    uint mask = plan_meta.values[28u];
+    uint depth = predicates.values[2u];
+    for (uint length = bucket_meta.values[bucket].y; length > depth; length--) {
+        uint selected = next_int(length);
+        if (((mask >> selected) & 1u) != 0u) return;
+        mask |= ((mask >> (length - 1u)) & 1u) << selected;
+    }
+#endif
+#elif defined(RT2_R_CAPSULE_SHOP_FIRST)
     // Earlier raw buckets each fork one child. Every entry in this Shop bucket
     // can be sold, so the very first frozen tail is the requested shop draw.
     uint shop_bucket = plan_meta.values[1u];

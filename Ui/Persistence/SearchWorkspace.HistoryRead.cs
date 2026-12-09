@@ -7,13 +7,19 @@ namespace RolltheSpire2.Ui.Workspace;
 
 internal sealed partial class SearchWorkspace
 {
-    private SearchWorkspaceDocument ReadWorkspaceDocument(string path)
+    private SearchWorkspaceDocument ReadWorkspaceDocument(string path) => _historyFiles.WithLock(() => ReadWorkspaceIndexOrLegacy(path));
+
+    private SearchWorkspaceDocument ReadWorkspaceIndexOrLegacy(string path)
     {
         // Keep the byte image that produced these rows, including its BOM and whitespace.
-        byte[] original = File.ReadAllBytes(path);
+        byte[] original = AtomicFile.ReadAllBytes(path);
+        _historyFiles.Observe(path, original);
         using var reader = new StreamReader(new MemoryStream(original));
         using var document = JsonDocument.Parse(reader.ReadToEnd());
         var root = document.RootElement;
+        ValidateDocumentVersion(root, maximum: 2);
+        if (root.TryGetProperty("HistoryFiles", out var files) && files.ValueKind == JsonValueKind.Object)
+            return ReadSearchIndex(root);
         ValidateDocumentVersion(root);
         var rows = root.EnumerateObject().LastOrDefault(p => p.Name.Equals("QueryHistory", StringComparison.OrdinalIgnoreCase)).Value;
         if (rows.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
@@ -69,6 +75,45 @@ internal sealed partial class SearchWorkspace
             // Show readable rows even if storage is full. Do not replace the only original.
             _unreadableDocuments.Add(WorkspaceFileName);
             RememberDocumentFailure(WorkspaceFileName, error, "QueryHistoryBackup");
+        }
+        return workspace;
+    }
+
+    private SearchWorkspaceDocument ReadSearchIndex(JsonElement root)
+    {
+        var workspace = root.Deserialize<SearchWorkspaceDocument>(_json) ?? throw new InvalidDataException("WorkspaceMissing");
+        foreach (var (id, slot) in workspace.HistoryFiles!)
+        {
+            try
+            {
+                var file = _historyFiles.Read(id, slot);
+                NormalizeHistoryEntry(file.History);
+                if (id == workspace.ActiveHistoryId)
+                {
+                    if (file.Run is not { } run || run.BatchId != workspace.ResultBatchId)
+                        throw new InvalidDataException("SearchRecordBatchMismatch");
+                    workspace.ResultContext = run.ResultContext;
+                    workspace.ResultDraft = run.ResultDraft;
+                    workspace.QueryFingerprint = run.QueryFingerprint;
+                    workspace.LatestSearchFeedback = run.Feedback;
+                    workspace.CommittedCursor = run.Cursor;
+                    ProjectActiveHistory(workspace, file.History);
+                }
+                workspace.QueryHistory.Add(file.History);
+            }
+            catch (Exception error)
+            {
+                // Keep the record and all its files indexed for a subsequent reopen.
+                _unreadableHistories[id] = slot;
+                QueryHistoryIssue = $"Unreadable search history entries: {_unreadableHistories.Count}";
+                RecordPresentationFailure(new InvalidDataException("SearchRecord:" + id, error), "QueryHistoryRead");
+                if (workspace.ActiveHistoryId == id)
+                {
+                    ProjectActiveHistory(workspace, null);
+                    workspace.ResultBatchId = "";
+                    workspace.CommittedCursor = null;
+                }
+            }
         }
         return workspace;
     }

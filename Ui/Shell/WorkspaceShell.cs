@@ -473,8 +473,8 @@ internal sealed partial class WorkspaceShell : Control
             RolltheSpire2.Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(ex,
                 "LivePredictionCaptureFailed", nameof(WorkspaceShell), "CaptureLiveRun", "issues.prediction_failed");
             SelectTask(Workspace.Analysis);
-            _predictor?.ShowUnhandledError();
-            _predictor?.ShowLibraryReceipt(JsonUiTextProvider.CreatePredictorUi13(_languageCode).Get("predictor.crystal.context_failed"));
+            _predictor?.ShowLibraryReceipt("");
+            _predictor?.ShowAnalysisFailure("predictor.crystal.context_failed");
         }
     }
     public void CleanupForTopLevelClose() {

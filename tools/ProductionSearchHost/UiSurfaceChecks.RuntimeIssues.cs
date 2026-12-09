@@ -37,13 +37,26 @@ internal static partial class UiSurfaceChecks
         { checks++; if (!condition) throw new InvalidOperationException("RuntimeIssuesUi: " + reason); }
         async Task Frames()
         { for (int i = 0; i < 5; i++) await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame); }
+        async Task<string> ReadClipboard()
+        {
+            for (int attempt = 0; attempt < 12; attempt++)
+            {
+                string value = DisplayServer.ClipboardGet();
+                if (value.Length != 0) return value;
+                await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
+            }
+            return "";
+        }
         var screenshots = new List<string>();
         var geometry = new List<object>();
         var seedEvidence = new List<object>();
         var host = new Control { Size = new(1600, 900) }; root.AddChild(host);
         var shell = new WorkspaceShell();
-        shell.InitializeWithPersistence(runtime, Path.Combine(output, "runtime-issues-state", Guid.NewGuid().ToString("N")));
+        string state = Path.Combine(output, "runtime-issues-state", Guid.NewGuid().ToString("N"));
+        shell.InitializeWithPersistence(runtime, state);
         host.AddChild(shell); shell.Open();
+        ((CheckButton)shell.FindChild("FirstSearchEnvironmentCompatible", true, false)).ButtonPressed = true;
+        shell.FindChild("ConfirmSearchEnvironment", true, false).EmitSignal(Button.SignalName.Pressed);
         var ledger = RuntimeIssueLedger.Current;
         try
         {
@@ -110,7 +123,17 @@ internal static partial class UiSurfaceChecks
             ledger.Record(CaptureFailure(),
                 "LivePredictionCaptureFailed", nameof(WorkspaceShell), "CaptureLiveRun", "issues.prediction_failed");
             await Frames();
-            Check(entry.IsVisibleInTree(), "recorded capture failure is visible");
+            Check(!entry.Visible, "a prediction failure stays with its affected page");
+            var workspace = Field<SearchWorkspace>(shell, "_persistence");
+            var fault = new SearchProgressSnapshot(SearchRunState.Faulted, 50, 0, 1000, 1, 1, 50,
+                SearchDisposition.NoMatch, "TestExecutionFault", false);
+            var terminalProgress = typeof(SearchWorkspaceRuntime).GetField("_terminalProgress", flags)!;
+            var lastBatch = typeof(SearchWorkspaceRuntime).GetField("_lastBatch", flags)!;
+            lastBatch.SetValue(workspace.Runtime, workspace.ResultBatch);
+            workspace.SaveResultProgress(fault);
+            terminalProgress.SetValue(workspace.Runtime, fault);
+            await Frames();
+            Check(entry.IsVisibleInTree(), "the current search interruption has an off-page entry");
             Check(entry.TooltipText.Length == 0 && entry.GetThemeFontSize("font_size") >= 16,
                 "notice uses readable body text with no added tooltip");
             Check(entry.GetThemeStylebox("normal") is StyleBoxFlat box && box.BgColor.A == 1 &&
@@ -124,7 +147,6 @@ internal static partial class UiSurfaceChecks
                 foreach (string font in new[] { "game-sans", "game-serif" })
                 {
                     root.GetWindow().Size = viewportSize; host.Size = viewportSize;
-                    var workspace = Field<SearchWorkspace>(shell, "_persistence");
                     workspace.SetLanguageOverride(language);
                     workspace.SetFontChoice(font);
                     Call(shell, "RefreshWorkspaceFont");
@@ -144,8 +166,8 @@ internal static partial class UiSurfaceChecks
                         "issue entry preserves full authored page viewport below the existing header divider");
                     Check(body.Size == new Vector2(1536, 772) && scroll.GetHScrollBar().Visible == false,
                         "full authored page width retained without horizontal scroll");
-                    Check(entry.Text.Length > 0 && !entry.Text.Contains(JsonUiTextProvider.CreateUi13(language).Get("issues.prediction_failed")),
-                        "localized compact entry avoids the latest-cause summary");
+                    Check(entry.Text == JsonUiTextProvider.CreateUi13(language).Get("issues.attention.search_stopped"),
+                        "off-page entry names the current interruption without a diagnostic count");
                     scroll.ScrollVertical = (int)scroll.GetVScrollBar().MaxValue; await Frames();
                     Check(body.GetGlobalRect().End.Y <= scroll.GetGlobalRect().End.Y + 1,
                         "full page bottom remains visible without outer scrolling");
@@ -159,6 +181,24 @@ internal static partial class UiSurfaceChecks
                         bodyViewport = scroll.GetGlobalRect().ToString(), pageSize = body.Size.ToString() });
                 }
             entry.EmitSignal(Button.SignalName.Pressed); await Frames();
+            Check(!entry.Visible && Field<Control>(shell, "_references").Visible, "attention opens the affected search");
+            Field<Button>(shell, "_analysis").EmitSignal(Button.SignalName.Pressed);
+            await Frames();
+            Check(!entry.Visible, "a stop already seen on its results does not call the player back again");
+            lastBatch.SetValue(workspace.Runtime, new SearchResultBatch("other", "", null, null, []));
+            await Frames();
+            Check(!entry.Visible, "other displayed history does not inherit a stop from the original batch");
+            lastBatch.SetValue(workspace.Runtime, workspace.ResultBatch);
+            terminalProgress.SetValue(workspace.Runtime, fault with { State = SearchRunState.Completed });
+            await Frames();
+            Check(!entry.Visible, "normal completion has no global notice");
+            terminalProgress.SetValue(workspace.Runtime, null);
+            Call(shell, "OpenSettings");
+            await AwaitPageReady(root, shell);
+            typeof(WorkspaceShell).GetMethod("SelectSettingsCategory", flags)!.Invoke(shell, [3]);
+            await AwaitPageReady(root, shell);
+            shell.FindChild("SettingsRuntimeRecords", true, false).EmitSignal(Button.SignalName.Pressed);
+            await Frames();
             var panel = shell.GetNode<PanelContainer>("RuntimeIssuesPanel");
             IEnumerable<Label> Details() => Nodes(panel).OfType<Label>().Where(label => label.Name == "RuntimeIssueDetails");
             var zh = JsonUiTextProvider.CreateUi13("zh");
@@ -189,7 +229,7 @@ internal static partial class UiSurfaceChecks
                 .Single(button => button.Text == copyLabel).EmitSignal(Button.SignalName.Pressed);
             RuntimeIssue original = ledger.Snapshot().Single();
             CopyDetail(details);
-            Check(SameEvidence(DisplayServer.ClipboardGet(), original) &&
+            Check(SameEvidence(await ReadClipboard(), original) &&
                 !details.Text.Contains("Original inner exception"),
                 "copy contains the complete original exception chain and identity");
             for (int i = 0; i < 8; i++)
@@ -222,8 +262,8 @@ internal static partial class UiSurfaceChecks
                 Details().Count() == ledger.Snapshot().Count && !arrivalDetails.Visible,
                 "new issue is retained as a new initially collapsed row");
             CopyDetail(arrivalDetails);
-            Check(SameEvidence(DisplayServer.ClipboardGet(), arrival) &&
-                DisplayServer.ClipboardGet().Contains("New arrival inner cause"),
+            Check(SameEvidence(await ReadClipboard(), arrival) &&
+                (await ReadClipboard()).Contains("New arrival inner cause"),
                 "new issue copy contains its current full exception evidence");
             RuntimeIssue repeated = ledger.Record(CaptureFailure(), "LivePredictionCaptureFailed",
                 nameof(WorkspaceShell), "CaptureLiveRun", "issues.prediction_failed")!;
@@ -241,7 +281,7 @@ internal static partial class UiSurfaceChecks
             Check(details.GetParent().GetChildren().OfType<Label>().Any(label => label.Text == expectedMetadata),
                 "same-group row metadata shows its updated time and occurrence count");
             CopyDetail(details);
-            Check(SameEvidence(DisplayServer.ClipboardGet(), repeated) && details.Text == zh.Get("issues.prediction_failed.detail"),
+            Check(SameEvidence(await ReadClipboard(), repeated) && details.Text == zh.Get("issues.prediction_failed.detail"),
                 "repeat retains the complete original chain for reading and copying");
             geometry.Add(new { readingState = "new-and-repeat", listReadingPosition, expandedRows = 2, originalIssue = original.Id, repeated.OccurrenceCount,
                 groups = ledger.Snapshot().Count });
@@ -258,11 +298,17 @@ internal static partial class UiSurfaceChecks
             await Frames();
             bool HasLabel(string key, string language = "zh") => Nodes(panel).OfType<Label>()
                 .Any(label => label.Text == JsonUiTextProvider.CreateUi13(language).Get(key));
-            Check(HasLabel("issues.progress_save_failed") && !HasLabel("issues.progress_save_continues") && HasLabel("issues.candidate_pending") &&
-                HasLabel("issues.search_failed") && HasLabel("issues.unknown"),
-                "run notices distinguish unsaved progress, pending candidates, interruptions and unrecognized errors");
+            Check(HasLabel("issues.progress_save_continues") && HasLabel("issues.candidate_pending") &&
+                HasLabel("issues.search_failed") && HasLabel("issues.unknown") && !entry.Visible,
+                "ledger keeps the original recorded status and cause without a global alert");
             ledger.MarkRecovered(checkpoint.Code, checkpoint.Source, checkpoint.Stage, checkpoint.CorrelationId);
             await Frames();
+            var recoveredDetails = Details().Single(detail => detail.Text ==
+                zh.Format("issues.recovered_original", zh.Get(checkpoint.MessageKey)) + "\n\n" +
+                zh.Get("issues.progress_save_recovered.detail"));
+            Nodes(recoveredDetails.GetParent()).OfType<Button>().Single(button => button.Text == detailsLabel)
+                .EmitSignal(Button.SignalName.Pressed);
+            Check(recoveredDetails.IsVisibleInTree(), "a recovered save explains both the original warning and its resolution");
             Check(HasLabel("issues.progress_save_recovered") && !HasLabel("issues.progress_save_failed") &&
                 HasLabel("issues.candidate_pending") && HasLabel("issues.search_failed") &&
                 ledger.Snapshot().Single(x => x.Id == checkpoint.Id).ExceptionDetail == checkpoint.ExceptionDetail &&
@@ -289,7 +335,7 @@ internal static partial class UiSurfaceChecks
             Check(Nodes(resultDetail).OfType<Label>().Single().Text == zh.Get("workflow.incomplete_detail"),
                 "the unverified result view explains the lack of confirmation");
             Nodes(resultDetail).OfType<Button>().Single(button => button.Text == copyLabel).EmitSignal(Button.SignalName.Pressed);
-            Check(DisplayServer.ClipboardGet() == unverifiedEvidence,
+            Check(await ReadClipboard() == unverifiedEvidence,
                 "the unverified result retains its code and path in explicitly copied diagnostics");
             resultDetail.QueueFree();
             // The view follows the bounded ledger; eviction above a surviving
@@ -314,8 +360,8 @@ internal static partial class UiSurfaceChecks
                 arrivalDetails.GetGlobalRect().Position.DistanceTo(capacityAnchor) <= shell.Scale.Y,
                 "capacity eviction removes only expired evidence and preserves the surviving reading anchor");
             shell.HandleBack(); await Frames();
-            Check(!shell.HasNode("RuntimeIssuesPanel") && entry.IsVisibleInTree(),
-                "Escape closes details while preserving the visible error entry");
+            Check(!shell.HasNode("RuntimeIssuesPanel") && !entry.Visible,
+                "Escape returns to diagnostics with no alert from historical records");
 
             // There is intentionally no production dismiss/clear action. Only the
             // isolated process fixture clears its own ledger to check layout restoration.
@@ -330,6 +376,136 @@ internal static partial class UiSurfaceChecks
                 body.Size == new Vector2(1536, 772) && scroll.Size == new Vector2(1536, 772) &&
                 scroll.VerticalScrollMode == ScrollContainer.ScrollMode.Disabled && bodyTreeExits == 0,
                 "empty issue state restores original body geometry without tearing down any page");
+            var logReceipt = Field<Label>(shell, "_logFeedback");
+            Check(!logReceipt.Visible, "log settings show no idle receipt");
+            var olderFileFault = typeof(OperationalFileLog).GetField("_lastFailureCode", BindingFlags.Static | BindingFlags.NonPublic)!;
+            object? previousFileFault = olderFileFault.GetValue(null);
+            try
+            {
+                olderFileFault.SetValue(null, "OlderLogWriteFailure:IOException");
+                foreach (string language in new[] { "en", "zh" })
+                {
+                    workspace.SetLanguageOverride(language);
+                    Call(shell, "RefreshLanguage");
+                    var ui = JsonUiTextProvider.CreateUi13(language);
+                    Nodes(Field<Control>(shell, "_settingsPage")).OfType<Button>()
+                        .Single(button => button.Text == ui.Get("settings.logs.copy"))
+                        .EmitSignal(Button.SignalName.Pressed);
+                    Check(logReceipt.Visible && logReceipt.Text == ui.Get("settings.logs.copied") &&
+                        await ReadClipboard() == Field<LineEdit>(shell, "_logPath").Text,
+                        "older log failure does not cover a successful copy receipt in " + language);
+                    await Frames();
+                    RenderingServer.ForceDraw();
+                    string file = $"settings-diagnostics-{language}.png";
+                    Check(root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, file)) == Error.Ok,
+                        "native diagnostics screenshot " + language);
+                    screenshots.Add(file);
+                }
+            }
+            finally { olderFileFault.SetValue(null, previousFileFault); }
+
+            var retrySave = (Button)shell.FindChild("SettingsRetrySave", true, false);
+            var settingsSaveNotice = (Control)shell.FindChild("SettingsSaveNotice", true, false);
+            Check(!settingsSaveNotice.Visible, "settings show no save notice in the ordinary path");
+            using (new FileStream(Path.Combine(state, "RolltheSpire2", "state", "user_preferences.json"),
+                FileMode.Open, System.IO.FileAccess.Read, FileShare.None))
+            {
+                workspace.SetLanguageOverride("en");
+                workspace.FlushPreferences();
+                Call(shell, "RefreshLanguage");
+                await Frames();
+                Check(settingsSaveNotice.IsVisibleInTree() && Nodes(settingsSaveNotice).OfType<Label>().Single().Text ==
+                    JsonUiTextProvider.CreateUi13("en").Get("settings.save_failed") && workspace.Preferences.LanguageOverride == "en",
+                    "a locked preferences file leaves the current change applied and exposes retry");
+                RenderingServer.ForceDraw();
+                const string saveFailure = "settings-save-failed-en.png";
+                Check(root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, saveFailure)) == Error.Ok,
+                    "native settings save failure screenshot");
+                screenshots.Add(saveFailure);
+            }
+            retrySave.EmitSignal(Button.SignalName.Pressed);
+            Check(!settingsSaveNotice.Visible, "unlock and retry withdraws the settings save notice");
+
+            Field<Button>(shell, "_feedback").EmitSignal(Button.SignalName.Pressed);
+            await AwaitPageReady(root, shell);
+            var exportReceipt = Field<Label>(shell, "_feedbackExportReceipt");
+            var submitReceipt = Field<Label>(shell, "_feedbackSubmitReceipt");
+            var archiveStatus = Field<Label>(shell, "_feedbackStatus");
+            var warnings = Field<Label>(shell, "_feedbackWarnings");
+            string feedbackDirectory = Path.Combine(OS.GetUserDataDir(), "RolltheSpire2", "feedback");
+            Directory.CreateDirectory(Path.GetDirectoryName(feedbackDirectory)!);
+            Check(!archiveStatus.Visible && !warnings.Visible && !exportReceipt.Visible && !submitReceipt.Visible,
+                "idle feedback has no receipt or repeated status");
+            foreach (string language in new[] { "en", "zh" })
+            {
+                workspace.SetLanguageOverride(language);
+                Call(shell, "RefreshLanguage");
+                await Frames();
+                RenderingServer.ForceDraw();
+                string file = $"feedback-idle-{language}.png";
+                Check(root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, file)) == Error.Ok,
+                    "native idle feedback screenshot " + language);
+                screenshots.Add(file);
+            }
+            File.WriteAllText(feedbackDirectory, "test path blocking directory creation");
+            async Task WaitForExport()
+            {
+                for (int i = 0; i < 600 && Field<Task<FeedbackBundleResult>?>(shell, "_feedbackTask") is not null; i++)
+                    await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
+                Check(Field<Task<FeedbackBundleResult>?>(shell, "_feedbackTask") is null, "local ZIP worker finished");
+            }
+            try
+            {
+                Field<Button>(shell, "_feedbackExport").EmitSignal(Button.SignalName.Pressed);
+                Field<Button>(shell, "_search").EmitSignal(Button.SignalName.Pressed);
+                await WaitForExport();
+                Check(!entry.Visible, "failed background export does not create a global alert");
+                Field<Button>(shell, "_feedback").EmitSignal(Button.SignalName.Pressed);
+                await AwaitPageReady(root, shell);
+                foreach (string language in new[] { "en", "zh" })
+                {
+                    workspace.SetLanguageOverride(language);
+                    Call(shell, "RefreshLanguage"); await Frames();
+                    Check(exportReceipt.IsVisibleInTree() &&
+                        exportReceipt.Text == JsonUiTextProvider.CreateUi13(language).Get("feedback.failed") &&
+                        !Field<Button>(shell, "_feedbackExport").Disabled,
+                        "export failure stays with its retry action after reopening in " + language);
+                    RenderingServer.ForceDraw();
+                    string file = $"feedback-export-failed-{language}.png";
+                    Check(root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, file)) == Error.Ok,
+                        "native export failure screenshot " + language);
+                    screenshots.Add(file);
+                }
+                Check(ledger.Snapshot().Any(issue => issue.Code == "FeedbackExportFailed" &&
+                    issue.ExceptionDetail.Contains("System.IO.IOException", StringComparison.Ordinal)),
+                    "failed ZIP worker keeps the original I/O exception");
+            }
+            finally { File.Delete(feedbackDirectory); }
+            // Copy body retries export through the real action without launching an external program.
+            Field<Button>(shell, "_feedbackCopyIssue").EmitSignal(Button.SignalName.Pressed);
+            await WaitForExport();
+            var freshBundle = Field<FeedbackBundleResult>(shell, "_feedbackResult");
+            Check(File.Exists(freshBundle.Path) && !exportReceipt.Visible &&
+                submitReceipt.Text == zh.Get("feedback.issue_copied") &&
+                (await ReadClipboard()).Contains(Path.GetFileName(freshBundle.Path), StringComparison.Ordinal),
+                "retry creates a real local ZIP and copies its matching body");
+            typeof(WorkspaceShell).GetField("_feedbackResult", flags)!.SetValue(shell, freshBundle with
+            { Gaps = FeedbackBundleGaps.SearchInputs, Oversized = true });
+            foreach (string language in new[] { "en", "zh" })
+            {
+                workspace.SetLanguageOverride(language);
+                Call(shell, "RefreshLanguage"); await Frames();
+                var ui = JsonUiTextProvider.CreateUi13(language);
+                Check(warnings.IsVisibleInTree() && warnings.Text.Contains(ui.Get("feedback.missing.search_inputs"), StringComparison.Ordinal) &&
+                    !warnings.Text.Contains(ui.Get("feedback.missing.game_log"), StringComparison.Ordinal) &&
+                    !submitReceipt.Text.Contains(ui.Get("feedback.oversized"), StringComparison.Ordinal),
+                    "the receipt identifies the affected inputs and keeps the unused GitHub limit out of view in " + language);
+                RenderingServer.ForceDraw();
+                string file = $"feedback-partial-{language}.png";
+                Check(root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, file)) == Error.Ok,
+                    "native partial export screenshot " + language);
+                screenshots.Add(file);
+            }
             File.WriteAllText(Path.Combine(output, "runtime-issues-ui-checks.json"), JsonSerializer.Serialize(
                 new { passed = true, checks, screenshots, geometry, seedEvidence, seedScans = 0, nativeGameMutation = false },
                 new JsonSerializerOptions { WriteIndented = true }));

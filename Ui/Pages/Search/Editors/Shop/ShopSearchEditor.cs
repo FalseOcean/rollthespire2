@@ -147,21 +147,10 @@ internal sealed partial class ShopSearchEditor : Control
     private void Render()
     {
         _presentation.Begin();
-        Clear(_body);
+        SearchEditorViewport.ClearPage(_body);
         _body.Size = Size;
         var guide = FamilyGuide(_body, Size.X - 20);
-        var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
-        void Layout()
-        {
-            float top = guide.Size.Y + 10;
-            scroll.Position = new(0, top);
-            scroll.Size = new(Size.X, Math.Max(0, Size.Y - top));
-        }
-        guide.Resized += Layout;
-        Layout();
-        _body.AddChild(scroll);
-        var content = new Control { CustomMinimumSize = new(Size.X - 20, 1) };
-        scroll.AddChild(content);
+        var content = SearchEditorViewport.Rebuild(_body, guide, "ConditionViewport", 0, Size.X, Size.X - 20);
         RenderMatrix(content, Size.X - 28);
         _presentation.Finish();
     }
@@ -385,8 +374,4 @@ internal sealed partial class ShopSearchEditor : Control
         return label;
     }
 
-    private static void Clear(Node parent)
-    {
-        foreach (var child in parent.GetChildren()) { parent.RemoveChild(child); child.QueueFree(); }
-    }
 }

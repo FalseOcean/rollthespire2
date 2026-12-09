@@ -263,8 +263,6 @@ internal sealed partial class NeowSearchEditor : Control
         _noticeSeconds -= delta;
         if (_noticeSeconds <= 0) { _removed = 0; _allocationNotice = ""; if (GodotObject.IsInstanceValid(_notice)) _notice!.Hide(); }
     }
-    private static void Clear(Node node)
-    { foreach (var c in node.GetChildren()) { node.RemoveChild(c); c.QueueFree(); } }
     // Click transitions ported verbatim in behavior from NeowRouteSelectionPanel:
     // ToggleBonesMode / OnRelicPressed / SetBonesOrderMode / SwapBonesOrder.
     // These change session-local UI state only, not canonical Query semantics.

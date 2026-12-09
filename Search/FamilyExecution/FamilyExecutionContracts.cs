@@ -167,8 +167,9 @@ internal static class LinearFamilyPipeline
                 executionContext.RecordCpuFilterIsolation(family, batch, current, RemainingCoverage(), error);
                 return current;
             }
-            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            catch (Exception error) when (!cancellationToken.IsCancellationRequested)
             {
+                executionContext.LastFilterFailure = (error, family.Body.FamilyId);
                 executionContext.Costs.Invalidate(family.Body);
                 throw;
             }

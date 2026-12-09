@@ -17,23 +17,38 @@ internal sealed class NeowCpuFourWayPreGate
     private static readonly ulong NeowOffset = XxHash64.Hash("NEOW"u8, 0);
     private readonly int _bound;
     private readonly ulong _allowedIndexes;
+    private readonly ulong _seatOffset;
     internal bool Enabled { get; }
     internal int Bound => _bound;
     internal ulong AllowedIndexes => _allowedIndexes;
 
-    private NeowCpuFourWayPreGate(int bound, ulong allowed, bool enabled)
-    { _bound = bound; _allowedIndexes = allowed; Enabled = enabled; }
+    private NeowCpuFourWayPreGate(int bound, ulong allowed, bool enabled, ulong seatOffset = 0)
+    { _bound = bound; _allowedIndexes = allowed; Enabled = enabled; _seatOffset = seatOffset; }
 
     internal static NeowCpuFourWayPreGate? TryCompile(NeowReplayPlan plan)
+        => Configured() is bool enabled ? TryCompile(plan, enabled) : null;
+
+    private static bool? Configured()
     {
         string? value = Environment.GetEnvironmentVariable(EnvironmentVariable);
         // Default on for the proven gate. Explicit off retains the packed scalar
         // comparison; legacy restores the original byte-root body and price scope.
         if (string.Equals(value, "legacy", StringComparison.OrdinalIgnoreCase)) return null;
-        bool enabled = string.Equals(value, "off", StringComparison.OrdinalIgnoreCase) ? false :
+        return string.Equals(value, "off", StringComparison.OrdinalIgnoreCase) ? false :
             value is null || string.Equals(value, "on", StringComparison.OrdinalIgnoreCase) ? true :
             throw new InvalidOperationException($"NeowCpuFourWayPreGate.InvalidConfiguration:{EnvironmentVariable}={value};expected=on|off|legacy");
-        return TryCompile(plan, enabled);
+    }
+
+    internal static NeowCpuFourWayPreGate? TryCompileParty(NeowPartyPlayer player)
+    {
+        var pool = player.Offers.Authority.EligibleCurseRelicIds;
+        if (player.RequiredCurseMask is not { } required || !Avx2.IsSupported || pool.Length is < 1 or > 64 ||
+            player.Authority.ProfileId != RolltheSpire2.Compatibility.RuntimeProfileId.Beta111 || Configured() is not bool enabled)
+            return null;
+        ulong allowed = 0;
+        for (int rank = 0; rank < pool.Length; rank++)
+            if ((required & Beta110FastRelicCatalog.Bit(pool[rank])) != 0) allowed |= 1UL << rank;
+        return new(pool.Length, allowed, enabled, (ulong)player.Offers.Authority.PlayerSlotIndex);
     }
 
     internal static NeowCpuFourWayPreGate? TryCompile(NeowReplayPlan plan, bool enabled)
@@ -52,7 +67,7 @@ internal sealed class NeowCpuFourWayPreGate
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal int PassMask(ulong a, ulong b, ulong c, ulong d)
     {
-        var ranks = Ranks(FirstDraws(Vector256.Create(a, b, c, d)), _bound);
+        var ranks = Ranks(FirstDraws(Vector256.Create(a, b, c, d), _seatOffset), _bound);
         int mask = 0;
         for (int lane = 0; lane < 4; lane++)
             if ((_allowedIndexes & (1UL << ranks.GetElement(lane))) != 0) mask |= 1 << lane;
@@ -60,9 +75,9 @@ internal sealed class NeowCpuFourWayPreGate
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static Vector256<ulong> FirstDraws(Vector256<ulong> roots)
+    internal static Vector256<ulong> FirstDraws(Vector256<ulong> roots, ulong seatOffset = 0)
     {
-        var state = Avx2.Add(roots, Vector256.Create(unchecked(NeowOffset + 2UL * 11400714819323198485UL)));
+        var state = Avx2.Add(roots, Vector256.Create(unchecked(NeowOffset + seatOffset + 2UL * 11400714819323198485UL)));
         state = Multiply(Avx2.Xor(state, Avx2.ShiftRightLogical(state, 30)), 13787848793156543929UL);
         state = Multiply(Avx2.Xor(state, Avx2.ShiftRightLogical(state, 27)), 10723151780598845931UL);
         state = Avx2.Xor(state, Avx2.ShiftRightLogical(state, 31));

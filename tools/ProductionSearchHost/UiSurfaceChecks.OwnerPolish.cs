@@ -42,6 +42,9 @@ internal static partial class UiSurfaceChecks
                 var shell = new WorkspaceShell();
                 shell.InitializeWithPersistence(runtime, Path.Combine(output, "owner-main-state", Guid.NewGuid().ToString("N")));
                 host.AddChild(shell); shell.Open(); await AwaitPageReady(root, shell);
+                if (shell.FindChild("ConfirmSearchEnvironment", true, false) is Button confirm && confirm.IsVisibleInTree())
+                    confirm.EmitSignal(BaseButton.SignalName.Pressed);
+                await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
                 try
                 {
                     if (Run("chrome")) await RunOwnerChromeChecksAsync(root, shell, output);
@@ -57,6 +60,9 @@ internal static partial class UiSurfaceChecks
                 finally { host.QueueFree(); await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame); }
             }
             if (Run("editors")) await RunOwnerPolishEditorChecksAsync(root, output, runtime);
+            if (Run("condition-layout"))
+                await RunOwnerPolishEditorChecksAsync(root, output, runtime with
+                    { Detection = new("0.114.0", "0.114.0", "beta", "ConditionLayout", true, "") }, conditionLayoutOnly: true);
             if (Run("content") || scope == "reference-copy")
                 await RunOwnerPolishContentChecks(root, output, runtime, referenceCopyOnly: scope == "reference-copy");
             if (Run("map")) await RunMapWitnessChecksAsync(root, output, runtime);

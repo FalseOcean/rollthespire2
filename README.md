@@ -10,7 +10,7 @@ RolltheSpire2 (RT2) is an in-game seed search and analysis mod for **Slay the Sp
 
 On Windows, the same RT2 installation automatically selects the rules for stable **0.111.1** and beta **0.114.0**.
 
-**RT2 1.5.0**　Use Ordinary environment to find shareable seeds with vanilla rules and all content unlocked. Compatible environment can read a solo or multiplayer lobby and search using mods, save progress, or standard custom runs. Switch environments in Search settings.
+**RT2 1.5.1**　Use Ordinary environment to find shareable seeds with vanilla rules and all content unlocked. Compatible environment can read a solo or multiplayer lobby and search using mods, save progress, or standard custom runs. Switch environments in Search settings.
 
 ## Seed search
 

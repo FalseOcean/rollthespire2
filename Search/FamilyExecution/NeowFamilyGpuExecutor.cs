@@ -103,7 +103,8 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
         (_prefixHashTable.IsValid ? PrefixTableWords * 4L : 0) +
         (_stagedBuffers is null || _sharedDenseScratch is not null ? 0 :
         (long)CurseCapacity * CurseRecordBytes + PairScratchBytes);
-    private int PrefixTableWords => _optimizations.SuffixProducts ? NeowPrefixHashCache.SuffixProducts.Words.Length : NeowPrefixHashCache.TableWordsFor(_rootCapacity);
+    private uint[] SuffixTable => _optimizations.CompatibleSeedHash ? NeowPrefixHashCache.RotatedSuffixProducts.Words : NeowPrefixHashCache.SuffixProducts.Words;
+    private int PrefixTableWords => _optimizations.SuffixProducts ? SuffixTable.Length : NeowPrefixHashCache.TableWordsFor(_rootCapacity);
     internal bool SupportsDensePair => !_privateInput && _composite is null && _modernLocalCapsule is null && _bonesKMode == 0 &&
         _capsulePhysicalMode == 0 && _plan.DirectNestedMode == 0 && _plan.JointTransformMetaOffset < 0;
     internal static string ShaderSource(int stage = 3, bool capsuleComposite = false, bool leafyPreGate = false,
@@ -205,7 +206,7 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
         _optimizations = ordinaryScope && plan.DirectNestedMode == 103 ? _optimizations.ForStagedSharedPhial(plan, _privateInput) :
             _optimizations.Applicable(plan, false, ordinaryScope && plan.DirectNestedMode == 0);
         if (modernLocalCapsule is not null)
-            _optimizations = _optimizations with { CurseFirst = false };
+            _optimizations = _optimizations with { CurseFirst = false, LeafyStrikeCheckpoint = false, FourSuffixTiles = false };
         UsesLeafyLazy = SupportsLeafyLazy(plan) && partySource is null &&
             _optimizations.LeafyLazy;
         _curseFirstPlan = _optimizations.CurseFirst ? NeowInternalFilterOrder.Compile(plan) :
@@ -445,7 +446,7 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
                 if (checkpointMetadata) _stagedBuffers = [.._stagedBuffers, _projectionMetadata];
                 if (_optimizations.GpuPrefix)
                     _prefixHashTable = Add(_optimizations.SuffixProducts
-                        ? FamilyGpuComputeUtility.CreateStorageBuffer(_rd, FamilyGpuComputeUtility.ToBytesNonEmpty(NeowPrefixHashCache.SuffixProducts.Words), "N.PrefixAndSuffix")
+                        ? FamilyGpuComputeUtility.CreateStorageBuffer(_rd, FamilyGpuComputeUtility.ToBytesNonEmpty(SuffixTable), "N.PrefixAndSuffix")
                         : FamilyGpuComputeUtility.AllocateStorageBuffer(_rd, PrefixTableWords * 4, "N.PrefixHash"));
                 foreach (int stage in _stageOrder)
                 {
@@ -610,11 +611,17 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
         return prepared;
     }
 
+    private bool _loggedDenseHash;
     private void Record(long list, Prepared prepared)
     {
         if(prepared.Groups==0)return;
         if(prepared.Staged)
         {
+            if (_optimizations.SuffixProducts && _stageOrder[0] == 0 && !_loggedDenseHash)
+            {
+                _loggedDenseHash = true;
+                Bootstrap.RuntimeLog.TryBackgroundInfo($"neowDenseGpuSeedHash={(_optimizations.CompatibleSeedHash ? "Rotate23Table" : "Fast")};xoshiroRotate45=Split32;tableBytes={PrefixTableWords * 4L}");
+            }
             for(int stage=0;stage<StagedDispatchCount;stage++)
             {
                 if(stage>0)_rd.ComputeListAddBarrier(list);
@@ -622,6 +629,12 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
                 _rd.ComputeListBindUniformSet(list,_stages[stage].Uniforms,0);
                 uint groups = stage == 0 ? prepared.Groups :
                     (uint)((_stageOrder[stage] == 2 ? PairCapacity : CurseCapacity) / 512);
+                if (stage == 0 && _optimizations.SuffixTiles)
+                {
+                    const uint tileSize = 34 * 34;
+                    uint firstLowPair = (uint)(prepared.Input.Batch.BatchBase % tileSize);
+                    groups = (firstLowPair + (uint)prepared.InputCount + tileSize - 1) / tileSize;
+                }
                 if (_rootCapacity > Capacity) GpuRootWindow.Dispatch(_rd, list, groups);
                 else _rd.ComputeListDispatch(list, groups, 1, 1);
             }

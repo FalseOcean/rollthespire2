@@ -11,7 +11,7 @@ using RolltheSpire2.Search.Contracts;
 namespace RolltheSpire2.Search.FamilyExecution;
 
 internal sealed record MerchantShopColorlessGpuPreparation(uint[] Plan, uint[] Targets,
-    string IdentityDefines, string PerformanceSuffix, string InputIdentity, bool EarlyRejection);
+    string IdentityDefines, string PerformanceSuffix, string InputIdentity, bool EarlyRejection, bool DirectIndex = false);
 
 internal readonly record struct MerchantShopColorlessGpuBatchMetrics(
     MerchantShopColorlessCompactionPath CompactionPath,
@@ -254,14 +254,19 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
         string defines = "\n#define RT2_S_ABSOLUTE_OBSERVATIONS 1\n";
         if (uncommonCanonical != wildcard || rareCanonical != wildcard) defines += "#define RT2_S_OBSERVATION_CANONICAL 1\n";
         if (packedSequences.Length != 0) defines += "#define RT2_S_OBSERVATION_SEQUENCES 1\n";
-        if (plan[0] == 1 && packedSequences.Length == 0)
+        bool singleFixed = plan[0] == 1 && packedSequences.Length == 0;
+        if (singleFixed)
             defines += FormattableString.Invariant($"#define RT2_S_SINGLE_OBSERVATION_GAP {plan[4]}u\n");
+        bool powerOfTwo = singleFixed && plan[5] > 1 &&
+            System.Numerics.BitOperations.IsPow2(plan[5]);
+        if (powerOfTwo)
+            defines += FormattableString.Invariant($"#define RT2_S_SINGLE_INDEX_SHIFT {64 - System.Numerics.BitOperations.Log2(plan[5])}u\n");
         bool pairBurn = string.Equals(System.Environment.GetEnvironmentVariable("RT2_S_PAIR_BURN"), "on", StringComparison.OrdinalIgnoreCase);
         if (pairBurn) defines += "#define RT2_S_PAIR_BURN 1\n";
         return new(plan.ToArray(), targets.ToArray(), defines,
             PartyEarlyRejectionRevision(evaluation, authority.PlayersCount) + authority.RuleRevision +
-            (pairBurn ? ".PairedBurn.v1" : "") + ".PreparedObservations.v1",
-            identity, HasEarlyRejectionOpportunity(evaluation, authority.PlayersCount));
+            (pairBurn ? ".PairedBurn.v1" : "") + ".PreparedObservations.v1" + (powerOfTwo ? ".HighIndex.v1" : ""),
+            identity, HasEarlyRejectionOpportunity(evaluation, authority.PlayersCount), powerOfTwo);
     }
 
     public static MerchantShopColorlessGpuExecutor Create(RenderingDevice rd, MerchantShopColorlessGpuPreparation request,

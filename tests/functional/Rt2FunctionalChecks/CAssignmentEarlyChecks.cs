@@ -82,6 +82,23 @@ internal static class CAssignmentEarlyChecks
         var catalog = basis.Catalog;
         var proof = Beta110CombatRewardFastStage.PrepareAssignmentEarly(plan, catalog);
         Check(proof is not null, "basis has a valid suffix proof");
+        var potionKey = context.Authority.EffectAuthority!.PotionPool!.First(p => !p.IsMultiplayerOnly).PotionKey;
+        var specific = new CombatPotionRewardSlotSearchCondition(CombatPotionSlotRequirement.DropSpecific, potionKey);
+        var repeatedPotion = CCompleteMatchingChecks.Request(SearchQuery.Empty with {
+            OpeningRoute = new(BaseGameModelKeys.Relics.CursedPearl),
+            CombatPotionRewards = new(3, CombatRewardSequenceOrderMode.Unordered, [specific, specific, specific])
+        }, context);
+        var priced = new CombatRewardReplay(repeatedPotion.Model, cpuAssignmentEarly: true);
+        ushort potionId = priced.Plan.PotionAssignmentTargets[0];
+        var potionPool = priced.Catalog.CombatRewardPotionPool;
+        double mass = .65 * potionPool.Common.Count(id => id == potionId) / potionPool.Common.Length +
+            .25 * potionPool.Uncommon.Count(id => id == potionId) / potionPool.Uncommon.Length +
+            .10 * potionPool.Rare.Count(id => id == potionId) / potionPool.Rare.Length;
+        double first = .4f * mass, second = first * (.4f - .1f) * mass, third = second * (.4f - .1f - .1f) * mass;
+        Check(priced.CpuPotionAssignmentWork is { } work && Math.Abs(work.Entered - (1 + first + second)) < 1e-9 &&
+            Math.Abs(work.CardGroups - (first + second + third)) < 1e-9, "potion work counts repeated slots once per battle");
+        Check(new CombatRewardReplay(repeatedPotion.Model, cpuAssignmentEarly: false).CpuPotionAssignmentWork is null,
+            "full replay retains its original work estimate");
         // Known potion/gold and deterministic presentation modifiers leave the
         // proven three-card generator intact; compare their actual replay too.
         foreach (var flags in new[] { Beta110CombatRewardInfluenceFlags.ForcePotionReward,

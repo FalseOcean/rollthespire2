@@ -170,8 +170,8 @@ internal sealed partial class NeowFamily
             // All realizations execute the prepared predicates. Other seats may
             // have independent non-N conditions which never enter this stage.
             _survival = PartyStageSurvival.ProjectNeow(request, _remainders.Count == 0 ? _cpuPlans : []);
-            if (preferGpu) PrepareGpuStages(request, preferences, preparations, gpuPlanFactory);
             _program = new(_cpuPlayers.ToArray(), _cpuPlans.ToArray(), optimize);
+            if (preferGpu) PrepareGpuStages(request, preferences, preparations, gpuPlanFactory);
         }
         private void PrepareGpuStages(SearchModel request, FilterExecutionPreferences preferences, IReadOnlyList<PlayerPreparation> preparations, GpuPlanFactory? gpuPlanFactory)
         {
@@ -419,7 +419,8 @@ internal sealed partial class NeowFamily
                     (UsesCompatibilityGpu ? "GpuNumericalVariant=IntegerUnitFloat;PhysicalQuoteUnavailable=UnmeasuredVariant" : "BoundedLocalPhysicalQuote"),
                 usesGpu: _gpuStages.Any(s => s.Family.ConditionPerformance.UsesGpu));
         private FamilyConditionPerformanceProjection CpuCondition(bool compact) =>
-            CpuFilterExecution.Describe(FamilyId, CpuRevision + _rulesRevision, _workers, CpuCapacity, true, false, compact);
+            CpuFilterExecution.Describe(FamilyId, CpuRevision + _rulesRevision + (_program.UsesCurseGate ? ".RequiredCurseFirst.v1" : ""),
+                _workers, CpuCapacity, true, _program.FourWay is not null, compact, _program.FourWay is { Enabled: true } gate ? gate : null);
         public FamilySurvivalProjection Survival => _survival;
         internal bool MatchesInitialOffers(ulong root) => _program.MatchesInitialOffers(root);
         internal bool MatchesInitialOffersReference(ulong root) => _program.MatchesInitialOffersReference(root);
@@ -485,7 +486,8 @@ internal sealed partial class NeowFamily
         private static Func<FilterBodyDescription, FilterRuntimeServices, IFilterExecution> RuntimeFactory(
             NeowPartyProgram program, NeowPartyStage[] stages, bool fused, bool privateEdges,
             bool skipExact, IRuntimeProfile profile) => (body, services) => stages.Length == 0
-                ? new CpuFilterExecution(body, profile, program.Matches, numericalRoots: true)
+                ? new CpuFilterExecution(body, profile, program.Matches, numericalRoots: true, packedSeedRoots: program.FourWay is not null,
+                    gate: program.FourWay is { Enabled: true } gate ? gate : null)
                 : new NeowPartyFilterExecution(body, stages, fused, privateEdges, skipExact, services);
     }
 }

@@ -4,6 +4,7 @@ using RolltheSpire2.Infrastructure.Diagnostics;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Ui.Components;
 using RolltheSpire2.Ui.Persistence;
+using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Ui.Shell;
 
@@ -86,7 +87,7 @@ internal sealed partial class SeedLibraryCanvas
     private IEnumerable<bool> Present(bool refreshList)
     {
         _refreshPending = false;
-        if (HasCurrentView) UpdateCheckStatus();
+        if (refreshList) ShowLoadNotice("");
         _buildingList = refreshList;
         if (refreshList)
         {
@@ -118,6 +119,10 @@ internal sealed partial class SeedLibraryCanvas
                 _historyRevision = _historyStore.ResultsRevision;
                 foreach (bool step in CollectHistories()) yield return step;
             }
+            ShowLoadNotice(_historyStore.QueryHistoryIssue.Length == 0 ? "" :
+                _historyStore.CanSaveQueryHistory
+                    ? T("部分历史无法读取。原始数据已保留，可以继续保存新进度。", "Some search history could not be read. The original data is preserved, and new progress can be saved.")
+                    : IssueText("issues.history_write_protected"));
             _detailHeader.Show(); _detailScroll.Show();
             var conditions = RenderQueryHistory(out bool showOriginal);
             yield return true;
@@ -177,11 +182,8 @@ internal sealed partial class SeedLibraryCanvas
         _visibleBookmarks = entries.OrderBy(item => item.Group).Select(item => item.Entry).ToList();
         if (!_visibleBookmarks.Any(e => e.Id == _selectedSeed))
             _selectedSeed = _visibleBookmarks.FirstOrDefault(entry => entry.Source == SeedLibrarySource.User)?.Id ?? "";
-        if (_store.LoadIssues.Count > 0)
-        {
-            _entries.AddChild(Text(IssueText("issues.library_load_failed"), 17, true));
-            yield return true;
-        }
+        var issues = _store.LoadIssues;
+        ShowLoadNotice(issues.Count > 0 ? IssueText("issues.library_load_failed") : "", issues);
         foreach (var group in entries.GroupBy(item => item.Group).OrderBy(g => g.Key))
         {
             _entries.AddChild(Text(!current && group.Key == FavoriteGroup.Manual ? T("我的收藏", "My favorites") : GroupTitle(group.Key), 16, true));
@@ -234,8 +236,8 @@ internal sealed partial class SeedLibraryCanvas
                 yield return true;
             }
         }
-        if (_historyStore.Presets.LoadIssues.Count > 0)
-            ShowIssue(IssueText("issues.preset_load_failed"), string.Join("\n", _historyStore.Presets.LoadIssues));
+        var issues = _historyStore.Presets.LoadIssues;
+        ShowLoadNotice(issues.Count > 0 ? IssueText("issues.preset_load_failed") : "", issues);
     }
 
     private IEnumerable<bool> CollectHistories()
@@ -248,7 +250,8 @@ internal sealed partial class SeedLibraryCanvas
         {
             if (string.IsNullOrWhiteSpace(_filter.Text) || Matches(QueryTitle(query) + " " + QueryContext(query) + " " +
                 string.Join(" ", store.PresetsForQuery(query.QueryKey).Select(p => p.SearchText))) ||
-                query.Results.Any(r => Matches(r.Seed))) queries.Add(query);
+                query.Results.Any(r => Matches(r.Seed)) ||
+                SearchWorkspace.PendingForHistory(query).Any(candidate => Matches(candidate.Seed))) queries.Add(query);
             yield return false;
         }
         var legacy = new List<SearchPresetDefinition>();

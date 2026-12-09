@@ -3,7 +3,9 @@ using MegaCrit.Sts2.Core.Entities.Potions;
 using MegaCrit.Sts2.Core.Entities.Relics;
 using MegaCrit.Sts2.Core.Localization;
 using MegaCrit.Sts2.Core.Models;
-using MegaCrit.Sts2.Core.Models.Relics;
+using Godot;
+using MegaCrit.Sts2.Core.Nodes.Screens.RelicCollection;
+using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Ui.InRunConsole;
 
 internal static partial class UiSurfaceChecks
@@ -25,14 +27,20 @@ internal static partial class UiSurfaceChecks
                 "encyclopedia-ordered " + kind + " retain canonical catalog identities");
         }
         Complete(relics, allRelics, "relics"); Complete(potions, allPotions, "potions");
-        RelicModel[] nativeStarters =
-        [
-            ModelDb.Relic<BurningBlood>(), ModelDb.Relic<RingOfTheSnake>(), ModelDb.Relic<DivineRight>(),
-            ModelDb.Relic<BoundPhylactery>(), ModelDb.Relic<CrackedCore>(), ModelDb.Relic<BlackBlood>(),
-            ModelDb.Relic<RingOfTheDrake>(), ModelDb.Relic<DivineDestiny>(), ModelDb.Relic<PhylacteryUnbound>(), ModelDb.Relic<InfusedCore>()
-        ];
-        check(relics.Take(nativeStarters.Length).Select(model => model.Id).SequenceEqual(nativeStarters.Select(model => model.Id)),
-            "native starter rows follow Ironclad/Silent/Regent/Necrobinder/Defect then their upgraded starters");
+        var category = GD.Load<PackedScene>(NRelicCollectionCategory.scenePath).Instantiate<NRelicCollectionCategory>();
+        var collection = new NRelicCollection();
+        panel.AddChild(category);
+        try
+        {
+            var available = allRelics.ToHashSet();
+            category.LoadRelics(RelicRarity.Starter, collection, new LocString("relic_collection", "STARTER"),
+                available, UnlockState.all, available);
+            var native = category.FindChildren("*", recursive: true, owned: false)
+                .OfType<NRelicCollectionEntry>().Select(entry => entry.relic.Id).ToArray();
+            check(native.Length > 0 && relics.Take(native.Length).Select(relic => relic.Id).SequenceEqual(native),
+                "console starter rows match the running game's relic collection in order");
+        }
+        finally { category.Free(); collection.Free(); }
 
         // Assert observable subsection properties instead of rebuilding the
         // producer's full expected output or relying only on rarity sorting.

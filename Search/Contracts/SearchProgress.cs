@@ -28,6 +28,9 @@ public sealed record SearchProgressSnapshot(
     public string ReplayAssumptions { get; init; } = "";
     public int PendingCandidateCount { get; init; }
     public string CleanupIssue { get; init; } = "";
+    public string? FailedFilter { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool GpuDeviceReleased { get; init; }
     public IReadOnlyList<string> ExecutionWarnings { get; init; } = [];
     public int DeliveredCandidateCount => MatchCount + UnverifiedCandidateCount;
     public int TargetCandidateCount => DeliveredCandidateCount - ModeledNonHitSampleCount;

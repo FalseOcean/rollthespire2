@@ -214,14 +214,13 @@ internal static partial class UiSurfaceChecks
                 var expected = offered.Concat(section.Objects.Where(item => item.CardSnapshot != null && !offered.Contains(item)))
                     .Select(item => item.CardSnapshot!).ToArray();
                 var overlay = Descendants(groups[index]).OfType<NeowOperationOverlay>().Single();
-                var displayed = (OperationPreview?)typeof(NeowOperationOverlay).GetField("_preview", members)!.GetValue(overlay);
-                var projected = displayed?.Branches.SelectMany(branch => branch.Sections).SelectMany(item => item.CardGroups)
-                    .SelectMany(group => group.Cards).ToArray();
                 var faces = Descendants(overlay).OfType<NCard>().ToArray();
-                check(projected != null && projected.SequenceEqual(expected) && faces.Length == expected.Length &&
-                    faces.Select(card => card.Model!.Id.Entry).SequenceEqual(expected.Select(card => card.Key.Entry)) &&
-                    faces.All(card => Math.Abs(card.GetGlobalTransform().Scale.X - .42f) < .001f),
-                    "one opportunity preserves exact ordered snapshots/native cards at the same .42 scale for every group count: " + scenario + "/" + section.StableId);
+                var rendered = faces.Select(face => (face.Model!.Id.Entry, face.Model.CurrentUpgradeLevel,
+                    face.Model.Enchantment?.Id.Entry, (int)(face.Model.Enchantment?.Amount ?? 0)));
+                var expectedFaces = expected.Select(card => (card.Key.Entry, card.UpgradeLevel,
+                    card.Enchantment?.Entry, card.EnchantmentAmount));
+                check(rendered.SequenceEqual(expectedFaces) && faces.All(card => Math.Abs(card.GetGlobalTransform().Scale.X - .42f) < .001f),
+                    "ordered native cards, upgrades, enchantments and scale match the offer: " + scenario + "/" + section.StableId);
                 check(index == 0 || groups[index].GetGlobalRect().Position.X >= groups[index - 1].GetGlobalRect().End.X &&
                     Math.Abs(groups[index].GetGlobalRect().Position.Y - groups[index - 1].GetGlobalRect().Position.Y) < 1,
                     "opportunity stacks stay side by side rather than merging or wrapping 2+1: " + scenario + "/" + index);

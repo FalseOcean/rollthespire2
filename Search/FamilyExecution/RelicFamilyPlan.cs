@@ -49,6 +49,49 @@ internal sealed record RelicFamilyPlan(
     bool AlwaysReject)
 {
     internal byte[] RemovedCountsByLane { get; init; } = new byte[4];
+
+    // A modern child shuffle can stop once all still-live entries are within FirstN.
+    // Losing any required entry to an earlier frozen tail then proves a mismatch.
+    internal uint RequiredPrefixMask()
+    {
+        if (!Pool.UsesChildShuffle || AlwaysReject || ShopPredicates.Length != 0 ||
+            Predicates is not [{ RangeMode: 0, AnyCount: <= 1, BanCount: 0 } row] ||
+            row.Lane >= 3 || RemovedCountsByLane[row.Lane] != 0 || Pool.BucketLengths[LastRequiredBucket] > 32)
+            return 0;
+        uint mask = 0;
+        int offset = TrackedOffsetsByLane[row.Lane];
+        if (row.AnyCount == 1)
+            mask |= 1u << TrackedInitialPositions[offset + PredicateTargetIndexes[row.AnyOffset]];
+        foreach (int index in PredicateTargetIndexes.AsSpan(row.AllOffset, row.AllCount))
+            mask |= 1u << TrackedInitialPositions[offset + index];
+        return mask;
+    }
+
+    internal int[]? CompileOrderedShopDraws()
+    {
+        if (!Pool.UsesChildShuffle || AlwaysReject || Predicates.Length != 0 ||
+            ShopPredicates is not [{ OrderMode: 0 } row])
+            return null;
+        int offset = Pool.BucketOffsets[LastRequiredBucket], length = Pool.BucketLengths[LastRequiredBucket];
+        int count = Array.FindLastIndex(row.TargetIds, id => id != ushort.MaxValue) + 1;
+        if (count == 0 || row.TargetIds.AsSpan(0, count).Contains(ushort.MaxValue)) return null;
+        foreach (byte flags in Pool.EntryFlags.AsSpan(offset, length))
+            if ((flags & 1) == 0) return null;
+
+        // Conditional on earlier draws matching, every future target has a known
+        // position. Simulate just those required swaps once in the immutable plan.
+        var entries = Pool.DenseRelicIds.AsSpan(offset, length).ToArray();
+        var draws = new int[count];
+        for (int i = 0; i < draws.Length; i++)
+        {
+            int selected = Array.IndexOf(entries, row.TargetIds[i], 0, length);
+            if (selected < 0) return null;
+            draws[i] = selected;
+            entries[selected] = entries[--length];
+        }
+        return draws;
+    }
+
     public int PredicateCount => Predicates.Length + ShopPredicates.Length;
     internal int LocalStateCapacity => Math.Max(64, Math.Max(TrackedCountsByLane.Max(),
         Predicates.Any(p => p.Lane == 3) || ShopPredicates.Length > 0

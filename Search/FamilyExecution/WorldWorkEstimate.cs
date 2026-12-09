@@ -11,11 +11,13 @@ internal static class WorldWorkEstimate
             (gpu?.UsesSharedAncientCountOnly == true ? 0 : Math.Max(0, p.SharedAncients.Length - 1)) + (p.UsesChildShuffle ? 5 : 0);
         double entryReach = 1;
         // One selected variant per Act, not the sum of every possible variant.
-        foreach (var act in p.Acts.Where(a => a.Act <= p.MaxRequiredAct).GroupBy(a => a.Act).OrderBy(group => group.Key))
+        var acts = p.Acts.Select((act, index) => (Act: act, Prefix: p.FamilyEventPrefixes?[index]));
+        foreach (var group in acts.Where(item => item.Act.Act <= p.MaxRequiredAct)
+                     .GroupBy(item => item.Act.Act).OrderBy(group => group.Key))
         {
             double nextReach = 0;
             double actWork = 0;
-            foreach (var a in act)
+            foreach (var (a, prefix) in group)
             {
                 // Materialized predicates shuffle candidates; other observations
                 // still advance the same stream through the eligible event pool.
@@ -38,13 +40,14 @@ internal static class WorldWorkEstimate
                     queues = weak + strong + elite + (weak > 0 ? a.WeakEncounters.Length : 0) +
                         (strong > 0 ? a.RegularEncounters.Length : 0) + (elite > 0 ? a.EliteEncounters.Length : 0) + .25 * a.EncounterConflictSourceOrdinals.Length;
                 }
-                // Only a packed pair is priced as an early gate. A generic
+                // Only packed event predicates are priced as early gates. A generic
                 // variant keeps full reach. The union bound also holds for
                 // correlated lanes and successive acts.
-                double? pairPass = gpu?.EventPairPassBound(a);
-                double queueReach = Math.Min(entryReach, Math.Min(1, 32 * (pairPass ?? 1)));
+                double? eventPass = gpu is null ? prefix?.PassBound : gpu.PackedEventPassBound(a);
+                int lanes = gpu is null ? 1 : 32;
+                double queueReach = Math.Min(entryReach, Math.Min(1, lanes * (eventPass ?? 1)));
                 nextReach = Math.Max(nextReach, queueReach);
-                if (pairPass == 0) events = 5; // Fork and restore; neither shuffle nor queue runs.
+                if (eventPass == 0) events = 5; // Fork and restore; neither shuffle nor queue runs.
                 actWork = Math.Max(actWork, entryReach * events + queueReach * queues);
             }
             work += actWork;
@@ -60,7 +63,7 @@ internal static class WorldWorkEstimate
         return FamilyCoarsePricing.Gpu("W.World", w.Variant ? "W.VariantChoice" : "W.ProgressionQueues",
             ns, checked(plan.Capacity * plan.GroupingK), g,
             $"W.Variant_062AndProgression7To12nsEnvelopes;OwnedLoopWork={w.Work:G17};Comparisons={w.Comparisons};" +
-            $"SharedAncientsCountOnly={plan.UsesSharedAncientCountOnly};PackedEventPairUses32LanePassBound;" +
+            $"SharedAncientsCountOnly={plan.UsesSharedAncientCountOnly};PackedEventPrefixUses32LanePassBound;" +
             "ActualShuffleAndQueueLengths;OneVariantPerAct;EventStopPreserved;NoTargetOrScratchExactKey", 190);
     }
 
@@ -72,6 +75,6 @@ internal static class WorldWorkEstimate
         if (g.CompactInput) ns += 17;
         return FamilyCoarsePricing.Cpu("W.World", w.Variant ? "W.VariantChoice" : "W.ProgressionQueues",
             ns, workers, g, $"W.CpuVariant55AndProgression2700_3750Envelopes;OwnedLoopWork={w.Work:G17};" +
-            $"Comparisons={w.Comparisons};ActualShuffleAndQueueLengths;OneVariantPerAct;EventStopPreserved", capacity);
+            $"Comparisons={w.Comparisons};PackedEventPrefixUsesScalarPassBound;ActualShuffleAndQueueLengths;OneVariantPerAct;EventStopPreserved", capacity);
     }
 }

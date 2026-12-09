@@ -10,8 +10,7 @@ internal sealed partial class SeedLibraryCanvas
         string title = entry.TitleFor(_language);
         var actions = DetailHeading(title, T("开发者推荐", "Developer pick") + " · " + entry.Seed + "\n" +
             (entry.Context is { } context ? FormatContext(context) : T("上下文不可用", "Context unavailable")), entry.DeveloperDetails?.Icons);
-        AddAction(actions, T("复制种子", "Copy seed"), () =>
-        { DisplayServer.ClipboardSet(entry.Seed); ShowReceipt(T("已复制种子。", "Seed copied.")); }).Name = "CopyDeveloperSeed";
+        AddAction(actions, T("复制种子", "Copy seed"), () => CopySeed(entry.Seed)).Name = "CopyDeveloperSeed";
         var predict = AddAction(actions, T("进行预测", "Predict"), () => OpenRequested?.Invoke(entry), true);
         predict.Name = "PredictDeveloperSeed"; predict.Disabled = !entry.CanOpen;
         var favorite = AddAction(ManagementActions(), T("加入我的收藏", "Add to my favorites"), () =>

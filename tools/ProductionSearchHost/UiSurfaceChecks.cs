@@ -23,7 +23,8 @@ internal static partial class UiSurfaceChecks
         int packAt = Array.IndexOf(args, "--game-pck");
         if (packAt < 0 || packAt + 1 >= args.Length || !ProjectSettings.LoadResourcePack(args[packAt + 1], false))
             throw new InvalidOperationException("UiSurface: pass --game-pck for current workspace resources");
-        if (args.Contains("--analysis-scroll-ui") || args.Contains("--result-browse-ui-only")) LoadPredictorSpine(output, args[packAt + 1]);
+        if (args.Contains("--analysis-scroll-ui") || args.Contains("--result-browse-ui-only") || args.Contains("--in-run-map-ui"))
+            LoadPredictorSpine(output, args[packAt + 1]);
         bool actualRf = args.Contains("--operation-rf-coexistence");
         MegaCrit.Sts2.Core.Saves.SaveManager PrepareSave()
         {
@@ -69,6 +70,11 @@ internal static partial class UiSurfaceChecks
         var args = OS.GetCmdlineUserArgs();
         var runtime = ModRuntimeSnapshot.NotInitialized with { Profile = Beta111Profile.Instance,
             Detection = new("0.111.0", "0.111.0", "beta", "WorkspaceSurface", true, "") };
+        if (args.Contains("--search-game-exit"))
+        {
+            await SeedEnvironmentRecordChecks.QuitDuringNeowSearch(root, output);
+            return;
+        }
         if (args.Contains("--combat-reward-opening-settings"))
         {
             runtime = runtime with { Detection = new("0.114.0", "0.114.0", "beta", "CombatRewardOpeningSettings", true, "") };
@@ -87,6 +93,11 @@ internal static partial class UiSurfaceChecks
         if (args.Contains("--history-recovery-ui-only"))
         {
             await CheckHistoryRecovery(root, output, runtime);
+            return;
+        }
+        if (args.Contains("--search-notices-ui"))
+        {
+            await CheckSearchNotices(root, output, runtime);
             return;
         }
         if (args.Contains("--result-display-range-ui-only"))
@@ -421,13 +432,13 @@ internal static partial class UiSurfaceChecks
                     new RolltheSpire2.Infrastructure.Diagnostics.FeedbackBundleResult(
                         Path.Combine(output, "RT2-feedback-20260928-080214-09f7001b713544988a12a0835cb71ee6.zip"),
                         302264, 10, 0, false, issue, issue));
-                typeof(WorkspaceShell).GetField("_feedbackMessage", flags)!.SetValue(shell, "feedback.issue_opened");
+                typeof(WorkspaceShell).GetField("_feedbackSubmitMessage", flags)!.SetValue(shell, "feedback.issue_opened");
                 Call(shell, "RefreshFeedback");
                 for (int i = 0; i < 3; i++) await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
                 Require(((Control)Field(shell, "_feedbackArtifact")).Visible && !((Button)Field(shell, "_feedbackCopy")).Disabled,
                     "completed bundle has file actions");
                 Require(!((Control)Field(shell, "_feedbackPath")).IsVisibleInTree(), "full path stays in collapsed details");
-                Require(((Control)Field(shell, "_feedbackNotice")).Visible && !((Control)Field(shell, "_feedbackWarnings")).Visible,
+                Require(((Control)Field(shell, "_feedbackSubmitReceipt")).Visible && !((Control)Field(shell, "_feedbackWarnings")).Visible,
                     "receipt is separate from clean export summary");
                 Require(((Button)Field(shell, "_feedbackExport")).GetGlobalRect().End.Y < host.GetGlobalRect().End.Y &&
                     ((Button)Field(shell, "_feedbackDetailsToggle")).GetGlobalRect().End.Y < host.GetGlobalRect().End.Y,
@@ -437,7 +448,7 @@ internal static partial class UiSurfaceChecks
                 Require(((Control)Field(shell, "_feedbackPath")).IsVisibleInTree(), "path available through details");
                 ((Button)Field(shell, "_feedbackDetailsToggle")).EmitSignal(Button.SignalName.Pressed);
                 typeof(WorkspaceShell).GetField("_feedbackResult", flags)!.SetValue(shell, null);
-                typeof(WorkspaceShell).GetField("_feedbackMessage", flags)!.SetValue(shell, "");
+                typeof(WorkspaceShell).GetField("_feedbackSubmitMessage", flags)!.SetValue(shell, "");
                 Call(shell, "RefreshFeedback");
                 ((Button)Field(shell, "_search")).EmitSignal(Button.SignalName.Pressed);
 

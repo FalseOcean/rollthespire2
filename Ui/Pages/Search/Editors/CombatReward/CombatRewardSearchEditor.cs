@@ -147,9 +147,10 @@ internal sealed partial class CombatRewardSearchEditor : Control
     private void Render()
     {
         _presentation.Begin();
-        Clear(_body);
+        bool paused = PlayConfig()?.PausesCombatRewardFilters == true;
+        SearchEditorViewport.ClearPage(_body, keepViewports: !paused);
         _body.Size = Size;
-        if (PlayConfig()?.PausesCombatRewardFilters == true)
+        if (paused)
         {
             Text(_body, _text.Get("query.domain.combat_rewards"), 0, 0, Size.X, 24);
             var message = Text(_body, _text.Get("query.combat.paused_hunter"), 0, 44, Size.X - 16, 17, true);
@@ -160,18 +161,7 @@ internal sealed partial class CombatRewardSearchEditor : Control
             return;
         }
         var guide = FamilyGuide(_body, Size.X - 20);
-        var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
-        void Layout()
-        {
-            float top = guide.Size.Y + 10;
-            scroll.Position = new(0, top);
-            scroll.Size = new(Size.X, Math.Max(0, Size.Y - top));
-        }
-        guide.Resized += Layout;
-        Layout();
-        _body.AddChild(scroll);
-        var content = new Control { CustomMinimumSize = new(Size.X - 20, 1) };
-        scroll.AddChild(content);
+        var content = SearchEditorViewport.Rebuild(_body, guide, "ConditionViewport", 0, Size.X, Size.X - 20);
         RenderAuthoring(content, Size.X - 28);
         _presentation.Finish();
         if (_draft.Removed > 0)
@@ -364,8 +354,4 @@ internal sealed partial class CombatRewardSearchEditor : Control
         return label;
     }
 
-    private static void Clear(Node parent)
-    {
-        foreach (var child in parent.GetChildren()) { parent.RemoveChild(child); child.QueueFree(); }
-    }
 }

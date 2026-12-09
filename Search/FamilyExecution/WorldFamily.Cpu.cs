@@ -11,6 +11,7 @@ internal static partial class WorldFamily
         bool numericalRoots = profile.ProfileId == RuntimeProfileId.Beta111;
         string revision = CpuRevision + (replay.Plan.Acts.Any(a => a.HasEncounterPredicate) ? ".EncounterQueues.20261105.v1" : "");
         if (replay.Plan.UsesChildShuffle) revision += ".Modern113";
+        if (replay.Plan.FamilyEventPrefixes?.Any(p => p is not null) == true) revision += ".EffectiveEventPrefix.20261209.v1";
         return new(prepared, revision, profile.ProfileId)
         {
             SmallTailCpuMatcher = smallTail,

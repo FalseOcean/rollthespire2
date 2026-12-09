@@ -36,7 +36,7 @@ internal static partial class UiSurfaceChecks
         void Navigate(string name)
         {
             MethodInfo method = shell.GetType().GetMethod("SelectTask", flags)!;
-            method.Invoke(shell, [Enum.Parse(method.GetParameters()[0].ParameterType, name), null, null]);
+            method.Invoke(shell, [Enum.Parse(method.GetParameters()[0].ParameterType, name), null, null, false]);
         }
 
         Directory.CreateDirectory(output);
@@ -143,8 +143,11 @@ internal static partial class UiSurfaceChecks
             Fits(choices[index], "Expanded filter choice " + field + "/" + index);
             Require(scroll.GetGlobalRect().Grow(1).Encloses(choices[index].GetGlobalRect()),
                 "A filter choice can be reached inside its own scrolling rail");
+            Rect2[] bounds = choices.Select(button => button.GetRect()).ToArray();
             Press(choices[index]);
             await Frames();
+            Require(choices.Select(button => button.GetRect()).SequenceEqual(bounds),
+                "Changing a filter preserves every row's size and position");
             Require(choices.Count(button => button.ButtonPressed) == 1 && FilterSelection(field) == index,
                 "Direct choices retain exactly one selected option in each group");
         }
@@ -194,9 +197,19 @@ internal static partial class UiSurfaceChecks
                 previousFilterBottom = filterRect.End.Y;
             }
             foreach (string field in new[] { "_pool", "_rarity", "_type" })
+            {
                 Require(FilterChoices(field).Length > 1 && FilterChoices(field).All(button => button.IsVisibleInTree() && button.ToggleMode) &&
                     FilterChoices(field).Count(button => button.ButtonPressed) == 1,
                     "Every specific option is present without opening or expanding a group: " + field);
+                foreach (Button button in FilterChoices(field).Skip(1))
+                {
+                    var icon = button.GetChildren().OfType<TextureRect>().SingleOrDefault();
+                    Require(icon?.Texture is not null && icon.Size.X > 0 && icon.Size.X <= 24 &&
+                        button.GetRect().Size == FilterChoices(field)[0].Size &&
+                        button.GetGlobalRect().Grow(.5f).Encloses(icon.GetGlobalRect()),
+                        "Native filter icon fits the uniform row: " + button.GetMeta("filter_value").AsString());
+                }
+            }
             Transform2D editorTransform = editor!.GetGlobalTransformWithCanvas();
             Vector2 editorOrigin = editorTransform * Vector2.Zero;
             float screenScaleX = ((editorTransform * Vector2.Right) - editorOrigin).Length();

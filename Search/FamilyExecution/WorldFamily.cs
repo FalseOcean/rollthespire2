@@ -58,8 +58,7 @@ internal static partial class WorldFamily
         var authority = FilterPricingAuthority.From(model);
         int workers = Math.Clamp(preferences.WorkerCount, 1, 32);
         string identity = model.SnapshotFingerprint;
-        Func<ulong, bool>? smallTail = plan.MaxRequiredAct > 0 && !plan.Acts.Any(act => act.HasEventPredicate || act.HasEncounterPredicate)
-            ? replay.Matches : null;
+        var smallTail = replay.SmallTailMatcher();
         var cpu = Enumerable.Range(1, workers).Select(n => PrepareCpu(prepared, replay, gpu,
             profile, authority, identity, n, smallTail)).ToArray();
         if (gpu is null) { body = cpu[^1] with { CpuAlternatives = cpu }; return true; }

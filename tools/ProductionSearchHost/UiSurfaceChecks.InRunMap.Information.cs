@@ -31,6 +31,17 @@ internal static partial class UiSurfaceChecks
             using var image = root.GetViewport().GetTexture().GetImage();
             image.SavePng(Path.Combine(output, name));
         }
+        async Task SettleFrozenCardView(InRunMapNodeDetails view, Control target)
+        {
+            // These photographs freeze OS pointer polling. Advance the normal
+            // frame-based face and layout work just as the interactive view does.
+            for (int frame = 0; frame < 120 && !target.IsVisibleInTree(); frame++)
+            {
+                await Frame(1);
+                Call(view, "AdvanceVisibleCardFaces");
+                Call(view, "LayoutHover");
+            }
+        }
         Button ChoiceButton(InRunMapNodeDetails view, string id) => Descendants(view).OfType<Button>()
             .Single(button => button.IsVisibleInTree() && button.HasMeta("choice_id") && button.GetMeta("choice_id").AsString() == id);
         string before = signature();
@@ -111,6 +122,11 @@ internal static partial class UiSurfaceChecks
             await Frame();
             actualEventView.UpdateAnchor(new Rect2(new(120, 230), new(56, 56)), screen.GetGlobalRect());
             await Frame();
+            if (sample.Name == "colorful")
+            {
+                var dock = (Control)actualEventView.FindChild("MapRewardCardDock", true, false)!;
+                await SettleFrozenCardView(actualEventView, dock);
+            }
             if (sample.Name == "rest-unresolved")
             {
                 ((Button)actualEventView.FindChild("PremisesExpansion", true, false)!).EmitSignal(Button.SignalName.Pressed);
@@ -182,6 +198,7 @@ internal static partial class UiSurfaceChecks
             ChoiceButton(details, hoveredOption.Id).EmitSignal(Control.SignalName.MouseEntered); await Frame();
             var optionOverlay = (RolltheSpire2.Ui.InRunOperations.NeowOperationOverlay)details.FindChild("MapEventOptionCards", true, false)!;
             var previewViewport = (Control)details.FindChild("NodeOptionCardsViewport", true, false)!;
+            await SettleFrozenCardView(details, previewViewport);
             check(optionOverlay.Visible && optionOverlay.VisibleRegions.Count > 0 &&
                 details.ContainsPointer(previewViewport.GetGlobalRect().GetCenter()) && session.Revision == beforeOptionHover,
                 "reward-operation hover reuses detached native display without authoring a route plan");

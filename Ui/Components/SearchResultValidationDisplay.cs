@@ -51,7 +51,11 @@ internal static class SearchResultValidationDisplay
         if (result.EffectiveValidationDisposition == SearchDisposition.Match)
             AddOpening(content, result.CustomOpening, palette, text);
         AddReason(content, result.IsUnverified, result.EffectiveValidationDisposition, result.ValidationIssue, result.ReplayEstimate, palette, text);
-        if (result.ExecutionWarnings.Count > 0)
+        // A completed Exact check already covers CPU/GPU filter fallback. Keep the
+        // execution evidence on the saved row and in feedback for diagnosis.
+        if (result.ExecutionWarnings.Any(warning => result.EffectiveValidationDisposition != SearchDisposition.Match ||
+            !(warning.StartsWith("FilterIsolated:", StringComparison.Ordinal) ||
+              warning.StartsWith("GpuInitializationUnavailable;", StringComparison.Ordinal))))
             AddDetails(content, palette, text.Get("workflow.execution_warning"),
                 () => text.Get("workflow.execution_warning_detail"), string.Join("\n", result.ExecutionWarnings), text);
     }

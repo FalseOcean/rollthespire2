@@ -39,6 +39,7 @@ internal sealed class UserPreferencesDocument
     public string SearchMode { get; set; } = "Auto";
     public int? SearchWorkerBudget { get; set; }
     public int GpuRootBatchSize { get; set; }
+    public bool UseCompatibleSeedHash { get; set; }
     public bool LowerSearchFrameRate { get; set; }
     public int QueryHistoryLimit { get; set; } = 30;
     public bool ShowOfficialPresets { get; set; } = true;
@@ -120,6 +121,8 @@ internal sealed class SearchWorkspaceDocument
     public Dictionary<string, string> LegacyPresetQueryKeys { get; set; } = [];
     public Dictionary<string, string> LegacyQueryAliases { get; set; } = [];
     public List<QueryHistoryEntry> QueryHistory { get; set; } = [];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, int>? HistoryFiles { get; set; }
     public string ActiveHistoryId { get; set; } = "";
     public string ResultBatchId { get; set; } = string.Empty;
     public DateTimeOffset? ResultsStartedAtUtc { get; set; }
@@ -135,11 +138,11 @@ internal sealed class SearchWorkspaceDocument
 
     internal SearchWorkspaceDocument ForCheckpoint(Predicate<string> resolves)
     {
-        if (!AuxiliaryIssues.Exists(resolves)) return this;
         var checkpoint = (SearchWorkspaceDocument)MemberwiseClone();
         checkpoint.AuxiliaryIssues = AuxiliaryIssues.FindAll(issue => !resolves(issue));
         return checkpoint;
     }
+    internal SearchWorkspaceDocument ForDisplay() => (SearchWorkspaceDocument)MemberwiseClone();
 }
 
 internal sealed record PersistedTreasureSource(string RelicKey, int TargetSlot, int? EncounterOrdinal, bool ObtainedAtOpening);
@@ -200,6 +203,21 @@ internal sealed class SearchCursorDocument
     public string PendingOriginChangeId { get; set; } = "";
     public string GameVersionIdentity { get; set; } = "";
     public string RngRuleIdentity { get; set; } = "";
+    public string CheckpointId { get; set; } = "";
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SearchScanPosition? Position { get; set; }
+}
+
+internal sealed record SearchScanPosition(ulong? NextOrdinal, ulong? Start, ulong? ScannedThrough,
+    long ScannedCount, double ElapsedSeconds, double HistorySeconds, long MapCalls, long MapInputs);
+
+// Changes to the current batch since the last structural workspace save.
+// The cursor in this file is safe even if the subsequent bookmark write fails.
+internal sealed record SearchRunUpdate(string WorkspaceId, string BatchId, string HistoryId, SearchCursorDocument Cursor,
+    List<PersistedSearchResult> Received, SearchContinuationSnapshot? Continuation, SearchProgressSnapshot? Progress,
+    SeedScanCoverage? SeedCoverage, double ElapsedSeconds, SearchFeedbackAttempt? Feedback)
+{
+    public int SchemaVersion { get; init; } = SearchWorkspace.SchemaVersion;
 }
 
 internal sealed class SearchEnvironmentSignature

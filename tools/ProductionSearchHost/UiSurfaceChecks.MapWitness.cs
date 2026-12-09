@@ -6,6 +6,7 @@ using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Infrastructure.Snapshots;
+using RolltheSpire2.Infrastructure.Diagnostics;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Search.Compilation;
 using RolltheSpire2.Search.Contracts;
@@ -89,6 +90,9 @@ internal static partial class UiSurfaceChecks
         try
         {
             shell.Open(); await AwaitPageReady(root, shell); await Frames();
+            if (shell.FindChild("ConfirmSearchEnvironment", true, false) is Button confirm && confirm.IsVisibleInTree())
+                confirm.EmitSignal(BaseButton.SignalName.Pressed);
+            await Frames();
             var frame = Field<QueryWorkbenchFrame>(shell, "_references");
             var store = Field<SearchWorkspace>(shell, "_persistence");
             const string seed = "000000000000";
@@ -136,7 +140,7 @@ internal static partial class UiSurfaceChecks
                 [new(2, [new([StandardMapRoomType.Shop])])] } }, render: false);
             Set(frame, "_showResults", true); Call(frame, "RenderResults"); Call(frame, "LockForRun", false); await Frames();
             var analyze = Nodes(frame).OfType<Button>().Single(button => button.Text == JsonUiTextProvider.CreateUi13(store.Preferences.LanguageOverride).Get("integration.analyze"));
-            await Click(analyze);
+            await Click(analyze); await AwaitPageReady(root, shell);
             var page = Field<AnalysisPage>(shell, "_predictor");
             var controller = Field<AnalysisPageController>(shell, "_predictorController");
             await Until(() => page.LastFacts?.CanonicalSeed == seed, "original result opens Analysis");
@@ -153,7 +157,7 @@ internal static partial class UiSurfaceChecks
             Check(!open.Disabled, "returning to the receipt's Act retains its valid entry");
             await Click(open);
             var workspace = Field<MapWorkspace>(page, "_mapWorkspace");
-            await Until(() => workspace.IsWitnessPreview || Field<string>(workspace, "_witnessIssue").Length > 0, "witness opens directly from original result");
+            await Until(() => workspace.IsWitnessPreview || Field<bool>(workspace, "_witnessFailed"), "witness opens directly from original result");
             Check(workspace.IsWitnessPreview, "witness entry has no ordinary-overview prerequisite");
             workspace.Close(); await Frames();
             var overviewRoutes = Field<Dictionary<int, MapRouteCommitment>>(page, "_overviewRoutes");
@@ -164,8 +168,8 @@ internal static partial class UiSurfaceChecks
             var overviewCommitment = overviewRoutes[1];
             Check(overviewCommitment.Coordinates.Count > 0, "visible map selected the player's Act 1 route");
             await Click(open);
-            await Until(() => workspace.IsWitnessPreview || Field<string>(workspace, "_witnessIssue").Length > 0, "receipt preview completed");
-            Check(workspace.IsWitnessPreview, "Exact receipt previews without substitution;issue=" + Field<string>(workspace, "_witnessIssue"));
+            await Until(() => workspace.IsWitnessPreview || Field<bool>(workspace, "_witnessFailed"), "receipt preview completed");
+            Check(workspace.IsWitnessPreview, "Exact receipt previews without substitution");
             var displayedMap = Field<MapPrediction>(workspace, "_routeMap");
             Check(workspace.PreviewRoute!.SequenceEqual(MapRouteWitnessProjection.Read(receipt, seed, displayedMap)), "highlight is original full witness path");
             Check(displayedMap.Act.Entry == "OVERGROWTH" && displayedMap.Points.Count(point => point.Type == MapPointType.Boss) == 1,
@@ -241,11 +245,13 @@ internal static partial class UiSurfaceChecks
             page.SetSearchSource(SeedLibraryResultProvenance.From(saved, null) with { MapRouteWitnesses = [malformed, second] });
             await Frames();
             await Click((Button)page.FindChild("OpenMapWitness1", true, false));
-            await Until(() => Field<string>(workspace, "_witnessIssue").Length > 0, "malformed receipt is explained on opening");
-            Check(!workspace.IsWitnessPreview && Field<string>(workspace, "_witnessIssue").StartsWith("MapWitness.CoordinateFormatInvalid", StringComparison.Ordinal) &&
+            await Until(() => Field<bool>(workspace, "_witnessFailed"), "malformed receipt is explained on opening");
+            Check(!workspace.IsWitnessPreview && WitnessStatus() == en.Get("ui1.map.witness.failed") &&
+                RuntimeIssueLedger.Current.Snapshot().Any(issue => issue.Code == "MapWitnessPreviewFailed" &&
+                    issue.CorrelationId == $"seed={seed};act=1" && issue.ExceptionDetail.Contains("MapWitness.CoordinateFormatInvalid", StringComparison.Ordinal)) &&
                 malformed.RouteId == "act-1:broken" && ReferenceEquals(overviewRoutes[1], overviewCommitment), "parser failure preserves raw evidence/cause and commitment");
             await SwitchTo(2);
-            Check(Shows(second) && Field<string>(workspace, "_witnessIssue").Length == 0,
+            Check(Shows(second) && !Field<bool>(workspace, "_witnessFailed"),
                 "a bad coordinate in one Act leaves the other Act's receipt usable");
             workspace.Close();
             controller.OpenSavedSearchResult(saved); await Frames();

@@ -90,13 +90,15 @@ internal static class TransformationAncientPrefilterChecks
             Check(numerical is not null, label + " binds numerical execution");
             // Cross a cached eight-character prefix boundary in a high global range.
             var batch = gpu ? new SearchBatch((1UL << 28) * NeowPrefixHashCache.BlockSize - 73, 4099) : new SearchBatch(0, 4096);
+            var distinct = numerical!.CompileDistinctCardMatcher();
             var accepted = new List<ulong>();
             for (ulong ordinal = 0; ordinal < (ulong)batch.BatchCandidateCount; ordinal++)
             {
                 ulong root = Beta111Profile.Instance.ComputeRootSeed(Beta110SeedCodec.FormatOrdinal(batch.GlobalCandidate(ordinal)));
                 var exact = TransformationAggregateValidator.Evaluate(model, root, model.Authority);
                 Check(exact.Disposition is SearchDisposition.Match or SearchDisposition.NoMatch &&
-                    numerical!.Matches(root) == (exact.Disposition == SearchDisposition.Match), label + " exact parity at " + ordinal);
+                    numerical!.Matches(root) == (exact.Disposition == SearchDisposition.Match) &&
+                    (distinct is null || distinct(root) == (exact.Disposition == SearchDisposition.Match)), label + " exact parity at " + ordinal);
                 if (exact.Disposition == SearchDisposition.Match) accepted.Add(ordinal);
                 checkedSeeds++;
             }
@@ -166,6 +168,13 @@ internal static class TransformationAncientPrefilterChecks
         Compare("uses the displayed automatic quantity even when the captured deck differs", Model(box with { PandoraAutomaticCount = 12 }), true);
         Compare("legacy single predicate and manual count above auto", Model(box with
             { PandoraCountOverride = 11, ResultRequirements = [] }), true);
+        var twoDifferent = Model(astro with
+        {
+            ResultRequirements = [new([astrolabe], Predicate.ContainsMultiset, 0, [common, banshee])]
+        });
+        Check(TransformationAncientNumericalPlan.TryCreate(twoDifferent)!.CompileDistinctCardMatcher() is not null,
+            "distinct targets use one membership bit each, including repeated pool entries");
+        Compare("three Astrolabe draws must include both distinct targets", twoDifferent, true);
         Compare("three upgraded Astrolabe draws with mixed criteria", Model(astro), true);
         Compare("multiple predicates and exact non-Rare remainder", Model(needsRemainder), true, verifyPrivate: true);
         Compare("manual quantity and target count above 31", Model(box with

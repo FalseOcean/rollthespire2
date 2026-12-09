@@ -43,6 +43,7 @@ internal sealed partial class InitialRoomsPlan
     internal bool UnknownJuzuAcquired { get; }
     internal bool CoversUnknownPrefix => UnknownPrefixCount > 0;
     internal bool CoversTreasure => _treasure is not null;
+    internal bool UsesChildShuffle => _childShuffle;
     internal string TreasureRemainder { get; }
     internal uint[][] Buffers { get; }
 

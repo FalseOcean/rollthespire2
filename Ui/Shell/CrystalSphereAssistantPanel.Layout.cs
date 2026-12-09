@@ -14,7 +14,7 @@ namespace RolltheSpire2.Ui.Shell;
 
 internal sealed partial class CrystalSphereAssistantPanel
 {
-    private Label _status = null!, _summary = null!, _speed = null!, _elapsed = null!;
+    private Label _statusHeading = null!, _status = null!, _summary = null!, _speed = null!, _elapsed = null!;
     private readonly List<(Label Control,string Key)> _labels=[];
     private readonly List<(Button Control,string Key)> _buttons=[];
     private VBoxContainer _targetRow = null!;
@@ -97,7 +97,7 @@ internal sealed partial class CrystalSphereAssistantPanel
             _preferences.SetCrystalSphereOptions(transparentMask:enabled);CrystalSphereMaskAppearance.SetEnabled(enabled);
         };
         Action(left,"refresh",Refresh);
-        Text(context,"search_status",20);
+        _statusHeading=Text(context,"search_status",20);
         _status=new Label { Text=T("refresh_first"),AutowrapMode=TextServer.AutowrapMode.WordSmart };
         _status.AddThemeFontSizeOverride("font_size",17);context.AddChild(_status);
         var statistics=new VBoxContainer();statistics.AddThemeConstantOverride("separation",4);context.AddChild(statistics);_statistics=statistics;
@@ -254,7 +254,7 @@ internal sealed partial class CrystalSphereAssistantPanel
         _stop.Disabled=!Calculation.Running;
         _continue.Visible=Calculation.Snapshot!=null && !Calculation.Stale && !Calculation.Running && !Calculation.Complete;
         _stop.Visible=Calculation.Running;
-        _statistics.Visible=Calculation.Snapshot!=null;
+        _statistics.Visible=Calculation.Running;
         _searchHint.Visible=Calculation.Snapshot!=null && !Calculation.Stale && !Calculation.CandidatesComplete;
         _use.Disabled=Calculation.Stale || Calculation.Projection.SelectedPlan==null;
         _summary.Text=Calculation.Snapshot==null?"":Calculation.Projection.SelectedPlan==null?T(Calculation.Selected.IsEmpty?"gold_finding":"checking_joint"):
@@ -278,6 +278,7 @@ internal sealed partial class CrystalSphereAssistantPanel
                 _=>Calculation.Running?"focus_checking":"focus_paused" }),NameOf(target));
         else if(!Calculation.Stale && Calculation.ErrorKey==null && Calculation.CandidatesComplete && !Calculation.Projection.GoldComplete)
             _status.Text=T(Calculation.Running?"gold_optimizing":"gold_paused");
+        if (_guideStartFailed && !Calculation.Stale) _summary.Text += "\n"+T("guide_failed");
         double seconds=Calculation.Progress.Seconds+Calculation.GoldProgress.Seconds;
         _speed.Text=seconds>0?string.Format(T("speed_value"),(Calculation.Progress.Examined+Calculation.GoldProgress.Examined)/seconds):"—";
         _elapsed.Text=string.Format(T("elapsed_value"),seconds);

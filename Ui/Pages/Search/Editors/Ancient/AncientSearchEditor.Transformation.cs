@@ -189,13 +189,11 @@ internal sealed partial class AncientSearchEditor
             restore.AddThemeFontSizeOverride("font_size", 15);
             var status = Text(host, _text.Get(automatic.HasValue ? "query.transform.pandora.automatic" :
                 "query.transform.pandora.automatic_unavailable"), x, y, width, 14, true);
-            status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            status.ClipText = false;
             float nextX = quantity.GetRect().End.X + 12;
             bool stacked = width - (nextX - x) < restore.Size.X || !automatic.HasValue;
             restore.Position = stacked ? new(x, y + 72) : new(nextX, y + 28);
             status.Position = restore.Position + new Vector2(0, 5);
-            status.Size = new(stacked ? width : width - (nextX - x), 28);
+            SizeWrappedText(status, stacked ? width : width - (nextX - x));
             void UpdateCountStatus()
             {
                 restore.Visible = draft.PandoraCountOverride.HasValue;
@@ -209,7 +207,7 @@ internal sealed partial class AncientSearchEditor
                 updateCapacity();
                 TransformationContextChanged?.Invoke();
             };
-            y = restore.Position.Y + Math.Max(38, status.GetMinimumSize().Y + 5) + 12;
+            y = Math.Max(restore.GetRect().End.Y, status.GetRect().End.Y) + 12;
         }
 
         if (conflicting || !managed && draft.Cards.Count > 0)
@@ -217,11 +215,8 @@ internal sealed partial class AncientSearchEditor
             var premise = Text(host, _text.Get(conflicting ? "query.transform.ancient.exclusive" : source.AncientPremiseKey),
                 x, y, width, 14, true);
             premise.Name = "AncientTransformationPremise";
-            premise.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            premise.ClipText = false;
-            float height = Math.Max(24, premise.GetMinimumSize().Y);
-            premise.Size = new(width, height);
-            y += height + 6;
+            SizeWrappedText(premise, width);
+            y = premise.GetRect().End.Y + 6;
         }
         if (managed && draft.Cards.Count == 0 || conflicting && draft.Cards.Count == 0) return y;
         if (managed)
@@ -230,9 +225,7 @@ internal sealed partial class AncientSearchEditor
             string cards = string.Join(" · ", TransformationSearchEditor.DescribeCardCopies(draft.Cards, _names));
             var summary = Text(host, cards, x, y + 28, width, 15, true);
             summary.Name = "AncientTransformationDraft_" + source.Identity.Entry;
-            summary.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            summary.ClipText = false;
-            summary.Size = new(width, Math.Max(28, summary.GetMinimumSize().Y));
+            SizeWrappedText(summary, width);
             return summary.Position.Y + summary.Size.Y + 8;
         }
         Text(host, _text.Get("query.transform.target_cards"), x, y, width, 15);
@@ -273,5 +266,17 @@ internal sealed partial class AncientSearchEditor
     {
         TransformationContextChanged?.Invoke();
         Render();
+    }
+
+    private static void SizeWrappedText(Label label, float width)
+    {
+        label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        label.ClipText = false;
+        // Measure at the column width, after releasing the unwrapped label's width.
+        label.Size = new(Math.Max(1, width), 0);
+        int lines = label.GetLineCount();
+        float height = Math.Max(0, lines - 1) * label.GetThemeConstant("line_spacing");
+        for (int line = 0; line < lines; line++) height += label.GetLineHeight(line);
+        label.Size = new(label.Size.X, Math.Max(24, height));
     }
 }

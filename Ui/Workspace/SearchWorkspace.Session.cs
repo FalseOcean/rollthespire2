@@ -58,7 +58,9 @@ internal sealed partial class SearchWorkspace
         {
             if (targetHistory is { } history)
             {
-                if (!_workspace.QueryHistory.Any(record => record.Id == history.Id)) _workspace.QueryHistory.Add(history);
+                _changedHistories.Add(history.Id);
+                if (!_workspace.QueryHistory.Any(record => record.Id == history.Id)) { _workspace.QueryHistory.Add(history); MarkWorkspaceDirty(); }
+                ObserveProgressChange(history.Progress, progress);
                 history.ElapsedSeconds += elapsedDelta; history.Progress = progress;
                 if (targetBatch.Start?.ScanStartOrdinal is { } start)
                 {
@@ -66,8 +68,14 @@ internal sealed partial class SearchWorkspace
                     if ((scannedFrontier ?? safeNext) is { } frontier) coverage.Add(start, frontier);
                 }
             }
-            if (ReferenceEquals(targetBatch, _resultBatch)) _workspace.ResultProgress = progress;
-            MarkWorkspaceDirty();
+            if (ReferenceEquals(targetBatch, _resultBatch))
+            {
+                ObserveProgressChange(_workspace.ResultProgress, progress);
+                _workspace.ResultProgress = progress;
+                _coverageStart = targetBatch.Start?.ScanStartOrdinal;
+                _scannedThrough = scannedFrontier ?? safeNext;
+            }
+            else MarkWorkspaceDirty();
         }
         if (continuation is not null) SetResultContinuation(continuation, targetHistory, targetBatch);
         if (safeNext is { } next && next < Beta110SeedCodec.SpaceSize) ObserveSafeNextCursor(next);
@@ -80,7 +88,7 @@ internal sealed partial class SearchWorkspace
         if (previous is null) { FlushWorkspace(); return; }
         var updated = previous with { CleanupIssue = previous.CleanupIssue + "\n" + exception };
         var history = _workspace.QueryHistory.FirstOrDefault(record => record.Id == historyId);
-        if (history is not null && ReferenceEquals(history.Progress, previous)) history.Progress = updated;
+        if (history is not null && ReferenceEquals(history.Progress, previous)) { history.Progress = updated; _changedHistories.Add(history.Id); }
         if (ReferenceEquals(_workspace.ResultProgress, previous)) _workspace.ResultProgress = updated;
         MarkWorkspaceDirty(); FlushWorkspace();
     }
@@ -92,21 +100,28 @@ internal sealed partial class SearchWorkspace
         if (targetBatch is null || ReferenceEquals(targetBatch, _resultBatch)) _workspace.ResultContinuation = continuation;
         if (history is not null)
         {
-            if (continuation.MapSearch is { } scan)
-            {
-                int index = history.MapScans.FindIndex(old => old.AttemptFingerprint == scan.AttemptFingerprint);
-                if (index < 0) history.MapScans.Add(scan);
-                else history.MapScans[index] = scan;
-            }
+            _changedHistories.Add(history.Id);
+            if (continuation.MapSearch is { } scan) StoreMapScan(history, scan);
             if (history.Continuation is { } old && !SearchContinuationIdentity.SameSource(old, continuation) &&
                 (old.PendingCandidates.Count > 0 || old.PublishedOrdinals.Count > 0 || old.UnreceivedOrdinals?.Count > 0))
                 history.RetainedContinuations.Add(old);
             history.RetainedContinuations.RemoveAll(old => SearchContinuationIdentity.SameSource(old, continuation));
             history.Continuation = continuation;
         }
-        if (previous is null || (!ReferenceEquals(previous.PendingCandidates, continuation.PendingCandidates) &&
-            !previous.PendingCandidates.SequenceEqual(continuation.PendingCandidates))) ResultsRevision++;
-        MarkWorkspaceDirty();
+        bool pendingChanged = previous is null || !SameItems(previous.PendingCandidates, continuation.PendingCandidates);
+        if (pendingChanged) ResultsRevision++;
+        if (previous is not null && (!SearchContinuationIdentity.SameSource(previous, continuation) ||
+            previous.MapSearch?.AttemptFingerprint != continuation.MapSearch?.AttemptFingerprint))
+            MarkWorkspaceDirty(); // The history may now own more than one saved attempt.
+        else if (previous is null || pendingChanged || previous.SemanticFingerprint != continuation.SemanticFingerprint ||
+            previous.SnapshotFingerprint != continuation.SnapshotFingerprint ||
+            previous.ContinuationFingerprint != continuation.ContinuationFingerprint ||
+            !SameItems(previous.PublishedOrdinals, continuation.PublishedOrdinals) ||
+            !SameItems(previous.UnreceivedOrdinals, continuation.UnreceivedOrdinals) ||
+            previous.ModeledNonHitSampleReceived != continuation.ModeledNonHitSampleReceived ||
+            !SameMapRules(previous.MapSearch, continuation.MapSearch))
+            _runDirty = true;
+        if (previous?.NextOrdinal != continuation.NextOrdinal) MarkCursorDirty();
     }
 
     internal sealed record SearchStartResolution(PreparedSearch Plan,
@@ -124,6 +139,8 @@ internal sealed partial class SearchWorkspace
         bool cursorVersionChanged = _cursor.Initialized && version.IsExact && cursorVersion.IsExact && version != cursorVersion;
         bool bindCursorIdentity = version.IsExact && (version != cursorVersion || cursorRngRulesChanged);
         string explicitOrigin = _cursor.PendingOriginChangeId ?? "";
+        if (explicitOrigin.Length > 0 && continuation?.NextOrdinal != _cursor.PersistentOrigin)
+            continuation = null; // An independent start keeps the previous search's outstanding deliveries in its own history.
         var compiled = plan.Model.CompiledSearch;
         bool restartForRngRules = continuation is null && (cursorRngRulesChanged || HasPreviousScan(draft, record =>
             record.EnvironmentSignature is { IdentityVersion: SearchEnvironmentIdentity.CurrentVersion } previous &&

@@ -252,7 +252,7 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
     public event Action<AnalysisRequestDraft>? ContextChanged;
     public event Action<string>? CopySeedRequested;
     public event Action? RandomSeedRequested;
-    public event Action? InvalidSeedEdited;
+    public event Action<string>? InvalidSeedEdited;
     public event Action? CommittedSeedRestored;
 
     public AnalysisRequestDraft CurrentDraft => BuildDraft(_committedSeed);
@@ -373,7 +373,7 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
         _copySeed.Disabled = string.IsNullOrWhiteSpace(text);
         if (!ProfileSeedRules.TryCanonicalizePredictionSeed(_seedProfile, text, out string canonical, out _))
         {
-            InvalidSeedEdited?.Invoke();
+            InvalidSeedEdited?.Invoke(text);
             return;
         }
         if (string.Equals(canonical, _committedSeed, StringComparison.Ordinal))

@@ -143,12 +143,44 @@ internal static class MerchantRelicSearchChecks
         catch (ArgumentException ex) when (ex.Message == "MerchantRelic:InvalidWindow") { }
         var partialRequest = Prepare(query, ctx: Context(partial));
         SelectShelfGpu(partialRequest);
-        if (!NormalMerchantShelfGpuPlan.TryCompile(partialRequest.Model, out var retained, out _) ||
+        var customPartial = Prepare(query with { CustomRun = new("Standard", [new("VINTAGE")]) }, ctx: Context(partial));
+        var partialCpu = FamilyExecutionCoordinator.Plan(customPartial, gpuAvailable: false).OrderedFamilies
+            .Single(f => f.FamilyId == MerchantRelicCondition.Domain);
+        Check(partialCpu.Preparation.Remainders.Contains("MerchantRelic:ProductionExactOnly") &&
+            partialCpu.SmallTailCpuMatcher!(root.RootHash) &&
+            ProductionExactSearchEvaluator.Evaluate(customPartial.Model, root).Evaluation.Disposition == SearchDisposition.Unknown,
+            "custom shelf preserves an unknown second visit and its known first window");
+        if (!NormalMerchantShelfPlan.TryCompile(partialRequest.Model, out var retained, out _) ||
             retained is null || !retained.MayRetainUnknown || !retained.Reference(root.RootHash))
             throw new InvalidDataException("GPU reference must retain the partial second-store candidate");
         var miss = Prepare(query with { MerchantRelicConditions = [new(1, 1, later), new(2, 2, left)] }, ctx: Context(partial));
-        Check(NormalMerchantShelfGpuPlan.TryCompile(miss.Model, out var rejecting, out _) && rejecting is not null &&
+        Check(NormalMerchantShelfPlan.TryCompile(miss.Model, out var rejecting, out _) && rejecting is not null &&
             !rejecting.Reference(root.RootHash), "known first-store mismatch still rejects with uncertain future inventory");
+        foreach (var request in new[] { Prepare(query), Prepare(query with { MerchantRelicConditions = [new(5, 5, fifthKey)] }), partialRequest, miss })
+        {
+            var cpuPlan = FamilyExecutionCoordinator.Plan(request, gpuAvailable: false);
+            var cpu = cpuPlan.OrderedFamilies.SingleOrDefault(f => f.FamilyId == MerchantRelicCondition.Domain);
+            if (cpu is null)
+            {
+                Check(request == partialRequest && cpuPlan.FilterRemainders.Contains("MerchantRelic:ProductionExactOnly"),
+                    "an unknown inventory transition keeps the complete obligation in Exact");
+                continue;
+            }
+            Check(!cpu.UsesGpu && cpu.SmallTailCpuMatcher is not null, "CPU-only ordinary shelf uses the prepared numerical tail");
+            bool full = !cpu.Preparation.Remainders.Any();
+            int matches = 0;
+            for (int index = 0; index < 192; index++)
+            {
+                ulong input = index == 0 ? root.RootHash : (ulong)index;
+                var exact = MerchantRelicQueryEvaluator.Evaluate(request.Model.CompiledSearch.NormalizedQuery.MerchantRelicConditions,
+                    request.Model.Authority, input);
+                bool keep = exact.Disposition != SearchDisposition.NoMatch;
+                bool actual = cpu.SmallTailCpuMatcher!(input);
+                Check(full ? actual == keep : actual || !keep, "CPU shelf retains Exact candidates and independent known windows");
+                if (keep) matches++;
+            }
+            if (full) Check(matches > 0, "CPU shelf parity includes positive rows");
+        }
         if (Environment.GetEnvironmentVariable("RT2_SHELF_GPU_PARITY") == "1")
             foreach (var request in new[] { Prepare(query), partialRequest, miss })
                 CheckGpuOrdinalsAsync(request).GetAwaiter().GetResult();
@@ -156,13 +188,14 @@ internal static class MerchantRelicSearchChecks
         {
             var plan = Prepare(query, skip);
             var physical = FamilyExecutionCoordinator.Plan(plan, gpuAvailable: false);
-            Check(physical.FilterRemainders.Contains("MerchantRelic:ProductionExactOnly"), "coverage identifies exact-only duty");
+            Check(physical.OrderedFamilies.Any(f => f.FamilyId == MerchantRelicCondition.Domain && !f.UsesGpu),
+                "the complete CPU shelf prefilter is selected before final candidate validation");
             Scan().GetAwaiter().GetResult();
             async Task Scan()
             {
                 await using var session = FamilyExecutionCoordinator.Start(plan, gpuAvailable:false);
                 await session.Completion.WaitAsync(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
-                Check(session.TryReadCandidate(out var hit) && hit!.Seed == seed && hit.IsUnfiltered == skip &&
+                Check(session.TryReadCandidate(out var hit) && hit!.Seed == seed && !hit.IsUnfiltered && hit.IsUnverified == skip &&
                     hit.ValidationDisposition == (skip ? SearchDisposition.NotEvaluatedByPolicy : SearchDisposition.Match), "production candidate validation");
             }
         }
@@ -177,27 +210,68 @@ internal static class MerchantRelicSearchChecks
         {
             if (lane >= 2) return bucket;
             var extra = Enumerable.Range(0, 5).Select(i => new Beta109RelicBucketEntrySnapshot(
-                new("RELIC", $"TAIL_LANE{lane}_{i}"), lane != 0 || i != 0, true));
+                new("RELIC", lane == 0 && i == 2 ? "JUZU_BRACELET" : $"TAIL_LANE{lane}_{i}"), lane != 0 || i != 0, true));
             var entries = bucket.OrderedEntries.Concat(extra).ToArray();
             return bucket with { OrderedRelics = entries.Select(entry => entry.RelicKey).ToArray(), OrderedEntries = entries };
         }).ToArray();
         var exact = authority.WithWorldAuthority(authority.WorldAuthority with
-            { Beta109Generation = generation with { PlayerRelicBuckets = buckets } });
+            { SourceAuthority = SourceAuthority.ModdedRuntimeBestEffort, Beta109Generation = generation with { PlayerRelicBuckets = buckets } });
         var query = SearchQuery.Empty with { MerchantRelicConditions =
             [new(1, 3, new("RELIC", "M_PLAYER_C0")), new(1, 3, new("RELIC", "M_PLAYER_C1")), new(1, 3, new("RELIC", "M_PLAYER_U0"))] };
 
-        NormalMerchantShelfGpuPlan Prepare(RuntimeContextAuthoritySnapshot input)
+        PreparedSearch Request(RuntimeContextAuthoritySnapshot input, SearchQuery criteria)
         {
             var context = SearchContextFactory.From(input.ProfileId, input.Character.CharacterKey, input.Ascension, input,
                 new("0.113.1", "0.113.1", "beta", "fixture", true, ""), AncientOptionConditionProfile.BroadDefault);
-            var request = SearchPreparationCompiler.Compile(SearchCompiler.Compile(query, context),
+            return SearchPreparationCompiler.Compile(SearchCompiler.Compile(criteria, context),
                 new("000000000000", 1, 1, 1)).Plan!;
-            if (!NormalMerchantShelfGpuPlan.TryCompile(request.Model, out var plan, out string issue))
+        }
+
+        NormalMerchantShelfPlan Prepare(RuntimeContextAuthoritySnapshot input)
+        {
+            var request = Request(input, query);
+            if (!NormalMerchantShelfPlan.TryCompile(request.Model, out var plan, out string issue))
                 throw new InvalidDataException("ShelfRawTailPrepare:" + issue);
             return plan!;
         }
 
         var body = Prepare(exact);
+        var cpu = NormalMerchantShelfCpuPlan.Prepare(body.Buffers[0], body.Buffers[1])
+            ?? throw new InvalidDataException("ShelfCpuCapturedExtendedBags");
+        var custom = Request(exact, query with { CustomRun = new("Standard", [new("DEADLY_EVENTS")]) });
+        var customCpu = FamilyExecutionCoordinator.Plan(custom, gpuAvailable: false).OrderedFamilies
+            .Single(f => f.FamilyId == MerchantRelicCondition.Domain);
+        if (customCpu.UsesGpu || customCpu.SmallTailCpuMatcher is null ||
+            FamilyExecutionCoordinator.CreateRegisteredFamilies(custom, gpuAvailable: true)
+                .Single(f => f.FamilyId == MerchantRelicCondition.Domain).UsesGpu)
+            throw new InvalidDataException("ShelfCustomUsesCpu");
+        var mod = Beta110FastSearchFixtureAuthority.CreateBeta111(new("CHARACTER", "SHELF_TEST"), 10, 0, 1, "0.113.1")
+            .WithWorldAuthority(exact.WorldAuthority);
+        var extraCards = query with { CustomRun = new("Standard", [new("CHARACTER_CARDS", "DEFECT")]) };
+        var effects = exact.EffectAuthority!;
+        var card = effects.CharacterRewardPool![0];
+        var colors = Enumerable.Range(0, 12).Select(i => card with { CardKey = new("CARD", "SHELF_COLORLESS_" + i),
+            Rarity = i < 6 ? EffectCardRarity.Uncommon : EffectCardRarity.Rare }).ToArray();
+        var pools = effects with { MerchantColorlessOrderedPool = colors, MerchantColorlessOrderedPoolExact = true,
+            MerchantColorlessPoolIdentityHooksExact = true, MerchantColorlessRarityIdentityHooksExact = true,
+            OtherCharacterIdentityPoolsExact = false };
+        bool Registered(PreparedSearch request) => FamilyExecutionCoordinator.Plan(request, gpuAvailable: false)
+            .OrderedFamilies.Any(f => f.FamilyId == MerchantRelicCondition.Domain);
+        var small = mod.WithEffectAuthority(pools with { MerchantColorlessOrderedPool = [colors[0], colors[6]] });
+        if (!Registered(Request(mod.WithEffectAuthority(pools), extraCards)) || Registered(Request(small, extraCards)) ||
+            !Registered(Request(small, extraCards with { MerchantRelicConditions = [new(1, 1, query.MerchantRelicConditions[0].TargetRelicKey)] })))
+            throw new InvalidDataException("ShelfCustomExtraPoolContinuationDependsOnAvailableStock");
+        var workshopExtra = extraCards with { CustomRun = new("Standard", [new("CHARACTER_CARDS", "SHELF_TEST")]) };
+        if (Registered(Request(exact.WithEffectAuthority(small.EffectAuthority), workshopExtra)) ||
+            !Registered(Request(exact.WithEffectAuthority(pools), workshopExtra)))
+            throw new InvalidDataException("ShelfVanillaPlayerWorkshopExtraUsesActualPoolStock");
+        var uncertainBuckets = buckets.ToArray();
+        uncertainBuckets[0] = buckets[0] with { OrderedEntries = buckets[0].OrderedEntries
+            .Select(entry => entry.IsAllowedInShops ? entry with { ShopEligibilityExact = false } : entry).ToArray() };
+        var uncertain = Prepare(exact.WithWorldAuthority(exact.WorldAuthority! with
+            { Beta109Generation = generation with { PlayerRelicBuckets = uncertainBuckets } }));
+        if (NormalMerchantShelfCpuPlan.Prepare(uncertain.Buffers[0], uncertain.Buffers[1]) is not null)
+            throw new InvalidDataException("ShelfCpuUncertainEligibilityMustKeepExact");
         if (!body.UsesRawTailGate || Prepare(exact.WithEffectAuthority(exact.EffectAuthority! with
                 { MerchantInitialInventoryShapeExact = false, MerchantPotionStock = null })).UsesRawTailGate)
             throw new InvalidDataException("ShelfRawTailRequiresKnownStockAndShape");
@@ -258,27 +332,32 @@ internal static class MerchantRelicSearchChecks
             return keep;
         }
 
-        int hits = 0, rejects = 0;
+        int hits = 0, rejects = 0, customHits = 0, changed = 0;
         for (ulong root = 0; root < 1024; root++)
         {
             bool keep = CheckTail(root), reference = body.Reference(root);
             if (!keep && reference) throw new InvalidDataException("ShelfRawTailFalseReject:" + root);
+            if (cpu.Matches(root) != reference) throw new InvalidDataException("ShelfCpuExtendedBagsDisagree:" + root);
+            bool customKeep = MerchantRelicQueryEvaluator.Evaluate(query.MerchantRelicConditions,
+                custom.Model.Authority, root).Disposition != SearchDisposition.NoMatch;
+            if (customCpu.SmallTailCpuMatcher(root) != customKeep) throw new InvalidDataException("ShelfCustomRemovedAfterShuffle:" + root);
+            if (customKeep) customHits++;
+            if (customKeep != reference) changed++;
             if (reference) hits++;
             if (!keep) rejects++;
         }
+        if (customHits == 0 || changed == 0) throw new InvalidDataException("ShelfCustomRemovalMustAffectSurvivors");
+        Console.WriteLine($"SHELF_CUSTOM_CPU_PASS roots=1024;hits={customHits};changedByRemoval={changed}");
         if (hits == 0 || rejects == 0) throw new InvalidDataException("ShelfRawTailPositiveAndNegativeCoverage");
         Console.WriteLine($"SHELF_RAW_TAIL_CPU_PASS roots=1024;hits={hits};gateRejects={rejects};crossLane=true;unknownStockBypass=true");
     }
 
     private static FilterBodyDescription SelectShelfGpu(PreparedSearch request)
     {
-        var plan = FamilyExecutionCoordinator.Plan(request, gpuAvailable: true, gpuFloat64Available: false);
-        var stage = plan.OrderedFamilies.SingleOrDefault(family => family.Coverage.Contains(MerchantRelicCondition.Domain));
+        var stage = FamilyExecutionCoordinator.CreateRegisteredFamilies(request, gpuAvailable: true, gpuFloat64Available: false)
+            .SingleOrDefault(family => family.Coverage.Contains(MerchantRelicCondition.Domain));
         if (stage?.UsesGpu != true || stage.NumericRequirements != GpuNumericRequirements.Int64)
             throw new InvalidDataException("Production plan must select the pure integer ordinary shelf GPU stage");
-        if (FamilyExecutionCoordinator.Plan(request, gpuAvailable: false).OrderedFamilies.Any(family =>
-            family.Coverage.Contains(MerchantRelicCondition.Domain)))
-            throw new InvalidDataException("CPU-only ordinary shelf must keep the Exact obligation");
         return stage;
     }
 

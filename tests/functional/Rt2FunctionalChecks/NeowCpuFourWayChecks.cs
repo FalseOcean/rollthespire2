@@ -114,6 +114,11 @@ internal static class NeowCpuFourWayChecks
                 var roots = group == 0 ? Vector256.Create(0UL, ulong.MaxValue, 1UL, ulong.MaxValue - offset) :
                     Vector256.Create(random.NextUInt64(), random.NextUInt64(), random.NextUInt64(), random.NextUInt64());
                 var raw = NeowCpuFourWayPreGate.FirstDraws(roots);
+                ulong seat = (ulong)(group % 4);
+                var seatDraws = NeowCpuFourWayPreGate.FirstDraws(roots, seat);
+                for (int lane = 0; lane < 4; lane++)
+                    Check(seatDraws.GetElement(lane) == new Xoshiro256StarStar(unchecked(roots.GetElement(lane) + offset + seat)).NextUInt64(),
+                        "Party first draw includes the selected seat offset");
                 for (int bound = 1; bound <= 64; bound++)
                 {
                     var ranks = NeowCpuFourWayPreGate.Ranks(raw, bound);

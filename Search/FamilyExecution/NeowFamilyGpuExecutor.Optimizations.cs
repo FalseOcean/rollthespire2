@@ -40,18 +40,38 @@ internal sealed partial class NeowFamilyGpuExecutor
     internal static bool SupportsDrawIntervals(NeowFamilyGpuPlan plan, bool compact)
     {
         if (plan.IsMultiplayer) return false;
-        if (!compact && plan.UsesStagedDense && plan.Meta[39] is > 0 and <= 10 &&
-            NeowStaticDrawGateCompiler.TryCompileRanks((int)plan.Meta[39],
-                i => (plan.Meta[69] & (1u << i)) == 0 && plan.Meta[71 + i] != uint.MaxValue, 2, out _,
-                binary64: plan.UsesChildShuffle)) return true;
+        if (!compact && plan.UsesStagedDense && CompileOfferInterval(plan) is not null) return true;
         if (plan.ModernTransformGate is not null)
             return NeowModernTransformGate.CompileIntervals(plan) is not null;
-        return plan.UsesLeafyPreGate && plan.Conditions[20] == 2 &&
-            NeowStaticDrawGateCompiler.TryCompilePool(plan.Strike, (int)plan.Meta[58], [plan.Conditions[21]], 2, out _) &&
-            NeowStaticDrawGateCompiler.TryCompilePool(plan.Strike, (int)plan.Meta[58], [plan.Conditions[22]], 2, out _) &&
-            NeowStaticDrawGateCompiler.TryCompilePool(plan.Defend, (int)plan.Meta[59], [plan.Conditions[21]], 2, out _) &&
-            NeowStaticDrawGateCompiler.TryCompilePool(plan.Defend, (int)plan.Meta[59], [plan.Conditions[22]], 2, out _);
+        return CompileLeafyIntervals(plan) is not null;
     }
+
+    internal static NeowStaticDrawGateCompiler.Gate? CompileOfferInterval(NeowFamilyGpuPlan plan) =>
+        plan.Meta[39] is > 0 and <= 10 && NeowStaticDrawGateCompiler.TryCompileRanks((int)plan.Meta[39],
+            i => (plan.Meta[69] & (1u << i)) == 0 && plan.Meta[71 + i] != uint.MaxValue, 2, out var gate,
+            binary64: plan.UsesChildShuffle) ? gate : null;
+
+    internal sealed record LeafyIntervals(NeowStaticDrawGateCompiler.Gate Strike0, NeowStaticDrawGateCompiler.Gate Strike1,
+        NeowStaticDrawGateCompiler.Gate Defend0, NeowStaticDrawGateCompiler.Gate Defend1)
+    {
+        internal IEnumerable<NeowStaticDrawGateCompiler.Interval> StrikeIntervals =>
+            Strike0.Intervals.Concat(Strike1.Intervals);
+    }
+
+    internal static NeowTransformFirstDraw? CompileTransformFirstDraw(NeowFamilyGpuPlan plan)
+    {
+        var ranges = plan.ModernTransformGate is { } shared
+            ? shared.RequiredFirstDrawIntervals(plan) : CompileLeafyIntervals(plan)?.StrikeIntervals;
+        return ranges is null ? null : NeowTransformFirstDraw.TryCreate(ranges);
+    }
+
+    internal static LeafyIntervals? CompileLeafyIntervals(NeowFamilyGpuPlan plan) =>
+        plan.UsesLeafyPreGate && plan.Conditions[20] == 2 &&
+        NeowStaticDrawGateCompiler.TryCompilePool(plan.Strike, (int)plan.Meta[58], [plan.Conditions[21]], 2, out var s0) &&
+        NeowStaticDrawGateCompiler.TryCompilePool(plan.Strike, (int)plan.Meta[58], [plan.Conditions[22]], 2, out var s1) &&
+        NeowStaticDrawGateCompiler.TryCompilePool(plan.Defend, (int)plan.Meta[59], [plan.Conditions[21]], 2, out var d0) &&
+        NeowStaticDrawGateCompiler.TryCompilePool(plan.Defend, (int)plan.Meta[59], [plan.Conditions[22]], 2, out var d1)
+            ? new(s0!, s1!, d0!, d1!) : null;
 
     private string ApplyOptimizations(string source, int stage)
     {
@@ -66,17 +86,41 @@ internal sealed partial class NeowFamilyGpuExecutor
             const string entry = "#else\nvoid main() {\n    uint first=gl_GlobalInvocationID.x*8u;";
             source = source.Replace("\r\n", "\n", StringComparison.Ordinal);
             if (!source.Contains(entry, StringComparison.Ordinal)) throw new InvalidOperationException("N.DenseSuffixProductsEntryMissing");
-            string body = FamilyGpuComputeUtility.LoadEmbeddedShader("NeowDenseSuffixProducts.glsl")
+            string body;
+            string root;
+            if (_optimizations.CompatibleSeedHash)
+            {
+                body = FamilyGpuComputeUtility.LoadEmbeddedShader("NeowCompatibleSuffixProducts.glsl");
+                root = "        uint64_t root = prefix ^ suffix_product(suffix);\n        root = root * prime2() + prime3();";
+            }
+            else
+            {
+                string traversal = FamilyGpuComputeUtility.LoadEmbeddedShader(_optimizations.SuffixTiles ? "NeowSuffixTiles.glsl" : "NeowSuffixStride.glsl");
+                string helpers = _optimizations.FourSuffixTiles ? FamilyGpuComputeUtility.LoadEmbeddedShader("NeowFourSuffixTiles.glsl") : "";
+                string fourTiles = _optimizations.FourSuffixTiles ? "    if (check_four_suffix_tiles(group, offset, count, firstLowPair, prefix)) return;\n" : "";
+                body = FamilyGpuComputeUtility.LoadEmbeddedShader("NeowDenseSuffixProducts.glsl")
+                    .Replace("__RT2_SUFFIX_ENUMERATION__", traversal.TrimEnd('\r', '\n'), StringComparison.Ordinal)
+                    .Replace("__RT2_SUFFIX_TILE_HELPERS__", helpers, StringComparison.Ordinal)
+                    .Replace("__RT2_CHECK_FOUR_TILES__", fourTiles, StringComparison.Ordinal);
+                root = "        uint64_t root = prefix ^ (upperProduct + (suffix_product(lowPair) << 16u));\n        root = rotl64(root, 23u) * prime2() + prime3();";
+            }
+            string candidate = FamilyGpuComputeUtility.LoadEmbeddedShader("NeowSuffixCandidate.glsl")
+                .Replace("__RT2_SUFFIX_ROOT__", root, StringComparison.Ordinal);
+            body = body
+                .Replace("__RT2_SUFFIX_CANDIDATE__", candidate.TrimEnd('\r', '\n'), StringComparison.Ordinal)
+                .Replace("__RT2_SUFFIX_AVALANCHE__", FamilyGpuComputeUtility.LoadEmbeddedShader("NeowSuffixAvalanche.glsl").TrimEnd('\r', '\n'), StringComparison.Ordinal)
+                .Replace("__RT2_SUFFIX_WRITE__", FamilyGpuComputeUtility.LoadEmbeddedShader("NeowSuffixWrite.glsl").TrimEnd('\r', '\n'), StringComparison.Ordinal)
                 .Replace("__RT2_SUFFIX_TABLE_OFFSET__", NeowPrefixHashCache.SuffixProducts.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
             source = source.Replace(entry, "#elif N_STAGE == 0\n" + body + "\n" + entry, StringComparison.Ordinal);
         }
         if (CurseFirstEnabled)
             source = source.Replace("#define N_INTERNAL_ORDER 0", "#define N_INTERNAL_ORDER 1", StringComparison.Ordinal);
         source = source.Replace("/*__RT2_N_INTERNAL_FILTER_ORDER__*/", _curseFirstPlan.Source, StringComparison.Ordinal);
-        if (stage is 0 or 3 && _plan.ModernTransformGate is { } gate)
+        if ((stage is 0 or 3 || !_privateInput && stage == _optimizations.LeafyCheckpointStage) && _plan.ModernTransformGate is { } gate)
             source = ApplyModernTransformGate(source, gate.ShaderSource(_plan, UsesLeafyLazy, _optimizations.DrawIntervals));
         return _optimizations.DrawIntervals && (_plan.DirectNestedMode != 103 || stage == 0)
-            ? ApplyDrawIntervals(source, stage, _plan) : source;
+            ? ApplyDrawIntervals(source, stage, _plan,
+                _privateInput ? null : _optimizations.LeafyCheckpointStage) : source;
     }
 
     private static string ApplyModernTransformGate(string source, string helperSource)
@@ -91,15 +135,12 @@ internal sealed partial class NeowFamilyGpuExecutor
 
     // Modern solo curse draws use game binary64. Leafy and historical curse
     // draws retain the integer map consumed by their corresponding replay.
-    internal static string ApplyDrawIntervals(string source, int stage, NeowFamilyGpuPlan plan)
+    internal static string ApplyDrawIntervals(string source, int stage, NeowFamilyGpuPlan plan, int? leafyCheckpointStage = null)
     {
-        if (plan.IsMultiplayer || stage is not (0 or 3)) return source;
+        if (plan.IsMultiplayer || stage is not (0 or 3) && stage != leafyCheckpointStage) return source;
         source = source.Replace("\r\n", "\n", StringComparison.Ordinal);
         var helpers = new System.Text.StringBuilder();
-        if (stage == 0 && plan.Meta[39] is > 0 and <= 10 &&
-            NeowStaticDrawGateCompiler.TryCompileRanks((int)plan.Meta[39],
-                i => (plan.Meta[69] & (1u << i)) == 0 && plan.Meta[71 + i] != uint.MaxValue, 2, out var curse,
-                binary64: plan.UsesChildShuffle))
+        if ((stage == 0 || stage == leafyCheckpointStage) && CompileOfferInterval(plan) is { } curse)
         {
             helpers.Append("bool rt2_interval_curse(uint64_t root) {\n")
                 .Append(" uint64_t s=root+plan_u64(31u)+make_u64(0x7f4a7c15u,0x9e3779b9u);\n")
@@ -109,24 +150,60 @@ internal sealed partial class NeowFamilyGpuExecutor
             if (!source.Contains(predicate, StringComparison.Ordinal)) throw new InvalidOperationException("N.IntervalCurseSeamChanged");
             source = source.Replace(predicate, "rt2_interval_curse(root)", StringComparison.Ordinal);
         }
-        if (plan.UsesLeafyPreGate && plan.Conditions[20] == 2 &&
-            NeowStaticDrawGateCompiler.TryCompilePool(plan.Strike, (int)plan.Meta[58], [plan.Conditions[21]], 2, out var s0) &&
-            NeowStaticDrawGateCompiler.TryCompilePool(plan.Strike, (int)plan.Meta[58], [plan.Conditions[22]], 2, out var s1) &&
-            NeowStaticDrawGateCompiler.TryCompilePool(plan.Defend, (int)plan.Meta[59], [plan.Conditions[21]], 2, out var d0) &&
-            NeowStaticDrawGateCompiler.TryCompilePool(plan.Defend, (int)plan.Meta[59], [plan.Conditions[22]], 2, out var d1))
+        var pair = CompileLeafyIntervals(plan);
+        bool checkpoint = leafyCheckpointStage.HasValue;
+        const string leafyHeader = "bool rt2_interval_leafy(uint64_t root) {\n uint64_t seed=root+plan_u64(37u);\n";
+        if (checkpoint && stage == 0)
         {
-            // Overrides can isolate lazy initialization. Intervals alone
-            // initialize the same four words as the original Leafy gate.
-            helpers.Append("bool rt2_interval_leafy(uint64_t root) {\n uint64_t seed=root+plan_u64(37u);\n uint64_t first,second;\n")
-                .Append("#if RT2_N_LEAFY_LAZY\n uint64_t mix=seed+make_u64(0x7f4a7c15u,0x9e3779b9u); uint64_t initial_s1=splitmix_next(mix);\n")
+            var firstDraw = CompileTransformFirstDraw(plan) ?? throw new InvalidOperationException("N.TransformFirstDrawUnavailable");
+            helpers.Append(leafyHeader)
+                .Append(" uint64_t mix=seed+make_u64(0x7f4a7c15u,0x9e3779b9u);\n")
+                .Append(" uint approx=uint(splitmix_next(mix)>>32u)*5760u;\n return ")
+                .Append(firstDraw.MayMatchExpression()).Append(";\n}\n");
+        }
+        else if (pair is not null)
+        {
+            helpers.Append(leafyHeader);
+            helpers.Append(" uint64_t first,second;\n#if RT2_N_LEAFY_LAZY\n uint64_t mix=seed+make_u64(0x7f4a7c15u,0x9e3779b9u); uint64_t initial_s1=splitmix_next(mix);\n")
                 .Append(" first=(rotl64(initial_s1*uint64_t(5u),7u)*uint64_t(9u))>>11u;\n#else\n RngState r=rng_initialize(seed); first=next_u64(r)>>11u;\n#endif\n")
-                .Append(" bool a=").Append(s0!.GlslExpression("first")).Append(", b=").Append(s1!.GlslExpression("first")).Append("; if(!a&&!b)return false;\n")
+                .Append(" bool a=").Append(pair.Strike0.GlslExpression("first")).Append(", b=").Append(pair.Strike1.GlslExpression("first")).Append("; if(!a&&!b)return false;\n")
                 .Append("#if RT2_N_LEAFY_LAZY\n mix=seed; uint64_t initial_s0=splitmix_next(mix); mix+=make_u64(0x7f4a7c15u,0x9e3779b9u); uint64_t initial_s2=splitmix_next(mix);\n")
                 .Append(" second=(rotl64((initial_s1^initial_s2^initial_s0)*uint64_t(5u),7u)*uint64_t(9u))>>11u;\n#else\n second=next_u64(r)>>11u;\n#endif\n")
-                .Append(" return (a&&(").Append(d1!.GlslExpression("second")).Append("))||(b&&(").Append(d0!.GlslExpression("second")).Append("));\n}\n");
-            const string call = "if (leafy_pre_gate(root) &&";
-            if (stage == 0) source = source.Replace(call, "if (rt2_interval_leafy(root) &&", StringComparison.Ordinal);
-            else source = source.Replace("if (!leafy_pre_gate(root)) return false;", "if (!rt2_interval_leafy(root)) return false;", StringComparison.Ordinal);
+                .Append(" return (a&&(").Append(pair.Defend1.GlslExpression("second")).Append("))||(b&&(").Append(pair.Defend0.GlslExpression("second")).Append("));\n}\n");
+        }
+        if (checkpoint || pair is not null)
+        {
+            string exact = plan.ModernTransformGate is null ? "rt2_interval_leafy(root)" : "modern_transform_pre_gate(root)";
+            if (checkpoint && stage == 0)
+            {
+                // Every feasible pickup order needs one of the compiled first-draw intervals.
+                const string dense = "if (leafy_pre_gate(root) && rt2_interval_curse(root))";
+                if (!source.Contains(dense, StringComparison.Ordinal)) throw new InvalidOperationException("N.LeafyStrikeCheckpointDenseSeam");
+                source = source.Replace(dense, "if (rt2_interval_leafy(root))", StringComparison.Ordinal);
+            }
+            else if (stage == 4 && stage == leafyCheckpointStage)
+            {
+                // Recheck both transformations and the offer on the compacted root before
+                // applying the original final-curse predicate and passing it to the pair.
+                const string compact = "if(!internal_final_curse_gate(root)) continue;";
+                if (!source.Contains(compact, StringComparison.Ordinal)) throw new InvalidOperationException("N.LeafyStrikeCheckpointCompactSeam");
+                source = source.Replace(compact,
+                    $"if(!{exact} || !rt2_interval_curse(root) || !internal_final_curse_gate(root)) continue;",
+                    StringComparison.Ordinal);
+            }
+            else if (stage == 1 && stage == leafyCheckpointStage)
+            {
+                // Stage 1 reads the original dense checkpoint directly when stage 4
+                // is absent. Restore its exact predicates before the pair shuffle.
+                const string root = "uint64_t root=make_u64(curse_survivors.values[src+1u],curse_survivors.values[src+2u]);";
+                if (!source.Contains(root, StringComparison.Ordinal)) throw new InvalidOperationException("N.LeafyStrikeCheckpointCompactSeam");
+                source = source.Replace(root, root + $"\n        if (!{exact} || !rt2_interval_curse(root)) continue;",
+                    StringComparison.Ordinal);
+            }
+            else if (stage == 0 && pair is not null)
+                source = source.Replace("if (leafy_pre_gate(root) &&", "if (rt2_interval_leafy(root) &&", StringComparison.Ordinal);
+            else if (pair is not null)
+                source = source.Replace("if (!leafy_pre_gate(root)) return false;", "if (!rt2_interval_leafy(root)) return false;", StringComparison.Ordinal);
         }
         const string anchor = "#if N_DIRECT_NESTED == 101";
         int insert = source.IndexOf(anchor, StringComparison.Ordinal);

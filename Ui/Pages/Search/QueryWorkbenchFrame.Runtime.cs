@@ -9,7 +9,7 @@ namespace RolltheSpire2.Ui.Pages.Search;
 
 internal sealed partial class QueryWorkbenchFrame
 {
-    private Control? _runtimeSurface, _firstEtaPanel;
+    private Control? _runtimeSurface, _firstEtaPanel, _scanSpeedPanel;
     private Label? _activeGpuBatch;
     private readonly Label?[] _runValues = new Label?[4];
     private SearchProgressSnapshot? _lastProgress;
@@ -54,6 +54,7 @@ internal sealed partial class QueryWorkbenchFrame
         for(int i=0;i<keys.Length;i++)
         {
             var panel = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            if (i == 0) _scanSpeedPanel = panel;
             panel.AddThemeStyleboxOverride("panel", _p.ContentBox(0));
             if (i < 3) _liveReadings!.AddChild(panel);
             else { _firstEtaPanel = panel; _estimateContent!.AddChild(panel); }
@@ -70,17 +71,40 @@ internal sealed partial class QueryWorkbenchFrame
         runtimeColumn.AddChild(_activeGpuBatch);
         _resultSurface=new ScrollContainer {SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode=ScrollContainer.ScrollMode.Disabled};
         _runtimeSurface.AddChild(_resultSurface);
+        var resultsColumn = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _resultSurface.AddChild(resultsColumn);
+        _explainIssue = _p.Button(_text.Get("issues.explain_action"));
+        _explainIssue.Name = "ExplainSearchIssue";
+        _explainIssue.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
+        _explainIssue.Visible = false;
+        resultsColumn.AddChild(_explainIssue);
+        _issueExplanation = _p.Label("", 16, true);
+        _issueExplanation.Name = "SearchIssueExplanation";
+        _issueExplanation.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _issueExplanation.Visible = false;
+        resultsColumn.AddChild(_issueExplanation);
+        _explainIssue.Pressed += () =>
+        {
+            _issueExplanation.Visible = !_issueExplanation.Visible;
+            _explainIssue.Text = _text.Get(_issueExplanation.Visible ? "issues.hide_details" : "issues.explain_action");
+        };
         _resultRows=new VBoxContainer {SizeFlagsHorizontal=SizeFlags.ExpandFill};
-        _resultRows.AddThemeConstantOverride("separation",10);_resultSurface.AddChild(_resultRows);
+        _resultRows.AddThemeConstantOverride("separation",10);resultsColumn.AddChild(_resultRows);
         // Planner diagnostics remain available in logs; omit the advanced UI for now.
         UpdateRuntimeStats(); UpdateRuntimeVisibility();
     }
     private void UpdateRuntimeVisibility()
     {
         UpdateExecutionOrderAvailability();
-        if (_liveReadingsHeading is not null) _liveReadingsHeading.Visible = _showResults;
-        if (_liveReadings is not null) _liveReadings.Visible = _showResults;
-        if (_firstEtaPanel is not null) _firstEtaPanel.Visible = _showResults;
+        bool hasReadings = _showResults && (_persistence.Runtime.Receiving || _lastProgress is not null);
+        if (_liveReadingsHeading is not null) _liveReadingsHeading.Visible = hasReadings && _persistence.Runtime.Receiving;
+        if (_liveReadings is not null) _liveReadings.Visible = hasReadings;
+        if (_scanSpeedPanel is not null) _scanSpeedPanel.Visible = _persistence.Runtime.Receiving || _currentScanningSpeed is not null;
+        if (_estimateContent is not null) _estimateContent.Visible = !_showResults || _runEta is not null;
+        bool showFamilyEstimates = !_showResults || _familyEntries.Count > 0;
+        if (_familyRows is not null) _familyRows.Visible = showFamilyEstimates;
+        if (_familyHeading is not null) _familyHeading.Visible = showFamilyEstimates;
+        if (_firstEtaPanel is not null) _firstEtaPanel.Visible = _showResults && _displayedRunEta?.FirstResultMeanMs is not null;
     }
 
     private void UpdateRuntimeStats()
@@ -88,7 +112,7 @@ internal sealed partial class QueryWorkbenchFrame
         var progress=_lastProgress;
         if (_activeGpuBatch is { } batchLabel && GodotObject.IsInstanceValid(batchLabel))
         {
-            batchLabel.Visible = progress?.ActiveGpuRootBatchSize is > 0;
+            batchLabel.Visible = _persistence.Runtime.Receiving && progress?.ActiveGpuRootBatchSize is > 0;
             if (progress?.ActiveGpuRootBatchSize is int size && size > 0)
                 batchLabel.Text = _text.Format("workflow.active_gpu_root_batch",
                     size.ToString("N0", System.Globalization.CultureInfo.InvariantCulture));

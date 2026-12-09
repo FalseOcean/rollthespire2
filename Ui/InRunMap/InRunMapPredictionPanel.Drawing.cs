@@ -7,6 +7,7 @@ namespace RolltheSpire2.Ui.InRunMap;
 internal sealed partial class InRunMapPredictionPanel
 {
     private bool _recognitionDirty;
+    private string? _routeSaveNotice;
 
     // Native tools own the line, its rendering, network messages and save data.
     // The observer retains only the current local gesture, never old native ink.
@@ -71,9 +72,12 @@ internal sealed partial class InRunMapPredictionPanel
         var hits = _hits.ToArray(); var mode = _strokeMode;
         CancelStroke();
         if (DisplayedDraft is { } draft && hits.Length != 0 &&
-            draft.ApplyNativeStroke(hits, mode) == PredictorMapDraftEditResult.Changed)
-            Persistence.MapRouteNotebook.Local().Edit(Persistence.RouteBookKey.ForRun(_run),
+            (draft.ApplyNativeStroke(hits, mode) == PredictorMapDraftEditResult.Changed || _routeSaveNotice is not null))
+        {
+            bool saved = Persistence.MapRouteNotebook.Local().Edit(Persistence.RouteBookKey.ForRun(_run),
                 b => b.NativeDrawn[_actIndex] = draft.Selected.ToArray());
+            _routeSaveNotice = saved ? null : draft.Selected.Length == 0 ? "predictor.map.clear_unsaved" : "predictor.map.route_unsaved";
+        }
         _message = null;
         UpdateStatus();
     }
@@ -82,8 +86,10 @@ internal sealed partial class InRunMapPredictionPanel
     {
         if (!_featureEnabled) return;
         CancelStroke(); CloseInformation();
+        bool hadPlan = DisplayedDraft?.Selected.Length > 0 || _routeSaveNotice is not null;
         foreach (var draft in _drafts.Values) draft.Reset();
-        Persistence.MapRouteNotebook.Local().Edit(Persistence.RouteBookKey.ForRun(_run), b => b.NativeDrawn.Remove(_actIndex));
+        bool saved = Persistence.MapRouteNotebook.Local().Edit(Persistence.RouteBookKey.ForRun(_run), b => b.NativeDrawn.Remove(_actIndex));
+        _routeSaveNotice = !saved && hadPlan ? "predictor.map.clear_unsaved" : null;
         _prediction.ClearPlans();
         _presenter = new(_prediction, _names, _text);
         ClearAnnotations(); _message = null;

@@ -22,10 +22,12 @@ namespace RolltheSpire2.Ui.Pages.Search.Editors;
 
 internal sealed partial class NeowSearchEditor
 {
+    private (SeatDraft? Draft, ModelKey? Source) _displayedResult;
+
     private void RenderEditor()
     {
         _presentation.Begin();
-        Clear(_body); _body.Size = Size;
+        SearchEditorViewport.ClearPage(_body); _body.Size = Size;
         if (_removed > 0 || _allocationNotice.Length > 0)
         {
             _notice = Text(_body, _allocationNotice.Length > 0 ? _text.Get(_allocationNotice) :
@@ -75,24 +77,11 @@ internal sealed partial class NeowSearchEditor
         const float identityWidth = 276, gap = 20;
         const int identityColumns = 5;
         float resultsWidth = width - identityWidth - gap - 12;
-        Control Pane(float x, float paneWidth)
-        {
-            var scroll = new ScrollContainer { Name = x == 0 ? "NeowSources" : "NeowResults",
-                HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
-            void LayoutPane()
-            {
-                float top = guide.Size.Y + 8;
-                scroll.Position = new(x, top);
-                scroll.Size = new(paneWidth + 12, Math.Max(0, Size.Y - top));
-            }
-            guide.Resized += LayoutPane;
-            LayoutPane();
-            host.AddChild(scroll);
-            var content = new Control { CustomMinimumSize = new(paneWidth, 1) };
-            scroll.AddChild(content); return content;
-        }
-        var identity = Pane(0, identityWidth);
-        var results = Pane(identityWidth + gap, resultsWidth);
+        var identity = SearchEditorViewport.Rebuild(host, guide, "NeowSources", 0, identityWidth + 12, identityWidth, 8);
+        var results = SearchEditorViewport.Rebuild(host, guide, "NeowResults", identityWidth + gap, resultsWidth + 12, resultsWidth, 8);
+        if (_displayedResult != (_draft, _source))
+            results.GetParent<ScrollContainer>().ScrollVertical = 0;
+        _displayedResult = (_draft, _source);
         _presentation.Section(identity, 0, float.MaxValue / 4, _text.Get("layout.sources"));
         _presentation.Section(results, 0, float.MaxValue / 4, _text.Get("query.neow.results.benefits"));
         var bonesKey = BaseGameModelKeys.Relics.NeowsBones;

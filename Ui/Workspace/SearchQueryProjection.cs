@@ -25,20 +25,21 @@ internal static class SearchQueryProjection
         q.Players.Sum(p => CountConditions(p.Conditions) + (p.Offers.IsEmpty ? 0 : 1));
 
     internal static QueryHistoryEntry? Find(IEnumerable<QueryHistoryEntry> records, string key, string environment,
-        SearchEnvironmentSignature signature, bool known) => records.FirstOrDefault(record =>
+        SearchEnvironmentSignature signature, bool known, string? preferred = null) => records.Where(record =>
             record.QueryKey == key && record.EnvironmentFingerprint == environment &&
             (known ? SearchEnvironmentIdentity.Compare(record.EnvironmentSignature, signature).Status == SearchEnvironmentComparisonStatus.Same
-                : !record.EnvironmentKnown));
+                : !record.EnvironmentKnown)).OrderByDescending(record => record.Id == preferred)
+            .ThenByDescending(record => record.LastUsedAtUtc).FirstOrDefault();
 
     internal static QueryHistoryEntry Create(WorkbenchSearchDraft draft, SeedLibraryContext? context,
-        SearchEnvironmentSignature signature, string batchId, IEnumerable<QueryHistoryEntry> records)
+        SearchEnvironmentSignature signature, string batchId, IEnumerable<QueryHistoryEntry> records, string? recordId = null)
     {
         string key = QueryHistoryIdentity.Key(draft);
         bool known = SearchEnvironmentIdentity.IsComparable(signature);
         string environment = known ? QueryHistoryIdentity.EnvironmentKey(draft, signature) : "unknown:" + batchId;
         return new QueryHistoryEntry
         {
-            Id = QueryHistoryIdentity.AvailableRecordId(key, environment, records), QueryKey = key, IdentityVersion = 2,
+            Id = recordId ?? QueryHistoryIdentity.AvailableRecordId(key, environment, records), QueryKey = key, IdentityVersion = 2,
             EnvironmentKnown = known, EnvironmentFingerprint = environment,
             RuntimeEnvironmentFingerprint = known ? signature.Fingerprint : "",
             EnvironmentSignature = signature.Snapshot(), Draft = draft.ToPresetIntent(), Context = context

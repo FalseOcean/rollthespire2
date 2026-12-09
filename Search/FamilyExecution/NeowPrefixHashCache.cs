@@ -69,6 +69,24 @@ internal static class NeowPrefixHashCache
         }
     }
 
+    // Rotation distributes over XOR. Keep this 34^4 table lazy and separate from the fast 34^2 table.
+    internal static class RotatedSuffixProducts
+    {
+        internal static readonly uint[] Words = Create();
+        private static uint[] Create()
+        {
+            var words = new uint[SuffixProducts.Offset + 2 * (int)BlockSize];
+            for (uint suffix = 0; suffix < BlockSize; suffix++)
+            {
+                ulong product = BitOperations.RotateLeft(unchecked(EncodeTail4(suffix) * Prime1), 23);
+                int at = SuffixProducts.Offset + 2 * (int)suffix;
+                words[at] = (uint)product;
+                words[at + 1] = (uint)(product >> 32);
+            }
+            return words;
+        }
+    }
+
     internal static ulong EncodeFirst8(ulong blockOrdinal)
     {
         if (blockOrdinal >= PrefixCount) throw new ArgumentOutOfRangeException(nameof(blockOrdinal));

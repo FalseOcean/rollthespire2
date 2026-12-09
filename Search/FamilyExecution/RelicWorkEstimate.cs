@@ -56,9 +56,24 @@ internal static class RelicWorkEstimate
             FormattableString.Invariant($"CapsuleOnly={gpu.CapsuleOnly};ShopActive32={reach:G9};HeadWorkOnce={heads:G9};MaximumRouteDraws={m[7]};Orders={orders};EligibleLanesUpperEnvelope;SharedRootDecodeWithinR;ExistingRShuffleAndTrackedAnchors;NumericalVariant={gpu.NumericalVariant};NoHostTransport"));
     }
 
+    // Probability that at least one of the issued lanes still needs each draw.
+    // In the ordinary bag no required entry may freeze outside FirstN. An
+    // ordered Shop survivor must instead have drawn exactly the next identity.
+    internal static double PrefixDraws(int length, int limit, int required, bool orderedShop, int lanes)
+    {
+        double reach = 1, draws = 0;
+        for (int i = 0; i < limit; i++)
+        {
+            draws += lanes == 1 ? reach : 1 - Math.Pow(1 - reach, lanes);
+            int remaining = length - i;
+            reach *= orderedShop ? 1d / remaining : Math.Max(0d, remaining - required) / remaining;
+        }
+        return draws;
+    }
+
     internal static FamilyPhysicalQuote? Ordinary(RelicFamilyPlan plan,
         FamilyPhysicalQuoteRequest geometry, FamilyExpectedFilteringCostProjection? expected,
-        bool cpu, int workers = 1, bool referenceMatcher = false)
+        bool cpu, int workers = 1, bool referenceMatcher = false, int? preparedOrderedShop = null)
     {
         double shuffle = 0, tracked = 0;
         int last = Math.Min(plan.LastRequiredBucket, plan.Pool.BucketCount - 1);
@@ -97,6 +112,20 @@ internal static class RelicWorkEstimate
         string workClass = shopDepth == 0 ? "R.Tracked" : plan.Predicates.Any(p => p.Lane < 3) ? "R.TrackedShop" : "R.ShopPrefix";
         string basis = FormattableString.Invariant($"R.FamilyCostClosure.20260913;Shuffle={shuffle:G9};TrackedUpdates={tracked:G9};ShopDraws={shopDraws:G9};Probes={probes:G9};RuntimeBucketLengths;OneSharedTraversal;FullPathGpuEnvelope;ReferenceMatcher={referenceMatcher};AlwaysReject={plan.AlwaysReject}");
         if (cpu) return FamilyCoarsePricing.Cpu("R.Relic", workClass, ns, workers, geometry, basis);
+        uint mask = plan.RequiredPrefixMask();
+        int shopDrawCount = preparedOrderedShop ?? plan.CompileOrderedShopDraws()?.Length ?? 0;
+        bool directShop = shopDrawCount > 0;
+        if (mask != 0 || directShop)
+        {
+            int length = plan.Pool.BucketLengths[last];
+            int limit = directShop ? Math.Min(length - 1, shopDrawCount) : length - plan.Predicates[0].RangeValue;
+            double issued = PrefixDraws(length, limit, System.Numerics.BitOperations.PopCount(mask), directShop, 32);
+            // One child fork, then a scalar selected-index or mask test per
+            // live draw. Keep the existing independent compact-root decode.
+            ns = (geometry.CompactInput ? CompactTrackedBase : .09) + .006 * (last + 1) + .018 * issued;
+            workClass = directShop ? "R.OrderedShopDraws" : "R.RequiredPrefixMask";
+            basis = FormattableString.Invariant($"ParentDraws={last + 1};ChildForks=1;IssuedPrefixDraws32={issued:G9};NoPerEntryPermutation;Reference=ModernPrefix4060");
+        }
         var quote = FamilyCoarsePricing.Gpu("R.Relic", workClass, ns, RelicFamilyGpuExecutor.Capacity, geometry, basis, 390);
         // Retain the existing compact underfill envelope separately from the
         // per-input loop estimate. Submission/materialization remain downstream.

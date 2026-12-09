@@ -14,6 +14,17 @@ internal sealed partial class SearchWorkspace
     private readonly Dictionary<(string History, string Query, string Snapshot, string Seed), SearchResultAction> _pendingResultActions = [];
     internal SearchResultBatch? ResultBatch => _resultBatch;
 
+    internal void ReturnToLastSearchResults()
+    {
+        if (_lastSearch is not { } last) return;
+        _workspace = last;
+        _lastSearch = null;
+        string batchKey = last.ActiveHistoryId.Length > 0 ? last.ActiveHistoryId : last.ResultBatchId;
+        InstallBatch(_processBatches.GetValueOrDefault(batchKey) ??
+            new(last.ResultBatchId, last.ActiveHistoryId, last.ResultDraft, last.ResultContext, last.Results));
+        ResultsRevision++;
+    }
+
     private WorkbenchSearchDraft FreezeDraft(WorkbenchSearchDraft draft) =>
         JsonSerializer.Deserialize<WorkbenchSearchDraft>(JsonSerializer.Serialize(draft.WithoutCapturedAuthority(), _json), _json)
         ?? throw new InvalidDataException("SearchResultDraftFreezeFailed");
@@ -27,8 +38,9 @@ internal sealed partial class SearchWorkspace
     {
         var frozen = FreezeDraft(draft);
         var resolution = ResolveSearchStart(frozen, plan);
-        var prepared = PrepareResultWorkspace(resolution.Plan.Model.CompiledSearch.SemanticFingerprint, frozen, context,
-            resolution.Plan.RunOptions.SkipExactValidation);
+        var prepared = PrepareResultRecord(resolution.Plan.Model.CompiledSearch.SemanticFingerprint, frozen, context,
+            resolution.Plan.RunOptions.SkipExactValidation, resolution.ExplicitOriginChangeId.Length > 0 &&
+                resolution.Continuation is null);
         var history = prepared.History;
         prepared.Batch.Start = new(prepared.Workspace.ResultDraft!, resolution.Plan, _environment.Snapshot(),
             history?.QueryKey ?? QueryHistoryIdentity.Key(frozen), history?.EnvironmentFingerprint ?? "",

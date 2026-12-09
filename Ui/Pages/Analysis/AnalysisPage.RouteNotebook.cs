@@ -9,6 +9,7 @@ internal sealed partial class AnalysisPage
     private readonly MapRouteNotebook _notebook = MapRouteNotebook.Local();
     private RouteBook? _routeBook;
     private RouteBookKey? _liveRouteKey;
+    private readonly Dictionary<string, string> _routeSaveNotices = [];
     private bool _hasSpoilsCard;
     private string? _liveRouteStamp;
 
@@ -16,7 +17,11 @@ internal sealed partial class AnalysisPage
     {
         var r = LastRequest!;
         var key = _liveRouteKey ?? new RouteBookKey(LastFacts!.CanonicalSeed, r.Ascension, r.PlayersCount, "");
-        if (_routeBook?.Key != key) _routeBook = _notebook.Read(key);
+        if (_routeBook?.Key != key)
+        {
+            _routeSaveNotices.Clear();
+            _routeBook = _notebook.Read(key);
+        }
         return _routeBook;
     }
 
@@ -42,7 +47,16 @@ internal sealed partial class AnalysisPage
             else b.MapShapes[variant] = shape;
         }
         Save(book);
-        _notebook.Edit(book.Key, Save);
+        if (_notebook.Edit(book.Key, Save)) _routeSaveNotices.Remove(variant);
+        else _routeSaveNotices[variant] = coords is null ? "predictor.map.clear_unsaved" : "predictor.map.route_unsaved";
+    }
+
+    private void RefreshRouteSaveNotice(int act, Godot.Label label, Godot.Button clear)
+    {
+        string? key = _routeSaveNotices.GetValueOrDefault(RouteVariant(act));
+        label.Visible = key is not null;
+        label.Text = key is null ? "" : Text(key);
+        if (key == "predictor.map.clear_unsaved") clear.Disabled = false;
     }
 
     private void RestoreDrawnRoute(MapPrediction map)
@@ -128,7 +142,8 @@ internal sealed partial class AnalysisPage
             _wbPage = run.CurrentActIndex;
         if (changedBinding || run.CurrentActIndex + 1 != _lastSeenAct)
         {
-            _routeBook = _notebook.Read(key);
+            if (_routeBook?.Key != key) _routeSaveNotices.Clear();
+            if (_routeSaveNotices.Count == 0) _routeBook = _notebook.Read(key);
             for (int i = 1; i <= 3; i++) InvalidateRouteMap(i);
         }
         _lastSeenAct = run.CurrentActIndex + 1;

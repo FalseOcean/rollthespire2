@@ -26,7 +26,7 @@ internal sealed class AncientOptionFamilyPlan
     private readonly Beta109WorldGenerationSnapshot _generation;
     private readonly NeowSearchFilter _filter;
     private readonly ActBinding[] _acts;
-    private sealed record NumericalRow(ushort AncientId, WorldFastActPlan Fast);
+    private sealed record NumericalRow(ushort AncientId, WorldFastActPlan Fast, AncientOptionDarvDraw? Darv);
     private sealed record ActBinding(int Act, ModelKey[] Keys, bool CoversPossibleOwners, bool Exact, NumericalRow[] NumericalRows);
     internal bool HasUsableAct => _acts.Any(act => act.CoversPossibleOwners && act.Keys.Length != 0);
     // Request-local static row inputs only; root-bound predictions are never cached.
@@ -52,6 +52,11 @@ internal sealed class AncientOptionFamilyPlan
     internal int PricingReferenceRows => _acts.Where(a => !a.Exact).Sum(a => a.Keys.Length);
     internal WorldFastAncientOptionPlan? SingleOptionPlan { get; }
     internal IReadOnlyList<WorldFastAncientOptionPlan> OptionPlans { get; }
+    internal IReadOnlyList<WorldFastAncientOptionPlan> CpuOptionPlans { get; }
+    private readonly HashSet<WorldFastAncientOptionPlan> _trackedDarv = [];
+    internal bool CpuTracksDarv(WorldFastAncientOptionPlan menu) => _trackedDarv.Contains(menu);
+    internal string CpuMenuRevision => (CpuOptionPlans.Count == OptionPlans.Count ? "" : ".EligibleMenus.20261209.v1") +
+        (_trackedDarv.Count == 0 ? "" : ".DarvGroupPositions.20261209.v1");
     internal bool UsesNumericalAct(int act) => _acts.Any(a => a.Act == act && a.Exact);
     internal string PricingSignature => string.Join('|', OptionPlans.Select(p =>
         $"{p.Generator}:s{p.MaxScratchCount}:" + string.Join(',', p.Pools.Select(pool => $"{pool.Role}={pool.Values.Length}"))));
@@ -79,6 +84,7 @@ internal sealed class AncientOptionFamilyPlan
             .Concat(e.AncientSeaGlassTargetFilters.Where(f => !f.IsEmpty).Select(f => f.Act)).Distinct().Order().ToArray();
         var compiled = new List<ActBinding>();
         var gates = new List<Beta110GpuAncientOptionPreGateGate>();
+        var excludedCpuMenus = new HashSet<WorldFastAncientOptionPlan>();
         bool gpu = request.Authority.PlayerSlotIndex >= 0 && request.Authority.PlayerSlotIndex < request.Authority.PlayersCount;
         foreach (int act in acts)
         {
@@ -103,15 +109,28 @@ internal sealed class AncientOptionFamilyPlan
             // SeaGlass target obligations retain their canonical reference path.
             bool legacyOptionsExact = legacy && exact && CanUseLegacyOptions(act, keys, fast);
             bool numerical = exact && (!legacy || legacyOptionsExact);
-            var rows = numerical ? keys.Select(key =>
+            var rows = new List<NumericalRow>();
+            if (numerical) foreach (var key in keys)
             {
                 ushort id = _ids[key];
-                return new NumericalRow(id, fast with {
+                var row = fast with {
                     AncientOptionPlans = fast.AncientOptionPlans.Where(p => p.AncientId == id).ToArray(),
                     AncientBranchOptionPredicates = fast.AncientBranchOptionPredicates.Where(p => p.AncientId == id).ToArray()
-                });
-            }).ToArray() : [];
-            compiled.Add(new(act, keys, true, numerical, rows));
+                };
+                AncientOptionDarvDraw? draw = null;
+                if (row.AncientOptionPlans is [var menu])
+                {
+                    if (!CanSupplyRequestedOptions(row, menu))
+                    {
+                        excludedCpuMenus.Add(menu);
+                        continue;
+                    }
+                    draw = AncientOptionDarvDraw.Compile(row, menu);
+                    if (draw is not null) _trackedDarv.Add(menu);
+                }
+                rows.Add(new(id, row, draw));
+            }
+            compiled.Add(new(act, keys, true, numerical, rows.ToArray()));
             gpu &= exact;
             foreach (var key in keys)
             {
@@ -141,10 +160,15 @@ internal sealed class AncientOptionFamilyPlan
         _referenceRows = referenceRows.ToFrozenDictionary();
         SingleOptionPlan = gates.Count == 1 ? gates[0].OptionPlan : null;
         OptionPlans = gates.Where(g => g.OptionPlan is not null).Select(g => g.OptionPlan!).ToArray();
+        CpuOptionPlans = excludedCpuMenus.Count == 0 ? OptionPlans : OptionPlans.Where(p => !excludedCpuMenus.Contains(p)).ToArray();
         ScratchWords = Math.Max(1, gates.Where(g => g.OptionPlan != null).Select(g => g.OptionPlan!.MaxScratchCount).DefaultIfEmpty(1).Max());
         Capacity = Math.Min(1 << 20, Math.Max(64, (32 * 1024 * 1024 / 4 / ScratchWords / 64) * 64));
         // CPU predicates and their projections are complete before optional GPU packing.
-        Survival = FamilyAuxiliaryEvidence.Read("A.AncientOption", "InitialSurvival", () => AncientOptionPhysicalPricing.ResolveSurvival(request),
+        Survival = FamilyAuxiliaryEvidence.Read("A.AncientOption", "InitialSurvival", () =>
+            _acts is [{ CoversPossibleOwners: true, Exact: true } act] &&
+            !e.AncientBranchConditions.Any(b => b.Act == act.Act) && !e.AncientSeaGlassTargetFilters.Any(f => !f.IsEmpty)
+                ? AncientOptionPhysicalPricing.ResolveUnscopedOffer(request, act.Act, act.Keys)
+                : AncientOptionPhysicalPricing.ResolveSurvival(request),
             FamilySurvivalProjection.Unresolved("A.AncientOption", "AuxiliarySurvivalFailed"), request.SnapshotFingerprint);
         Buffers = [];
         GpuPreparationIssue = !prepareGpu ? "CpuReferenceSelected" : !gpu || gates.Count == 0 ? "GpuPredicateNotAdmitted" : "";
@@ -240,6 +264,19 @@ internal sealed class AncientOptionFamilyPlan
         }
         return true;
     }
+    private static bool CanSupplyRequestedOptions(WorldFastActPlan row, WorldFastAncientOptionPlan menu)
+    {
+        // Every visible option in an exact numerical generator comes from its
+        // captured pools, including a hook's Proceed and Darv's Dusty Tome.
+        // A Sea Glass target is a different observation and is never tested here.
+        var available = menu.Pools.SelectMany(p => p.Values).ToHashSet();
+        foreach (var condition in row.AncientOptionPredicates)
+            if (condition.AlwaysReject || condition.All.Any(id => !available.Contains(id)) ||
+                condition.Any.Length > 0 && !condition.Any.Any(available.Contains)) return false;
+        return row.AncientBranchOptionPredicates.Length == 0 || row.AncientBranchOptionPredicates.Any(branch =>
+            !branch.OptionAlwaysReject && (branch.OptionAny.Length == 0 || branch.OptionAny.Any(available.Contains)));
+    }
+
     internal bool Matches(ulong root) => MatchesObserved(root, null);
     internal bool MatchesObserved(ulong root, Action<int, ModelKey?, string>? onUnresolved)
     {
@@ -260,6 +297,11 @@ internal sealed class AncientOptionFamilyPlan
             {
                 foreach (var row in act.NumericalRows)
                 {
+                    if (row.Darv is { } draw)
+                    {
+                        if (draw.Matches(root)) { pass = true; break; }
+                        continue;
+                    }
                     var result = Beta110AncientOptionFastStage.Evaluate(root, row.AncientId, row.Fast);
                     if (result.Evaluation == WorldFastAncientOptionEvaluation.ConservativeKeep)
                         throw new InvalidOperationException("A.CompiledExactProjectionFailed");

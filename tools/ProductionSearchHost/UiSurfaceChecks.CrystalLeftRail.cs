@@ -75,6 +75,15 @@ internal static partial class UiSurfaceChecks
                     string T(string key) => text.Get("predictor.crystal." + key);
                     panel.ShowSnapshot(capture, startDiscovery: false);
                     await Observe("entry-three-six", false);
+                    var status = (Label)typeof(CrystalSphereAssistantPanel).GetField("_status", flags)!.GetValue(panel)!;
+                    var empty = (Label)typeof(CrystalSphereAssistantPanel).GetField("_emptyState", flags)!.GetValue(panel)!;
+                    var stats = (Control)typeof(CrystalSphereAssistantPanel).GetField("_statistics", flags)!.GetValue(panel)!;
+                    Check(empty.IsVisibleInTree() && !status.IsVisibleInTree() && !stats.IsVisibleInTree(),
+                        language + " pending candidate pane shows its status once and idle speed stays hidden");
+                    panel.ApplyUpdate(new([], RolltheSpire2.Infrastructure.PredictionSessions.CrystalPredictionSession.DiscoveryStop.Failed,
+                        Error: new IOException("Injected crystal discovery failure")));
+                    Check(empty.IsVisibleInTree() && empty.Text == T("discovery_failed") && !status.IsVisibleInTree(),
+                        language + " failed discovery gives a single incomplete-search receipt");
                     Check(branch.ItemCount == capture.Branches.Length && capture.Branches.Select((item, index) =>
                         branch.GetItemText(index) == T(item.Mode)).All(value => value),
                         language + " entry popup retains complete localized branch names");

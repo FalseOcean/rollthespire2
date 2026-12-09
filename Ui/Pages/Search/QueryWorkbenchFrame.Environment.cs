@@ -44,7 +44,8 @@ internal sealed partial class QueryWorkbenchFrame
         {
             _loadFailed = true;
             _restoreFailure = error.Message;
-            _persistence.RecordPresentationFailure(error, "WorkbenchRestore");
+            if (_restoreFailure != "integration.draft_read_unavailable")
+                _persistence.RecordPresentationFailure(error, "WorkbenchRestore");
         }
     }
 

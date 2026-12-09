@@ -183,11 +183,13 @@ internal static partial class UiSurfaceChecks
             { Event = fallback, Occurrence = occurrence with { Candidates = [excludedCandidate, later] }, SelectedOccurrence = later,
                 AuthoredEvent = conditional, AuthoredActionsNotApplied = true } });
         eventData = presenter.Detail((0, point))!;
+        string RestoreLabel(ModelKey key) => M("event_restore") + " · " + names.Resolve(key, GameContentKind.Event);
+        var occurrenceActions = eventData.Sections.SelectMany(section => section.Choices).ToArray();
         check(!eventData.Sections.SelectMany(section => section.Choices).Any(choice => choice.Label == M("event_exclude")) &&
-            eventData.Sections.SelectMany(section => section.Choices).Count(choice => choice.Label == M("event_restore")) == 2,
+            occurrenceActions.Count(choice => choice.Label == RestoreLabel(conditional)) == 1 &&
+            occurrenceActions.Count(choice => choice.Label == RestoreLabel(unchangedExclusion.QueueEvent)) == 1,
             "excluded and inactive occurrences each offer restore while the proven unconditional successor cannot be excluded");
-        var restore = eventData.Sections.Single(section => section.Objects.Any(item => item.Key == conditional))
-            .Choices.Single(choice => choice.Label == M("event_restore"));
+        var restore = occurrenceActions.Single(choice => choice.Label == RestoreLabel(conditional));
         check(Apply(restore) &&
             session.Plans.Single().EventOccurrenceExclusions.SequenceEqual([unchangedExclusion]) &&
             session.Plans.Single().Event!.Actions.SequenceEqual([legacyAction]) && session.Plans.Single().Event!.Potions == legacyPotions,
@@ -211,13 +213,12 @@ internal static partial class UiSurfaceChecks
         Observe(eventNode with { Event = eventNode.Event! with
             { Occurrence = occurrence with { Candidates = [nowUnconditional] }, SelectedOccurrence = nowUnconditional } });
         eventData = presenter.Detail((0, point))!;
-        var retainedRow = eventData.Sections.Single(section => section.Objects.Any(item => item.Key == conditional));
-        check(retainedRow.Text == M("event_exclusion_inactive") &&
-            retainedRow.Choices.Single().Label == M("event_restore") &&
+        var restoreInactive = eventData.Sections.SelectMany(section => section.Choices).Single(choice => choice.Label == RestoreLabel(conditional));
+        check(restoreInactive.Enabled &&
             !eventData.Sections.SelectMany(section => section.Choices).Any(choice => choice.Label == M("event_exclude")) &&
             session.Plans.Single().EventOccurrenceExclusions.Contains(retainedExclusion),
             "a saved exclusion now matching a proven unconditional candidate retains inactive player provenance and only offers undo");
-        check(Apply(retainedRow.Choices.Single()) &&
+        check(Apply(restoreInactive) &&
             session.Plans.Single().EventOccurrenceExclusions.SequenceEqual([unchangedExclusion]) &&
             session.Plans.Single().Event!.Actions.SequenceEqual([legacyAction]) && session.Plans.Single().Event!.Potions == legacyPotions,
             "undoing an inactive now-unconditional occurrence removes only that saved exclusion and preserves event actions/potions");

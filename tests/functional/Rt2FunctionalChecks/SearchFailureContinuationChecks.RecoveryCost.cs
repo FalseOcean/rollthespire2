@@ -28,7 +28,7 @@ internal static partial class SearchFailureContinuationChecks
         Check(compiled.Success && compiled.Plan is not null, "cost fixture uses captured context and real execution compiler");
         var plan = compiled.Plan!;
         Console.WriteLine(FormattableString.Invariant(
-            $"SEARCH_RECOVERY_CADENCE checkpoint=SearchWorkspaceRuntime.ReceiveEachProcessFrame;workspaceSaveDebounceSeconds={SearchWorkspace.WorkspaceDebounceSeconds};source=Ui/Workspace/SearchWorkspaceRuntime.cs,Ui/Workspace/SearchWorkspace.cs;timingsExcludeDisk=true"));
+            $"SEARCH_RECOVERY_CADENCE checkpoint=SearchWorkspaceRuntime.ReceiveEachProcessFrame;workspaceSaveDebounceSeconds={SearchWorkspace.SearchCheckpointSeconds};source=Ui/Workspace/SearchWorkspaceRuntime.cs,Ui/Workspace/SearchWorkspace.cs;timingsExcludeDisk=true"));
         CheckRecoverySnapshotFreshness(plan);
         foreach (int failures in new[] { 0, 1000, 10000, 32000 }) MeasureRecoveryPayload(plan, failures);
         await MeasureSessionRecoveryCost(plan, injectFaults: false);
@@ -251,23 +251,18 @@ internal static partial class SearchFailureContinuationChecks
         long startedFlush = Stopwatch.GetTimestamp();
         store.FlushAll();
         double flushMs = Stopwatch.GetElapsedTime(startedFlush).TotalMilliseconds;
-        var options = (JsonSerializerOptions)typeof(SearchWorkspace).GetField("_json",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(store)!;
-        long startedSerialize = Stopwatch.GetTimestamp();
-        byte[] actualWorkspace = JsonSerializer.SerializeToUtf8Bytes(store.Workspace, options);
-        double serializeMs = Stopwatch.GetElapsedTime(startedSerialize).TotalMilliseconds;
-        string actualPath = Path.Combine(directory, "RolltheSpire2", "state", "search_workspace.json");
+        string state = Path.Combine(directory, "RolltheSpire2", "state");
+        string actualPath = Path.Combine(state, "search_workspace.json");
+        var files = new SearchHistoryFiles(state, new());
+        long recordBytes = Directory.EnumerateFiles(files.Folder(store.Workspace.ActiveHistoryId), "*.json")
+            .Sum(file => new FileInfo(file).Length);
         Check(store.LastPersistenceFailure is null && File.Exists(actualPath) &&
-            new FileInfo(actualPath).Length == actualWorkspace.LongLength,
-            "isolated real workspace flush includes indented history/current continuation representation");
-        long startedSave = Stopwatch.GetTimestamp();
-        AtomicFile.WriteAllBytes(Path.Combine(directory, "measured-workspace-copy.json"), actualWorkspace);
-        double saveMs = Stopwatch.GetElapsedTime(startedSave).TotalMilliseconds;
+            new FileInfo(actualPath).Length < recordBytes, "isolated recovery obligations are stored in the owning record");
         var restored = new SearchWorkspace(directory, false);
         Check(restored.DisplayPendingCandidates.Count == count && restored.Workspace.ResultContinuation!.NextOrdinal == count,
             "actual isolated workspace restart preserves all near-capacity pending identities and cursor");
         Console.WriteLine(FormattableString.Invariant(
-            $"SEARCH_RECOVERY_WORKSPACE pending={count};compactSnapshotBytes={compactBytes};accountedCompactRecordBytes={ledger.CapturePendingPayload().Bytes};defaultAllowanceBytes={ProductionSearchSession.DefaultPendingPayloadLimitBytes};approxRetainedManagedBytes={approximateRetained};retentionAndAccountingMs={accountingTicks * 1000d / Stopwatch.Frequency:F3};indentedWorkspaceBytes={actualWorkspace.Length};serializeMs={serializeMs:F3};atomicSaveMs={saveMs:F3};fullFlushAllMs={flushMs:F3};memoryIsApproximate=true;diskPath={actualPath}"));
+            $"SEARCH_RECOVERY_WORKSPACE pending={count};compactSnapshotBytes={compactBytes};accountedCompactRecordBytes={ledger.CapturePendingPayload().Bytes};defaultAllowanceBytes={ProductionSearchSession.DefaultPendingPayloadLimitBytes};approxRetainedManagedBytes={approximateRetained};retentionAndAccountingMs={accountingTicks * 1000d / Stopwatch.Frequency:F3};recordBytes={recordBytes};indexBytes={new FileInfo(actualPath).Length};fullFlushAllMs={flushMs:F3};memoryIsApproximate=true;diskPath={actualPath}"));
         GC.KeepAlive(ledger);
     }
 

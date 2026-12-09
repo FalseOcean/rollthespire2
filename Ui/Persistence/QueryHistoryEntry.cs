@@ -34,6 +34,13 @@ internal sealed class QueryHistoryEntry
     public SearchProgressSnapshot? Progress { get; set; }
     public List<MapSearchProvenance> MapScans { get; set; } = [];
 
+    internal QueryHistoryEntry WithoutResults()
+    {
+        var copy = (QueryHistoryEntry)MemberwiseClone();
+        copy.Results = [];
+        return copy;
+    }
+
     internal SearchPresetDefinition AsPreset(string title) => new("history:" + Id, SearchPresetSource.Temporary,
         title, "", Draft.Character, Draft.Ascension, Draft.ToPresetIntent(), SearchQueryProjection.CountConditions(Draft.Query), [],
         SearchPresetProbabilitySnapshot.Unavailable(LastUsedAtUtc),

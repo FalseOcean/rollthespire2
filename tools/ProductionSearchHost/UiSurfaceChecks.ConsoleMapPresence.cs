@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Reflection;
 using System.Text.Json;
 using Godot;
@@ -123,8 +122,8 @@ internal static partial class UiSurfaceChecks
                 "native map-open HideOverlays retains the top console and its rendered content");
             Check(ActiveScreenContext.Instance.IsCurrent(overlay),
                 "the visible top console owns active input context over the open native map");
-            var blocking = (IDictionary)typeof(NHotkeyManager).GetField("_blockingScreens", members)!
-                .GetValue(NHotkeyManager.Instance)!;
+            var blocking = BlockingScreens(NHotkeyManager.Instance ??
+                throw new InvalidOperationException("Native hotkey manager is missing"));
             Check(blocking.Contains(overlay), "console over map retains native hotkey blocking");
             await Click(() => outside, "proxy-behind-console");
             Check(underlyingClicks == 0 && ReferenceEquals(stack.Peek(), overlay),

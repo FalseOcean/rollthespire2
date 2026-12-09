@@ -14,12 +14,13 @@ internal sealed partial class WorkspaceShell
     private ScrollContainer? _issuesDetailScroll;
     private VBoxContainer? _issuesRows;
     private Label? _issuesTitle;
-    private Label? _issuesHelp;
     private Button? _issuesClose;
+    private Label? _issuesEmpty;
     private readonly Dictionary<Guid, IssueRowView> _issuesRowViews = new();
     private long _issuesRevision = -1;
     private string _issuesLanguage = "";
-    private bool _issuesSearchReceiving;
+    private string? _searchAttentionKey;
+    private string _searchAttentionLanguage = "";
 
     private sealed record IssueRowView(VBoxContainer Row, Label Heading, Label Metadata,
         Button Expand, Button Copy, Label Details);
@@ -42,7 +43,13 @@ internal sealed partial class WorkspaceShell
             box.ContentMarginTop = box.ContentMarginBottom = 2;
             _issuesEntry.AddThemeStyleboxOverride(state, box);
         }
-        _issuesEntry.Pressed += () => { if (!CloseIssues()) ShowIssues(); };
+        _issuesEntry.Pressed += () =>
+        {
+            if (SearchAttentionKey() is null) return;
+            _persistence!.ReturnToLastSearchResults();
+            SelectTask(Workspace.Search);
+            _references?.ShowCurrentSessionResults();
+        };
         AddChild(_issuesEntry);
         // Attach while the body is empty. Runtime reparenting would exit every
         // page from the tree and run its resource/picker teardown callbacks.
@@ -61,24 +68,35 @@ internal sealed partial class WorkspaceShell
     private void RefreshIssues()
     {
         if (_issuesEntry is null) return;
-        long revision = RuntimeIssueLedger.Current.Revision;
-        bool receiving = _persistence?.Runtime.Receiving == true;
-        if (_issuesRevision == revision && _issuesLanguage == _languageCode && _issuesSearchReceiving == receiving) return;
-        _issuesRevision = revision;
-        _issuesLanguage = _languageCode;
-        _issuesSearchReceiving = receiving;
-        var issues = RuntimeIssueLedger.Current.Snapshot();
-        var text = JsonUiTextProvider.CreateUi13(_languageCode);
-        _issuesEntry.Visible = issues.Count > 0;
-        _issuesEntry.Text = issues.Count == 0 ? "" : text.Format("issues.entry", issues.Count);
-        if (issues.Count > 0)
+        string? attention = SearchAttentionKey();
+        if (_searchAttentionKey != attention || _searchAttentionLanguage != _languageCode)
         {
-            var color = issues.Any(issue => issue.RecoveredUtc is null && issue.Severity == RuntimeIssueSeverity.Error)
-                ? _palette.Error : issues.Any(issue => issue.RecoveredUtc is null) ? _palette.Warning : _palette.Confirmed;
+            _searchAttentionKey = attention;
+            _searchAttentionLanguage = _languageCode;
+            _issuesEntry.Visible = attention is not null;
+            _issuesEntry.Text = attention is null ? "" : JsonUiTextProvider.CreateUi13(_languageCode).Get(attention);
+            var color = attention == "issues.attention.search_stopped" ? _palette.Error : _palette.Warning;
             foreach (string state in new[] { "font_color", "font_hover_color", "font_pressed_color", "font_focus_color" })
                 _issuesEntry.AddThemeColorOverride(state, color);
         }
-        if (_issuesPanel is not null) ShowIssues();
+        if (_issuesPanel is null) return;
+        if (_workspace != Workspace.Settings) { CloseIssues(); return; }
+        long revision = RuntimeIssueLedger.Current.Revision;
+        if (_issuesRevision == revision && _issuesLanguage == _languageCode) return;
+        _issuesRevision = revision;
+        _issuesLanguage = _languageCode;
+        ShowIssues();
+    }
+
+    private string? SearchAttentionKey()
+    {
+        if (_workspace == Workspace.Search || _persistence is not { } store ||
+            _liveRun is not null && !_search.Visible) return null;
+        if (store.UnsavedSearchMessageKey is { } saveIssue &&
+            (saveIssue != "issues.history_write_protected" || store.SearchChangesBlockedByProtection))
+            return saveIssue.StartsWith("issues.cursor_save_", StringComparison.Ordinal)
+                ? "issues.attention.cursor_risk" : "issues.attention.save_risk";
+        return store.Runtime.HasCurrentSearchFailure ? "issues.attention.search_stopped" : null;
     }
 
     private bool CloseIssues()
@@ -89,7 +107,7 @@ internal sealed partial class WorkspaceShell
         _issuesPanel = null;
         _issuesDetailScroll = null;
         _issuesRows = null;
-        _issuesTitle = _issuesHelp = null;
+        _issuesTitle = _issuesEmpty = null;
         _issuesClose = null;
         _issuesRowViews.Clear();
         return true;
@@ -99,10 +117,11 @@ internal sealed partial class WorkspaceShell
     {
         var text = JsonUiTextProvider.CreateUi13(_languageCode);
         if (_issuesPanel is null) CreateIssuesPanel();
-        _issuesTitle!.Text = text.Get("issues.title");
-        _issuesHelp!.Text = text.Get("issues.help");
-        _issuesClose!.Text = text.Get("issues.close");
         var issues = RuntimeIssueLedger.Current.Snapshot();
+        _issuesTitle!.Text = text.Get("issues.history.title");
+        _issuesClose!.Text = text.Get("issues.close");
+        _issuesEmpty!.Text = text.Get("issues.history.empty");
+        _issuesEmpty.Visible = issues.Count == 0;
         var retained = issues.Select(issue => issue.Id).ToHashSet();
         var rows = _issuesRows!;
         var scroll = _issuesDetailScroll!;
@@ -129,12 +148,13 @@ internal sealed partial class WorkspaceShell
                 _issuesRowViews.Add(issue.Id, view);
             }
             string key = issue.RecoveredUtc is not null ? "issues.progress_save_recovered" : issue.MessageKey;
-            if (key == "issues.progress_save_continues" && !_issuesSearchReceiving)
-                key = "issues.progress_save_failed";
             view.Heading.Text = PlayerIssueText.Notice(text, key);
             view.Heading.AddThemeColorOverride("font_color", issue.RecoveredUtc is not null ? _palette.Confirmed :
                 issue.Severity == RuntimeIssueSeverity.Error ? _palette.Error : _palette.Warning);
-            view.Details.Text = PlayerIssueText.NoticeDetail(text, key);
+            view.Details.Text = issue.RecoveredUtc is not null
+                ? text.Format("issues.recovered_original", PlayerIssueText.Notice(text, issue.MessageKey)) + "\n\n" +
+                    PlayerIssueText.NoticeDetail(text, key)
+                : PlayerIssueText.NoticeDetail(text, key);
             view.Metadata.Text = text.Format("issues.metadata", issue.LastOccurredUtc.ToLocalTime().ToString("HH:mm:ss"),
                 issue.OccurrenceCount);
             if (issue.RecoveredUtc is { } recovered)
@@ -173,8 +193,7 @@ internal sealed partial class WorkspaceShell
         header.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
         var close = _issuesClose = _palette.Button("");
         close.Pressed += () => CloseIssues(); header.AddChild(close);
-        var help = _issuesHelp = _palette.Label("", 18);
-        help.AutowrapMode = TextServer.AutowrapMode.WordSmart; column.AddChild(help);
+        column.AddChild(_issuesEmpty = _palette.Label("", 18, true));
         var scroll = _issuesDetailScroll = new ScrollContainer
         {
             Name = "RuntimeIssuesDetailScroll",

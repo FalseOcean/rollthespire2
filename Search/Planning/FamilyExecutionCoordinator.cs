@@ -444,10 +444,13 @@ public static partial class FamilyExecutionCoordinator
             int ceiling = PublicRootLimit(families, families[0].MaximumGpuRootWindow);
             return Math.Min(plan.RunOptions.GpuRootBatchSize, ceiling);
         }
-        // A public root preference is distinct from private CPU chunks and GPU
-        // groups. CPU-only bodies may use their own declared window when no
-        // smaller public boundary was selected.
-        int fallback = gpu ? FamilyPhysicalExecutionDefaults.DefaultCandidateBatchSize : families.Min(f => f.WindowCapacity);
+        // A compact CPU replay processes its own chunks. Give a parallel lead
+        // enough roots to keep its workers busy, while a serial lead keeps the
+        // small window for prompt progress.
+        int fallback = gpu ? FamilyPhysicalExecutionDefaults.DefaultCandidateBatchSize
+            : families.Select((body, index) => index > 0 && body.MaximumEntryRootWindowSize.HasValue
+                ? body.WindowCapacity * families[0].CpuWorkers
+                : body.WindowCapacity).Min();
         return families.Where(f => !gpu || f.UsesGpu).Select(f => f.PreferredRootWindowSize).Where(size => size.HasValue)
             .Select(size => size!.Value).Append(Math.Min(fallback, families[0].MaximumEntryRootWindowSize ?? fallback))
             .Concat(families.Where(f => f.MaximumRootWindowSize.HasValue).Select(f => f.MaximumRootWindowSize!.Value)).Min();
@@ -523,6 +526,9 @@ public static partial class FamilyExecutionCoordinator
         if (Semantics.CustomWorldRules.PreservesColorlessShelf(compiled.Context, model.Authority) &&
             MerchantShopColorlessFamily.TryCreate(model, preferences, out var shelf, gpu) && shelf != null)
             families.Add(shelf);
+        if (query.MerchantRelicConditions.Count > 0 &&
+            NormalMerchantShelfFilter.TryPrepare(model, preferences, preferGpu: false) is { } ordinaryShelf)
+            families.Add(ordinaryShelf);
         bool scalarMap = query.StandardMaps.Count > 0 || query.ElitePrefixResearch != null;
         if (model.ProfileId == RuntimeProfileId.Beta111 && (scalarMap || query.StandardMapRoutes.Count > 0) &&
             !config.Has("BIG_GAME_HUNTER") && !config.Has("FLIGHT"))
@@ -548,8 +554,8 @@ public static partial class FamilyExecutionCoordinator
             gpuPlanFactory: preferGpu && !preferGpuFloat64 ? NeowFamilyGpuPlan.TryCreateIntegerUnitFloat : null) && neow is not null)
             families.Add(neow);
         if (MerchantShopColorlessFamily.TryCreate(model, preferences, out var shop, preferGpu) && shop is not null) families.Add(shop);
-        if (preferGpu && model.CompiledSearch.NormalizedQuery.MerchantRelicConditions.Count > 0 &&
-            NormalMerchantShelfFilter.TryPrepare(model, preferences) is { } shelf)
+        if (model.CompiledSearch.NormalizedQuery.MerchantRelicConditions.Count > 0 &&
+            NormalMerchantShelfFilter.TryPrepare(model, preferences, preferGpu) is { } shelf)
             families.Add(shelf);
         var query = model.CompiledSearch.NormalizedQuery;
         // The actual partner can change the bag and the battle rewards. The

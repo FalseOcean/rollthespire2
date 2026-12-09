@@ -68,6 +68,13 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
     internal IReadOnlyList<PersistedSearchResult> SessionResults => _lastBatch?.Results ?? store.DisplayResults;
     internal SearchProgressSnapshot? SessionProgress => _execution?.Progress ?? _terminalProgress ?? store.Workspace.ResultProgress;
     private SearchProgressSnapshot? _terminalProgress;
+    private long _viewedFailureRevision = -1;
+    internal bool HasCurrentSearchFailure => !Receiving && _viewedFailureRevision != _runRevision && _terminalProgress?.State == SearchRunState.Faulted &&
+        ReferenceEquals(_lastBatch, store.ResultBatch);
+    internal void MarkSearchFailureViewed()
+    {
+        if (HasCurrentSearchFailure) _viewedFailureRevision = _runRevision;
+    }
     // The weak workspace cache can release a finished session between scenes.
     // Keep only the ID needed to return to an unattended result in this game process.
     private static string? _unseenBackgroundBatchId;
@@ -118,7 +125,7 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
         var execution = SearchPreparationCompiler.Compile(compiled,
             new(store.CurrentNextCursorSeed, long.MaxValue, target, workers, SkipExactValidation: store.Preferences.SkipExactValidation,
                 ManualFamilyOrder: draft.ManualFamilyOrder, MapLossy: store.MapLossyPreferences,
-                GpuRootBatchSize: store.Preferences.GpuRootBatchSize), feasibility);
+                GpuRootBatchSize: store.Preferences.GpuRootBatchSize, UseCompatibleSeedHash: store.Preferences.UseCompatibleSeedHash), feasibility);
         if (!execution.Success || execution.Plan is null) throw new InvalidOperationException(execution.Issue);
         Auxiliary(() => store.EnsureEnvironment(SearchEnvironmentSignatureBuilder.Capture(runtime, draft.Environment)), "EnvironmentSave");
         Auxiliary(() => store.SaveWorkbench(editable), "DraftSave");
@@ -197,6 +204,29 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
         if (tree is null || _tree is not null || !HasWork) return;
         _tree = tree; _lastFrame = Stopwatch.GetTimestamp();
         tree.ProcessFrame += ProcessFrame;
+        tree.Root.TreeExiting += FinishOnGameExit;
+    }
+
+    private void Unbind(SceneTree tree)
+    {
+        tree.ProcessFrame -= ProcessFrame;
+        tree.Root.TreeExiting -= FinishOnGameExit;
+        _tree = null;
+    }
+
+    private void FinishOnGameExit()
+    {
+        if (_tree is { } tree) Unbind(tree);
+        if (_execution is { } active)
+        {
+            // The worker releases its local RenderingDevice before Completion.
+            // No more frames are guaranteed once the root leaves the tree.
+            if (!active.Session.Completion.IsCompleted) Cancel(flush: false);
+            Auxiliary(() => active.Session.Completion.GetAwaiter().GetResult(), "SearchExitCompletion");
+            Auxiliary(() => Receive(active, exiting: true), "ResultHandoff");
+        }
+        CollectCleanup(exiting: true);
+        Auxiliary(store.FlushAll, "ClosingSave");
     }
     private void ProcessFrame()
     {
@@ -214,24 +244,29 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
         {
             if (_execution is { } active) Auxiliary(() => Receive(active), "ResultHandoff");
             PollManualCandidateValidations(now ?? Stopwatch.GetTimestamp());
-            foreach (var cleanup in _cleanup.ToArray())
-            {
-                if (!cleanup.Task.IsCompleted) continue;
-                try { cleanup.Task.GetAwaiter().GetResult(); }
-                catch (Exception exception) { store.RecordCleanupFailure(cleanup.HistoryId, cleanup.BatchId, cleanup.Progress, exception); }
-                _cleanup.Remove(cleanup);
-            }
+            CollectCleanup();
             Auxiliary(() => store.Tick(Math.Max(0, delta)), "WorkspaceTick");
         }
         finally
         {
             _ticking = false;
             if (!HasWork && _tree is { } tree)
-            { tree.ProcessFrame -= ProcessFrame; _tree = null; }
+                Unbind(tree);
         }
     }
 
-    private void Receive(Execution active)
+    private void CollectCleanup(bool exiting = false)
+    {
+        foreach (var cleanup in _cleanup.ToArray())
+        {
+            if (!exiting && !cleanup.Task.IsCompleted) continue;
+            try { cleanup.Task.GetAwaiter().GetResult(); }
+            catch (Exception exception) { store.RecordCleanupFailure(cleanup.HistoryId, cleanup.BatchId, cleanup.Progress, exception); }
+            _cleanup.Remove(cleanup);
+        }
+    }
+
+    private void Receive(Execution active, bool exiting = false)
     {
         // A device-creation recovery publishes a new actual CPU plan and an
         // unpriced ETA. Refresh on the existing main-thread receive boundary.
@@ -239,7 +274,7 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
         var session = active.Session;
         // Let the bounded channel apply backpressure while the player is in a run.
         // A row stays in the inbox until storage and acknowledgement both succeed.
-        int deliveriesLeft = session is ProductionSearchSession { PlayingBudget: true } ? 2 : int.MaxValue;
+        int deliveriesLeft = !exiting && session is ProductionSearchSession { PlayingBudget: true } ? 2 : int.MaxValue;
         bool Drain()
         {
             while (deliveriesLeft > 0)

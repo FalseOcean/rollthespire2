@@ -18,7 +18,7 @@ public sealed partial class ProductionSearchSession
     private readonly ConcurrentDictionary<string, long> _dispositions = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, long> _failures = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, string> _representativeSeeds = new(StringComparer.Ordinal);
-    private int _validationIncompleteReported;
+    private readonly ConcurrentDictionary<string, byte> _reportedSmallTailFailures = new(StringComparer.Ordinal);
     private int _loggedFault;
     private readonly HashSet<Exception> _loggedExceptions = new(ReferenceEqualityComparer.Instance);
     private SearchCandidate? _firstResult, _lastResult;
@@ -123,6 +123,11 @@ public sealed partial class ProductionSearchSession
         // The owner is disposed once and is never reused. Retain the calculation
         // outcome and report cleanup separately, including its original chain.
         _cleanupIssue += (string.IsNullOrEmpty(_cleanupIssue) ? "" : "\n") + stage + ": " + exception;
+        if ((SearchRunState)Volatile.Read(ref _state) == SearchRunState.Faulted)
+        {
+            RuntimeLog.TryBackgroundWarning($"searchCleanupAfterStop=true;stage={stage};plan={ExecutionPlan.PlanId};exception={exception}");
+            return;
+        }
         TryDiagnostic(() => LogFault(exception, stage, "workflow.cleanup_issue"), stage);
     }
 
@@ -278,11 +283,6 @@ public sealed partial class ProductionSearchSession
         Interlocked.CompareExchange(ref _firstResult, output, null); Volatile.Write(ref _lastResult, output);
         if (output.IsUnverified && classificationCount <= 6)
             RuntimeLog.TryBackgroundInfo($"searchUnverifiedCandidatePublished=true;seed={output.Seed};validationDisposition={output.ValidationDisposition};confirmed=false;unfiltered={output.IsUnfiltered};validationIssueJson=" + RuntimeLog.SafeJson(output.ValidationIssue));
-        if (output.ValidationDisposition is SearchDisposition.Unknown or SearchDisposition.Unsupported &&
-            Interlocked.CompareExchange(ref _validationIncompleteReported, 1, 0) == 0)
-            TryDiagnostic(() => Infrastructure.Diagnostics.RuntimeIssueLedger.Current.RecordDegradation("SearchValidationIncomplete",
-                nameof(ProductionSearchSession), "CandidatePublished", "issues.validation_incomplete",
-                $"seed={output.Seed};disposition={output.ValidationDisposition};reason={output.ValidationIssue};sourceAuthority={output.Authority.SourceAuthority};supportScopeJson={RuntimeLog.SafeJson(output.SupportScope)};plan={ExecutionPlan.PlanId}"), "IncompleteValidationNotice");
     }
 
     private void TryDiagnostic(Action action, string stage)

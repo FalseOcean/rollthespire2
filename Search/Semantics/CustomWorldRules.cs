@@ -35,11 +35,14 @@ internal static class CustomWorldRules
         return config is not null && runs is null && rolled != tutorial ? null : rolled;
     }
 
-    internal static bool PreservesColorlessShelf(SearchContext context, RuntimeContextAuthoritySnapshot authority)
+    internal static bool PreservesColorlessShelf(SearchContext context, RuntimeContextAuthoritySnapshot authority,
+        bool verifyAddedCharacterPools = false)
     {
         var extra = context.AppliedCustomRun?.Modifiers.Where(m => m.Id == "CHARACTER_CARDS" &&
             m.Character != authority.Character.CharacterKey.Entry).ToArray();
-        if (extra is not { Length: > 0 } || authority.IsVanilla) return true;
+        if (extra is not { Length: > 0 }) return true;
+        if (authority.IsVanilla && (!verifyAddedCharacterPools || !authority.UsesBestEffortModel &&
+            extra.All(m => CharacterIdentity.FromKey(new("CHARACTER", m.Character!)).IsKnownVanilla))) return true;
         // A successful regular character slot spends four Shops draws regardless of
         // pool size. A shared identity can nevertheless blacklist a later colorless card.
         var effects = authority.EffectAuthority;

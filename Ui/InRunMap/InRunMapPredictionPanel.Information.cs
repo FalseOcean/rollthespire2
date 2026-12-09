@@ -59,9 +59,7 @@ internal sealed partial class InRunMapPredictionPanel
         UpdateStatusText();
         // Reproject existing observations only. Translation must not capture
         // the live run, recompute the forecast or clear local route/edit state.
-        if (_predictionFault != null)
-            _forecastStatus.Text = _text.Get(_predictionFault);
-        else if (_featureEnabled && PredictionEnabled && _screen.IsOpen) RenderInformation();
+        if (_predictionFault == null && _featureEnabled && PredictionEnabled && _screen.IsOpen) RenderInformation();
     }
 
     private void InitializeInformation()
@@ -139,9 +137,7 @@ internal sealed partial class InRunMapPredictionPanel
         RuntimeLog.WarnException("inRunRouteInformationFailed=true", ex);
         _predictionFault = "predictor.map.information_failed";
         ClearAnnotations(); _details.CloseHover(); _details.CloseEditor();
-        _forecastStatus.Text = _text.Get(_predictionFault);
-        _forecastStatus.Show();
-        AlignStatus();
+        UpdateStatusText();
     }
     private void ClearAnnotations()
     {

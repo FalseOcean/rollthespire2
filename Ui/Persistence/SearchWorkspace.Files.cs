@@ -10,13 +10,31 @@ namespace RolltheSpire2.Ui.Workspace;
 internal sealed partial class SearchWorkspace
 {
     private const string WorkspaceFileName = "search_workspace.json";
+    private const string CursorMirrorFileName = "search_cursor.json";
     private const string WorkspacePersistenceStage = "Persistence:" + WorkspaceFileName;
     private const string WorkspaceWriteStage = "PersistenceWrite:" + WorkspaceFileName;
     private readonly string _directory;
     private readonly JsonSerializerOptions _json;
+    private readonly JsonSerializerOptions _checkpointJson;
+    private bool _checkpointNoticeDeferred;
+    internal bool ShowUnsavedSearchState => HasUnsavedSearchState && (!_checkpointNoticeDeferred || !Runtime.Receiving);
+    internal bool SearchChangesBlockedByProtection => (_workspaceDirty || _runDirty || _cursorDirty) &&
+        (!CanSaveQueryHistory || _unreadableDocuments.Contains(RunFileName));
+    internal string? UnsavedSearchMessageKey
+    {
+        get
+        {
+            if (!CanSaveQueryHistory || _unreadableDocuments.Contains(RunFileName)) return "issues.history_write_protected";
+            if (!ShowUnsavedSearchState) return null;
+            if (_workspaceDirty || _runDirty)
+                return Runtime.Receiving ? "issues.progress_save_continues" : "issues.progress_save_failed";
+            return Runtime.Receiving ? "issues.cursor_save_continues" : "issues.cursor_save_failed";
+        }
+    }
     private readonly Dictionary<string, Exception> _documentFailures = new(StringComparer.OrdinalIgnoreCase);
     internal Exception? LastPersistenceFailure { get; private set; }
     private readonly HashSet<string> _unreadableDocuments = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _workbenchReadFailures = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _checkpointIssueCorrelation = RuntimeLog.SessionId + "/checkpoint/" + Guid.NewGuid().ToString("N");
 
     private static string WorkbenchFile(SeedSearchEnvironment? mode) =>
@@ -31,6 +49,16 @@ internal sealed partial class SearchWorkspace
         _preparedWorkbenchRead = null;
         string path = Path.Combine(_directory, file);
         var current = ReadWorkbenchBytes(path);
+        if (current.Error is IOException or UnauthorizedAccessException)
+        {
+            // No bytes were inspected. A locked draft is neither corrupt nor safe to replace.
+            if (_workbenchReadFailures.Add(file))
+            {
+                LastPersistenceFailure = _documentFailures[file] = current.Error;
+                RuntimeLog.TryBackgroundWarning($"workbenchReadRetry=true;file={file};exception={current.Error}");
+            }
+            throw new IOException("integration.draft_read_unavailable", current.Error);
+        }
         // Always observe the complete current file, including same-size replacements.
         // Only parsing is reused; menu preparation never owns disk freshness.
         var read = prepared is not null && prepared.Path == path && prepared.Revision == Volatile.Read(ref _workbenchReadRevision) &&
@@ -48,6 +76,11 @@ internal sealed partial class SearchWorkspace
             if (File.Exists(path)) _unreadableDocuments.Add(file);
             RememberDocumentFailure(file, exception);
             throw new InvalidDataException("integration.load_shape", exception);
+        }
+        if (_workbenchReadFailures.Remove(file))
+        {
+            _documentFailures.Remove(file);
+            LastPersistenceFailure = _documentFailures.Values.LastOrDefault();
         }
         return read.Draft;
     }
@@ -83,6 +116,7 @@ internal sealed partial class SearchWorkspace
         // Previously quarantined .corrupt files are deliberately left intact.
         AtomicFile.WriteAllBytes(path, payload);
         _unreadableDocuments.Remove(file);
+        _workbenchReadFailures.Remove(file);
         _documentFailures.Remove(file);
         LastPersistenceFailure = _documentFailures.Values.LastOrDefault();
         ResolvePresentationFailure("DraftSave");
@@ -99,6 +133,13 @@ internal sealed partial class SearchWorkspace
         }
         catch (Exception ex)
         {
+            if (ex is IOException or UnauthorizedAccessException)
+            {
+                // A read denied by the filesystem says nothing about the document's format.
+                _unreadableDocuments.Add(fileName);
+                RememberDocumentFailure(fileName, ex);
+                return null;
+            }
             // A future schema is not corruption. Preserve it in place; likewise
             // never overwrite a file whose failed read/quarantine left it intact.
             if (ex is not InvalidDataException || !ex.Message.StartsWith("UnsupportedFutureSchema:", StringComparison.Ordinal))
@@ -124,18 +165,20 @@ internal sealed partial class SearchWorkspace
 
     private static T ReadDocument<T>(string path, JsonSerializerOptions options) where T : class
     {
-        string json = File.ReadAllText(path);
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        string json = reader.ReadToEnd();
         using var header = JsonDocument.Parse(json);
         ValidateDocumentVersion(header.RootElement);
         return JsonSerializer.Deserialize<T>(json, options) ?? throw new InvalidDataException("PersistenceDocumentNull");
     }
 
-    private static void ValidateDocumentVersion(JsonElement root)
+    private static void ValidateDocumentVersion(JsonElement root, int maximum = SchemaVersion)
     {
         if (root.ValueKind != JsonValueKind.Object) return;
         foreach (var field in root.EnumerateObject())
             if (field.Name.Equals("SchemaVersion", StringComparison.OrdinalIgnoreCase) &&
-                field.Value.ValueKind == JsonValueKind.Number && field.Value.TryGetInt32(out int version) && version > SchemaVersion)
+                field.Value.ValueKind == JsonValueKind.Number && field.Value.TryGetInt32(out int version) && version > maximum)
                 throw new InvalidDataException($"UnsupportedFutureSchema:{version}");
     }
 
@@ -146,6 +189,7 @@ internal sealed partial class SearchWorkspace
             if (!File.Exists(path)) return;
             string quarantined = path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff");
             File.Move(path, quarantined, overwrite: false);
+            _historyFiles.Forget(path);
         }
         catch (Exception exception)
         {
@@ -160,9 +204,13 @@ internal sealed partial class SearchWorkspace
         age = 0d;
     }
 
-    private bool WriteNow<T>(string fileName, T document)
+    private bool WriteNow<T>(string fileName, T document, bool backgroundCheckpoint = false) =>
+        TryWrite(fileName, backgroundCheckpoint, () => AtomicFile.WriteAllBytes(Path.Combine(_directory, fileName),
+            JsonSerializer.SerializeToUtf8Bytes(document, fileName is WorkspaceFileName or RunFileName or CursorMirrorFileName ? _checkpointJson : _json)));
+
+    private bool TryWrite(string fileName, bool backgroundCheckpoint, Action write)
     {
-        if (_unreadableDocuments.Contains(fileName))
+        if (_unreadableDocuments.Contains(fileName) || _workbenchReadFailures.Contains(fileName))
         {
             if (!_documentFailures.ContainsKey(fileName))
                 RememberDocumentFailure(fileName, new InvalidDataException("PersistenceDocumentProtected:" + fileName));
@@ -170,16 +218,35 @@ internal sealed partial class SearchWorkspace
         }
         try
         {
-            string path = Path.Combine(_directory, fileName);
-            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(document, _json);
-            AtomicFile.WriteAllBytes(path, payload);
+            write();
             _documentFailures.Remove(fileName);
             LastPersistenceFailure = _documentFailures.Values.LastOrDefault();
             return true;
         }
         catch (Exception ex)
         {
-            RememberDocumentFailure(fileName, ex, fileName == WorkspaceFileName ? WorkspaceWriteStage : null);
+            if (fileName == CursorMirrorFileName && _cursorBackedByCommit && ex is IOException or UnauthorizedAccessException)
+            {
+                // The workspace already committed this position with its results. A
+                // locked legacy mirror must not dirty the authoritative file again.
+                if (!_documentFailures.ContainsKey(fileName))
+                    RuntimeLog.TryBackgroundWarning($"cursorMirrorRetry=true;checkpoint={_checkpointIssueCorrelation};exception={ex}");
+                LastPersistenceFailure = _documentFailures[fileName] = ex;
+                return false;
+            }
+            if (backgroundCheckpoint && Runtime.Receiving && ex is IOException or UnauthorizedAccessException &&
+                !_documentFailures.ContainsKey(fileName))
+            {
+                // An active search will retry the still-dirty checkpoint on the next tick.
+                // Explicit saves, stopping and a second failed attempt report immediately.
+                _checkpointNoticeDeferred = true;
+                LastPersistenceFailure = _documentFailures[fileName] = ex;
+                RuntimeLog.TryBackgroundWarning($"searchCheckpointDeferred=true;checkpoint={_checkpointIssueCorrelation};exception={ex}");
+                return false;
+            }
+            bool checkpoint = fileName is WorkspaceFileName or RunFileName or CursorMirrorFileName;
+            if (checkpoint) _checkpointNoticeDeferred = false;
+            RememberDocumentFailure(fileName, ex, checkpoint ? WorkspaceWriteStage : null);
             return false;
         }
     }
@@ -211,7 +278,7 @@ internal sealed partial class SearchWorkspace
             bool checkpoint = stage == WorkspaceWriteStage;
             string messageKey = stage switch
             {
-                WorkspaceWriteStage => Runtime.Receiving ? "issues.progress_save_continues" : "issues.progress_save_failed",
+                WorkspaceWriteStage => UnsavedSearchMessageKey ?? "issues.progress_save_failed",
                 "DraftSave" => "issues.draft_save_failed",
                 "WorkbenchRestore" => "integration.load_shape",
                 "ManualValidationSetup" => "issues.manual_validation_setup_failed",
@@ -228,7 +295,7 @@ internal sealed partial class SearchWorkspace
         {
             workspace.AuxiliaryIssues.Add(detail);
             ResultsRevision++;
-            MarkWorkspaceDirty();
+            if (stage != WorkspaceWriteStage) MarkWorkspaceDirty();
         }
         if (!_auxiliaryFailures.Contains(detail, StringComparer.Ordinal)) _auxiliaryFailures.Add(detail);
         try { RuntimeLog.Warn("searchWorkspaceAuxiliaryFailed=true;stage=" + stage + ";seed=" + seed + ";exception=" + exception); }
@@ -263,7 +330,7 @@ internal sealed partial class SearchWorkspace
         // A successful render may have included the old notice just before it
         // recovered. Give the existing projection poll a revision to withdraw it.
         ResultsRevision++;
-        MarkWorkspaceDirty();
+        if (stage != WorkspaceWriteStage && stage != WorkspacePersistenceStage) MarkWorkspaceDirty();
         return true;
     }
 }

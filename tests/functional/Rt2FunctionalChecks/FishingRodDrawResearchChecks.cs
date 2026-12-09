@@ -104,6 +104,23 @@ internal static class FishingRodDrawResearchChecks
             "large jump preserves Xoshiro state and bounded draw");
         Check(FishingRodDrawResearch.Matches(Input(matchingSeed).RootHash, [new(int.MaxValue, 1)]),
             "maximum ordinal executes without counter overflow");
+        // Different absolute far positions, including the last valid ordinal, exercise
+        // prepared word projection against the full independent Xoshiro state.
+        foreach (FishingRodDrawRequirement[] shape in new FishingRodDrawRequirement[][]
+        {
+            [new(1, 1), new(int.MaxValue, 1)], [new(1024, 3), new(1025, 5)],
+            [new(4, 3), new(1027, 5), new(250001, 2)], [new(2051, int.MaxValue)], [new(int.MaxValue, 3)]
+        })
+        {
+            var matches = FishingRodDrawResearchFilter.CompileDraws(shape);
+            ulong probe = ulong.MaxValue;
+            for (int sample = 0; sample < 256; sample++)
+            {
+                ulong root = SplitMix64.Next(ref probe);
+                Check(matches(root) == FishingRodDrawResearch.Matches(root, shape),
+                    "prepared absolute draws agree with the full-state projection");
+            }
+        }
         Console.WriteLine($"FISHING_ROD_DRAW_RESEARCH=PASS;nativeMatches={nativeMatches};manualRows=true;rawOnly=true;normalAndSkipExact=true");
         return 0;
 

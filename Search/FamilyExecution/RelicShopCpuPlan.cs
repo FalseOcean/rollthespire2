@@ -10,11 +10,15 @@ internal sealed class RelicShopCpuPlan
     private readonly int _bucket, _depth;
     private readonly RelicFamilyPredicate[] _predicates;
     private readonly bool[]? _rejectFirstRaw;
+    private readonly int[]? _orderedDraws;
+    internal bool UsesDirectShop => _orderedDraws is not null;
     internal double FirstRawRejectProbability { get; }
     private RelicShopCpuPlan(RelicFamilyPlan plan, int bucket, RelicCpuPlan? ordinary)
     { _plan = plan; _bucket = bucket; _ordinary = ordinary; _depth = Math.Max(plan.PositiveDepthByLane[3], plan.ExclusionDepthByLane[3]);
         _predicates = plan.Predicates.Where(p => p.Lane == 3).ToArray();
         if (!plan.Pool.UsesChildShuffle || plan.AlwaysReject) return;
+        _orderedDraws = plan.CompileOrderedShopDraws();
+        if (_orderedDraws is not null) return;
         var required = plan.ShopPredicates.Where(row => row.OrderMode == 0 && row.TargetIds[0] != ushort.MaxValue)
             .Select(row => row.TargetIds[0]).Distinct().ToArray();
         if (required.Length == 0) return;
@@ -79,6 +83,16 @@ internal sealed class RelicShopCpuPlan
         if (pool.UsesChildShuffle)
         {
             rng = rng.ForkShuffle();
+            if (_orderedDraws is { } draws)
+            {
+                int remainingEntries = pool.BucketLengths[_bucket];
+                foreach (int target in draws)
+                {
+                    if (remainingEntries > 1 && rng.NextInt(remainingEntries) != target) return false;
+                    remainingEntries--;
+                }
+                return true;
+            }
             if (_rejectFirstRaw is { } reject)
             {
                 // The first shuffle selection is the first raw tail. An unsellable

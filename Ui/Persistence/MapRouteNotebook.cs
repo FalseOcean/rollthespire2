@@ -86,7 +86,7 @@ internal sealed class MapRouteNotebook(string path)
         catch (Exception ex) { RuntimeLog.WarnException("mapRoutesReadFailed", ex); return new(key); }
     }
 
-    internal void Edit(RouteBookKey key, Action<RouteBook> change)
+    internal bool Edit(RouteBookKey key, Action<RouteBook> change)
     {
         try
         {
@@ -109,7 +109,8 @@ internal sealed class MapRouteNotebook(string path)
                     AtomicFile.WriteAllBytes(path, bytes);
             }
             finally { mutex.ReleaseMutex(); }
+            return true;
         }
-        catch (Exception ex) { RuntimeLog.WarnException("mapRoutesSaveFailed", ex); }
+        catch (Exception ex) { RuntimeLog.WarnException($"mapRoutesSaveFailed;seed={key.Seed}", ex); return false; }
     }
 }

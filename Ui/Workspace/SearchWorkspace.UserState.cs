@@ -36,6 +36,7 @@ internal sealed partial class SearchWorkspace
     private UserPreferencesDocument _preferences;
     private PredictorContextDocument _predictorContext;
     private bool _preferencesDirty;
+    internal bool PreferencesSaveFailed => _preferencesDirty && _documentFailures.ContainsKey("user_preferences.json");
     private bool _predictorContextDirty;
     private double _preferencesDirtyAge;
     private double _predictorContextDirtyAge;
@@ -100,6 +101,12 @@ internal sealed partial class SearchWorkspace
     internal void SetGpuRootBatchSize(int size)
     {
         _preferences.GpuRootBatchSize = GpuRootBatchSizes.Normalize(size);
+        MarkPreferencesDirty(); FlushPreferences();
+    }
+
+    internal void SetCompatibleSeedHash(bool enabled)
+    {
+        _preferences.UseCompatibleSeedHash = enabled;
         MarkPreferencesDirty(); FlushPreferences();
     }
 

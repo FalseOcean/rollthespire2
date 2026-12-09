@@ -29,19 +29,28 @@ internal sealed partial class SearchWorkspace
 {
     internal const int SchemaVersion = 1;
     internal const double WorkspaceDebounceSeconds = 0.60;
-    private const double CursorCheckpointSeconds = 1.50;
+    internal const double SearchCheckpointSeconds = 1.0;
 
     private readonly SearchPresetCatalog _presets;
+    private readonly SearchHistoryFiles _historyFiles;
+    private readonly Dictionary<string, int> _unreadableHistories = new(StringComparer.Ordinal);
     private SearchWorkspaceDocument _workspace;
+    private SearchWorkspaceDocument? _lastSearch;
+    internal string? PreferredHistoryId { get; set; }
+    private readonly HashSet<string> _changedHistories = new(StringComparer.Ordinal);
     private SearchCursorDocument _cursor;
     private SearchEnvironmentSignature _environment;
     private bool _environmentDirty;
     private bool _workspaceDirty;
+    private bool _runDirty;
     private bool _cursorDirty;
     private double _workspaceDirtyAge;
-    private double _cursorDirtyAge;
-    internal bool HasPendingWorkspaceCommit => (_workspaceDirty || _cursorDirty) && !_unreadableDocuments.Contains(WorkspaceFileName);
-    internal bool HasUnsavedSearchState => _workspaceDirty && _documentFailures.ContainsKey(WorkspaceFileName);
+    internal bool HasPendingWorkspaceCommit => (_workspaceDirty || _runDirty ||
+        (_cursorDirty && !_unreadableDocuments.Contains(CursorMirrorFileName))) &&
+        !_unreadableDocuments.Contains(WorkspaceFileName) && !_unreadableDocuments.Contains(RunFileName);
+    internal bool HasUnsavedSearchState => ((_workspaceDirty || _runDirty) &&
+        (_documentFailures.ContainsKey(WorkspaceFileName) || _documentFailures.ContainsKey(RunFileName))) ||
+        (_cursorDirty && _documentFailures.ContainsKey(CursorMirrorFileName) && !_cursorBackedByCommit);
 
     public SearchWorkspace(string userDataDirectory, bool initializeSearchCursor = true)
     {
@@ -54,16 +63,15 @@ internal sealed partial class SearchWorkspace
             PropertyNameCaseInsensitive = true
         };
         _json.Converters.Add(UserDocumentJson.ModelKeys);
+        _checkpointJson = new(_json) { WriteIndented = false };
+        _historyFiles = new(_directory, _checkpointJson);
         _presets = new SearchPresetCatalog(_directory);
         _preferences = Load<UserPreferencesDocument>("user_preferences.json") ?? new UserPreferencesDocument();
         _workspace = Load(WorkspaceFileName, ReadWorkspaceDocument) ?? new SearchWorkspaceDocument();
         _predictorContext = Load<PredictorContextDocument>("predictor_context.json") ?? new PredictorContextDocument();
-        _cursor = Load<SearchCursorDocument>("search_cursor.json") ?? new SearchCursorDocument();
+        _cursor = Load<SearchCursorDocument>(CursorMirrorFileName) ?? new SearchCursorDocument();
         _environment = Load<SearchEnvironmentSignature>("search_environment.json") ?? new SearchEnvironmentSignature();
-        // The workspace commit owns both result/pending delivery and its cursor.
-        // A crash between the workspace and mirror writes must resume its checkpoint.
-        if (_workspace.CommittedCursor is { } committed)
-            _cursor = CopyCursor(committed);
+        RestoreSearchCheckpoint();
         if (_cursor.Initialized && !GameVersionIdentity.From(_cursor.GameVersionIdentity).IsExact)
         {
             // Pre-versioned cursor files were paired with the saved environment.
@@ -96,7 +104,11 @@ internal sealed partial class SearchWorkspace
         QueryHistoryEntry? History, SearchResultBatch Batch, DateTimeOffset StartedAtUtc);
 
     internal PreparedSearchResultWorkspace PrepareResultWorkspace(string queryFingerprint,
-        global::RolltheSpire2.Ui.Workspace.WorkbenchSearchDraft? draft = null, SeedLibraryContext? context = null, bool skipExactValidation = false)
+        WorkbenchSearchDraft? draft = null, SeedLibraryContext? context = null, bool skipExactValidation = false) =>
+        PrepareResultRecord(queryFingerprint, draft, context, skipExactValidation, newOrigin: false);
+
+    private PreparedSearchResultWorkspace PrepareResultRecord(string queryFingerprint,
+        WorkbenchSearchDraft? draft, SeedLibraryContext? context, bool skipExactValidation, bool newOrigin)
     {
         // Establish frozen request identity and all receiving storage before a
         // session exists. A structural/identity error cannot leave half a new run
@@ -118,10 +130,11 @@ internal sealed partial class SearchWorkspace
             bool known = SearchEnvironmentIdentity.IsComparable(_environment);
             string environment = known
                 ? QueryHistoryIdentity.EnvironmentKey(savedDraft, _environment) : "unknown:" + batchId;
-            history = SearchQueryProjection.Find(histories, key, environment, _environment, known);
+            history = newOrigin ? null : SearchQueryProjection.Find(histories, key, environment, _environment, known, PreferredHistoryId);
             if (history is null)
             {
-                history = SearchQueryProjection.Create(savedDraft, savedContext, _environment, batchId, histories);
+                // A pruned search can still be referenced by a favorite or an open results panel.
+                history = SearchQueryProjection.Create(savedDraft, savedContext, _environment, batchId, histories, recordId: batchId);
                 histories.Add(history);
             }
         }
@@ -130,7 +143,8 @@ internal sealed partial class SearchWorkspace
             CharacterKey = _workspace.CharacterKey, Ascension = _workspace.Ascension,
             Draft = _workspace.Draft, RunDraft = _workspace.RunDraft,
             LegacyPresetQueryKeys = _workspace.LegacyPresetQueryKeys, LegacyQueryAliases = _workspace.LegacyQueryAliases,
-            CommittedCursor = _workspace.CommittedCursor, AuxiliaryIssues = _workspace.AuxiliaryIssues,
+            CommittedCursor = (_lastSearch ?? _workspace).CommittedCursor, AuxiliaryIssues = _workspace.AuxiliaryIssues,
+            HistoryFiles = (_lastSearch ?? _workspace).HistoryFiles,
             QueryFingerprint = queryFingerprint ?? string.Empty, QueryHistory = histories,
             ResultBatchId = batchId, ResultsStartedAtUtc = started,
             LatestSearchFeedback = _workspace.LatestSearchFeedback,
@@ -144,7 +158,10 @@ internal sealed partial class SearchWorkspace
     {
         // No serialization, identity calculation, filesystem work or UI callback
         // occurs before the complete receiving workspace is installed.
+        _lastSearch = null;
+        PreferredHistoryId = prepared.History?.Id;
         _workspace = prepared.Workspace;
+        _coverageStart = _scannedThrough = null;
         InstallBatch(prepared.Batch);
         start ??= prepared.Batch.Start?.Resolution;
         if (start is { CursorEntrance: { } entrance } && (_cursor.GameVersionIdentity != start.CursorGameVersion ||
@@ -171,6 +188,7 @@ internal sealed partial class SearchWorkspace
         _historyRunElapsed = 0;
         if (prepared.History is { } history)
         {
+            _changedHistories.Add(history.Id);
             history.RunCount++;
             history.LastUsedAtUtc = prepared.StartedAtUtc;
             if (history.EnvironmentSignature is { SemanticSchemaVersion: 0 } recorded &&
@@ -190,12 +208,13 @@ internal sealed partial class SearchWorkspace
 
     internal void SaveResultProgress(SearchProgressSnapshot progress)
     {
+        if (ActiveHistory is { } changed) _changedHistories.Add(changed.Id);
+        ObserveProgressChange(_workspace.ResultProgress, progress);
         if (ActiveHistory is { } history)
             history.ElapsedSeconds += Math.Max(0, progress.ElapsedSeconds - _historyRunElapsed);
         _historyRunElapsed = progress.ElapsedSeconds;
         _workspace.ResultProgress = progress;
         if (ActiveHistory is { } record) record.Progress = progress;
-        MarkWorkspaceDirty();
     }
 
     public void AppendResult(SearchCandidate candidate, string queryFingerprint, QueryHistoryEntry? targetHistory = null, SearchResultBatch? targetBatch = null)
@@ -292,20 +311,17 @@ internal sealed partial class SearchWorkspace
         double delta = Math.Max(0d, deltaSeconds);
         if (_preferencesDirty && (_preferencesDirtyAge += delta) >= PreferenceDebounceSeconds)
             FlushPreferences();
-        if (_workspaceDirty && (_workspaceDirtyAge += delta) >= WorkspaceDebounceSeconds)
-            FlushWorkspace();
+        if (HasPendingWorkspaceCommit && (_workspaceDirtyAge += delta) >= SearchCheckpointSeconds)
+            FlushSearchCheckpoint(background: true);
         if (_predictorContextDirty && (_predictorContextDirtyAge += delta) >= WorkspaceDebounceSeconds)
             FlushPredictorContext();
-        if (_cursorDirty && (_cursorDirtyAge += delta) >= CursorCheckpointSeconds)
-            FlushCursor();
     }
 
     public void FlushAll()
     {
         FlushPreferences();
-        FlushWorkspace();
-        FlushPredictorContext();
         FlushCursor();
+        FlushPredictorContext();
         FlushEnvironment();
     }
 
@@ -322,41 +338,14 @@ internal sealed partial class SearchWorkspace
             _environmentDirty = false;
     }
 
-    public void FlushCursor()
-    {
-        if (!_cursorDirty) return;
-        // Never let the independent cursor mirror outrun results and pending.
-        FlushWorkspace();
-        if (_workspaceDirty) return;
-        FlushDocument(ref _cursorDirty, ref _cursorDirtyAge, "search_cursor.json", _cursor);
-    }
-    public void FlushWorkspace()
-    {
-        if (_cursorDirty)
-        {
-            _workspace.CommittedCursor = CopyCursor(_cursor);
-            MarkWorkspaceDirty();
-        }
-        if (!_workspaceDirty) return;
-        // The successful checkpoint itself must be safe to reopen. Keep the
-        // notices live until its atomic replacement actually succeeds.
-        var checkpoint = _workspace.ForCheckpoint(IsWorkspaceWriteIssue);
-        if (WriteNow(WorkspaceFileName, checkpoint))
-        {
-            if (!ReferenceEquals(checkpoint, _workspace))
-            {
-                ResolvePresentationFailure(WorkspaceWriteStage);
-                ResolvePresentationFailure(WorkspacePersistenceStage, IsWorkspaceWriteIssue);
-            }
-            _workspaceDirty = false;
-        }
-        _workspaceDirtyAge = 0d;
-    }
+    public void FlushCursor() => FlushSearchCheckpoint(background: false);
+
+    public void FlushWorkspace() => FlushSearchCheckpoint(background: false);
     private static SearchCursorDocument CopyCursor(SearchCursorDocument cursor) => new()
     { Initialized = cursor.Initialized, PersistentOrigin = cursor.PersistentOrigin,
         NextCursor = cursor.NextCursor, WrapCount = cursor.WrapCount,
         PendingOriginChangeId = cursor.PendingOriginChangeId, GameVersionIdentity = cursor.GameVersionIdentity,
-        RngRuleIdentity = cursor.RngRuleIdentity };
+        RngRuleIdentity = cursor.RngRuleIdentity, CheckpointId = cursor.CheckpointId };
 
     private void SetPersistentOriginOrdinal(ulong ordinal, string source)
     {
@@ -426,6 +415,11 @@ internal sealed partial class SearchWorkspace
         _environment.SchemaVersion = SchemaVersion;
     }
 
-    private void MarkWorkspaceDirty() { if (!_workspaceDirty) _workspaceDirtyAge = 0d; _workspaceDirty = true; }
-    private void MarkCursorDirty() { if (!_cursorDirty) _cursorDirtyAge = 0d; _cursorDirty = true; }
+    private void MarkWorkspaceDirty() => _workspaceDirty = true;
+    private void MarkHistoryDirty(QueryHistoryEntry history)
+    {
+        _changedHistories.Add(history.Id);
+        MarkWorkspaceDirty();
+    }
+    private void MarkCursorDirty() { _cursorDirty = true; _cursorBackedByCommit = false; }
 }

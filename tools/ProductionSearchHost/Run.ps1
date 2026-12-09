@@ -47,8 +47,11 @@ param(
     [switch]$NeowInitializationChecks,
     [switch]$GpuResourceFailureChecks,
     [switch]$UiSurfaceChecks,
+    [switch]$RuntimeIssuesUi,
+    [switch]$SearchNoticesUi,
+    [switch]$SearchGameExit,
     [switch]$OwnerUiPolish,
-    [ValidateSet('all','chrome','editors','content','state','map','followup','release-copy','reference-copy','candidate-defaults')][string]$OwnerUiPolishScope = 'all',
+    [ValidateSet('all','chrome','editors','condition-layout','content','state','map','followup','release-copy','reference-copy','candidate-defaults')][string]$OwnerUiPolishScope = 'all',
     [switch]$DrawingNoticesUi,
     [switch]$DrawingBoundariesUi,
     [switch]$DrawingOverblocksUi,
@@ -90,7 +93,7 @@ if ($NeowCanonicalCost -and ($CpuOnly -or $Headless -or $CompatNoFp64 -or $Compa
 if (($CompatNoFp64 -or $CompatibilityChecks) -and ($CpuFamilyWorkers -or $Headless)) { throw 'Compatibility validation requires a rendering-enabled host and normal worker selection.' }
 # This editor slice uses a separate process, mock saves and its own state root;
 # it neither measures throughput nor reads the running game's RunState.
-if ($OwnerUiPolish -or $DrawingNoticesUi -or $DrawingBoundariesUi -or $DrawingOverblocksUi -or $DrawingCardOperationsUi -or $DrawingDependenciesUi -or $CollectionPickerUi -or $ManualFamilyOrderUi -or $MapEditorUi -or $MapWitnessUi -or $MapLossyPersistence) { $UiSurfaceChecks = $true }
+if ($SearchGameExit -or $SearchNoticesUi -or $RuntimeIssuesUi -or $OwnerUiPolish -or $DrawingNoticesUi -or $DrawingBoundariesUi -or $DrawingOverblocksUi -or $DrawingCardOperationsUi -or $ManualFamilyOrderUi -or $CollectionPickerUi -or $DrawingDependenciesUi -or $MapEditorUi -or $MapWitnessUi -or $MapLossyPersistence) { $UiSurfaceChecks = $true }
 if (-not $CardCollectionFlow -and -not $CardCollectionEditorUi -and -not $UiSurfaceChecks -and (Get-Process -Name SlayTheSpire2 -ErrorAction SilentlyContinue)) { throw 'Close SlayTheSpire2 before standalone measurements.' }
 $hostRoot = $PSScriptRoot
 # These native branches return before reading a replay in Main. All other
@@ -171,6 +174,12 @@ if ($PartyBonesPoolChecks) { $arguments += '--party-bones-pool' }
 if ($NeowInitializationChecks) { $arguments += '--n-initialization-checks' }
 if ($GpuResourceFailureChecks) { $arguments += '--gpu-resource-failure-checks' }
 if ($UiSurfaceChecks) { $arguments += '--ui-surface-checks' }
+if ($RuntimeIssuesUi) { $arguments += '--runtime-issues-ui' }
+if ($SearchNoticesUi) { $arguments += '--search-notices-ui' }
+if ($SearchGameExit) {
+    $arguments += '--search-game-exit'
+    if ($Workload) { $arguments += @('--workload', (Quote-Argument (Resolve-Path -LiteralPath $Workload).Path)) }
+}
 if ($OwnerUiPolish) { $arguments += @('--owner-ui-polish', '--owner-ui-polish-scope', $OwnerUiPolishScope) }
 if ($DrawingNoticesUi) { $arguments += @('--in-run-map-drawing-ui', '--drawing-notices-ui') }
 if ($DrawingBoundariesUi) { $arguments += @('--in-run-map-drawing-ui', '--drawing-boundaries-ui') }
@@ -252,6 +261,9 @@ try {
             if (-not $process.HasExited) { Stop-Process -Id $process.Id }
             $process.Dispose()
         }
+    }
+    if ($SearchGameExit -and !(Get-Content -LiteralPath (Join-Path $outputPath 'exit.json') -Raw | ConvertFrom-Json).passed) {
+        throw 'Search did not finish and checkpoint before the game root exited.'
     }
     if ($CardCollectionFlow) {
         $created = Get-Content -LiteralPath (Join-Path $outputPath 'card-collection-flow-create.json') -Raw | ConvertFrom-Json

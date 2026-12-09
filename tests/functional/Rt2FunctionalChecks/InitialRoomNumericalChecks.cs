@@ -184,6 +184,25 @@ internal static class InitialRoomNumericalChecks
                 check(!cover.Contains("R.Relic") && selected.FilterRemainders.Contains("R.Relic:NoSelectedFilter"),
                     "MissingOrdinaryDoesNotBorrowLegacyCoverage");
             var running = selected.OrderedFamilies.ToDictionary(body => body, body => body.CreateExecution!(body, execution));
+            if (fixture.Name == "TreasureOnly")
+            {
+                var body = selected.OrderedFamilies.Single(f => f.Coverage.Contains(InitialRoomsInvocation.TreasureCoverage));
+                var reference = InitialRoomsPlan.TryCompileTreasure(request.Model)!;
+                check(body.SmallTailCpuMatcher is { } matches && Enumerable.Range(0, 1024)
+                    .All(i => matches(Root((ulong)i)) == reference.Reference(Root((ulong)i))),
+                    "SkippedStandaloneTreasureUsesTheBoundNumericPredicate");
+                var shape = reference.DescribePricingShape();
+                var regular = shape.Targets[0] with { RarityLane = 0, PresentInSharedBag = true, MatchesExhaustedCirclet = false };
+                var ordered = shape with { EffectiveRarityCounts = [8, 8, 8],
+                    Targets = [regular, regular with { Slot = 1 }], TreasureOrder = TreasureRelicOrderMode.Ordered };
+                var unordered = ordered with { TreasureOrder = TreasureRelicOrderMode.Unordered };
+                check(InitialRoomsWorkEstimate.TreasureShuffleReach(ordered) == .25 &&
+                    InitialRoomsWorkEstimate.TreasureShuffleReach(unordered) == .75 &&
+                    InitialRoomsWorkEstimate.TreasureShuffleReach(unordered with {
+                        Targets = [regular, regular with { Slot = 1, RarityLane = 1 }] }) == .33 &&
+                    InitialRoomsWorkEstimate.TreasureShuffleReach(ordered with { EffectiveRarityCounts = [1, 1, 1] }) is null,
+                    "Charge the shared shuffle only after the actual ordered or unordered rarity gate");
+            }
             foreach (bool compact in new[] { false, true })
             {
                 var batch = new SearchBatch(0, 1024);

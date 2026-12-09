@@ -58,24 +58,54 @@ internal sealed partial class EventSearchEditor
             content.AddChild(row);
             row.AddChild(new EventThumbnailView(_thumbnails.Resolve(condition.Event), new Vector2(56, 56),
                 EventThumbnailPresentation.ConditionSquareCrop) { Position = new(16, 12) });
-            var eventName = Text(row, _names.Resolve(condition.Event, GameContentKind.Event), 88, 8, width - 384, 18);
+            const float actWidth = 104, rangeWidth = 120, gap = 8;
+            float removeX = width - 52;
+            float controlsLeft = removeX - 16 - rangeWidth - gap - actWidth - (supported ? 204 + gap : 0);
+            bool stacked = controlsLeft < 248;
+            if (stacked) controlsLeft = 16;
+            float controlsY = stacked ? 76 : 22;
+            float titleWidth = (stacked ? removeX : controlsLeft) - 96;
+            var eventName = Text(row, _names.Resolve(condition.Event, GameContentKind.Event), 88, 8, titleWidth, 18);
             MainPanelTheme.SetColor(eventName, "font_color", _p.Selected);
             eventName.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-            string range = _text.Format(condition.Exact ? "query.event.condition.exact" : "query.event.condition.first", condition.Position);
             string match = _text.Get(condition.Excluded ? "query.event.match.exclude" : "query.event.match.include");
-            Text(row, $"{_text.Format("query.event.act", condition.Act)} · {range} · {match}", 88, 40, width - 384, 14, true);
+            Text(row, match, 88, 40, titleWidth, 14, true);
+            string ActTitle(int act) => _text.Format("query.event.act", act);
+            int[] acts = Enumerable.Range(1, 3).Where(act => _draft.Catalog.Find(act, condition.Event) is not null).ToArray();
+            if (acts.Any(act => act != condition.Act))
+            {
+                var actPicker = QueueOptions(row, acts.Select(ActTitle).ToArray(), Array.IndexOf(acts, condition.Act),
+                    controlsLeft, controlsY, actWidth, i => UpdateQueueCondition(captured, condition with { Act = acts[i] }), 36);
+                actPicker.Name = "EventConditionAct";
+                if (actPicker.Selected < 0) actPicker.Text = ActTitle(condition.Act);
+            }
+            else
+            {
+                var actLabel = Text(row, ActTitle(condition.Act), controlsLeft, controlsY, actWidth, 16, true);
+                actLabel.Size = new(actWidth, 36);
+                actLabel.VerticalAlignment = VerticalAlignment.Center;
+                actLabel.HorizontalAlignment = HorizontalAlignment.Center;
+            }
+            float rangeX = controlsLeft + actWidth + gap;
+            string RangeTitle(int n) => _text.Format(condition.Exact ? "query.event.condition.exact" : "query.event.condition.first", n);
+            int rangeIndex = condition.Position is >= 1 and <= 10 ? condition.Position - 1 : -1;
+            var rangePicker = QueueOptions(row, Enumerable.Range(1, 10).Select(RangeTitle).ToArray(), rangeIndex,
+                rangeX, controlsY, rangeWidth, i => UpdateQueueCondition(captured, condition with { Position = i + 1 }), 36);
+            rangePicker.Name = "EventConditionRange";
+            if (rangeIndex < 0) rangePicker.Text = RangeTitle(condition.Position);
             if (supported)
             {
                 string caption = authored && PausedResultOnly(condition.Event.Entry) ? _text.Get("query.combat.paused") :
                     InlineText(managed ? "managed" : authored ? "configured" : "optional");
-                ModeButton(row, (expanded ? "▾ " : "› ") + caption, width - 272, 22, 204,
+                float resultX = rangeX + rangeWidth + gap;
+                ModeButton(row, (expanded ? "▾ " : "› ") + caption, resultX, controlsY, Math.Min(204, width - resultX - 16),
                     () => { _draft.ExpandedCondition = expanded ? -1 : captured; _draft.SelectedEvent = condition.Event; Render(); },
                     authored || managed, 36);
             }
             var remove = Button(row, "×", width - 52, 22, 36, () => RemoveQueueCondition(captured), false, 36);
             remove.Name = "EventConditionRemove";
             SearchTooltip.Set(remove, InlineText(_queuePickerPlayers > 1 ? "remove_party_hint" : "remove_hint"));
-            float height = 80;
+            float height = stacked ? 124 : 80;
             if (expanded && OccurrenceDescription(condition.Event, includeActScope: false) is { } occurrence)
                 height = RenderOccurrenceNote(row, occurrence.Text, height - 8, width) + 8;
             if (_draft.Catalog.Find(condition.Act, condition.Event) is null)
@@ -257,6 +287,19 @@ internal sealed partial class EventSearchEditor
         Render();
     }
 
+    private void UpdateQueueCondition(int index, QueueCondition updated)
+    {
+        if (QueueConditions[index] == updated) return;
+        int duplicate = QueueConditions.IndexOf(updated);
+        QueueConditions[index] = updated;
+        if (duplicate >= 0) RemoveQueueCondition(duplicate);
+        else
+        {
+            QueueChanged?.Invoke();
+            Render();
+        }
+    }
+
     private void RemoveQueueCondition(int index)
     {
         QueueCondition removed = QueueConditions[index];
@@ -326,7 +369,7 @@ internal sealed partial class EventSearchEditor
         _ => kind.ToString()
     };
 
-    private OptionButton QueueOptions(Control parent, string[] values, int selected, float x, float y, float width, Action<int> changed)
+    private OptionButton QueueOptions(Control parent, string[] values, int selected, float x, float y, float width, Action<int> changed, int height = 40)
     {
         var control = new OptionButton { FitToLongestItem = false, ClipText = true };
         using var donor = _p.CompactButton("", 40, 16);
@@ -335,7 +378,7 @@ internal sealed partial class EventSearchEditor
         control.AddThemeColorOverride("font_color", _p.Color(_p.Text));
         control.AddThemeFontSizeOverride("font_size", 16);
         foreach (string value in values) control.AddItem(value);
-        control.Select(selected); control.Position = new(x, y); control.Size = new(width, 40);
+        control.Select(selected); control.Position = new(x, y); control.Size = new(width, height);
         control.ItemSelected += index => changed((int)index);
         parent.AddChild(control);
         return control;

@@ -224,7 +224,7 @@ internal sealed partial class InRunConsolePanel : Panel
         catch (Exception ex)
         {
             RuntimeLog.WarnException($"inRunConsoleCatalogFailed=true;tab={_tab}", ex);
-            _status.Text = T("console.could.not.read.objects");
+            SetStatus(T("console.could.not.read.objects"));
         }
     }
 
@@ -294,14 +294,17 @@ internal sealed partial class InRunConsolePanel : Panel
                 .Select(slot => (Slot: slot, Potion: _potionHoldings[slot]!)).ToArray();
             Execute(async () =>
             {
-                var messages = new List<string>();
-                bool success = true, queued = false;
+                int completed = 0;
+                var failures = new HashSet<string>();
                 foreach (var item in slots)
                 {
                     var result = await ConsoleActions.RemovePotionAsync(item.Slot, item.Potion);
-                    messages.Add(result.Message); success &= result.Success; queued |= result.Queued;
+                    if (result.Success) completed++;
+                    else failures.Add(result.FailureMessage(_uiText));
                 }
-                return new ConsoleActionResult(success, string.Join("\n", messages), queued);
+                if (failures.Count == 0) return new ConsoleActionResult(true, "");
+                if (completed > 0) failures.Add(F("console.partial", completed));
+                return new ConsoleActionResult(false, string.Join("\n", failures));
             });
         }
     }
@@ -315,29 +318,35 @@ internal sealed partial class InRunConsolePanel : Panel
         Execute(() => ConsoleActions.ReplacePotionAsync(slot, expected, replacement));
     }
 
+    private void SetStatus(string message)
+    {
+        _status.Text = message;
+        ((Control)_status.GetParent()).Visible = message.Length != 0;
+    }
+
     private async void Execute(Func<Task<ConsoleActionResult>> action, bool closeForTransition = false)
     {
         if (_busy) return;
         if (!ConsoleActions.CanUseConsole)
         {
-            _status.Text = T("console.singleplayerOnly");
+            SetStatus(T("console.singleplayerOnly"));
             return;
         }
         _busy = true; UpdateSelectionStatus();
-        _status.Text = T("console.applying");
+        SetStatus(T("console.applying"));
         try
         {
             var result = await action();
             if (!IsInstanceValid(this) || !IsInsideTree()) return;
-            _status.Text = result.Success
-                ? F(result.Queued ? "console.queued" : "console.done", result.Message)
-                : T("console.not.completed");
+            SetStatus(result.Success
+                ? (result.Queued ? F("console.queued", result.Message) : "")
+                : result.FailureMessage(_uiText));
             if (closeForTransition && result.Success && !result.Queued) CloseRequested?.Invoke();
         }
         catch (Exception ex)
         {
             RuntimeLog.WarnException("inRunConsoleUiActionFailed=true", ex);
-            if (IsInstanceValid(this) && IsInsideTree()) _status.Text = T("console.action.failed");
+            if (IsInstanceValid(this) && IsInsideTree()) SetStatus(T("console.action.failed"));
         }
         finally
         {

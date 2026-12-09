@@ -39,6 +39,7 @@ internal static partial class UiSurfaceChecks
         try
         {
             var request = new ObjectPickerRequest(keys, _ => { }, names, JsonUiTextProvider.CreateUi13("en"), new ReflectionGameIconResolver("picker-refresh-check"), _ => "", context);
+            var opener = new Button { Text = "Choose a card" }; host.AddChild(opener); opener.GrabFocus();
             picker.Open(request);
             await Frames();
             var grid = Descendants(picker).OfType<GridContainer>().Single();
@@ -93,16 +94,42 @@ internal static partial class UiSurfaceChecks
             }
             search.Text = "__no_matching_picker_card__"; search.EmitSignal(LineEdit.SignalName.TextChanged, search.Text);
             await Observe("empty", false);
-            search.Text = ""; search.EmitSignal(LineEdit.SignalName.TextChanged, search.Text);
+            Require(request.Text.TryGet("picker.no_matches", out var emptyMessage) && grid.GetChildren().OfType<Label>().Single().Text == emptyMessage,
+                "An empty picker explains that the current search has no candidates");
+            var clearAt = search.GetGlobalTransformWithCanvas() * new Vector2(search.Size.X - 12, search.Size.Y / 2);
+            var viewport = root.GetViewport();
+            viewport.NotifyMouseEntered();
+            viewport.PushInput(new InputEventMouseMotion { Position = clearAt }, true);
+            viewport.PushInput(new InputEventMouseButton { Position = clearAt, Pressed = true, ButtonIndex = MouseButton.Left }, true);
+            viewport.PushInput(new InputEventMouseButton { Position = clearAt, Pressed = false, ButtonIndex = MouseButton.Left }, true);
             await Observe("restored");
+            Require(search.Text.Length == 0, "Clicking the search field's clear icon restores candidates");
+            Require(!grid.GetChildren().OfType<Label>().Any(), "Clearing the search removes its empty state");
             await PressFilter("Common"); await Observe("common-restored");
             scroll.ScrollVertical = 100000; await Observe("common-scrolled");
             await PressFilter("Uncommon"); await Observe("uncommon-from-bottom");
-            picker.ClosePicker(); await Frames(); picker.Open(request);
+            picker.ClosePicker(); await Frames();
+            Require(opener.HasFocus(), "Dismissing the picker returns keyboard focus to the invoking control");
+            picker.Open(request);
             scroll = Descendants(picker).OfType<GridContainer>().Single().GetParent().GetParent<ScrollContainer>();
             grid = Descendants(picker).OfType<GridContainer>().Single();
             await Observe("reopened");
             scroll.ScrollVertical = (int)scroll.Size.Y + 25; await Observe("reopened-middle");
+            picker.ClosePicker();
+            var shopRelic = ModelDb.AllRelics.First(relic => relic.Rarity.ToString() == "Shop");
+            var commonRelic = ModelDb.AllRelics.First(relic => relic.Rarity.ToString() == "Common");
+            ModelKey shopKey = new(shopRelic.Id.Category, shopRelic.Id.Entry);
+            ModelKey commonKey = new(commonRelic.Id.Category, commonRelic.Id.Entry);
+            ModelKey? picked = null;
+            picker.Open(new ObjectPickerRequest([shopKey, commonKey], key => picked = key, names, request.Text,
+                request.Icons, _ => ""));
+            await Frames(); await PressFilter(request.Text.Get("rarity.shop"));
+            var shopGrid = Descendants(picker).OfType<GridContainer>().Single();
+            var shopTile = shopGrid.GetChildren().OfType<Button>().Single();
+            Require(shopTile.AccessibilityName == names.Resolve(shopKey, GameContentKind.Relic),
+                "Shop rarity filters to the actual shop relic");
+            shopTile.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(!picker.Visible && picked == shopKey, "The filtered relic can be selected");
             Receipt(false);
             Require(failures.Count == 0, string.Join(";", failures));
             Receipt(true);

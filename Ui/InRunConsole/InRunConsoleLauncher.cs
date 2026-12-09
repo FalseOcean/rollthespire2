@@ -10,6 +10,7 @@ using MegaCrit.Sts2.Core.Runs;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Ui.Theme;
+using RolltheSpire2.Ui.Shell;
 
 namespace RolltheSpire2.Ui.InRunConsole;
 
@@ -112,6 +113,7 @@ internal sealed partial class InRunConsoleLauncher : Button
     {
         RefreshAvailability();
         if (!_enabled || !ConsoleActions.CanUseConsole || Disabled || _surface is not null || NOverlayStack.Instance is not { } stack) return;
+        InRunLauncherNotice.Clear(this);
         var surface = new InRunConsoleOverlay();
         try
         {
@@ -123,13 +125,14 @@ internal sealed partial class InRunConsoleLauncher : Button
         }
         catch (Exception ex)
         {
+            RuntimeLog.WarnException("inRunConsoleOpenFailed=true", ex);
+            InRunLauncherNotice.Show(this, "console.launch_failed");
             _surface = null;
             if (IsInstanceValid(surface))
             {
                 if (ReferenceEquals(stack.Peek(), surface)) stack.Remove(surface);
                 else surface.QueueFree();
             }
-            RuntimeLog.WarnException("inRunConsoleOpenFailed=true", ex);
         }
     }
 }

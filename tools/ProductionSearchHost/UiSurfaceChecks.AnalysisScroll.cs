@@ -37,11 +37,114 @@ internal static partial class UiSurfaceChecks
                 SeedPredictionInputLimits.MaximumRelicSequencePreviewCount, false, out var request, out var issue))
             throw new InvalidOperationException(issue.ToString());
         page.ShowFacts(request!, RuntimeProfileRegistry.Observe(runtime.Detection, request!), null);
+        if (OS.GetCmdlineUserArgs().Contains("--route-save-notices-only"))
+        {
+            if (shell.FindChild("ConfirmSearchEnvironment", true, false) is Button confirm)
+                confirm.EmitSignal(Button.SignalName.Pressed);
+            var workspace = (SearchWorkspace)AccessTools.Field(typeof(WorkspaceShell), "_persistence").GetValue(shell)!;
+            var path = Path.Combine(OS.GetUserDataDir(), "RolltheSpire2", "state", "map-routes.json");
+            var messages = new List<string>();
+            foreach (string language in new[] { "en", "zh" })
+            {
+                MegaCrit.Sts2.Core.Localization.LocManager.Instance.SetLanguage(language == "zh" ? "zhs" : "eng");
+                workspace.SetLanguageOverride(language);
+                AccessTools.Method(typeof(WorkspaceShell), "RefreshLanguage").Invoke(shell, null);
+                var text = JsonUiTextProvider.CreatePredictorUi13(language);
+                page.ApplyLocalization(text, RolltheSpire2.Infrastructure.ContentNames.RuntimeGameContentNameResolver.Create(language));
+                for (int i = 0; i < 240 && page.FindChild("MapMaximumRestSite", true, false) is null; i++) await Frames(1);
+                Button ButtonNamed(string name) => (Button)page.FindChild(name, true, false);
+                var clear = ButtonNamed("ClearMapRoute");
+                var metric = ButtonNamed("MapMaximumRestSite");
+                var notice = (Label)page.FindChild("MapRouteSaveNotice", true, false);
+                if (Descendants(page).OfType<Label>().Any(label => label.IsVisibleInTree() && label.Text == text.Get("predictor.model_scope")) ||
+                    notice.Visible) throw new Exception(language + " redundant seed page notice");
+                await Frames();
+                RenderingServer.ForceDraw();
+                using (var normal = root.GetViewport().GetTexture().GetImage())
+                    if (normal.SavePng(Path.Combine(output, "seed-ready-" + language + ".png")) != Error.Ok)
+                        throw new Exception("Failed to save seed preview");
+                metric.EmitSignal(Button.SignalName.Pressed);
+                var previous = File.ReadAllBytes(path);
+                using (var locked = new FileStream(path, FileMode.Open, System.IO.FileAccess.Read, FileShare.None))
+                {
+                    clear.EmitSignal(Button.SignalName.Pressed);
+                    if (!notice.IsVisibleInTree() || notice.Text != text.Get("predictor.map.clear_unsaved") || clear.Disabled)
+                        throw new Exception(language + " route clear did not leave a retry");
+                    messages.Add(notice.Text);
+                    metric.EmitSignal(Button.SignalName.Pressed);
+                    if (!notice.IsVisibleInTree() || notice.Text != text.Get("predictor.map.route_unsaved"))
+                        throw new Exception(language + " redraw failure was hidden");
+                    messages.Add(notice.Text);
+                    clear.EmitSignal(Button.SignalName.Pressed);
+                    await Frames();
+                    RenderingServer.ForceDraw();
+                    using var image = root.GetViewport().GetTexture().GetImage();
+                    if (image.SavePng(Path.Combine(output, "route-clear-" + language + ".png")) != Error.Ok)
+                        throw new Exception("Failed to save route screenshot");
+                }
+                if (!previous.SequenceEqual(File.ReadAllBytes(path))) throw new Exception("Prior route changed while locked");
+                clear.EmitSignal(Button.SignalName.Pressed);
+                if (notice.Visible || !clear.Disabled || previous.SequenceEqual(File.ReadAllBytes(path)))
+                    throw new Exception(language + " successful retry did not persist the clear");
+            }
+            var mapView = (RolltheSpire2.Ui.Components.VerticalMapView)page.FindChild("Act1OverviewMap", true, false);
+            void Redraw()
+            {
+                var from = mapView.StrokePosition(new(2, 3));
+                var to = mapView.GetGlobalTransformWithCanvas() * mapView.StrokePosition(new(3, 8));
+                mapView._GuiInput(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = true, Position = from });
+                mapView._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = false, Position = to });
+            }
+            var beforeRedraw = File.ReadAllBytes(path);
+            var saveNotice = (Label)page.FindChild("MapRouteSaveNotice", true, false);
+            using (var locked = new FileStream(path, FileMode.Open, System.IO.FileAccess.Read, FileShare.None))
+            {
+                Redraw();
+                if (!saveNotice.IsVisibleInTree()) throw new Exception("Hand-drawn route save failure hidden");
+            }
+            Redraw();
+            if (saveNotice.Visible || beforeRedraw.SequenceEqual(File.ReadAllBytes(path)))
+                throw new Exception("Same right drag did not write its route after unlock");
+            using (var locked = new FileStream(path, FileMode.Open, System.IO.FileAccess.Read, FileShare.None))
+            {
+                ((Button)page.FindChild("ClearMapRoute", true, false)).EmitSignal(Button.SignalName.Pressed);
+                if (!saveNotice.IsVisibleInTree()) throw new Exception("First seed has no clear failure to isolate");
+            }
+            if (!SeedPredictionRequest.TryCreate("K5ET15V6EN5C", authority.Character, 10, 1, 0, authority,
+                context.EvaluationAssumptions.AncientEligibilityAssumptions, SeedPredictionDomainSelection.All,
+                SeedPredictionInputLimits.MaximumRelicSequencePreviewCount, false, out var other, out _))
+                throw new Exception("Second seed setup failed");
+            page.ShowFacts(other!, RuntimeProfileRegistry.Observe(runtime.Detection, other!), null);
+            for (int i = 0; i < 240 && page.FindChild("MapMaximumRestSite", true, false) is null; i++) await Frames(1);
+            if (((Label)page.FindChild("MapRouteSaveNotice", true, false)).Visible ||
+                !((Button)page.FindChild("ClearMapRoute", true, false)).Disabled)
+                throw new Exception("Previous seed's risk or drawing leaked into a different seed");
+            var bar = AccessTools.Field(typeof(AnalysisPage), "_requestBar").GetValue(page)!;
+            var input = (LineEdit)AccessTools.Field(bar.GetType(), "_seedInput").GetValue(bar)!;
+            string savedSeed = input.Text;
+            input.Text = "";
+            input.EmitSignal(LineEdit.SignalName.TextChanged, "");
+            page.SetPredictorContext(request!.Character.CharacterKey, 5, 1, 0, request.AncientOptionConditions, "", null, "", notify: true);
+            if (page.LastDocument is not null || page.FindChild("OpeningBattleRewards", true, false) is not null ||
+                Descendants(page).OfType<Label>().Any(l => l.IsVisibleInTree() && l.Text == page.Text("predictor.invalid_seed")))
+                throw new Exception("Empty field and new ascension retained the old result or an invalid-seed warning");
+            int restoredAscension = -1;
+            page.AnalyzeRequested += draft => restoredAscension = draft.Ascension;
+            input.Text = savedSeed; input.EmitSignal(LineEdit.SignalName.TextChanged, savedSeed);
+            if (restoredAscension != 5) throw new Exception("Re-entering the seed did not use the changed ascension");
+            page.ShowAnalysisFailure("predictor.crystal.context_failed");
+            if (page.LastFacts is not null || page.CanFavoriteVisibleSeed ||
+                !Descendants(page).OfType<Label>().Any(l => l.IsVisibleInTree() && l.Text == page.Text("predictor.crystal.context_failed")))
+                throw new Exception("Failed live capture retained a usable previous result or hid its retry message");
+            File.WriteAllText(Path.Combine(output, "route-save-notices.json"), JsonSerializer.Serialize(new { passed = true, messages, restoredAscension, identicalStrokeSaved = true, nextSeedClean = true }));
+            return;
+        }
         if (OS.GetCmdlineUserArgs().Contains("--analysis-transform-fault-only"))
         {
             CheckAnalysisTransformFault(page, output);
             return;
         }
+        root.GetViewport().NotifyMouseEntered();
         foreach (var size in new[] { new Vector2I(1600, 900), new Vector2I(1280, 720) })
         {
             root.GetWindow().Size = size;
@@ -62,6 +165,11 @@ internal static partial class UiSurfaceChecks
                 shell.InitializeRunScene(runtime with { Detection = detection, Profile = RuntimeProfileRegistry.Select(detection) }, run);
                 host.AddChild(shell);
                 shell.Open(); await AwaitPageReady(root, shell); await Frames();
+                if (shell.FindChild("ConfirmSearchEnvironment", true, false) is Button confirm && confirm.IsVisibleInTree())
+                {
+                    confirm.EmitSignal(BaseButton.SignalName.Pressed);
+                    await Frames();
+                }
                 page = (AnalysisPage)shell.FindChild("PredictorWorkbench", true, false).GetParent();
             }
             shell.Hide(); await Frames();
@@ -69,10 +177,50 @@ internal static partial class UiSurfaceChecks
             var tabs = (HBoxContainer)page.FindChild("PredictorPages", true, false);
             var scroll = (ScrollContainer)page.FindChild("PredictorMainScroll", true, false);
             var bar = scroll.GetVScrollBar();
-            foreach (int tab in new[] { 3, 1 })
-            {
+            foreach (int tab in new[] { 1, 2, 3, 0, 2, 1 })
                 tabs.GetChild<Button>(tab).EmitSignal(BaseButton.SignalName.Pressed);
+            await Frames(16);
+            await DragToBottom("rapid act switches");
+            // A long localized list of modifiers can also shrink between two reports.
+            var scope = (Label)page.FindChild("LiveRunPredictionScope", true, false);
+            string oldText = scope.Text;
+            bool wasVisible = scope.Visible;
+            scope.Text = string.Join("\n", Enumerable.Repeat("自定义模式 · Custom modifiers", 40));
+            scope.Show();
+            await Frames();
+            GD.Print($"ANALYSIS_SCOPE viewport={scroll.GetGlobalRect()};range={bar.MaxValue - bar.Page}");
+            bool scopeReachable = scroll.Size.Y > 32 && shell.GetGlobalRect().Encloses(bar.GetGlobalRect());
+            if (scopeReachable) await DragToBottom("long scope");
+            scope.Text = oldText;
+            scope.Visible = wasVisible;
+            await Frames();
+            GD.Print($"ANALYSIS_SCOPE_RESTORED viewport={scroll.GetGlobalRect()};range={bar.MaxValue - bar.Page}");
+            await DragToBottom("scope restored");
+            if (!scopeReachable) throw new Exception("Long scope left no usable prediction viewport");
+            float? previousRoomSize = null;
+            foreach (int tab in new[] { 3, 1, 2, 0, 2, 1 })
+            {
+                Click(tabs.GetChild<Button>(tab));
+                if (tab == 0)
+                {
+                    await Frames();
+                    Click((Button)page.FindChild("OverviewTab", true, false));
+                }
                 await Frames(16);
+                if (tab == 3) continue;
+                var map = (RolltheSpire2.Ui.Components.VerticalMapView)page.FindChild($"Act{tab + 1}OverviewMap", true, false);
+                for (int i = 0; i < 180 && !map.GetChildren().OfType<TextureRect>().Any(); i++) await Frames(1);
+                var rooms = map.GetChildren().OfType<TextureRect>().ToArray();
+                var step = map.StrokePosition(new(1, 1)) - map.StrokePosition(new(0, 0));
+                float roomSize = rooms.Max(icon => icon.Size.X);
+                GD.Print($"ANALYSIS_MAP_GEOMETRY act={tab + 1};surface={map.Size};cell={step};roomSize={roomSize};bar={bar.GetGlobalRect()}");
+                if (rooms.Any(icon => icon.Size.X > Math.Min(step.X, Math.Abs(step.Y)) + 0.1f ||
+                        !new Rect2(Vector2.Zero, map.Size).Encloses(icon.GetRect())))
+                    throw new Exception($"Overlapping or clipped map icons in Act {tab + 1}");
+                if (previousRoomSize is float prior && !Mathf.IsEqualApprox(roomSize, prior))
+                    throw new Exception($"Ordinary map nodes changed size with the act: {prior} -> {roomSize}");
+                previousRoomSize = roomSize;
+                await DragToBottom("act " + (tab + 1));
             }
             if (size.X == 1280 && page.FindChild("UnknownJuzuToggle", true, false) is not CheckButton { Visible: true, ButtonPressed: true })
                 throw new Exception("Reopened run prediction did not detect the remote player's bracelet");
@@ -84,6 +232,39 @@ internal static partial class UiSurfaceChecks
             await DragToBottom("wide result");
             rows.RemoveChild(wide); wide.Free(); await Frames();
             await DragToBottom("after removal");
+            var rail = (ScrollContainer)page.FindChild("PredictorMapScroll", true, false);
+            var status = (Label)page.FindChild("MapRouteStatus", true, false);
+            string originalStatus = status.Text;
+            status.Text = string.Join("\n", Enumerable.Repeat(originalStatus, 12));
+            await Frames();
+            var crowdedMap = (Control)page.FindChild("Act2OverviewMap", true, false);
+            if (rail.GetVScrollBar().MaxValue <= rail.GetVScrollBar().Page ||
+                !Mathf.IsEqualApprox(crowdedMap.GetChildren().OfType<TextureRect>().Max(icon => icon.Size.X), previousRoomSize!.Value))
+                throw new Exception("Map controls squeezed the room icons");
+            rail.ScrollVertical = (int)rail.GetVScrollBar().MaxValue;
+            await Frames();
+            if (crowdedMap.GetGlobalRect().End.Y > rail.GetGlobalRect().End.Y + 1)
+                throw new Exception("Bottom of map unreachable below long route description");
+            status.Text = originalStatus;
+            await Frames();
+            if (size.X == 1600)
+            {
+                page.ShowEmpty();
+                await Frames();
+                if (bar.IsVisibleInTree() || bar.MaxValue > bar.Page + 1)
+                    throw new Exception("Short page showed a nonfunctional vertical thumb");
+                page.ShowFacts(request!, RuntimeProfileRegistry.Observe(runtime.Detection, request!), null);
+                await Frames(16);
+                await DragToBottom("new prediction after short page");
+            }
+            void Click(Button button)
+            {
+                var position = button.GetGlobalRect().GetCenter();
+                var viewport = root.GetViewport();
+                viewport.PushInput(new InputEventMouseMotion { Position = position }, true);
+                viewport.PushInput(new InputEventMouseButton { Position = position, ButtonIndex = MouseButton.Left, Pressed = true, ButtonMask = MouseButtonMask.Left }, true);
+                viewport.PushInput(new InputEventMouseButton { Position = position, ButtonIndex = MouseButton.Left, Pressed = false }, true);
+            }
             async Task DragToBottom(string stage)
             {
                 scroll.ScrollVertical = 0; await Frames();
@@ -95,10 +276,10 @@ internal static partial class UiSurfaceChecks
                 var viewport = root.GetViewport();
                 var grab = track.Position + new Vector2(track.Size.X / 2, 9 * shell.Scale.Y);
                 var end = new Vector2(grab.X, track.End.Y - 1);
-                viewport.PushInput(new InputEventMouseMotion { Position = grab });
-                viewport.PushInput(new InputEventMouseButton { Position = grab, ButtonIndex = MouseButton.Left, Pressed = true, ButtonMask = MouseButtonMask.Left });
-                viewport.PushInput(new InputEventMouseMotion { Position = end, Relative = end - grab, ButtonMask = MouseButtonMask.Left });
-                viewport.PushInput(new InputEventMouseButton { Position = end, ButtonIndex = MouseButton.Left, Pressed = false });
+                viewport.PushInput(new InputEventMouseMotion { Position = grab }, true);
+                viewport.PushInput(new InputEventMouseButton { Position = grab, ButtonIndex = MouseButton.Left, Pressed = true, ButtonMask = MouseButtonMask.Left }, true);
+                viewport.PushInput(new InputEventMouseMotion { Position = end, Relative = end - grab, ButtonMask = MouseButtonMask.Left }, true);
+                viewport.PushInput(new InputEventMouseButton { Position = end, ButtonIndex = MouseButton.Left, Pressed = false }, true);
                 await Frames();
                 var last = (Control)page.FindChild("UnknownSequenceCard", true, false).GetParent();
                 if (bar.Value < bar.MaxValue - bar.Page - 1 || last.GetGlobalRect().End.Y > scroll.GetGlobalRect().End.Y + 1)

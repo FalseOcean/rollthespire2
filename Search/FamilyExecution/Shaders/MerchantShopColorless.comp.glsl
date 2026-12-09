@@ -118,7 +118,11 @@ bool evaluate_merchant_colorless(uint64_t root) {
         for (uint burn = 0u; burn < gap; ++burn) consume_rng();
 #endif
 #endif
+#ifdef RT2_S_SINGLE_INDEX_SHIFT
+        uint actual = uint(next_u64() >> RT2_S_SINGLE_INDEX_SHIFT);
+#else
         uint actual = next_int(merchant_plan_buffer.values[observation + 1u]);
+#endif
 #ifdef RT2_S_OBSERVATION_CANONICAL
         uint canonical = merchant_plan_buffer.values[observation + 3u];
         if (canonical != INVALID_ID) actual = merchant_target_buffer.ids[canonical + actual];

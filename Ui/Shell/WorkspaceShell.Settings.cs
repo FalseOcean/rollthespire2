@@ -17,6 +17,7 @@ internal sealed partial class WorkspaceShell
     private CheckButton _runPredictionEntry = null!;
     private LineEdit _logPath = null!;
     private Label _logFeedback = null!;
+    private Control _settingsSaveNotice = null!;
     private Button _settingsBack = null!;
     private readonly List<(Label Label, string Key)> _settingsLabels = [];
     private readonly List<(Button Button, string Key)> _settingsButtons = [];
@@ -56,7 +57,20 @@ internal sealed partial class WorkspaceShell
         var title = SettingsLabel("shell.settings", 30); title.SizeFlagsHorizontal = SizeFlags.ExpandFill; heading.AddChild(title);
         _settingsBack = SettingsButton("settings.back", CloseSettings); heading.AddChild(_settingsBack);
         _settingsBack.Name = "SettingsBack";
-        body.AddChild(SettingsLabel("settings.subtitle", 18, true));
+        var saveNotice = new HBoxContainer { Name = "SettingsSaveNotice", Visible = false };
+        _settingsSaveNotice = saveNotice;
+        var saveWarning = SettingsLabel("settings.save_failed", 17, wrap: true);
+        saveWarning.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        saveWarning.AddThemeColorOverride("font_color", _palette.Warning);
+        saveNotice.AddChild(saveWarning);
+        var retrySave = SettingsButton("issues.retry_save", () =>
+        {
+            _persistence!.FlushPreferences();
+            RefreshSettings();
+        });
+        retrySave.Name = "SettingsRetrySave";
+        saveNotice.AddChild(retrySave);
+        body.AddChild(saveNotice);
         var workspace = new HBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill };
         workspace.AddThemeConstantOverride("separation", 28); body.AddChild(workspace);
         var navigation = new VBoxContainer { Name = "SettingsCategories", CustomMinimumSize = new(224, 0) };
@@ -303,10 +317,19 @@ internal sealed partial class WorkspaceShell
             if (string.IsNullOrWhiteSpace(path)) path = RuntimeLog.LogDirectory;
             DisplayServer.ClipboardSet(path); _logReceiptKey = "settings.logs.copied"; RefreshSettings();
         }));
-        _logFeedback = _palette.Label("", 17, true); _logFeedback.AutowrapMode = TextServer.AutowrapMode.WordSmart; logs.AddChild(_logFeedback);
+        _logFeedback = _palette.Label("", 17, true);
+        _logFeedback.Visible = false;
+        _logFeedback.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        logs.AddChild(_logFeedback);
         yield return null;
+        var logDetails = new HFlowContainer();
+        logDetails.AddThemeConstantOverride("h_separation", 12);
+        diagnostics.AddChild(logDetails);
+        var records = SettingsButton("settings.diagnostics.issues", ShowIssues);
+        records.Name = "SettingsRuntimeRecords";
+        logDetails.AddChild(records);
         if (_liveRun is null)
-            diagnostics.AddChild(SettingsButton("settings.diagnostics.status", () => SelectTask(Workspace.Status)));
+            logDetails.AddChild(SettingsButton("settings.diagnostics.status", () => SelectTask(Workspace.Status)));
         yield return null;
     }
 
@@ -446,6 +469,7 @@ internal sealed partial class WorkspaceShell
     private void RefreshSettings()
     {
         if (_settingsText is not { } text || _persistence is not { } persistence) return;
+        _settingsSaveNotice.Visible = persistence.PreferencesSaveFailed;
         if (_builtPageViews.Contains(0))
         {
             persistence.SyncFeaturePreferences();
@@ -479,9 +503,8 @@ internal sealed partial class WorkspaceShell
         if (string.IsNullOrWhiteSpace(path)) path = RuntimeLog.LogDirectory;
         if (_logPath.Text != path) _logPath.Text = path;
         _logPath.TooltipText = path;
-        _logFeedback.Text = RuntimeLog.LastFailureCode.Length > 0 ? text.Get("settings.logs.unavailable")
-            : _logReceiptKey.Length > 0 ? text.Get(_logReceiptKey)
-            : text.Get(RuntimeLog.DetailEnabled ? "settings.logs.detail" : "settings.logs.standard");
+        _logFeedback.Text = _logReceiptKey.Length > 0 ? text.Get(_logReceiptKey) : "";
+        _logFeedback.Visible = _logReceiptKey.Length > 0;
     }
 
     private void OpenSettingsLogDirectory()
@@ -492,12 +515,12 @@ internal sealed partial class WorkspaceShell
             string directory = RuntimeLog.LogDirectory;
             Directory.CreateDirectory(directory);
             var uri = new Uri(Path.GetFullPath(directory) + Path.DirectorySeparatorChar).AbsoluteUri;
-            if (OS.ShellOpen(uri) != Error.Ok) throw new IOException("ShellOpen failed");
-            _logReceiptKey = "settings.logs.opened";
+            _logReceiptKey = TryOpenExternalUrl(uri, "SettingsLogDirectory")
+                ? "settings.logs.opened" : "settings.logs.open_failed";
         }
         catch (Exception ex)
         {
-            RuntimeLog.Warn("openOperationalLogDirectoryFailed=" + ex.Message);
+            RuntimeLog.WarnException("openOperationalLogDirectoryFailed=true", ex);
             _logReceiptKey = "settings.logs.open_failed";
         }
         RefreshSettings();
