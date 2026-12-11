@@ -19,6 +19,18 @@ internal static partial class PredictorLiveRunCapture
 {
     private static readonly System.Reflection.FieldInfo? EventOptionTasks =
         AccessTools.Field(typeof(EventSynchronizer), "_pendingOptionTasks");
+    // The native property changed from IReadOnlyList to IEnumerable in 0.115.
+    // Bind its common return interface once so the same DLL can run on both.
+    private static readonly Func<EventSynchronizer, IEnumerable<EventModel>>? ReadEvents =
+        typeof(EventSynchronizer).GetProperty(nameof(EventSynchronizer.Events))?.GetMethod?
+            .CreateDelegate<Func<EventSynchronizer, IEnumerable<EventModel>>>();
+
+    internal static EventModel? BoundEvent(EventSynchronizer? sync, int slot, Player player, EventRoom room)
+    {
+        var ev = sync is null ? null : ReadEvents?.Invoke(sync).ElementAtOrDefault(slot);
+        return ev is not null && ev.Id == room.CanonicalEvent.Id && ReferenceEquals(ev.Owner, player) ? ev : null;
+    }
+
     private sealed class TreasureTasks
     {
         internal Task? OpenChest;
@@ -56,7 +68,7 @@ internal static partial class PredictorLiveRunCapture
         if (native.BaseRoom is not EventRoom room) return LiveRoomProgress.Unobserved;
         if (!ReferenceEquals(native.CurrentRoom, room)) return LiveRoomProgress.Resolving;
         var sync = RunManager.Instance.EventSynchronizer;
-        if (sync?.Events is [var ev] && ev.Id == room.CanonicalEvent.Id && ReferenceEquals(ev.Owner, native.Players[0]))
+        if (BoundEvent(sync, 0, native.Players[0], room) is { } ev)
         {
             // Several ordinary events set their final page before awaiting a reward
             // or combat. The synchronizer retains every chosen-option task until exit.

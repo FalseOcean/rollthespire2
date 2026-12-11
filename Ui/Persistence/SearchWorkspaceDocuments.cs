@@ -60,7 +60,6 @@ internal sealed class UserPreferencesDocument
     public double InRunConsoleScalePercent { get; set; } = 100;
     public bool AllowAnyCombatRewardOpening { get; set; }
     public bool SkipExactValidation { get; set; }
-    public bool EnableGpuPowerDiagnostics { get; set; }
     public bool MapLossyEnabled { get; set; }
     public int MapLossyGpuBatchSize { get; set; } = MapLossyOptions.DefaultGpuBatchSize;
     public string ReadReleaseNotesVersion { get; set; } = string.Empty;
@@ -147,6 +146,7 @@ internal sealed class SearchWorkspaceDocument
 
 internal sealed record PersistedTreasureSource(string RelicKey, int TargetSlot, int? EncounterOrdinal, bool ObtainedAtOpening);
 internal sealed record CustomOpeningAward(int Seat, string Source, string[] Taken, string[]? Offered);
+internal sealed record CombatRewardOpeningChoice(int? Player, string Relic, string[] Order);
 
 internal sealed class PersistedSearchResult
 {
@@ -175,6 +175,8 @@ internal sealed class PersistedSearchResult
     public int Ascension { get; set; }
     public string QueryFingerprint { get; set; } = string.Empty;
     public string WitnessOpeningRouteId { get; set; } = string.Empty;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CombatRewardOpeningChoice[]? RewardOpenings { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CustomOpeningAward[]? CustomOpening { get; set; }
     // Only the affected profile's aggregate could have skipped the Trial case.

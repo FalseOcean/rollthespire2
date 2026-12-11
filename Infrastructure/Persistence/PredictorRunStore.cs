@@ -60,15 +60,15 @@ internal static class PredictorRunStore
     {
         // Unsupported active nodes/inputs must fail before touching the old file.
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(CreateSave(run), Json);
-        AtomicFile.WriteAllBytes(path, payload, flushToDisk: false);
+        PlayerDataFiles.WriteAllBytes(path, payload, flushToDisk: false);
     }
 
     internal static PredictorRun Load(string path, string catalogFingerprint, string unlockFingerprint) =>
-        Deserialize(File.ReadAllText(path), catalogFingerprint, unlockFingerprint);
+        Deserialize(PlayerDataFiles.ReadAllText(path), catalogFingerprint, unlockFingerprint);
 
     internal static PredictorContext ReadFrozenContext(string path)
     {
-        var save = JsonSerializer.Deserialize<SaveFile>(File.ReadAllText(path), Json)
+        var save = JsonSerializer.Deserialize<SaveFile>(PlayerDataFiles.ReadAllText(path), Json)
             ?? throw new InvalidDataException("PredictorSaveEmpty");
         if (save.Schema is not (1 or 2 or 3 or 4 or 5 or 6 or 7) || save.Context == null) throw new InvalidDataException("PredictorSaveAuthorityMismatch");
         if (save.Context.Crystal is not null)

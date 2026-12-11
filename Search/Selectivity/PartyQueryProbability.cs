@@ -30,7 +30,7 @@ internal static partial class PartyQueryProbability
         bool impossible = false;
         double product = 1;
         var confidence = SearchSelectivityConfidence.Medium;
-        void Add(string id, string label, JointSelectivityResult result)
+        void Add(string id, string label, JointSelectivityResult result, SearchQuery? personal = null)
         {
             assumptions.UnionWith(result.Assumptions);
             if (result.ExactlyImpossible) impossible = true;
@@ -42,11 +42,27 @@ internal static partial class PartyQueryProbability
                     SearchSelectivityDependencyClass.AssumedIndependent, true, p > 0, result.Notes, result.Assumptions));
             }
             else unknown.AddRange(result.UnknownComponents.DefaultIfEmpty(result.EvidenceCode).Select(s => id + ":" + s));
-            // Presentation of the conditional C factor; it is already included
-            // in the player's block and must never be multiplied a second time.
-            if (id.StartsWith("party:player:", StringComparison.Ordinal) &&
-                result.KnownComponents.FirstOrDefault(c => c.Condition == nameof(SearchSelectivityDomain.CombatReward)) is { } combat)
-                known.Add(combat with { Id = id + "/C", Parent = id, Condition = label + " · C" });
+            if (personal is null) return;
+            // These terms are already included in the personal block. Keep their
+            // scope for display even when another condition leaves the block open.
+            foreach (var component in result.KnownComponents)
+            {
+                string? family = component.Condition switch
+                {
+                    nameof(SearchSelectivityDomain.CombatReward) => "C",
+                    nameof(SearchSelectivityDomain.Neow) => "N",
+                    nameof(SearchSelectivityDomain.Relic) => "R",
+                    _ => component.Id switch
+                    {
+                        "remainder:relic-shop" when !personal.RelicSequenceConstraints.Any(c => !c.IsEmpty) => "R",
+                        "shop-colorless:conditional" => "S",
+                        "event-result:conditional" => "E",
+                        _ => null
+                    }
+                };
+                if (family is not null)
+                    known.Add(component with { Id = id + "/" + family, Parent = id, Condition = label + " · " + family });
+            }
         }
 
         var query = compiled.NormalizedQuery; // Compiler has already bound shared facts once.
@@ -84,7 +100,7 @@ internal static partial class PartyQueryProbability
                     AncientSeaGlassTargetFilters = []
                 }
             };
-            Add($"party:player:{player.Slot}", $"P{player.Slot + 1}", EstimatePersonalOffers(compiled, player, q));
+            Add($"party:player:{player.Slot}", $"P{player.Slot + 1}", EstimatePersonalOffers(compiled, player, q), q);
         }
         if (impossible)
             return JointSelectivityResult.Exact(0, JointSelectivityCombinationMethod.ExactImpossible,

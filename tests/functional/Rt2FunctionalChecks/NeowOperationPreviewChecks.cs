@@ -96,6 +96,7 @@ internal static class NeowOperationPreviewChecks
 
     internal static void Run(PredictorRun baseline)
     {
+        KaleidoscopePartialRunChecks.Run(baseline.Context.GameVersion);
         CheckExternalCandidateOrder();
         var simple = Snapshot(baseline, "WHETSTONE");
         RunCaptured(simple, OfferId(simple));

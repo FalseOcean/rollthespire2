@@ -33,8 +33,8 @@ internal static class SeedEnvironmentRecordChecks
             throw new InvalidOperationException(issue);
         var draft = new WorkbenchSearchDraft(BaseGameModelKeys.Characters.Ironclad, 10, query,
             AncientOptionConditionProfile.BroadDefault) { UseFullUnlocks = true, Environment = SeedSearchEnvironment.Ordinary };
-        if (store.Runtime.Start(draft, runtime, workload?.Options.TargetMatchCount ?? 1000000,
-            workload?.Options.WorkerCount ?? 2, tree).IsImpossible)
+        if ((await store.Runtime.StartAsync(draft, runtime, workload?.Options.TargetMatchCount ?? 1000000,
+            workload?.Options.WorkerCount ?? 2, tree)).IsImpossible)
             throw new InvalidOperationException("Neow search was rejected");
         var started = System.Diagnostics.Stopwatch.StartNew();
         while (store.Runtime.SessionProgress is not { ScannedCount: > 0, ActiveGpuRootBatchSize: > 0 } ||
@@ -91,7 +91,7 @@ internal static class SeedEnvironmentRecordChecks
                 var draft = new WorkbenchSearchDraft(BaseGameModelKeys.Characters.Ironclad, 0, shelf,
                     AncientOptionConditionProfile.BroadDefault) { Environment = mode, UseFullUnlocks = true };
                 Require(store.TrySetPersistentOrigin("000000000179", out _, out _), "Could not set search origin.");
-                var feasibility = store.Runtime.Start(draft, runtime, 1, 2, host.GetTree());
+                var feasibility = await store.Runtime.StartAsync(draft, runtime, 1, 2, host.GetTree());
                 Require(!feasibility.IsImpossible, "Search rejected a valid shop filter.");
                 await Finish();
                 var history = store.Workspace.QueryHistory.Single(h => h.Draft.Environment == mode);
@@ -127,7 +127,7 @@ internal static class SeedEnvironmentRecordChecks
                         "The workbench loaded a different condition or environment from the saved preset.");
                 }
                 finally { frame.Free(); }
-                var feasibility = store.Runtime.Start(draft, runtime, 1, 2, host.GetTree());
+                var feasibility = await store.Runtime.StartAsync(draft, runtime, 1, 2, host.GetTree());
                 var start = store.ResultBatch?.Start;
                 Require(!feasibility.IsImpossible && start?.HistoryId == id &&
                     start.Resolution.Continuation?.NextOrdinal == previous.NextOrdinal, "Search resumed the wrong source or cursor.");

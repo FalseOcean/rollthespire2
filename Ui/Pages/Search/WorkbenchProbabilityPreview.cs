@@ -23,14 +23,17 @@ internal sealed record WorkbenchProbabilityPreview(
     internal IReadOnlyList<string> AutomaticFamilyOrder { get; init; } = [];
     internal IReadOnlyList<string> FamilyOrder { get; init; } = [];
     internal IReadOnlySet<string> DenseFirstOrderUnits { get; init; } = new HashSet<string>();
+    internal (double Low, double High)? CrystalBranchRange { get; init; }
     internal string OrderIssue { get; init; } = "";
     internal bool VariantRestrictsActs { get; init; }
     internal bool VariantRestrictsEvents { get; init; }
     internal int VariantUnknownPrefix { get; init; }
     internal bool? TransformUsesGpu { get; init; }
+    internal double? KnownConditionProbability { get; init; }
 
     internal static WorkbenchProbabilityPreview Compute(CompiledSearch compiled, int target, int workers, bool cpuOnly,
-        IReadOnlyList<string>? manualFamilyOrder = null, MapLossyOptions? mapLossy = null, int gpuRootBatchSize = 0, bool useCompatibleSeedHash = false)
+        IReadOnlyList<string>? manualFamilyOrder = null, MapLossyOptions? mapLossy = null, int gpuRootBatchSize = 0, bool useCompatibleSeedHash = false,
+        (PreparedSearch Request, FamilySearchEtaProjectionV1 Eta)? run = null)
     {
         var input = SearchSelectivityInput.From(compiled);
         var joint = JointSelectivityEstimator.EstimateQuery(input);
@@ -50,12 +53,15 @@ internal sealed record WorkbenchProbabilityPreview(
         int variantUnknownPrefix = 0;
         try
         {
-            var execution = SearchPreparationCompiler.Compile(compiled,
+            var execution = run is { } frozen ? SearchPreparationResult.Accepted(frozen.Request) : SearchPreparationCompiler.Compile(compiled,
                 new("000000000000", long.MaxValue, target, workers, ManualFamilyOrder: manualFamilyOrder, MapLossy: mapLossy,
                     GpuRootBatchSize: gpuRootBatchSize, UseCompatibleSeedHash: useCompatibleSeedHash));
             if (execution.Success && execution.Plan is { } request)
             {
-                var selected = FamilyExecutionCoordinator.Plan(request, cpuOnly ? false : null);
+                bool? gpu = cpuOnly ? false : null;
+                var numerics = cpuOnly ? null : FamilyGpuNumerics.Preview();
+                bool float64 = numerics?.Float64 ?? false, int64 = numerics?.Int64 ?? true;
+                var selected = run?.Eta.Plan ?? FamilyExecutionCoordinator.Plan(request, gpu, float64, int64);
                 var transform = compiled.Context.Party is null ? selected.ExecutionOrderUnits.FirstOrDefault(unit =>
                     unit.FamilyId == TransformationAggregateFamily.Id) : null;
                 transformUsesGpu = transform?.UsesGpu;
@@ -64,12 +70,12 @@ internal sealed record WorkbenchProbabilityPreview(
                     .Select(FamilyExecutionCoordinator.FamilyOrderKey).ToArray();
                 orderResolved = true;
                 if (manualFamilyOrder is not { Count: > 0 }) automaticOrder = order;
-                else
+                else if (run is null)
                 {
                     try
                     {
                         var automatic = FamilyExecutionCoordinator.Plan(request with
-                        { RunOptions = request.RunOptions with { ManualFamilyOrder = null } }, cpuOnly ? false : null);
+                        { RunOptions = request.RunOptions with { ManualFamilyOrder = null } }, gpu, float64, int64);
                         automaticOrder = automatic.ExecutionOrderUnits.Select(FamilyExecutionCoordinator.FamilyOrderKey).ToArray();
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
@@ -79,7 +85,7 @@ internal sealed record WorkbenchProbabilityPreview(
                         issues.Add("workbenchAutomaticOrderUnavailable=" + error.Message);
                     }
                 }
-                eta = FamilySearchEtaProjectorV1.Project(SearchEstimationPreparation.ForRun(request, selected), selected);
+                eta = run?.Eta ?? FamilySearchEtaProjectorV1.Project(SearchEstimationPreparation.ForRun(request, selected), selected);
                 var variant = FamilySearchEtaProjectorV1.EstimationStages(eta.Plan)
                     .FirstOrDefault(stage => stage.Family.FamilyId == VariantOpeningFamily.Id)?.Family.Preparation;
                 if (variant is not null)
@@ -96,18 +102,21 @@ internal sealed record WorkbenchProbabilityPreview(
                 }
                 var calibration = GpuCostCalibration.Capture();
                 var geometry = new FamilyPhysicalQuoteRequest(false, false, 1 << 20);
-                foreach (var family in FamilyExecutionCoordinator.CreateRegisteredFamilies(request))
+                foreach (var family in FamilyExecutionCoordinator.CreateRegisteredFamilies(request, gpu, float64, int64))
                 {
-                    if (family.FamilyId == TransformationAggregateFamily.Id && transform is not null)
+                    costs[family.FamilyId] = FamilyAuxiliaryEvidence.Read<(double? Cpu, double? Gpu)>(
+                        nameof(WorkbenchProbabilityPreview), "FamilyCost:" + family.FamilyId, () =>
                     {
-                        var ns = FamilyPhysicalQuote.Computation(transform, geometry, calibration)?.NanosecondsPerInput;
-                        costs[family.FamilyId] = transform.UsesGpu ? (null, ns) : (ns, null);
-                        continue;
-                    }
-                    var cpu = QuoteConfiguredCpu(family, workers, calibration);
-                    var gpu = !cpuOnly && family.ConditionPerformance.UsesGpu
-                        ? FamilyPhysicalQuote.Computation(family, geometry, calibration) : null;
-                    costs[family.FamilyId] = (cpu?.NanosecondsPerInput, gpu?.NanosecondsPerInput);
+                        if (family.FamilyId == TransformationAggregateFamily.Id && transform is not null)
+                        {
+                            var ns = FamilyPhysicalQuote.Computation(transform, geometry, calibration)?.NanosecondsPerInput;
+                            return transform.UsesGpu ? (null, ns) : (ns, null);
+                        }
+                        var cpu = QuoteConfiguredCpu(family, workers, calibration);
+                        var gpu = !cpuOnly && family.ConditionPerformance.UsesGpu
+                            ? FamilyPhysicalQuote.Computation(family, geometry, calibration) : null;
+                        return (cpu?.NanosecondsPerInput, gpu?.NanosecondsPerInput);
+                    }, (null, null), compiled.SemanticFingerprint);
                 }
             }
             else orderIssue = execution.Issue;
@@ -126,7 +135,10 @@ internal sealed record WorkbenchProbabilityPreview(
                         ElitePrefixResearch = q.ElitePrefixResearch }, compiled.Context)));
         foreach (var c in q.EventResultConditions)
         {
-            var estimate = EventResultProbabilityEstimator.EstimateSingle(input, c);
+            var estimate = FamilyAuxiliaryEvidence.Read(nameof(WorkbenchProbabilityPreview), "EventProbability:" + c.Kind,
+                () => EventResultProbabilityEstimator.EstimateSingle(input, c),
+                SearchSelectivityEstimate.Unpriced("Probability.EventResult.EstimationFailed", "Event probability unavailable."),
+                compiled.SemanticFingerprint);
             double? cpuNs = null, gpuNs = null;
             try
             {
@@ -150,7 +162,18 @@ internal sealed record WorkbenchProbabilityPreview(
             }
             events[c] = (estimate, cpuNs, gpuNs);
         }
+        (double Low, double High)? crystalRange = null;
+        var crystalRows = q.EventResultConditions.Where(c => c.Kind == EventResultConditionKind.CrystalSphereRewards).ToArray();
+        if (crystalRows.Length > 1)
+            crystalRange = FamilyAuxiliaryEvidence.Read<(double Low, double High)?>(nameof(WorkbenchProbabilityPreview),
+                "CrystalBranchProbabilityRange", () =>
+                {
+                    CrystalSphereProbability.Estimate(input, crystalRows, out var range);
+                    return range;
+                }, null, compiled.SemanticFingerprint);
         return new(joint, view, eta, costs, map, events, issues) {
+            CrystalBranchRange = crystalRange,
+            KnownConditionProbability = PartialQueryProbability.Estimate(compiled, joint),
             AutomaticFamilyOrder = automaticOrder, FamilyOrder = order,
             DenseFirstOrderUnits = denseFirst.ToHashSet(StringComparer.Ordinal), OrderIssue = orderIssue,
             VariantRestrictsActs = variantRestrictsActs, VariantRestrictsEvents = variantRestrictsEvents,
@@ -177,14 +200,16 @@ internal sealed record WorkbenchProbabilityPreview(
 internal sealed class WorkbenchProbabilityPreviewQueue
 {
     internal sealed record Request(string Key, CompiledSearch Compiled, int Target, int Workers, bool CpuOnly,
-        IReadOnlyList<string>? ManualFamilyOrder = null, MapLossyOptions? MapLossy = null, int GpuRootBatchSize = 0, bool UseCompatibleSeedHash = false);
+        IReadOnlyList<string>? ManualFamilyOrder = null, MapLossyOptions? MapLossy = null, int GpuRootBatchSize = 0, bool UseCompatibleSeedHash = false,
+        (PreparedSearch Request, FamilySearchEtaProjectionV1 Eta)? Run = null);
     internal sealed record Completion(Request Request, WorkbenchProbabilityPreview? Preview, Exception? Error, double Milliseconds);
     private readonly Func<Request, WorkbenchProbabilityPreview> _compute;
     private Request? _latest;
     private Task<Completion>? _running;
 
     internal WorkbenchProbabilityPreviewQueue(Func<Request, WorkbenchProbabilityPreview>? compute = null) =>
-        _compute = compute ?? (r => WorkbenchProbabilityPreview.Compute(r.Compiled, r.Target, r.Workers, r.CpuOnly, r.ManualFamilyOrder, r.MapLossy, r.GpuRootBatchSize, r.UseCompatibleSeedHash));
+        _compute = compute ?? (r => WorkbenchProbabilityPreview.Compute(r.Compiled, r.Target, r.Workers, r.CpuOnly,
+            r.ManualFamilyOrder, r.MapLossy, r.GpuRootBatchSize, r.UseCompatibleSeedHash, r.Run));
 
     internal void Submit(Request request)
     {

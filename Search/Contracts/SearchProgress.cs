@@ -33,7 +33,7 @@ public sealed record SearchProgressSnapshot(
     public bool GpuDeviceReleased { get; init; }
     public IReadOnlyList<string> ExecutionWarnings { get; init; } = [];
     public int DeliveredCandidateCount => MatchCount + UnverifiedCandidateCount;
-    public int TargetCandidateCount => DeliveredCandidateCount - ModeledNonHitSampleCount;
+    public int TargetCandidateCount { get; init; } = MatchCount;
     // UI observation only; never a pricing/calibration denominator.
     public double ObservedScanningSeconds { get; init; }
     public long ObservedScanningRoots { get; init; }

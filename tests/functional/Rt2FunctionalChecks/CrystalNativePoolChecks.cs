@@ -172,17 +172,30 @@ internal static class CrystalNativePoolChecks
                 : verdict.Disposition == SearchDisposition.NoMatch, "Independent Trial and retained pair with " + count + " basics: " + verdict);
         }
 
-        var aggregate = new TransformationAggregateCondition(TransformationOpening.None, TransformationPickupOrder.Any,
-            true, false, true, TransformationAggregatePredicate.ContainsMultiset, 0, [new("CARD", "BASH")])
+        // The aggregate models the declared transform opportunities from the character pool.
+        // Its draw is knowable even when the separate event cannot bind two starting cards.
+        var bash = new ModelKey("CARD", "BASH");
+        var aggregateModel = CompileAggregate(bash);
+        var scenario = aggregateModel.Evaluation.TransformationAggregate!.EventScenario!;
+        check(scenario.Targets.Count == 2, "Two authored opportunities with " + count + " starting basics");
+        var pool = scenario.Targets[0].OrderedSourceCandidates!;
+        var drawn = Beta111EventTransformProjector.DrawSingle(0, 0, "WHISPERING_HOLLOW", pool).CardKey;
+        check(pool.All(card => card.CardKey != bash) && TransformationAggregateValidator.Evaluate(aggregateModel, 0, authority).Disposition == SearchDisposition.NoMatch,
+            "Whispering Hollow excludes Bash with " + count + " starting basics");
+        check(TransformationAggregateValidator.Evaluate(CompileAggregate(drawn), 0, authority).Disposition == SearchDisposition.Match,
+            "Whispering Hollow delivers the rolled card with " + count + " starting basics");
+
+        SearchModel CompileAggregate(ModelKey target)
         {
-            ResultRequirements = [new(["E.WHISPERING_HOLLOW"], TransformationAggregatePredicate.ContainsMultiset, 0, [new("CARD", "BASH")])]
-        };
-        compiled = WorkbenchQueryCompiler.CompileAuthoredQuery(SearchQuery.Empty with { TransformationAggregate = aggregate },
-            AncientOptionConditionProfile.BroadDefault, runtime, BaseGameModelKeys.Characters.Ironclad, 10, out _, authority);
-        model = SearchPreparationCompiler.Compile(compiled, options).Plan!.Model;
-        var combined = TransformationAggregateValidator.Evaluate(model, 0, authority);
-        check(count == 0 ? combined.Disposition == SearchDisposition.Unknown && combined.FailureCode == issue
-            : combined.Disposition == SearchDisposition.NoMatch, "Single-event evidence inside partial aggregate: " + combined);
+            var aggregate = new TransformationAggregateCondition(TransformationOpening.None, TransformationPickupOrder.Any,
+                true, false, true, TransformationAggregatePredicate.ContainsMultiset, 0, [target])
+            {
+                ResultRequirements = [new(["E.WHISPERING_HOLLOW"], TransformationAggregatePredicate.ContainsMultiset, 0, [target])]
+            };
+            var query = WorkbenchQueryCompiler.CompileAuthoredQuery(SearchQuery.Empty with { TransformationAggregate = aggregate },
+                AncientOptionConditionProfile.BroadDefault, runtime, BaseGameModelKeys.Characters.Ironclad, 10, out _, authority);
+            return SearchPreparationCompiler.Compile(query, options).Plan!.Model;
+        }
     }
 
     private static ModelKey Key(AbstractModel model) => new(model.Id.Category, model.Id.Entry);

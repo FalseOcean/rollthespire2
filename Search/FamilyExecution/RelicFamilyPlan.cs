@@ -142,6 +142,16 @@ internal static class RelicFamilyPlanCompiler
                 out Dictionary<ushort, ushort>[] lanePositions, out issue))
             return false;
 
+        var removedByModifier = request.Authority.WorldAuthority?.Beta109Generation?.RemovedOpeningBagRelics ?? [];
+        // Shop uses a full tail replay. The supported modifier removals are
+        // ordinary/Ancient, but do not reuse this replay for a removed Shop key.
+        if (removedByModifier.Any(key => denseByKey.TryGetValue(key, out ushort id) && lanePositions[3].ContainsKey(id)) &&
+            (shopConditions.Length > 0 || laneConditions.Any(c => c.Lane == RelicSequenceKind.Shop)))
+        {
+            issue = "RelicFamilyShopModifierRemoval";
+            return false;
+        }
+
         var predicateIds = new List<ushort>();
         var predicates = new List<RelicFamilyPredicate>(laneConditions.Length);
         var shopPredicates = new List<RelicFamilyShopPredicate>(shopConditions.Length);
@@ -251,11 +261,20 @@ internal static class RelicFamilyPlanCompiler
                     .SelectMany(predicate => EnumeratePredicateIds(predicate, predicateIds))
                     .Distinct().ToArray();
             ushort[] removedPositions = lane == 3 || !predicates.Any(p => p.Lane == lane) ? [] :
-                request.Evaluation.DeclaredCapsuleContents.Where(denseByKey.ContainsKey)
+                request.Evaluation.DeclaredCapsuleContents.Concat(removedByModifier).Where(denseByKey.ContainsKey)
                     .Select(key => denseByKey[key]).Where(lanePositions[lane].ContainsKey)
                     .Select(id => lanePositions[lane][id]).Distinct().ToArray();
+            int modifierRemovalCount = removedByModifier.Count(key =>
+                denseByKey.TryGetValue(key, out ushort id) && lanePositions[lane].ContainsKey(id));
+            int laneCount = EffectiveLaneCount(pool, lane);
+            if (modifierRemovalCount > 0 &&
+                predicates.Any(p => p.Lane == lane && p.RangeMode == 1 && p.RangeValue > laneCount - modifierRemovalCount))
+            {
+                issue = "RelicFamilySlotUnavailableAfterModifier";
+                return false;
+            }
             if (predicates.Any(p => p.Lane == lane && p.RangeMode == 1 &&
-                p.RangeValue > EffectiveLaneCount(pool, lane) - removedPositions.Length)) alwaysReject = true;
+                p.RangeValue > laneCount - removedPositions.Length)) alwaysReject = true;
             if (trackedIds.Length + removedPositions.Length > MaximumShaderLocalState ||
                 (lane == 3 && (positiveDepth[lane] > 0 || exclusionDepth[lane] > 0) &&
                  EffectiveLaneBucketLength(pool, lane) > MaximumShaderLocalState))

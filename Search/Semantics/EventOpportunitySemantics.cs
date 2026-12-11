@@ -78,15 +78,18 @@ internal static class EventOpportunitySemantics
             _ => false
         });
 
+    internal static bool ValidCrystalCards(CrystalSphereSeedCards cards) =>
+        (cards & ~(CrystalSphereSeedCards.Common | CrystalSphereSeedCards.Uncommon | CrystalSphereSeedCards.Rare)) == 0;
+
+    internal static bool ValidCrystalRelics(CrystalSphereSearchRelics relics) =>
+        (relics & ~(CrystalSphereSearchRelics.Driftwood | CrystalSphereSearchRelics.PrismaticGem | CrystalSphereSearchRelics.DingyRug)) == 0;
+
     internal static bool IsValidCrystalTarget(EventResultSearchCondition condition)
     {
-        const CrystalSphereSeedCards allCards = CrystalSphereSeedCards.Common | CrystalSphereSeedCards.Uncommon |
-            CrystalSphereSeedCards.Rare;
         var cards = condition.CrystalCards.GetValueOrDefault();
         return condition.TargetKey == new ModelKey(BaseGameModelKeys.Categories.Event, EventOpportunityCatalog.CrystalSphere) &&
-            condition.CrystalDivinations is 3 or 6 && (cards & ~allCards) == 0 &&
-            (condition.CrystalRelics.GetValueOrDefault() & ~(CrystalSphereSearchRelics.Driftwood |
-                CrystalSphereSearchRelics.PrismaticGem | CrystalSphereSearchRelics.DingyRug)) == 0 &&
+            condition.CrystalDivinations is 3 or 6 && ValidCrystalCards(cards) &&
+            ValidCrystalRelics(condition.CrystalRelics.GetValueOrDefault()) &&
             (condition.CrystalTargetCards is null || condition.CrystalTargetCards.All(key =>
                 key.IsValid && key.Category == BaseGameModelKeys.Categories.Card)) &&
             (condition.RelicRarity is null || IsRolledRarity(condition.RelicRarity)) &&
@@ -130,6 +133,11 @@ internal static class EventOpportunitySemantics
             throw new ArgumentOutOfRangeException(nameof(condition));
         Span<EffectRelicRarity> draws = stackalloc EffectRelicRarity[opportunity.RollCount];
         if (!EventRelicRarityProjector.Project(root, slot, opportunity, draws)) return false;
+        return MatchesRolledRarities(condition, draws);
+    }
+
+    internal static bool MatchesRolledRarities(EventResultSearchCondition condition, ReadOnlySpan<EffectRelicRarity> draws)
+    {
         var target = condition.RelicRarity!.Value;
         return condition.RelicRaritySelection switch
         {

@@ -4,6 +4,10 @@ using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Ui.Pages.Search;
 using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Workspace;
+using RolltheSpire2.Ui.Components;
+using RolltheSpire2.Ui.Persistence;
+using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Search.Semantics;
 
 internal static partial class UiSurfaceChecks
 {
@@ -35,7 +39,7 @@ internal static partial class UiSurfaceChecks
         rewardScope.ButtonPressed = false;
         rewardScope.ButtonPressed = true;
         var expanded = frame.CaptureDraft();
-        Check(new SearchWorkspace(state).Preferences.AllowAnyCombatRewardOpening, "reward opening preference survives reload");
+        Check(SearchWorkspace.ReadFeaturePreferences(state).AllowAnyCombatRewardOpening, "reward opening preference survives reload");
         Check(store.Preferences.AllowAnyCombatRewardOpening && expanded.Query.AllowAnyCombatRewardOpening,
             "selecting any actual opening changes the current reward query");
         frame.RestoreDraft(neutral);
@@ -49,10 +53,62 @@ internal static partial class UiSurfaceChecks
         var neutralResult = restoredNeutral[seed];
         var anyResult = restoredAny[seed];
         GD.Print($"SAVED_REWARD_SCOPE neutral={neutralResult.EffectiveValidationDisposition}:{neutralResult.ValidationIssue} any={anyResult.EffectiveValidationDisposition}:{anyResult.ValidationIssue}");
-        Check(neutralResult.EffectiveValidationDisposition == SearchDisposition.Unknown &&
-            anyResult.EffectiveValidationDisposition == SearchDisposition.Match,
+        Check(neutralResult.EffectiveValidationDisposition == SearchDisposition.NoMatch && neutralResult.ValidationIssue == "AllOpeningsChangeCombatRewards" &&
+            neutralResult.RewardOpenings is null && anyResult.EffectiveValidationDisposition == SearchDisposition.Match &&
+            anyResult.RewardOpenings is [{ Relic: "RELIC:SILKEN_TRESS" }],
             "library history and favorite rechecks evaluate the saved scope on the same Silent A0 seed");
         rewardScope.ButtonPressed = originalPreference;
+        ((Button)typeof(WorkspaceShell).GetField("_search", System.Reflection.BindingFlags.NonPublic |
+            System.Reflection.BindingFlags.Instance)!.GetValue(shell)!).EmitSignal(Button.SignalName.Pressed);
+        await AwaitPageReady(root, shell);
+        var cards = new ModelKey?[] { new("CARD", "AGGRESSION"), new("CARD", "ANGER"), new("CARD", "ASHEN_STRIKE") };
+        var request = neutral with { Character = BaseGameModelKeys.Characters.Ironclad, Ascension = 10,
+            Environment = SeedSearchEnvironment.Compatible, Query = SearchQuery.Empty with {
+                CombatCardRewards = new(3, CombatRewardSequenceOrderMode.Unordered, cards),
+                EventSequenceConstraints = new[] { "DENSE_VEGETATION", "TABLET_OF_TRUTH" }.Select(key =>
+                    new EventSequenceSearchCondition(1, null, SearchSequenceRangeMode.FirstN, 3, new([new("EVENT", key)], [], []))).ToArray()
+            } };
+        store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
+        store.SetSkipExactValidation(false);
+        frame.RestoreDraft(request);
+        var old = await frame.CheckSavedSeeds(request, "neutral-card-rewards", ["EC8WNJ8LY0QE"], CancellationToken.None);
+        Check(old.Values.Single() is { EffectiveValidationDisposition: SearchDisposition.NoMatch,
+                ValidationIssue: "AllOpeningsChangeCombatRewards", RewardOpenings: null },
+            "the original unconfirmed seed has three perturbing openings and no recommended choice");
+        // The screenshot search from EC8WNJ8LXW9P found this seed. Start one
+        // earlier here so the same native regression also fits a CPU-only host.
+        Check(store.TrySetPersistentOrigin("EC8WNJA8TQA7", out _, out _), "set the reward search origin");
+        ((SpinBox)typeof(QueryWorkbenchFrame).GetField("_targetCount", System.Reflection.BindingFlags.NonPublic |
+            System.Reflection.BindingFlags.Instance)!.GetValue(frame)!).Value = 1;
+        ((Button)frame.FindChild("StartSearch", true, false)).EmitSignal(Button.SignalName.Pressed);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        while (store.Runtime.Receiving || store.Runtime.CleanupCount > 0)
+        {
+            if (watch.Elapsed.TotalSeconds > 75) { store.Runtime.Cancel(); throw new TimeoutException("Neutral reward search"); }
+            await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        var progress = store.Runtime.SessionProgress ?? throw new InvalidOperationException("No completed search");
+        Check(progress is { MatchCount: 1, TargetCandidateCount: 1, State: SearchRunState.Completed },
+            "the real workbench search stops on a confirmed result");
+        var hit = store.DisplayResults.Single(r => !r.IsUnverified);
+        Check(hit.Seed == "EC8WNJA8TQA8" && hit.RewardOpenings is [{ Player: null, Relic: "RELIC:GOLDEN_PEARL" }],
+            "confirmed seed records its real solo opening");
+        frame.ShowCurrentSessionResults();
+        await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
+        var chinese = SearchResultValidationDisplay.RewardOpeningText(hit.RewardOpenings, JsonUiTextProvider.CreateUi13("zh"));
+        Check(chinese == "涅奥选「金色珍珠」" && Descendants(frame).OfType<Label>().Any(label => label.IsVisibleInTree() && label.Text == chinese),
+            "the Chinese game name and choice are visible on the actual result row");
+        var pick = hit.RewardOpenings!.Single();
+        Check(ModelKey.TryParseExact(pick.Relic, out var relic), "the displayed relic has a stable identity");
+        var pinned = request with { Query = request.Query with { OpeningRoute = new(relic) } };
+        var pinnedResult = (await frame.CheckSavedSeeds(pinned, "pinned-confirmation", [hit.Seed], CancellationToken.None))[hit.Seed];
+        Check(!pinnedResult.IsUnverified && pinnedResult.RewardOpenings?.Single().Relic == pick.Relic,
+            "selecting the displayed opening really satisfies the cards and events on this seed");
+        var stored = new SearchWorkspace(state).RecentQueries.SelectMany(q => q.Results).Single(r => r.Seed == hit.Seed);
+        var favorite = SeedLibraryResultProvenance.From(stored, stored.SourceAssociation);
+        Check(SearchResultValidationDisplay.RewardOpeningText(favorite.RewardOpenings, JsonUiTextProvider.CreateUi13("zh")) == chinese,
+            "reloaded history and favorite provenance retain the same opening");
+        GD.Print($"NEUTRAL_REWARD_HIT seed={hit.Seed};choice={chinese};confirmed={progress.MatchCount};unverified={progress.UnverifiedCandidateCount};scanned={progress.ScannedCount};old={old.Values.Single().ValidationIssue}");
         frame.RestoreDraft(originalDraft);
         GD.Print("COMBAT_REWARD_OPENING_SETTINGS_PASS");
     }

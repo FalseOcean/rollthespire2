@@ -1,4 +1,5 @@
 using Godot;
+using RolltheSpire2.Compatibility;
 using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Infrastructure.DeveloperNotes;
 using RolltheSpire2.Presentation.DeveloperNotes;
@@ -32,7 +33,9 @@ internal sealed partial class WorkspaceShell
         };
         _notesPage.ExternalLinkRequested += url =>
         {
-            _notesPage?.ShowExternalLinkResult(url, TryOpenExternalUrl(url, "DeveloperNotes.ExternalLink"));
+            bool opened = GameModHelper.TryOpenLink(url, "DeveloperNotes.ExternalLink");
+            if (!opened) DisplayServer.ClipboardSet(url);
+            _notesPage?.ShowExternalLinkResult(opened);
         };
         _notesHost.AddChild(_notesPage);
         RefreshNotes();

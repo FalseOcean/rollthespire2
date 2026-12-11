@@ -134,6 +134,16 @@ internal static class EventOpportunityChecks
 
     private static void CheckSearchExecution(Action<bool, string> check)
     {
+        EventResultSearchCondition Ranwid(EventRelicRarityBranch branch, EffectRelicRarity rarity) =>
+            new(EventResultConditionKind.EventRelicRarityRoll, EventOpportunityCatalog.RarityBranches.Single(o => o.Branch == branch).EventKey)
+            { RelicRarityBranch = branch, RelicRaritySelection = EventRelicRaritySelection.First, RelicRarity = rarity };
+        var potion = Ranwid(EventRelicRarityBranch.GivePotion, EffectRelicRarity.Common);
+        var gold = Ranwid(EventRelicRarityBranch.GiveGold, EffectRelicRarity.Common);
+        var input = RolltheSpire2.Search.Selectivity.SearchSelectivityInput.From(Prepare(Version, potion).Model.CompiledSearch);
+        double? Odds(params EventResultSearchCondition[] rows) =>
+            RolltheSpire2.Search.Selectivity.EventResultProbabilityEstimator.EstimateBlock(input, rows, out _)?.Probability;
+        check(Odds(potion, gold) == Odds(potion) && Odds(potion) is > .49 and < .51, "two Ranwid branches share the same first rarity roll");
+        check(Odds(potion, gold with { RelicRarity = EffectRelicRarity.Rare }) == 0, "one Ranwid roll cannot have two rarities");
         var rarityRows = EventOpportunityCatalog.RarityBranches.SelectMany(opportunity =>
             new[] { EventRelicRaritySelection.First, EventRelicRaritySelection.Second, EventRelicRaritySelection.Third,
                     EventRelicRaritySelection.Any, EventRelicRaritySelection.All }

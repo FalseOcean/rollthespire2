@@ -42,7 +42,9 @@ internal sealed class EventResultFamilyPlan
     {
         NumericalVariant = numericalVariant;
         Authority = Beta111EventResultAuthority.From(request.Authority);
+        bool clearsBasics = CustomWorldRules.ClearsDeck(request.CompiledSearch.Context.AppliedCustomRun);
         Conditions = request.Evaluation.EventResultConditions.Where(c =>
+            (!clearsBasics || !EventResultTransformSemantics.IsTransform(c.Kind)) &&
             EventOpportunitySemantics.FilterRemainder(c.Kind, Authority.ProfileId, Authority.RngSemantics) is null)
             .Distinct().ToArray();
         // The measured shape has cheap scalar + shared Trash rejection before

@@ -36,13 +36,14 @@ using RolltheSpire2.Ui.Workspace;
 
 internal static partial class UiSurfaceChecks
 {
-    internal static async Task RunSoloSearchLobbyUiAsync(Node root, string output, string gamePack)
+    internal static async Task RunSoloSearchLobbyUiAsync(Node root, string output, string gamePack, bool checkOpeningGpu)
     {
         Directory.CreateDirectory(output);
         if (DisplayServer.GetName() == "headless" || !ProjectSettings.LoadResourcePack(gamePack, false))
             throw new InvalidOperationException("The solo lobby check needs a rendered host and its native PCK.");
         var detection = GameVersionDetector.DetectFromCandidates([Path.Combine(Path.GetDirectoryName(gamePack)!, "release_info.json")]);
-        if (detection.NormalizedVersion != "0.114.0") throw new InvalidOperationException("Use the 0.114.0 native lobby and its assets.");
+        if (detection.NormalizedVersion is not ("0.114.0" or "0.115.0"))
+            throw new InvalidOperationException("Use the 0.114.0 or 0.115.0 native lobby and its assets.");
         Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(typeof(NGame).Assembly);
         typeof(MegaCrit.Sts2.Core.Modding.ModManager).GetProperty("State")!.SetValue(null, MegaCrit.Sts2.Core.Modding.ModManagerState.Initialized);
         TestMode.IsOn = true;
@@ -103,10 +104,10 @@ internal static partial class UiSurfaceChecks
             for (int n = 0; n < count; n++)
                 await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
         }
-        async Task Wait(Func<bool> condition, string message)
+        async Task Wait(Func<bool> condition, string message, ulong timeoutMs = 5_000)
         {
             // Lobby updates are polled by elapsed time, including when the host renders uncapped.
-            ulong deadline = Time.GetTicksMsec() + 5_000;
+            ulong deadline = Time.GetTicksMsec() + timeoutMs;
             while (!condition() && Time.GetTicksMsec() < deadline) await Frames(1);
             Check(condition(), message);
         }
@@ -309,6 +310,39 @@ internal static partial class UiSurfaceChecks
                 LobbyUnlockReadout.Find(customScreen) is null,
                 "the existing multiplayer-only lookups do not bind the solo lobby as a table");
             var frozen = SearchWorkspace.Open(OS.GetUserDataDir());
+            if (checkOpeningGpu)
+            {
+                AccessTools.Method(typeof(StartRunLobby), "SetLocalCharacter").Invoke(custom, [ModelDb.Character<Ironclad>(), false]);
+                custom.SyncAscensionChange(10);
+                custom.SetModifiers([ModelDb.Modifier<Draft>().ToMutable()]);
+                await Wait(() => frame.CurrentCustomRun?.Has("DRAFT") == true && frame.CaptureDraft().Character.Entry == "IRONCLAD",
+                    "the workbench reads Draft and Ironclad from the custom lobby");
+                var request = frame.CaptureDraft();
+                string[] cards = ["DISMANTLE", "MOLTEN_FIST", "SWORD_BOOMERANG", "BATTLE_TRANCE", "SETUP_STRIKE",
+                    "TREMBLE", "ANGER", "CINDER", "CRUELTY", "TWIN_STRIKE"];
+                frame.RestoreDraft(request with { NeowEditor = null, Query = RolltheSpire2.Search.Semantics.SearchQuery.Empty with {
+                    CustomRun = request.Query.CustomRun, CustomOpeningCardGoals = [new("DRAFT", false,
+                        cards.Select(c => new RolltheSpire2.Search.Semantics.CustomOpeningCardMinimum(new("CARD", c), 1)).ToArray())] } });
+                Check(frozen.TrySetPersistentOrigin("EBXGDQUHD09N", out _, out _), "start before the historical ten-card Draft");
+                // This button stops after one hit. Verify in ordinal order when checking a particular first seed.
+                frozen.SetSearchWorkerBudget(1);
+                ((SpinBox)PanelOpenField(frame, "_targetCount")!).Value = 1;
+                await Click(Named<Button>(frame, "StartSearch"));
+                await Wait(() => frozen.Runtime.SessionResults.Count == 1 && !frozen.Runtime.Receiving,
+                    "Start Search delivers the ten-card result", timeoutMs: 60_000);
+                var result = frozen.Runtime.SessionResults.Single();
+                var groups = (result.CustomOpening ?? []).Where(g => g.Source == "DRAFT").ToArray();
+                Check(result.Seed == "EBXGDQUHD09X" && !result.IsUnverified && groups.Length == 10 &&
+                    groups.All(g => g.Taken.Length == 1 && g.Offered!.Contains(g.Taken[0])) &&
+                    cards.ToHashSet().SetEquals(groups.Select(g => g.Taken[0])),
+                    "all ten requested cards can be taken in distinct rounds on the delivered seed");
+                ProductionSearchReplay.FlushHostOnMainThread();
+                using var log = new StreamReader(File.Open(RuntimeLog.CurrentLogPath, FileMode.Open, System.IO.FileAccess.Read, FileShare.ReadWrite));
+                Check(log.ReadToEnd().Contains("physicalExecutionSummary=true;key=CustomOpeningCards|", StringComparison.Ordinal),
+                    "the workbench dispatched the opening filter on the GPU");
+                GD.Print($"CUSTOM_OPENING_GPU_WORKBENCH_PASS seed={result.Seed}");
+                return;
+            }
             frozen.SaveWorkbench(initial);
             Check(JsonSerializer.Serialize(frozen.LoadWorkbench()?.SoloLobbyUnlocks) == JsonSerializer.Serialize(initial.SoloLobbyUnlocks) &&
                 initial.ToPresetIntent().SoloLobbyUnlocks is null,

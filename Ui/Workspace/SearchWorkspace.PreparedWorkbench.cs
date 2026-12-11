@@ -62,7 +62,7 @@ internal sealed partial class SearchWorkspace
 
     private static (byte[]? Bytes, Exception? Error) ReadWorkbenchBytes(string path)
     {
-        try { return (AtomicFile.ReadAllBytes(path), null); }
+        try { return (PlayerDataFiles.ReadAllBytes(path), null); }
         catch (FileNotFoundException) { return (null, null); }
         catch (DirectoryNotFoundException) { return (null, null); }
         catch (Exception exception) { return (null, exception); }

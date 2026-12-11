@@ -966,15 +966,20 @@ internal static class PersistenceChecks
             Check(store.NeedsNotesAcknowledgement(chapters.Single(c => c.Id == "positioning")), "Legacy global acknowledgement never marks positioning read");
         });
 
-        Case("gpu-power-diagnostics-preference", directory =>
+        Case("retired-gpu-power-diagnostics-preference", directory =>
         {
+            string state = Path.Combine(directory, "RolltheSpire2", "state");
+            Directory.CreateDirectory(state);
+            string path = Path.Combine(state, "user_preferences.json");
+            File.WriteAllText(path, "{\"EnableGpuPowerDiagnostics\":true,\"UseCompatibleSeedHash\":true}");
             var store = Workspace(directory);
-            Check(!store.Preferences.EnableGpuPowerDiagnostics, "GPU power diagnostics default off");
-            store.SetGpuPowerDiagnosticsEnabled(true);
-            store = Workspace(directory);
-            Check(store.Preferences.EnableGpuPowerDiagnostics, "GPU power diagnostics opt-in survives reopening");
-            store.SetGpuPowerDiagnosticsEnabled(false);
-            Check(!Workspace(directory).Preferences.EnableGpuPowerDiagnostics, "GPU power diagnostics can be disabled again");
+            Check(store.Preferences.UseCompatibleSeedHash, "Retired GPU power preference does not block loading related settings");
+            store.SetSkipExactValidation(true);
+            var reopened = Workspace(directory).Preferences;
+            Check(reopened.UseCompatibleSeedHash && reopened.SkipExactValidation, "Search preferences survive rewriting a legacy document");
+            using var saved = JsonDocument.Parse(File.ReadAllText(path));
+            Check(!saved.RootElement.EnumerateObject().Any(property => property.Name.Equals("EnableGpuPowerDiagnostics", StringComparison.OrdinalIgnoreCase)),
+                "Rewritten preferences omit the retired GPU power selection");
         });
 
         Case("in-run-console-preferences", directory =>

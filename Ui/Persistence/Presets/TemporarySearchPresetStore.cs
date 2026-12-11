@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using System.Text.Json;
 using RolltheSpire2.Bootstrap;
 
@@ -15,7 +16,7 @@ internal sealed class TemporarySearchPresetStore
     public TemporarySearchPresetStore(string stateDirectory)
     {
         string current = Path.Combine(stateDirectory, "temporary_search_presets.format4.json");
-        _sourcePath = File.Exists(current) ? current : Path.Combine(stateDirectory, FileName);
+        _sourcePath = PlayerDataFiles.Exists(current) ? current : Path.Combine(stateDirectory, FileName);
         _json = SearchPresetStore.CreateJsonOptions();
         LoadFailSoft();
     }
@@ -28,10 +29,10 @@ internal sealed class TemporarySearchPresetStore
     {
         _entries.Clear();
         _loadIssues.Clear();
-        if (!File.Exists(_sourcePath)) return;
+        if (!PlayerDataFiles.Exists(_sourcePath)) return;
         try
         {
-            string jsonText = File.ReadAllText(_sourcePath);
+            string jsonText = PlayerDataFiles.ReadAllText(_sourcePath);
             List<SearchPresetStore.PersistedSearchPreset>? persisted =
                 JsonSerializer.Deserialize<List<SearchPresetStore.PersistedSearchPreset>>(jsonText, _json);
             if (persisted is null) throw new InvalidDataException("TemporaryPresetDocumentNull");

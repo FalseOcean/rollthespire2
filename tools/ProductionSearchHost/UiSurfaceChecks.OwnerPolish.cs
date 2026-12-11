@@ -27,7 +27,7 @@ internal static partial class UiSurfaceChecks
         Vector2I previousPointer = DisplayServer.MouseGetPosition();
         var original = save.Progress;
         var progress = original.ToSerializable();
-        progress.CharStats = [new() { Id = new("CHARACTER", "IRONCLAD"), TotalLosses = 1 }];
+        progress.CharStats = [IroncladWithOneLoss()];
         progress.Epochs = MegaCrit.Sts2.Core.Timeline.EpochModel.AllEpochIds.Select(id =>
             new MegaCrit.Sts2.Core.Saves.SerializableEpoch(id, MegaCrit.Sts2.Core.Saves.EpochState.Revealed)).ToList();
         progress.DiscoveredActs = new[] { "OVERGROWTH", "UNDERDOCKS", "HIVE", "GLORY" }

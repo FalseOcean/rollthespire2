@@ -415,6 +415,10 @@ internal static partial class CombinationRegressionChecks
                 "only explicitly selected slots own opening transactions");
             Check(result.Facts!.Party.Transactions[0].OpeningRouteId == source.OpeningRewardContinuations.Routes.Single().Route.RouteId,
                 "Exact publishes the selected Bones acquisition order");
+            var picks = RolltheSpire2.Ui.Workspace.SearchResultProjection.RewardOpenings(result.ToCandidate(Compile(context, table, seed), seed));
+            Check(picks is [{ Player: 1 }, { Player: 4 }] && picks[0].Relic == BaseGameModelKeys.Relics.NeowsBones.Serialized &&
+                picks[0].Order.SequenceEqual(order.Select(k => k.Serialized)) && picks[1].Relic == lastChoice.RelicKey.Serialized,
+                "the table reward result lists the actual P1 Bones order and P4 opening in the same joint solution");
             CheckCpuFamilies(context, table, seed, ["N.Neow", "C.CombatReward"]);
             Console.WriteLine($"COMBINATION_PARTY_GAP seed={seed};order={string.Join(',', order)};observer={observation};P4={target};C={reward.Battles[0].Cards[0].CardKey}");
         }

@@ -42,9 +42,19 @@ internal static class FamilyAEChecks
   var darvPools = darvContext.Catalog!.PoolsWithPrefix("darv.valid.").Where(p => p.OrderedOptions.Count > 0).ToArray();
   double boxProbability = 2.5 / darvPools.Length *
       darvPools.Sum(p => p.OrderedOptions.Count(k => k == pandora) / (double)p.OrderedOptions.Count);
-  var unscoped = AncientOptionPhysicalPricing.ResolveUnscopedOffer(menuRequest, darvContext.Act, owners);
+  var unscoped = AncientOptionPhysicalPricing.ResolveMenuSurvival(menuRequest, [(darvContext.Act, owners)]);
   if (unscoped.SurvivalProbability is not { } boxPass || boxProbability <= 0 || Math.Abs(boxPass - boxProbability) > 1e-12)
       throw new Exception("Unscoped offer should count the only possible Pandora menu independently of world identity");
+  var secondOwner = g.AncientEventContexts.First(c => c.Act == darvContext.Act && c.AncientKey.Entry == "PAEL");
+  var paelTarget = secondOwner.Catalog!.Pool("pael.pool1")[0];
+  var twoMenus = Request(empty with { AncientBranchConditions = [
+      new(darvContext.Act, darvContext.AncientKey, [pandora], []),
+      new(secondOwner.Act, secondOwner.AncientKey, [paelTarget], [])] }).Model;
+  var menuInput = SearchSelectivityInput.From(twoMenus);
+  double paelPass = AncientOptionProbabilityEstimator.EstimateConditional(menuInput, twoMenus.Evaluation.AncientBranchConditions.Single(b => b.AncientKey == secondOwner.AncientKey)).Probability!.Value;
+  var either = new AncientOptionFamilyPlan(twoMenus).Survival.SurvivalProbability;
+  if (paelPass is <= 0 or >= 1 || either is not double eitherPass || Math.Abs(eitherPass - (boxPass + (1 - boxPass) * paelPass)) > 1e-12)
+      throw new Exception("A prices the union of two hypothetical menus before world identity is checked");
   // Same-offer All must use the source distribution, not a product of marginals.
   foreach(var ancient in g.AncientEventContexts.Where(c=>c.AncientKey.Entry is "NONUPEIPE" or "TANX")) {
    var row=new AncientSearchBranchCondition(ancient.Act,ancient.AncientKey,[],[]);

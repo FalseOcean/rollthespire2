@@ -342,7 +342,8 @@ internal sealed partial class QueryWorkbenchFrame
             return _text.Get("query.shop.ordinary.version");
         if (ex.Message == FishingRodDrawResearch.UnsupportedCode)
             return _text.Get("query.ideas.fishing_rod.version");
-        if (ex.Message.StartsWith("GpuFloat64UnavailableWithExactSkipped", StringComparison.Ordinal))
+        if (ex.Message.StartsWith("GpuFloat64UnavailableWithExactSkipped", StringComparison.Ordinal) ||
+            ex.Message.StartsWith("GpuInt64UnavailableWithExactSkipped", StringComparison.Ordinal))
             return _text.Get("integration.gpu_numeric_requires_exact");
         if (ex.Message.StartsWith("GpuFloat64PhysicalSelectionUnavailable", StringComparison.Ordinal))
             return _text.Get("integration.gpu_numeric_trial_unavailable");
@@ -460,7 +461,7 @@ internal sealed partial class QueryWorkbenchFrame
         _lastIssue = "";
     }
 
-    private void StartSearch()
+    private async void StartSearch()
     {
         if (OrdinarySearchUnavailable || _presetBlocked.Count > 0 || _persistence.Runtime.HasSearchInFlight) return;
         long requestedAt = Stopwatch.GetTimestamp();
@@ -470,8 +471,11 @@ internal sealed partial class QueryWorkbenchFrame
             if (_loadFailed) throw new InvalidOperationException(_restoreFailure.Length == 0 ? "integration.load_shape" : _restoreFailure);
             if (_followLobby) SyncSearchLobby();
             if (_editorContextIssue.Length > 0) throw new InvalidOperationException(_editorContextIssue);
-            var feasibility = _persistence.Runtime.Start(CaptureDraft(), _runtime, _target, _persistence.SearchWorkers,
+            var pending = _persistence.Runtime.StartAsync(CaptureDraft(), _runtime, _target, _persistence.SearchWorkers,
                 IsInsideTree() ? GetTree() : null, requestedAt);
+            if (!pending.IsCompleted) TryAuxiliary(() => LockForRun(true), "StartControls");
+            var feasibility = await pending;
+            if (!GodotObject.IsInstanceValid(this)) return;
             if (feasibility.IsImpossible)
             {
                 ReceiptText(RolltheSpire2.Presentation.Ui1.SearchImpossibilityPresentation.Format(feasibility.Proof,
@@ -479,13 +483,22 @@ internal sealed partial class QueryWorkbenchFrame
                 return;
             }
         }
+        catch (OperationCanceledException)
+        {
+            if (GodotObject.IsInstanceValid(this)) TryAuxiliary(() => LockForRun(false), "CancelStartControls");
+            return;
+        }
         catch (Exception exception)
         {
-            if (_status is not null) _status.Text = Explain(exception);
+            if (GodotObject.IsInstanceValid(this))
+            {
+                TryAuxiliary(() => LockForRun(false), "StartFailureControls");
+                if (_status is not null) _status.Text = Explain(exception);
+            }
             return;
         }
         _restoredCaptureStamp = null;
-        _probabilityPreview.Invalidate(); _probabilityPending = false;
+        InvalidateProbabilityPreview();
         _observedResultBatchId = _persistence.Workspace.ResultBatchId;
         _observedResultsRevision = _persistence.ResultsRevision;
         _resultPage = 0;
@@ -564,7 +577,7 @@ internal sealed partial class QueryWorkbenchFrame
         SyncSavedResults();
         _resultPage = 0;
         _showResults = true;
-        _expectationContext = "";
+        if (!_probabilityPending && (_persistence.ResultBatch?.Start is null || _runEta is null)) _analysisKey = "";
         RenderResults();
         LockForRun(_persistence.Runtime.Receiving);
     }

@@ -6,6 +6,7 @@ using RolltheSpire2.Search.Compilation;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Runtime;
+using RolltheSpire2.Search.Selectivity;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Workspace;
@@ -138,6 +139,80 @@ internal static class CustomRunSearchChecks
                 FamilyExecutionCoordinator.CreateRegisteredFamilies(request, false).Any(f => f.FamilyId == RelicFamily.Id),
                 "first-run uncertainty affects only the ordinary question-room prefilter");
         }
+        CheckModifiedFilters(draft, Prepare, runtime.Profile);
+        var mixedParty = both.ForNewSearch();
+        mixedParty = mixedParty with { Query = mixedParty.Query with { Players = mixedParty.Query.Players.Select(p => p with
+            { Conditions = p.Conditions with { RelicShopSequenceConditions = shelf.RelicShopSequenceConditions } }).ToArray() } };
+        var mixedRequest = Prepare(mixedParty);
+        var mixedBodies = FamilyExecutionCoordinator.CreateRegisteredFamilies(mixedRequest, true, true);
+        var specializedPass = mixedBodies.Single(f => f.FamilyId == CustomOpeningCardFilter.Id)
+            .ResolveSurvival(new HashSet<string>()).SurvivalProbability;
+        double expectedPass = 1;
+        foreach (var seat in mixedRequest.Model.CompiledSearch.Context.Party!.Players)
+        {
+            var pool = CustomOpeningSearch.PrepareFilterPools(seat, mixedRequest.Model.CompiledSearch.Context.AppliedCustomRun!)
+                .Single(a => a.Source == "SPECIALIZED").Pool;
+            expectedPass /= pool.Length;
+        }
+        Check(specializedPass is > 0 && Math.Abs(specializedPass.Value - expectedPass) < 1e-12,
+            "each seat draws its Specialized identity once before Hoarder's copies");
+        var uniformPool = CustomOpeningSearch.PrepareFilterPools(mixedRequest.Model.CompiledSearch.Context.Party!.Players[0],
+            mixedRequest.Model.CompiledSearch.Context.AppliedCustomRun!).Single(a => a.Source == "SPECIALIZED").Pool;
+        var rare = uniformPool.First(c => c.Rarity == RolltheSpire2.Core.Effects.Snapshots.EffectCardRarity.Rare);
+        var common = uniformPool.First(c => c.Rarity == RolltheSpire2.Core.Effects.Snapshots.EffectCardRarity.Common);
+        double Tiny(params CustomOpeningCardGoal[] goals) => CustomOpeningProbability.Awards([rare, common], 2, 3, goals);
+        Check(Tiny(new CustomOpeningCardGoal("ALL_STAR", false, [new(rare.CardKey, 3)], MinimumRare: 3)) == .75 &&
+            Tiny(new CustomOpeningCardGoal("ALL_STAR", false, [new(common.CardKey, 3)], MinimumRare: 3)) == .5 &&
+            Tiny(new CustomOpeningCardGoal("ALL_STAR", false, [new(rare.CardKey, 4)], MinimumRare: 3)) == .25,
+            "overlapping rare totals, distinct awards and copy minima match enumeration of four outcomes");
+        var openingOnly = both.Query with { StandardMaps = [], Players = both.Query.Players.Select(p => p with
+            { Conditions = SearchQuery.Empty with { CustomOpeningCardGoals = p.Conditions.CustomOpeningCardGoals } }).ToArray() };
+        var partyOpening = JointSelectivityEstimator.EstimateQuery(SearchSelectivityInput.From(
+            Prepare(both with { Query = openingOnly }).Model.CompiledSearch));
+        Check(partyOpening.Probability is { } pair && Math.Abs(pair - expectedPass) < 1e-12,
+            "two seats with Specialized and Hoarder pay only for each distinct original card: " + partyOpening.EvidenceCode);
+        var shopAndOpening = openingOnly with { Players = openingOnly.Players.Select(p => p with {
+            Conditions = p.Conditions with { RelicShopSequenceConditions = shelf.RelicShopSequenceConditions } }).ToArray() };
+        double? PartyTotal(SearchQuery q) => JointSelectivityEstimator.EstimateQuery(SearchSelectivityInput.From(
+            Prepare(both with { Query = q }).Model.CompiledSearch)).Probability;
+        double? shopOnly = PartyTotal(shopAndOpening with { Players = shopAndOpening.Players.Select(p => p with {
+            Conditions = p.Conditions with { CustomOpeningCardGoals = null } }).ToArray() });
+        Check(shopOnly is > 0 and < 1 && PartyTotal(shopAndOpening) is { } joined && Math.Abs(joined - expectedPass * shopOnly.Value) < 1e-12,
+            "custom opening awards combine with the two personal shop-exclusive bags at their declared lobby settings");
+        var soloContext = (draft with { Query = SearchQuery.Empty }).Compile(runtime, out _).Context;
+        double? Total(SearchQuery q) => JointSelectivityEstimator.EstimateQuery(
+            SearchSelectivityInput.From(SearchCompiler.Compile(q, soloContext))).Probability;
+        double? Ordinary(params MerchantRelicCondition[] rows) => Total(SearchQuery.Empty with { MerchantRelicConditions = rows });
+        ModelKey marbles = new("RELIC", "BAG_OF_MARBLES"), tea = new("RELIC", "VENERABLE_TEA_SET"), pantograph = new("RELIC", "PANTOGRAPH");
+        var firstShop = Ordinary(new MerchantRelicCondition(1, 1, marbles));
+        var wideShop = Ordinary(new MerchantRelicCondition(1, 3, marbles));
+        var narrowShop = Ordinary(new(1,3,marbles),new(1,3,tea),new(1,3,pantograph));
+        Check(firstShop is > 0 && wideShop > firstShop && narrowShop is > 0 && narrowShop < wideShop,
+            $"native ordinary shop windows: first={firstShop}, wide={wideShop}, narrow={narrowShop}");
+        var mapQuery = SearchQuery.Empty with { StandardMaps = [new(1, StandardMapMetric.GuaranteedRest, StandardMapComparison.AtLeast, 2)] };
+        Check(Total(mapQuery) == null, "current layout does not use obsolete map statistics");
+        var mapAndShop = SearchCompiler.Compile(mapQuery with { MerchantRelicConditions = [new(1,1,marbles)] }, soloContext);
+        var mapFull = JointSelectivityEstimator.EstimateQuery(SearchSelectivityInput.From(mapAndShop));
+        Check(mapFull.Probability == null && PartialQueryProbability.Estimate(mapAndShop, mapFull) == firstShop,
+            "unknown current map keeps the normal shop probability");
+        int observed = 0;
+        for (int i = 0; i < 4096; i++)
+        {
+            var root = TrustedRootHashInput.FromCanonicalSeed(runtime.Profile, Beta110SeedCodec.FormatOrdinal((ulong)i));
+            var roll = MerchantRelicQueryEvaluator.Evaluate([new(1,1,marbles)], soloContext.Authority, root.RootHash);
+            Check(roll.Disposition is SearchDisposition.Match or SearchDisposition.NoMatch, "ordinary shop replay fully resolved");
+            if (roll.Disposition == SearchDisposition.Match) observed++;
+        }
+        Check(Math.Abs(observed - 4096 * firstShop!.Value) < 5 * Math.Sqrt(4096 * firstShop.Value * (1 - firstShop.Value)),
+            "ordinary first shelf frequency agrees with native-context replay");
+        Console.WriteLine($"CURRENT_PROBABILITY shop1={firstShop:R} observed={observed}/4096 shop1to3={wideShop:R} threeTargets={narrowShop:R} specializedParty={partyOpening.Probability:R}");
+        Check(mixedBodies.Single(f => f.FamilyId == CustomOpeningCardFilter.Id).Preparation.EffectiveObligations
+            .Where(c => c.Domain == CustomOpeningCardFilter.Domain("SPECIALIZED")).Select(c => c.PlayerSlot)
+            .Order().SequenceEqual(new int?[] { 0, 1 }),
+            "the opening-card filter retains both seats' Specialized minima after the earlier Draft");
+        Check(mixedBodies.Single(f => f.FamilyId == RelicFamily.Id).Preparation.EffectiveObligations
+            .Select(c => c.PlayerSlot).Order().SequenceEqual(new int?[] { 0, 1 }),
+            "both original seats retain an independent shop relic filter with custom opening goals");
         var activeParty = both.ForNewSearch();
         var legacy = both with { Query = both.Query with { Players = both.Query.Players.Select(p => p with
             { Conditions = p.Conditions with { CustomOpeningCardGoals = [..p.Conditions.CustomOpeningCardGoals!,
@@ -196,6 +271,59 @@ internal static class CustomRunSearchChecks
         Check(!stale.Success && stale.Issue.Contains("VintageReplacesCards"), "stale positive card requirement rejected before scanning");
         Console.WriteLine($"CUSTOM_RUN_SEARCH_PASS seed={seed}; firstRelic={relic}; potion={positive.Query.CombatPotionRewards!.Slots[0].Requirement}; map=Act1ReachableElite; party={opening[0]}+{rewards[0]}/{opening[1]}+{rewards[1]}; sharedPreset=true");
         return 0;
+    }
+
+    private static void CheckModifiedFilters(WorkbenchSearchDraft draft, Func<WorkbenchSearchDraft, PreparedSearch> prepare,
+        RolltheSpire2.Compatibility.IRuntimeProfile profile)
+    {
+        const string knownShop = "000000000020";
+        var input = TrustedRootHashInput.FromCanonicalSeed(profile, knownShop);
+        var deadly = SearchQuery.Empty with
+        {
+            CustomRun = new("Standard", [new("DEADLY_EVENTS")]),
+            MerchantRelicConditions = [
+                new(2, 2, new("RELIC", "BOOK_OF_FIVE_RINGS")),
+                new(2, 2, new("RELIC", "CAPTAINS_WHEEL"))],
+            RelicShopSequenceConditions = [new(3, CombatRewardSequenceOrderMode.Ordered,
+                [null, new ModelKey("RELIC", "SCREAMING_FLAGON"), null])]
+        };
+        var ironclad = draft with { Character = BaseGameModelKeys.Characters.Ironclad, Ascension = 10, Query = deadly };
+        var shop = prepare(ironclad);
+        var registered = FamilyExecutionCoordinator.CreateRegisteredFamilies(shop, true, true);
+        Check(registered.Any(f => f.FamilyId == RelicFamily.Id && f.UsesGpu) &&
+            registered.Any(f => f.FamilyId == MerchantRelicCondition.Domain && f.UsesGpu),
+            "Deadly Events independently prepares ordinary and dedicated merchant stock on GPU");
+        Check(NormalMerchantShelfPlan.TryCompile(shop.Model, out var shelfPlan, out _) &&
+            shelfPlan!.Reference(input.RootHash) && ProductionExactSearchEvaluator.EvaluateCandidate(shop.Model, input).IsMatch &&
+            ProductionExactSearchEvaluator.EvaluateCandidate(prepare(ironclad with { Query = deadly with { CustomRun = null } }).Model, input)
+                .Evaluation.Disposition == SearchDisposition.NoMatch,
+            "native second-merchant positive survives the post-shuffle removal and the ordinary run misses");
+
+        var reward = SearchQuery.Empty with
+        {
+            CustomRun = new("Standard", [new("MIDAS")]),
+            CombatPotionRewards = new(2, CombatRewardSequenceOrderMode.Ordered,
+                [new(CombatPotionSlotRequirement.DropAny, null), new(CombatPotionSlotRequirement.NoDrop, null)])
+        };
+        var neutral = prepare(draft with { Query = reward });
+        Check(CombatRewardFamily.TryPrepare(neutral.Model, FilterExecutionPreferences.From(neutral.RunOptions),
+            out var combat) && combat!.GpuPlan is not null && !combat.Replay.UsesNeutralWitness,
+            "Midas reuses the normal potion stream without an ordinary Neow witness");
+        var matches = 0;
+        for (int ordinal = 0; ordinal < 128; ordinal++)
+        {
+            var sample = TrustedRootHashInput.FromCanonicalSeed(profile, ordinal.ToString("D12"));
+            var exact = ProductionExactSearchEvaluator.EvaluateCandidate(neutral.Model, sample);
+            matches += exact.IsMatch ? 1 : 0;
+            Check(combat!.Replay.Matches(sample.RootHash) == exact.IsMatch, "Midas potion replay agrees with Exact across two battles");
+        }
+        Check(matches is > 0 and < 128, "potion comparison includes matches and mismatches");
+        foreach (string modifier in new[] { "DRAFT", "SEALED_DECK", "SPECIALIZED", "INSANITY", "ALL_STAR", "VINTAGE", "BIG_GAME_HUNTER" })
+        {
+            var changed = prepare(draft with { Query = reward with { CustomRun = new("Standard", [new(modifier)]) } });
+            Check(!FamilyExecutionCoordinator.CreateRegisteredFamilies(changed, true, true)
+                .Any(f => f.FamilyId == CombatRewardFamily.Id), modifier + " changes or disables the ordinary reward premise");
+        }
     }
 
     private static void Check(bool pass, string message)

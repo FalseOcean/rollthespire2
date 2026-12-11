@@ -206,7 +206,12 @@ internal sealed partial class QueryWorkbenchFrame
         }
         button.Disabled = _multiplayer && id == "transform";
         if (button.Disabled) SearchTooltip.Set(button, _language == "zh" ? "多人不启用 T 复合变牌筛选" : "T aggregate filtering is outside multiplayer scope");
-        button.Pressed += () => { _showResults = false; _runtimeSurface?.Hide(); SelectDomain(id); UpdateResultNavigation(); };
+        button.Pressed += () =>
+        {
+            bool fromResults = _showResults;
+            _showResults = false; _runtimeSurface?.Hide(); SelectDomain(id); UpdateResultNavigation();
+            if (fromResults) { UpdateRuntimeVisibility(); UpdateDraftStatus(); }
+        };
         _domainButtons.Add(id, button);
     }
 

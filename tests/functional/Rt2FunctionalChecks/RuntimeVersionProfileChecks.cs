@@ -76,13 +76,13 @@ internal static class RuntimeVersionProfileChecks
         var opening113 = RuntimeVersionCompatibility.Resolve("0.113.0");
         Check(opening113.IsProvisional && opening113.AllowsProductionSearch && !opening113.RuntimeAccepted &&
             opening113.SemanticProfileId == RngSemanticProfileId.Modern113 &&
-            !opening113.IsReleaseSupported && opening113.RulesAdaptedThroughVersion == "0.114.0" &&
+            !opening113.IsReleaseSupported && opening113.RulesAdaptedThroughVersion == "0.115.0" &&
             opening113.SemanticProfileId != RuntimeVersionCompatibility.Resolve("0.111.0").SemanticProfileId,
             "0.113 uses its own opening rules while remaining provisional");
         foreach (var (target, origin, semantics) in new[]
         {
             ("0.111.1", "0.111.0", RngSemanticProfileId.Modern110),
-            ("0.114.0", "0.113.0", RngSemanticProfileId.Modern113)
+            ("0.115.0", "0.113.0", RngSemanticProfileId.Modern113)
         })
         {
             var adapted = RuntimeVersionCompatibility.Resolve(target);
@@ -94,6 +94,16 @@ internal static class RuntimeVersionProfileChecks
         var old111 = RuntimeVersionCompatibility.Resolve("0.111.0");
         Check(old111.RuntimeAccepted && !old111.IsReleaseSupported && old111.RulesAdaptedThroughVersion == "0.111.1",
             "An older accepted version retains its own status under the stable rule line");
+        var old114 = RuntimeVersionCompatibility.Resolve("0.114.0");
+        Check(old114.IsReleaseSupported && old114.RuntimeAccepted && old114.AllowsProductionSearch &&
+            !old114.RequiresCompatibilityWarning && old114.GameVersionIdentity.ExactVersion == "0.114.0" &&
+            old114.RulesAdaptedThroughVersion == "0.115.0" && old114.SemanticProfileId == RngSemanticProfileId.Modern113 &&
+            old114.EvidenceCode == "release-adapted:0.114.0->rules:0.113.0:Modern113",
+            "0.114 stays supported with its original audit evidence under the newer beta rule line");
+        var old1131 = RuntimeVersionCompatibility.Resolve("0.113.1");
+        Check(!old1131.IsReleaseSupported && old1131.RuntimeAccepted && !old1131.RequiresCompatibilityWarning &&
+            old1131.ReferenceVersion == "0.113.0" && old1131.EvidenceCode == "previous-release-adapted:0.113.1->rules:0.113.0",
+            "0.113.1 remains accepted under its previous release evidence");
         var adapted114Example = RuntimeVersionCompatibility.AdaptedRelease(opening113 with { RulesAdaptedThroughVersion = "0.114.0" });
         Check(adapted114Example.IsReleaseSupported && adapted114Example.DetectedVersion == "0.114.0" &&
             adapted114Example.RulesAdaptedThroughVersion == "0.114.0" && adapted114Example.ReferenceVersion == "0.113.0" &&
@@ -102,14 +112,14 @@ internal static class RuntimeVersionProfileChecks
         Check(!RuntimeVersionCompatibility.Resolve("unknown").IsReleaseSupported &&
             RuntimeVersionCompatibility.Resolve("0.107.1").RulesAdaptedThroughVersion == string.Empty,
             "An undetected or archived version is never labeled as an active adapted rule set");
-        foreach (string futureVersion in new[] { "0.113.9", "0.114.1", "1.0.0" })
+        foreach (string futureVersion in new[] { "0.113.9", "0.114.1", "0.115.1", "1.0.0" })
         {
             var future = RuntimeVersionCompatibility.Resolve(futureVersion);
             Check(future.IsProvisional && future.AllowsProductionSearch && !future.RuntimeAccepted &&
                 future.SupportKind == RuntimeVersionSupportKind.LatestKnownFallback &&
                 future.GameVersionIdentity.ExactVersion == futureVersion &&
                 future.ReferenceVersion == RuntimeVersionCompatibility.LatestKnownProfileVersion &&
-                !future.IsReleaseSupported && future.RulesAdaptedThroughVersion == "0.114.0" &&
+                !future.IsReleaseSupported && future.RulesAdaptedThroughVersion == "0.115.0" &&
                 future.SemanticProfileId == opening113.SemanticProfileId &&
                 RuntimeProfilePolicies.UsesChildStreamShuffle(future.SemanticProfileId),
                 $"Unknown later version {futureVersion} inherits the latest known rules without claiming validation");

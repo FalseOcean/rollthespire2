@@ -60,9 +60,16 @@ internal sealed partial class NeowFamily
         _pricingAuthority = FilterPricingAuthority.From(request);
         _canonicalScope = !plan.Authority.UsesChildShuffle && request.Authority.PlayersCount==1 && request.CompiledSearch.Context.Party is null &&
             request.CompiledSearch.NormalizedQuery.StandardMaps.Count==0 && request.CompiledSearch.NormalizedQuery.StandardMapRoutes.Count==0;
-        _sharedNeow = Search.Semantics.TransformationAggregateCondition.HasSharedNeow(request.Evaluation);
-        bool legacyTransform = request.Evaluation.TransformationAggregate is { UsesExtendedRequirements: false };
-        _sharedIdentityOnly = legacyTransform && Search.Semantics.TransformationAggregateCondition.SharedNeowIdentityOnly(request.Evaluation);
+        var aggregate = request.Evaluation.TransformationAggregate;
+        bool legacyTransform = aggregate is { UsesExtendedRequirements: false };
+        bool identityOnly = Search.Semantics.TransformationAggregateCondition.SharedNeowIdentityOnly(request.Evaluation);
+        // The Ancient-only fixed-pool body uses the authored opening draw offset.
+        // It does not test whether the opening relic was offered.
+        bool separateOffer = (identityOnly || plan.HasFinalCurseFastProjection && !plan.NeedsTransformations) && aggregate is { UsesExtendedRequirements: true, UsesAncient: true, UsesNeow: false, UsesEvents: false } &&
+            FamilyAuxiliaryEvidence.Read(FamilyId, "AncientFixedPoolOfferOwnership",
+                () => TransformationAncientNumericalPlan.TryCreate(request) is not null, false, request.SnapshotFingerprint);
+        _sharedNeow = !separateOffer && Search.Semantics.TransformationAggregateCondition.HasSharedNeow(request.Evaluation);
+        _sharedIdentityOnly = legacyTransform && identityOnly;
         _plan = plan; _transformations = transformations;
         if(composite is null && transformations is null &&
             (plan.CapsuleNicheContinuation is not null || plan.HasCapsuleNonCombatAlternatives))

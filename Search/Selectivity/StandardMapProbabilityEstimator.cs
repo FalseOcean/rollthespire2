@@ -1,5 +1,6 @@
 using System.IO.Compression;
 using RolltheSpire2.Compatibility;
+using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Search.FamilyExecution;
@@ -24,18 +25,22 @@ internal static partial class StandardMapProbabilityEstimator
         JointSelectivityResult Unknown(string why) => JointSelectivityResult.Partial("Probability.StandardMap." + why,
             "The available empirical joint projection cannot price this map query.", "No product of same-map marginals.",
             baseline.KnownComponents, baseline.UnknownComponents.Append("M.StandardMap:" + why).ToArray(), assumptions: baseline.Assumptions);
+        var conditions = UnresolvedCounts(input, out bool impossible);
+        if (impossible) return ImpossibleCounts();
         if (query.StandardMapRoutes.Count > 0) return Unknown("RouteSequenceJointMissing");
+        if (conditions.Length == 0) return baseline.EvidenceCode == "Joint.NoPredicates"
+            ? baseline with { EvidenceCode = "Probability.StandardMap.CountBounds" } : baseline;
         if (!UsesSampledMapRules(input) || input.Authority.PlayersCount != 1 || !input.Authority.IsVanilla)
             return Unknown("CorpusContextMismatch");
-        var totals = query.StandardMaps.Where(c => c.Scope == 0).ToArray();
+        var totals = conditions.Where(c => c.Scope == 0).ToArray();
         var totalDimensions = totals.Select(c => MaximumDimension(c.Metric)).Distinct().ToArray();
         if (totalDimensions.Length > 1 || totalDimensions.Any(d => d < 0)) return Unknown("MultipleTotalMetricsJointMissing");
-        var acts = totals.Length == 0 ? query.StandardMaps.Select(c => c.Scope).Distinct().ToArray() : new[] {1,2,3};
+        var acts = totals.Length == 0 ? conditions.Select(c => c.Scope).Distinct().ToArray() : new[] {1,2,3};
         var evidence = new List<string>(); double mapProbability = 1;
         var sumDistribution = new Dictionary<int,double> { [0] = 1 };
         foreach (int act in acts)
         {
-            var local = query.StandardMaps.Where(c => c.Scope == act).ToArray();
+            var local = conditions.Where(c => c.Scope == act).ToArray();
             var maxima = local.Select(c => MaximumDimension(c.Metric)).Where(d => d >= 0).Concat(totalDimensions).Distinct().ToArray();
             if (maxima.Length > 1) return Unknown("MultipleMaximaJointMissing");
             int family = maxima.Length == 0 ? 0 : maxima[0] + 1;
@@ -83,6 +88,53 @@ internal static partial class StandardMapProbabilityEstimator
             "Joint map histograms × other query under stated independence assumption.", components: components, assumptions: assumptions,
             dependencyCoverage: "EmpiricalSameActJoint;ModeledCrossAct") with { Confidence = SearchSelectivityConfidence.Low, ExactlyImpossible = baseline.ExactlyImpossible };
     }
+    private static JointSelectivityResult ImpossibleCounts() => JointSelectivityResult.Exact(0,
+        JointSelectivityCombinationMethod.ExactImpossible, "Probability.StandardMap.CountBounds",
+        "No route counts can satisfy these bounds.", "Guaranteed count ≤ reachable maximum on every map.");
+
+    private static StandardMapSearchCondition[] UnresolvedCounts(SearchSelectivityInput input, out bool impossible)
+    {
+        var rows = input.CompiledSearch.NormalizedQuery.StandardMaps;
+        bool standard = input.Authority.IsVanilla && input.CompiledSearch.Context.AppliedCustomRun?.ChangesRules != true &&
+            input.ProfileId == RuntimeProfileId.Beta111 && input.Authority.VersionResolution.SemanticProfileId is
+                RngSemanticProfileId.Modern110 or RngSemanticProfileId.Modern113;
+        int RoomLimit(int act) => standard ? Beta111StandardMapGenerator.GetNumberOfRooms(
+            StandardMapFamily.Context(act, input.Ascension).Act, input.Authority.PlayersCount > 1) : int.MaxValue;
+        var unresolved = new List<StandardMapSearchCondition>();
+        impossible = false;
+        foreach (var row in rows)
+        {
+            bool fixedRoom = row.Metric is StandardMapMetric.GuaranteedMonster or StandardMapMetric.ReachableMaxMonster or
+                StandardMapMetric.ForcedMonsterPrefix or StandardMapMetric.GuaranteedRest or StandardMapMetric.ReachableMaxRest;
+            int lower = standard && fixedRoom ? (row.Scope == 0 ? 3 : 1) : 0;
+            long upper = row.Scope > 0 ? RoomLimit(row.Scope) : Enumerable.Range(1, 3).Sum(act =>
+                (long)rows.Where(r => r.Scope == act && r.Metric == row.Metric && r.Comparison == StandardMapComparison.AtMost)
+                    .Select(r => r.Value).Append(RoomLimit(act)).Min());
+            if (row.Comparison == StandardMapComparison.AtLeast ? row.Value > upper : row.Value < lower) impossible = true;
+            if (row.Comparison == StandardMapComparison.AtLeast ? row.Value > lower : row.Value < upper) unresolved.Add(row);
+        }
+        foreach (var act in rows.GroupBy(r => r.Scope))
+        {
+            // A required opening monster prefix contributes to every route's monster count.
+            foreach (var ceiling in act.Where(r => r.Comparison == StandardMapComparison.AtMost))
+                if (act.Any(r => r.Comparison == StandardMapComparison.AtLeast && r.Value > ceiling.Value &&
+                    (r.Metric == ceiling.Metric ||
+                     r.Metric == StandardMapMetric.ForcedMonsterPrefix && ceiling.Metric is StandardMapMetric.GuaranteedMonster or StandardMapMetric.ReachableMaxMonster ||
+                     ReachableMaximum(r.Metric) == ceiling.Metric)))
+                    impossible = true;
+        }
+        return unresolved.ToArray();
+    }
+
+    private static StandardMapMetric? ReachableMaximum(StandardMapMetric metric) => metric switch
+    {
+        StandardMapMetric.GuaranteedMonster => StandardMapMetric.ReachableMaxMonster,
+        StandardMapMetric.GuaranteedRest => StandardMapMetric.ReachableMaxRest,
+        StandardMapMetric.GuaranteedElite => StandardMapMetric.ReachableMaxElite,
+        StandardMapMetric.GuaranteedUnknown => StandardMapMetric.ReachableMaxUnknown,
+        _ => null
+    };
+
     private static int MaximumDimension(StandardMapMetric metric) => metric switch {
         StandardMapMetric.ReachableMaxMonster => 0, StandardMapMetric.ReachableMaxElite => 1,
         StandardMapMetric.ReachableMaxRest => 2, StandardMapMetric.ReachableMaxUnknown => 4, _ => -1 };

@@ -134,7 +134,7 @@ internal static class RuntimeAuthorityBaselineCandidateWriter
     {
         try
         {
-            string directory = Path.Combine(OS.GetUserDataDir(), "RolltheSpire2", "authority");
+            string directory = Path.Combine(PlayerDataFiles.DataRoot, "authority");
             string path = Path.Combine(directory, "runtime_authority_baseline_candidate.json");
             if (path == _lastPath && _lastExport?.Matches(snapshot) == true)
             {
@@ -158,7 +158,7 @@ internal static class RuntimeAuthorityBaselineCandidateWriter
                 CaptureIssues = snapshot.CaptureIssues.ToArray()
             };
             byte[] payload = JsonSerializer.SerializeToUtf8Bytes(export, new JsonSerializerOptions { WriteIndented = true });
-            AtomicFile.WriteAllBytes(path, payload, flushToDisk: false);
+            PlayerDataFiles.WriteAllBytes(path, payload, flushToDisk: false);
             var written = new FileInfo(path);
             _lastExport = export;
             _lastPath = path;

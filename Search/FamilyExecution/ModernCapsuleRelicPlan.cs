@@ -69,6 +69,61 @@ internal sealed partial class ModernCapsuleRelicPlan
 
     internal bool HasUnresolvedPickup => _unresolvedRoutes || _maximumDraws > 1 && _uncertainObtains.Length != 0;
 
+    // Scheduling envelope for up to three draws. All source-specific required
+    // identities must appear among those draws. Ignoring their source positions
+    // can only retain extra outcomes. Unknown obtains may short-circuit earlier.
+    internal double EstimateHeadSurvival()
+    {
+        if (_unresolvedRoutes) return 1;
+        var required = _all.Concat(_rows.SelectMany(row => row.Targets)).Distinct().ToHashSet();
+        var need = _lanes.Select(lane => lane.Entries.Count(id => id != _ineligible && required.Contains(id))).ToArray();
+        var uncertain = _lanes.Select(lane => lane.Entries.Count(id => id != _ineligible && _uncertainObtains.Contains(id))).ToArray();
+        var any = _lanes.Select(lane => lane.Entries.Count(id => id != _ineligible && _any.Contains(id))).ToArray();
+        bool needsAny = _any.Length > 0 && !_any.Any(required.Contains);
+        int requiredCirclets = required.Contains(Circlet) ? 1 : 0;
+        bool possible = need.Sum() + requiredCirclets == required.Count;
+        var used = new int[3];
+        double Visit(int draws, int circlets, double noEarlyUnknown)
+        {
+            if (draws == _maximumDraws)
+            {
+                double all = possible && circlets >= requiredCirclets ? 1 : 0;
+                double noAny = circlets > 0 && _any.Contains(Circlet) ? 0 : 1;
+                for (int lane = 0; lane < used.Length; lane++)
+                {
+                    int size = _lanes[lane].EligibleCount;
+                    for (int i = 0; i < need[lane] && all > 0; i++)
+                        all *= Math.Max(0, used[lane] - i) / (double)(size - i);
+                    for (int i = 0; i < used[lane] && needsAny && noAny > 0; i++)
+                        noAny *= Math.Max(0, size - any[lane] - i) / (double)(size - i);
+                }
+                double heads = needsAny ? Math.Min(all, 1 - noAny) : all;
+                return Math.Min(1, heads + (1 - noEarlyUnknown));
+            }
+            double sum = 0;
+            for (int rolled = 0; rolled < 3; rolled++)
+            {
+                int lane = rolled;
+                while (lane < 3 && used[lane] == _lanes[lane].EligibleCount) lane++;
+                double next = noEarlyUnknown;
+                if (lane < 3)
+                {
+                    int left = _lanes[lane].EligibleCount - used[lane];
+                    if (draws + 1 < _maximumDraws) next *= Math.Max(0, left - uncertain[lane]) / (double)left;
+                    used[lane]++;
+                }
+                double odds = rolled == 0 ? .5f : rolled == 1 ? .83f - .5f : 1d - .83f;
+                sum += odds * Visit(draws + 1, circlets + (lane == 3 ? 1 : 0), next);
+                if (lane < 3) used[lane]--;
+            }
+            return sum;
+        }
+        double mass = Visit(0, 0, 1);
+        // Alternative pickup orders can start at different reward words. Each
+        // order has the same marginal envelope; never count them as independent.
+        return Math.Clamp(_route.Bones && _route.First == NoSource ? 2 * mass : mass, 0, 1);
+    }
+
     internal static ModernCapsuleRelicPlan? TryCompile(SearchModel request, NeowReplayPlan route)
     {
         var authority = request.Authority;

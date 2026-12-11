@@ -1,5 +1,5 @@
 using System.Globalization;
-using Godot;
+using RolltheSpire2.Infrastructure.Persistence;
 
 namespace RolltheSpire2.Bootstrap;
 
@@ -45,7 +45,7 @@ internal static class OperationalFileLog
         {
             try
             {
-                return Path.Combine(OS.GetUserDataDir(), "RolltheSpire2", "logs");
+                return Path.Combine(PlayerDataFiles.DataRoot, "logs");
             }
             catch
             {

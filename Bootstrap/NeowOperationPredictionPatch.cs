@@ -25,6 +25,7 @@ internal static class NeowOperationPredictionPatch
         MethodInfo Target(Type type, string name) => targetResolver(type, name)
             ?? throw new MissingMethodException(type.FullName, name);
 
+        Observe(typeof(NPotionContainer), "_Ready", nameof(PotionBeltReady));
         foreach (var type in new[] { typeof(NEventOptionButton), typeof(NMerchantSlot), typeof(NRestSiteButton),
             typeof(NRewardButton), typeof(NCardRewardAlternativeButton), typeof(NPotionHolder), typeof(NCardHolder),
             typeof(NRelicInventoryHolder) })
@@ -93,6 +94,16 @@ internal static class NeowOperationPredictionPatch
             else TransformConfirmationPreview.ShowUnavailable(__instance);
         }
         catch (Exception error) { RuntimeLog.Fault("operationUiFailed=true;stage=transformConfirmationNotice;owner=NTransformPreview", error); }
+    }
+
+    private static void PotionBeltReady(NPotionContainer __instance)
+    {
+        try
+        {
+            __instance.AddChild(new FrondPotionBelt());
+            __instance.AddChild(new CombatPotionDropIcon());
+        }
+        catch (Exception error) { RuntimeLog.Fault("operationUiFailed=true;stage=frondBeltReady", error); }
     }
 
     private static void Focused(Control __instance)

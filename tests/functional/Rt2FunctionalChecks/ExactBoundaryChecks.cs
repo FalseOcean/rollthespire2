@@ -445,8 +445,8 @@ internal static class ExactBoundaryChecks
         while (bypass.TryReadCandidate(out var item)) unverified.Add(item!);
         Check(unverified.Count == 3 && unverified.All(c => c.IsUnverified && c.IsUnfiltered && c.Facts is null && c.Witnesses.Count == 0 && c.MatchEvidence.Count == 0),
             "Raw unfiltered outputs have no manufactured proof or prediction document");
-        Check(bypass.GetProgress().MatchCount == 0 && bypass.GetProgress().UnverifiedCandidateCount == 3 && bypass.GetProgress().State == SearchRunState.Completed,
-            "Unverified count stays separate from Exact matches");
+        Check(bypass.GetProgress() is { MatchCount: 0, UnverifiedCandidateCount: 3, TargetCandidateCount: 3, State: SearchRunState.Completed },
+            "Explicitly skipping validation stops at the raw candidate target");
         Check(bypass.GetSafeNextOrdinal() == start + 3, "Unverified output advances only the consumed prefix");
         Check(bypass.GetDiagnosticSummary().DispositionCounts.GetValueOrDefault(nameof(SearchDisposition.Match)) == 0,
             "Candidate mode never records a Match");
@@ -458,16 +458,16 @@ internal static class ExactBoundaryChecks
             8, 32, null, "", exactEvaluator: (_, input) => unknown with { Evaluation = unknown.Evaluation with {
                 ReplayEstimate = new(input.CanonicalSeed == replayPlan.CanonicalStartSeed ? SearchDisposition.NoMatch : SearchDisposition.Match,
                     "UncheckedRoomHook", "", [], []) } });
-        Check(replaySession.Completion.Wait(10000), "Conditional model search finishes at its target");
+        Check(replaySession.Completion.Wait(10000), "Conditional model search scans its finite interval");
         Check(replaySession.TryReadCandidate(out var replayMiss) && replayMiss!.Seed == replayPlan.CanonicalStartSeed &&
             replayMiss.IsUnverified && replayMiss.Evaluation.ReplayEstimate?.Disposition == SearchDisposition.NoMatch,
             "A conditional non-hit can be inspected without claiming a strict rejection");
         replaySession.AcknowledgeCandidate(replayMiss!.Seed);
         Check(replaySession.TryReadCandidate(out var replayHit) && replayHit!.Seed != replayPlan.CanonicalStartSeed &&
             replayHit.IsUnverified && replayHit.ValidationIssue == "SemanticDetailUnknown" && replayHit.Witnesses.Count == 0 &&
-            replayHit.Evaluation.ReplayEstimate?.Disposition == SearchDisposition.Match, "Only a conditional hit receives target credit");
+            replayHit.Evaluation.ReplayEstimate?.Disposition == SearchDisposition.Match, "A conditional hit remains available for inspection");
         Check(replaySession.GetProgress() is { ModeledNonHitCount: 1, ModeledNonHitSampleCount: 1,
-            MatchCount: 0, UnverifiedCandidateCount: 2, TargetCandidateCount: 1 } &&
+            MatchCount: 0, UnverifiedCandidateCount: 2, TargetCandidateCount: 0, ScannedCount: 8 } &&
             replaySession.GetDiagnosticSummary().DispositionCounts.GetValueOrDefault(nameof(SearchDisposition.NoMatch)) == 0,
             "Conditional non-hit stays Unknown and distinct from proven rejections");
         Check(replaySession.CaptureContinuation()?.ModeledNonHitSampleReceived == true,
@@ -867,13 +867,20 @@ internal static class ExactBoundaryChecks
         check(ProductionQueryValidator.EvaluateRewards(rejectedPlan,Document(unsupported,route),cheap).Disposition==SearchDisposition.Unsupported,
             "Known failed reward route cannot disprove an unsupported alternative");
 
-        var emptyPolicy=sequence with {Routes=[],NoEligibleSearchRewardRoute=true};
+        var emptyPolicy=sequence with {Routes=[],NoEligibleSearchRewardRoute=true,
+            RealOpeningRewardRouteCount=3,EligibleOpeningRewardRouteCount=0,IgnoredPerturbingRouteCount=2,IgnoredUnknownRouteCount=1};
         var policyDocument=SeedPredictionFactsFactory.Create(request!,sourcePlan.Detection,sourcePlan.ProfileId,"EmptyPolicyFixture",
             input.CanonicalSeed,[],[],[],SeedPredictionInputStatus.Ready,normalCombatRewardPrediction:emptyPolicy);
         var unpinnedPlan=Compile(workload.Query);
         var policyResult=ProductionQueryValidator.EvaluateRewards(unpinnedPlan,policyDocument,SearchQueryEvaluation.Match());
         check(policyResult.Disposition==SearchDisposition.Unknown && policyResult.FailureCode=="NoEligibleUnpinnedRewardRoute" && policyResult.Witnesses.Count==0,
-            "Empty neutral policy cannot disprove rewards after all actual openings");
+            "An unreadable third opening can still be neutral and earns no witness");
+        var allChanged = SeedPredictionFactsFactory.Create(request!,sourcePlan.Detection,sourcePlan.ProfileId,"AllChangedFixture",
+            input.CanonicalSeed,[],[],[],SeedPredictionInputStatus.Ready,normalCombatRewardPrediction:
+            emptyPolicy with {IgnoredPerturbingRouteCount=3,IgnoredUnknownRouteCount=0});
+        var ruledOut = ProductionQueryValidator.EvaluateRewards(unpinnedPlan,allChanged,SearchQueryEvaluation.Match());
+        check(ruledOut.Disposition==SearchDisposition.NoMatch && ruledOut.FailureCode=="AllOpeningsChangeCombatRewards" && ruledOut.Witnesses.Count==0,
+            "Three known perturbing options disprove the required existence of an unchanged opening");
         check(ProductionQueryValidator.EvaluateRewards(matchedPlan,policyDocument,cheap).Disposition==SearchDisposition.NoMatch,
             "Pinned empty eligibility retains its concrete route mismatch");
 

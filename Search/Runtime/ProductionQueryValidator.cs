@@ -188,12 +188,12 @@ public static partial class ProductionQueryValidator
 
         if (sequence.NoEligibleSearchRewardRoute)
         {
-            // The unpinned model deliberately observes only proven-neutral
-            // openings. An empty policy subset cannot disprove rewards after
-            // every actual opening, nor authorize a synthetic continuation.
-            return plan.CombatRewardRoutePolicy.ExactPolicy == CombatRewardExactRoutePolicy.PinnedRealRoute
-                ? SearchQueryEvaluation.NoMatch("NoEligiblePinnedRewardRoute")
-                : SearchQueryEvaluation.Unknown("NoEligibleUnpinnedRewardRoute");
+            if (plan.CombatRewardRoutePolicy.ExactPolicy == CombatRewardExactRoutePolicy.PinnedRealRoute)
+                return SearchQueryEvaluation.NoMatch("NoEligiblePinnedRewardRoute");
+            if (plan.CombatRewardRoutePolicy.IsUnpinned && sequence.RealOpeningRewardRouteCount > 0 &&
+                sequence.IgnoredPerturbingRouteCount == sequence.RealOpeningRewardRouteCount)
+                return SearchQueryEvaluation.NoMatch("AllOpeningsChangeCombatRewards");
+            return SearchQueryEvaluation.Unknown("NoEligibleUnpinnedRewardRoute");
         }
 
         var allowed = cheapEvaluation.Witnesses
@@ -214,6 +214,7 @@ public static partial class ProductionQueryValidator
         }
         bool encounteredUnknown = false;
         bool encounteredUnsupported = false;
+        bool ruledOutNeutralRewards = false;
         foreach (NormalCombatRewardRoutePredictionResult routeGroup in sequence.Routes)
         {
             if (routeGroup.Status == SeedDomainEvaluationStatus.Unsupported)
@@ -255,6 +256,10 @@ public static partial class ProductionQueryValidator
             }
             if (rewardEvaluation.Disposition != SearchDisposition.Match)
             {
+                // All neutral continuations start with the same reward stream, odds and pools.
+                // A card/potion/gold mismatch on one rules out that same reward on the others.
+                ruledOutNeutralRewards |= plan.CombatRewardRoutePolicy.IsUnpinned &&
+                    rewardEvaluation.Disposition == SearchDisposition.NoMatch;
                 RejectRewardRoute(routeGroup, rewardEvaluation.Disposition, rewardEvaluation.FailureCode);
                 continue;
             }
@@ -309,6 +314,9 @@ public static partial class ProductionQueryValidator
 
         if (matchedWitnesses.Count == 0)
         {
+            if (plan.CombatRewardRoutePolicy.IsUnpinned && sequence.IgnoredUnknownRouteCount > 0 &&
+                !ruledOutNeutralRewards && !encounteredUnknown && !encounteredUnsupported)
+                return SearchQueryEvaluation.Unknown("NeutralRewardOpeningImpactUnknown") with { RouteRejections = rewardRejections.ToArray() };
             return (encounteredUnknown
                 ? SearchQueryEvaluation.Unknown("NoReliableNormalCombatRewardRouteMatched")
                 : encounteredUnsupported

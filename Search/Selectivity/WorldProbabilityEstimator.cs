@@ -24,6 +24,7 @@ internal static class WorldProbabilityEstimator
         int[] acts = filter.BossFilters.Where(item => !item.IsEmpty).Select(item => item.Act)
             .Concat(filter.BossOrdinalFilters.Where(item => !item.IsEmpty).Select(item => item.Act))
             .Concat(filter.EventSequenceConditions.Where(item => !item.IsEmpty).Select(item => item.Act))
+            .Concat(filter.EncounterQueues.Select(item => item.Act))
             .Distinct()
             .OrderBy(act => act)
             .ToArray();
@@ -141,6 +142,7 @@ internal static class WorldProbabilityEstimator
             .Where(item => !item.IsEmpty && item.Act == act).ToArray();
 
         bool hasBoss = bossFilters.Length != 0 || bossOrdinals.Length != 0;
+        var encounters = plan.CompiledSearch.NormalizedQuery.EncounterQueues.Where(row => row.Act == act).ToArray();
         bool hasEvent = events.Length != 0;
         if (hasBoss && hasEvent)
         {
@@ -197,15 +199,13 @@ internal static class WorldProbabilityEstimator
         var known = new List<JointSelectivityComponent>();
         var unknown = new List<string>();
         double total = 0d;
-        bool complete = true;
 
         foreach ((ModelKey actKey, double prior) in priors)
         {
             Beta109ActGenerationSnapshot? variant = generation.OrderedActCatalog
                 .FirstOrDefault(item => item.Act == act && item.ActKey == actKey);
-            if (variant is null || !variant.HasExactGenerationInputs)
+            if (variant is null || (hasBoss || hasEvent ? !variant.HasExactGenerationInputs : !variant.HasExactEncounterInputs))
             {
-                complete = false;
                 unknown.Add("VariantAuthorityIncomplete:" + actKey.Serialized);
                 branches.Add(new(
                     $"act{act}:variant:{actKey.Serialized}", actKey.Serialized, prior, true, null, false,
@@ -219,7 +219,6 @@ internal static class WorldProbabilityEstimator
             {
                 if (!TryEstimateBoss(plan, variant, bossFilters, bossOrdinals, out bossP, out string bossReason))
                 {
-                    complete = false;
                     unknown.Add("Boss:" + actKey.Serialized + ":" + bossReason);
                     components.Add(new(
                         $"act{act}:boss:{actKey.Serialized}", "Boss constraints", actKey.Serialized, null,
@@ -243,7 +242,6 @@ internal static class WorldProbabilityEstimator
                 eventKnown = TryEstimateEvents(generation, variant, events, out eventP, out string eventReason);
                 if (!eventKnown)
                 {
-                    complete = false;
                     unknown.Add("Event:" + actKey.Serialized + ":" + eventReason);
                     components.Add(new(
                         $"act{act}:event:{actKey.Serialized}", "Event queue constraints", actKey.Serialized, null,
@@ -262,7 +260,17 @@ internal static class WorldProbabilityEstimator
 
             bool branchKnown = (bossFilters.Length == 0 && bossOrdinals.Length == 0 || components.Any(item => item.Id.Contains(":boss:", StringComparison.Ordinal) && item.Probability.HasValue)) &&
                                eventKnown;
-            double? conditional = branchKnown ? bossP * eventP : null;
+            double? encounterP = encounters.Length == 0 ? 1 : EncounterQueueProbability.ForVariant(plan, variant, encounters);
+            if (encounters.Length > 0)
+            {
+                const string basis = "Encounter bag without replacement; native tag rejection, refill and discovery order.";
+                components.Add(new($"act{act}:encounters:{actKey.Serialized}", "Encounter queue", actKey.Serialized, encounterP,
+                    "Probability.EncounterQueue.InitialBag", JointSelectivityCombinationMethod.WithoutReplacementJoint,
+                    SearchSelectivityDependencyClass.StructuralDependence, encounterP.HasValue, encounterP > 0, basis, []));
+                if (!encounterP.HasValue) unknown.Add("EncounterQueue:" + actKey.Serialized);
+            }
+            double? conditional = encounterP == 0 || eventKnown && eventP == 0 || components.Any(c => c.Probability == 0)
+                ? 0 : branchKnown ? bossP * eventP * encounterP : null;
             bool pruned = conditional == 0d;
             string branchReason = !branchKnown
                 ? "BranchComponentUnpriced"
@@ -279,6 +287,7 @@ internal static class WorldProbabilityEstimator
                 new[] { "Variant prior is applied once to the complete branch conjunction." }));
         }
 
+        bool complete = branches.All(b => b.PriorProbability == 0 || b.ConditionalProbability.HasValue);
         var graph = new SelectivityDependencyGraph(nodes, edges);
         string derivation = $"Act{act} Variant mixture: " + string.Join(" + ", branches.Select(branch =>
             F(branch.PriorProbability) + "×" + F(branch.ConditionalProbability))) + "=" + (complete ? F(total) : "Unknown");

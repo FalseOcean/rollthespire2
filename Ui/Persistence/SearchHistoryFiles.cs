@@ -33,19 +33,30 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
     }
     internal void WithLock(Action action) => WithLock(() => { action(); return true; });
     private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
-    internal void Observe(string path, byte[] bytes) => _observed[path] = (File.GetLastWriteTimeUtc(path), bytes.LongLength, Hash(bytes));
+    internal void Observe(string path, byte[] bytes) => _observed[path] =
+        (PlayerDataFiles.IsAccountFile(path) ? default : File.GetLastWriteTimeUtc(path), bytes.LongLength, Hash(bytes));
     internal void Forget(string path) => _observed.Remove(path);
     // A second process can open the same directory before this one publishes. Check the
     // original version under the writer lock before overwriting it or retiring its files.
     internal void VerifyCurrent(string path)
     {
+        if (PlayerDataFiles.IsAccountFile(path))
+        {
+            bool observed = _observed.TryGetValue(path, out var opened);
+            if (!PlayerDataFiles.Exists(path))
+            {
+                if (!observed) return;
+            }
+            else if (observed && Hash(PlayerDataFiles.ReadAllBytes(path)) == opened.Hash) return;
+            throw new IOException("Search record changed in another session: " + path);
+        }
         var file = new FileInfo(path);
         if (_observed.TryGetValue(path, out var old))
         {
             if (file.Exists && file.Length == old.Length)
             {
                 if (file.LastWriteTimeUtc == old.Stamp) return;
-                if (Hash(AtomicFile.ReadAllBytes(path)) == old.Hash)
+                if (Hash(PlayerDataFiles.ReadAllBytes(path)) == old.Hash)
                 {
                     _observed[path] = (file.LastWriteTimeUtc, old.Length, old.Hash);
                     return;
@@ -96,7 +107,7 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
             }
             byte[] bytes = stream.ToArray();
             string pack = Hash(bytes);
-            AtomicFile.WriteAllBytes(Path.Combine(folder, pack + ".json"), bytes);
+            PlayerDataFiles.WriteAllBytes(Path.Combine(folder, pack + ".json"), bytes);
             foreach (string key in added.Keys) locations.Add(key, pack);
             added.Clear();
         }
@@ -141,7 +152,7 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
         root["Objects"] = JsonSerializer.SerializeToNode(packs, json);
         byte[] state = JsonSerializer.SerializeToUtf8Bytes(root, json);
         string path = StateFile(history.Id, slot);
-        AtomicFile.WriteAllBytes(path, state);
+        PlayerDataFiles.WriteAllBytes(path, state);
         Observe(path, state);
         _locations[history.Id] = locations.Where(entry => packs.Contains(entry.Value)).ToDictionary(StringComparer.Ordinal);
     }
@@ -150,7 +161,7 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
     {
         string folder = Folder(id);
         string path = StateFile(id, slot);
-        byte[] state = AtomicFile.ReadAllBytes(path);
+        byte[] state = PlayerDataFiles.ReadAllBytes(path);
         Observe(path, state);
         var root = JsonNode.Parse(state)!.AsObject();
         var locations = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -159,7 +170,7 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
         {
             string pack = item!.GetValue<string>();
             if (pack.Length != 64 || !pack.All(char.IsAsciiHexDigit)) throw new InvalidDataException("InvalidSearchValueFile");
-            byte[] bytes = AtomicFile.ReadAllBytes(Path.Combine(folder, pack + ".json"));
+            byte[] bytes = PlayerDataFiles.ReadAllBytes(Path.Combine(folder, pack + ".json"));
             if (Hash(bytes) != pack) throw new InvalidDataException("DamagedSearchValue");
             foreach (var (key, value) in JsonNode.Parse(bytes)!.AsObject())
             {
@@ -214,25 +225,25 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
         try
         {
             string folder = Folder(id);
-            if (!Directory.Exists(folder)) return;
+            if (!PlayerDataFiles.DirectoryExists(folder)) return;
             var keep = new HashSet<string>(StringComparer.Ordinal);
             if (slot is { } selected)
             {
                 string path = StateFile(id, selected);
-                using var state = JsonDocument.Parse(AtomicFile.ReadAllBytes(path));
+                using var state = JsonDocument.Parse(PlayerDataFiles.ReadAllBytes(path));
                 foreach (var key in state.RootElement.GetProperty("Objects").EnumerateArray()) keep.Add(key.GetString() + ".json");
                 keep.Add(Path.GetFileName(path));
             }
-            foreach (string path in Directory.EnumerateFiles(folder, "*.json"))
+            foreach (string path in PlayerDataFiles.GetFiles(folder, "*.json"))
             {
                 string name = Path.GetFileName(path);
                 if (!keep.Contains(name) && (name is "record-0.json" or "record-1.json" ||
-                    name.Length == 69 && name[..64].All(char.IsAsciiHexDigit))) File.Delete(path);
+                    name.Length == 69 && name[..64].All(char.IsAsciiHexDigit))) PlayerDataFiles.Delete(path);
             }
             if (slot is null)
             {
                 _locations.Remove(id);
-                if (!Directory.EnumerateFileSystemEntries(folder).Any()) Directory.Delete(folder);
+                PlayerDataFiles.RemoveEmptyDirectory(folder);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)

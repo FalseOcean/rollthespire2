@@ -175,7 +175,7 @@ internal static partial class PredictorOperationCapture
                 PreviousVisits = previousVisits,
                 CombatCardPools = CapturePotionPools(run, player, catalog, pools)
             },
-            AccountWongoPoints = MegaCrit.Sts2.Core.Saves.SaveManager.Instance.Progress.WongoPoints,
+            AccountWongoPoints = WongoPointCapture.FromPlayer(player.UnlockState),
             Modifiers = run.Modifiers.Select(m => new PredictorRunModifier(Key(m),
                 m is MegaCrit.Sts2.Core.Models.Modifiers.CharacterCards cc ? Key(cc.CharacterModel) : null)).ToImmutableArray(),
             PotionPool = MegaCrit.Sts2.Core.Factories.PotionFactory.GetPotionOptions(player).Select(PotionOption).ToImmutableArray()

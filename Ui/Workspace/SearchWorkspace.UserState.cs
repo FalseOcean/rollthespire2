@@ -129,12 +129,6 @@ internal sealed partial class SearchWorkspace
         MarkPreferencesDirty(); FlushPreferences();
     }
 
-    internal void SetGpuPowerDiagnosticsEnabled(bool enabled)
-    {
-        _preferences.EnableGpuPowerDiagnostics = enabled;
-        MarkPreferencesDirty(); FlushPreferences();
-    }
-
     internal MapLossyOptions MapLossyPreferences =>
         new MapLossyOptions(_preferences.MapLossyEnabled, _preferences.MapLossyGpuBatchSize).Normalize();
 
@@ -353,18 +347,18 @@ internal sealed partial class SearchWorkspace
         const string fileName = "user_preferences.json";
         if (_unreadableDocuments.Contains(fileName)) return;
         string path = Path.Combine(_directory, fileName);
-        if (!File.Exists(path)) return;
+        if (!PlayerDataFiles.Exists(path)) return;
         try
         {
             // Retire only this field, preserving all other JSON, including unknown
             // preferences which are not represented by the current typed document.
-            var document = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))?.AsObject()
+            var document = System.Text.Json.Nodes.JsonNode.Parse(PlayerDataFiles.ReadAllText(path))?.AsObject()
                 ?? throw new InvalidDataException("PersistenceDocumentNull");
             string[] fields = document.Select(field => field.Key)
                 .Where(key => key.Equals("Appearance", StringComparison.OrdinalIgnoreCase)).ToArray();
             if (fields.Length == 0) return;
             foreach (string field in fields) document.Remove(field);
-            AtomicFile.WriteAllBytes(path, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(document, _json));
+            PlayerDataFiles.WriteAllBytes(path, System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(document, _json));
         }
         catch (Exception exception) { RememberDocumentFailure(fileName, exception); }
     }

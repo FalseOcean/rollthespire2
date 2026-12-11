@@ -77,6 +77,105 @@ internal static class SimpleProbabilityPrinciplesChecks
             "shared party prefix uses maximum once, not personal product");
 
         var effects = captured.Authority.EffectAuthority!;
+        var grab = new EventResultSearchCondition(EventResultConditionKind.TrashHeapGrabCard, new("CARD", "ENTRENCH"));
+        var crystal = new EventResultSearchCondition(EventResultConditionKind.CrystalSphereRewards, new("EVENT", "CRYSTAL_SPHERE"))
+            { CrystalDivinations = 3, CrystalTargetCards = [new("CARD", "OFFERING")], CrystalRelics = CrystalSphereSearchRelics.PrismaticGem };
+        // This replay predates capture of the native character order needed by Prismatic Gem.
+        CrystalSphereProbabilityChecks.Run(captured, Check);
+        var shopRelic = SearchQuery.Empty with
+        {
+            RelicShopSequenceConditions = [new(3, CombatRewardSequenceOrderMode.Unordered, [null, null, new("RELIC", "DOLLYS_MIRROR")])]
+        };
+        var partial = JointSelectivityEstimator.EstimateQuery(Input(shopRelic with { EventResultConditions = [grab, crystal] }));
+        double shopP = JointSelectivityEstimator.EstimateQuery(Input(shopRelic)).Probability!.Value;
+        double? Prefix(SearchQuery query, SearchContext? context = null)
+        {
+            var input = Input(query, context);
+            return PartialQueryProbability.Estimate(input.CompiledSearch, JointSelectivityEstimator.EstimateQuery(input));
+        }
+        double? Total(SearchQuery query) => JointSelectivityEstimator.EstimateQuery(Input(query)).Probability;
+        Near(Prefix(shopRelic with { EventResultConditions = [grab, crystal] }), shopP / 10, "known shop and grab with unknown crystal");
+        Check(Prefix(SearchQuery.Empty with { EventResultConditions = [crystal] }) == null, "all unknown has no artificial 1/1 prefix");
+        Check(Prefix(shopRelic) == null, "complete estimate needs no suffix");
+        var guaranteedRest = new StandardMapSearchCondition(1, StandardMapMetric.GuaranteedRest, StandardMapComparison.AtLeast, 1);
+        Near(Total(SearchQuery.Empty with { StandardMaps = [guaranteedRest] }), 1, "fixed final campfire");
+        Near(Total(SearchQuery.Empty with { StandardMaps = [guaranteedRest with { Value = 2 },
+            new(1, StandardMapMetric.ReachableMaxRest, StandardMapComparison.AtMost, 1)], EventResultConditions = [crystal] }), 0,
+            "route minimum cannot exceed maximum even when another event lacks a frequency");
+        IReadOnlyList<ModelKey>[] shelf = [[a,b,c], [new("RELIC","U1"),new("RELIC","U2")], [d,new("RELIC","R2")]];
+        double Shelf(params MerchantRelicCondition[] rows) => MerchantRelicProbability.Solve(shelf, 2, rows);
+        Near(Shelf(new MerchantRelicCondition(1,1,a)), 1d/3, "first shop two independent common rolls from a bag of three");
+        Near(Shelf(new(1,1,a),new(1,1,b)), 1d/12, "two distinct common identities offered in one shop");
+        Near(Shelf(new(1,1,a),new(2,2,a)), 0, "a unique relic cannot occur in disjoint shop windows");
+        Near(Shelf(new(1,2,a),new(2,2,a)), Shelf(new MerchantRelicCondition(2,2,a)), "repeated identity uses intersection of its windows");
+        Near(MerchantRelicProbability.Solve([[],[],[]],0,[new(1,1,new("RELIC","CIRCLET"))]),1,"empty ordinary bags yield Circlet");
+        Near(FishingRodDrawResearch.LastSlotProbability(FishingRodDrawResearch.DefaultRequirements), 1d/55, "fishing rod default");
+        Near(FishingRodDrawResearch.LastSlotProbability(FishingRodDrawResearch.NormalizeRequirements([new(2,4),new(2,20),new(5,5)])!),
+            .01, "same fishing rod word priced once using the largest pool");
+        var hive = captured.Authority.WorldAuthority!.Beta109Generation!.OrderedActCatalog.First(act => act.Act == 2);
+        var allowed = hive.WeakEncounters[0].EncounterKey;
+        var firstWeak = new EncounterQueueSearchCondition(2, EncounterQueueKind.Weak, SearchSequenceRangeMode.ExactSlot, 1, [allowed]);
+        double firstWeakChance = (double)hive.WeakEncounters.Count(e => e.EncounterKey == allowed) / hive.WeakEncounters.Count;
+        Near(Total(SearchQuery.Empty with { EncounterQueues = [firstWeak] }), firstWeakChance, "first weak identity drawn from Act 2 pool");
+        Near(Total(SearchQuery.Empty with { EncounterQueues = [firstWeak,firstWeak] }), firstWeakChance, "one encounter slot requested twice costs one draw");
+        Near(Total(SearchQuery.Empty with { EncounterQueues = [firstWeak, firstWeak with {
+            AllowedKeys = [hive.WeakEncounters.First(e => e.EncounterKey != allowed).EncounterKey] }] }), 0,
+            "one encounter slot cannot contain distinct identities");
+        Near(Prefix(SearchQuery.Empty with { EventResultConditions = [crystal], EncounterQueues = [firstWeak] }),
+            firstWeakChance, "unknown event preserves encounter probability");
+        var previous = hive.WeakEncounters[0];
+        var remaining = hive.WeakEncounters.Skip(1).ToArray();
+        var eligible = remaining.Where(e => RolltheSpire2.Core.World.Beta109.Beta109EncounterReplayRules.DoesNotRepeat(e, previous)).ToArray();
+        if (eligible.Length == 0) eligible = remaining;
+        var secondKey = eligible[0].EncounterKey;
+        Near(Total(SearchQuery.Empty with { EncounterQueues = [firstWeak, firstWeak with { RangeValue = 2, AllowedKeys = [secondKey] }] }),
+            firstWeakChance * eligible.Count(e => e.EncounterKey == secondKey) / eligible.Length,
+            "second weak fight excludes previously used entries and conflicting tags");
+        var eliteMax = new StandardMapSearchCondition(1, StandardMapMetric.ReachableMaxElite, StandardMapComparison.AtMost, 1);
+        Near(Total(SearchQuery.Empty with { StandardMaps = [eliteMax, eliteMax with { Scope = 2 }, eliteMax with { Scope = 3 },
+            eliteMax with { Scope = 0, Comparison = StandardMapComparison.AtLeast, Value = 4, RouteObjective = true }] }),
+            0, "three one-elite act ceilings cannot add up to four");
+        Check(partial.Probability is null && partial.UnknownComponents.Any(c => c.Contains("Crystal", StringComparison.Ordinal)),
+            "unknown event carries its actual cause");
+        Near(partial.KnownComponents.Single(c => c.Id == "remainder:relic-shop").Probability, shopP, "shop after an unpriced event keeps its own odds");
+        var missingColorless = captured with { Authority = captured.Authority.WithEffectAuthority(effects with {
+            MerchantColorlessOrderedPool = [], ColorlessRewardPool = [] }) };
+        var missingShop = shopRelic with { EventResultConditions = [grab],
+            MerchantColorlessConditions = [new(1, MerchantColorlessSlot.Rare, new("CARD", "APOTHEOSIS"))] };
+        var withoutColorless = JointSelectivityEstimator.EstimateQuery(Input(missingShop with { MerchantColorlessConditions = [] }, missingColorless));
+        var withColorless = JointSelectivityEstimator.EstimateQuery(Input(missingShop, missingColorless));
+        Check(withColorless.Probability is null && withColorless.UnknownComponents.Any(c => c.Contains("MerchantColorless", StringComparison.Ordinal)),
+            "missing colorless pool keeps the total unknown");
+        foreach (string term in new[] { "event-result:conditional", "remainder:relic-shop" })
+            Near(withColorless.KnownComponents.Single(c => c.Id == term).Probability,
+                withoutColorless.KnownComponents.Single(c => c.Id == term).Probability!.Value, term + " survives missing shop authority");
+        var bothMissing = JointSelectivityEstimator.EstimateQuery(Input(missingShop with { EventResultConditions = [grab, crystal] }, missingColorless));
+        Check(bothMissing.Probability is null && bothMissing.UnknownComponents.Any(c => c.Contains("Crystal")) &&
+            bothMissing.UnknownComponents.Any(c => c.Contains("MerchantColorless")), "two missing families keep both causes");
+        Near(bothMissing.KnownComponents.Single(c => c.Id == "remainder:relic-shop").Probability, shopP, "two missing families preserve the third");
+        var impossibleRelic = shopRelic with { EventResultConditions = [crystal], RelicShopSequenceConditions =
+            [new(2, CombatRewardSequenceOrderMode.Ordered, [new("RELIC", "DOLLYS_MIRROR"), new("RELIC", "DOLLYS_MIRROR")])] };
+        Check(JointSelectivityEstimator.EstimateQuery(Input(impossibleRelic)).ExactlyImpossible,
+            "an impossible shop sequence still rules out an unpriced crystal query");
+        var noVariant = captured with { Authority = captured.Authority.WithWorldAuthority(captured.Authority.WorldAuthority! with { Beta109Generation = null }) };
+        var withVariant = JointSelectivityEstimator.EstimateQuery(Input(SearchQuery.Empty with {
+            VariantBossBranches = [new(1, new("ACT", "OVERGROWTH"), ModelKeySetFilter.Empty, ModelKeySetFilter.Empty, false)],
+            EventResultConditions = [grab] }, noVariant));
+        Check(withVariant.Probability is null, "missing Act selection has no joint probability");
+        Near(withVariant.KnownComponents.Single(c => c.Id == "event-result:conditional").Probability,
+            EventResultProbabilityEstimator.EstimateSingle(Input(SearchQuery.Empty, noVariant), grab).Probability!.Value,
+            "event-local draw remains known without Act priors");
+        var partialParty = JointSelectivityEstimator.EstimateQuery(Input(SearchQuery.Empty with
+        {
+            Players = Enumerable.Range(0, 3).Select(slot => new PlayerOfferQuery(slot, ModelKeySetFilter.Empty)
+                { Conditions = slot == 0 ? shopRelic with { EventResultConditions = [crystal] } : SearchQuery.Empty }).ToArray()
+        }, party));
+        Check(partialParty.Probability is null, "one unknown personal event keeps the party total unresolved");
+        var shopOnlyParty = JointSelectivityEstimator.EstimateQuery(Input(SearchQuery.Empty with {
+            Players = Enumerable.Range(0, 3).Select(slot => new PlayerOfferQuery(slot, ModelKeySetFilter.Empty)
+                { Conditions = slot == 0 ? shopRelic : SearchQuery.Empty }).ToArray() }, party));
+        Near(partialParty.KnownComponents.Single(c => c.Id == "party:player:0/R").Probability, shopOnlyParty.Probability!.Value,
+            "same seat shop term survives its unpriced event without being charged twice");
         var template = effects.CharacterRewardPool!.First(card => card.Rarity == EffectCardRarity.Common && card.IsUnlockedInCapturedPool);
         ModelKey[] cards = Enumerable.Range(0, 4).Select(i => new ModelKey("CARD", "SIMPLE_PROBABILITY_" + i)).ToArray();
         var cardContext = captured with { Authority = captured.Authority.WithEffectAuthority(effects with {

@@ -1,5 +1,7 @@
 using Godot;
+using RolltheSpire2.Compatibility;
 using RolltheSpire2.Infrastructure.Diagnostics;
+using RolltheSpire2.Infrastructure.Persistence;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Theme;
 
@@ -96,7 +98,11 @@ internal sealed partial class WorkspaceShell
         _feedbackFileSize = _palette.Label("", 16, true);
         fileRow.AddChild(_feedbackFileSize);
         var fileActions = Actions(artifact);
-        _feedbackFolder = Action("feedback.folder", OpenFeedbackFolder); fileActions.AddChild(_feedbackFolder);
+        if (PlayerDataFiles.CanShowFolder)
+        {
+            _feedbackFolder = Action("feedback.folder", OpenFeedbackFolder);
+            fileActions.AddChild(_feedbackFolder);
+        }
         _feedbackCopy = Action("feedback.copy", () =>
         {
             if (_feedbackResult is null) return;
@@ -107,11 +113,12 @@ internal sealed partial class WorkspaceShell
         yield return "export-artifact";
 
         var submit = Card("feedback.submit.title");
-        submit.AddChild(Text("feedback.submit.help", 17, true));
+        submit.AddChild(Text(GameModHelper.CanOpenLink ? "feedback.submit.help" : "feedback.submit.copy_help", 17, true));
         var checklist = new VBoxContainer(); checklist.AddThemeConstantOverride("separation", 8); submit.AddChild(checklist);
         foreach (string key in new[] { "feedback.submit.describe", "feedback.submit.attach" }) checklist.AddChild(Text(key, 16, true));
         var submitActions = Actions(submit);
-        _feedbackIssue = Action("feedback.github", () => RequestFeedbackIssue("github"), true); submitActions.AddChild(_feedbackIssue);
+        _feedbackIssue = Action(GameModHelper.CanOpenLink ? "feedback.github" : "feedback.copy_github",
+            () => RequestFeedbackIssue("github"), true); submitActions.AddChild(_feedbackIssue);
         _feedbackCopyIssue = Action("feedback.copy_issue", () => RequestFeedbackIssue("copy")); submitActions.AddChild(_feedbackCopyIssue);
         var emailRow = Actions(submit);
         var email = _palette.Label(FeedbackEmail, 16, true); email.CustomMinimumSize = new(0, 44);
@@ -147,12 +154,7 @@ internal sealed partial class WorkspaceShell
         yield return "details";
         var versions = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         versions.AddThemeConstantOverride("separation", 8); AttachPageBuildGroup(footer, versions);
-        versions.AddChild(Action("feedback.versions.open", () =>
-        {
-            _feedbackVersionMessage = TryOpenExternalUrl("https://github.com/FalseOcean/rollthespire2/releases", "FeedbackVersions")
-                ? "" : "feedback.versions.open_failed";
-            RefreshFeedback();
-        }));
+        versions.AddChild(Action(GameModHelper.CanOpenLink ? "feedback.versions.open" : "feedback.versions.copy", OpenFeedbackReleases));
         _feedbackVersionReceipt = Receipt(versions);
         yield return "versions";
     }

@@ -58,10 +58,24 @@ internal static partial class EventResultProbabilityEstimator
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(conditions);
         issue = string.Empty;
+        var groupFactors = new List<SearchSelectivityEstimate>();
         if (HasUnpricedOpportunityDependence(conditions))
+            groupFactors.Add(SearchSelectivityEstimate.Unpriced("Probability.EventResult.OpportunitySharedStreamJointUnavailable",
+                "The two Doll Room choices share the initial draw."));
+        var rarityRows = conditions.Where(c => c.Kind == EventResultConditionKind.EventRelicRarityRoll).ToArray();
+        if (rarityRows.Length > 0)
         {
-            issue = "Probability.EventResult.OpportunitySharedStreamJointUnavailable";
-            return null;
+            if (rarityRows.Any(c => !c.IsValid)) { issue = "Probability.EventResult.Invalid"; return null; }
+            foreach (var local in rarityRows.GroupBy(c => c.TargetKey))
+                groupFactors.Add(RarityJoint(plan, local.ToArray()));
+            bool merchantTrial = rarityRows.Any(c => c.RelicRarityBranch == EventRelicRarityBranch.MerchantGuilty);
+            if (merchantTrial && conditions.Any(c => c.Kind == EventResultConditionKind.TrialNondescriptInitialBasicsContains ||
+                    c.Kind == EventResultConditionKind.TrialCase && c.TrialCase != TrialCaseTarget.Merchant))
+                return SearchSelectivityEstimate.Exact(0, SearchSelectivityMethod.ConditionalChain,
+                    SearchSelectivityCoverage.ExactRequestedConjunction, SearchSelectivityDependencyClass.SharedContinuation,
+                    "Probability.EventResult.TrialCaseConflict", "Different cases of one Trial roll were requested.");
+            conditions = conditions.Where(c => c.Kind != EventResultConditionKind.EventRelicRarityRoll &&
+                !(merchantTrial && c.Kind == EventResultConditionKind.TrialCase)).ToArray();
         }
         // Deduplicate scalar facts before coupling Grab/Dive or Trial case/results.
         var normalized = new List<EventResultSearchCondition>();
@@ -81,7 +95,6 @@ internal static partial class EventResultProbabilityEstimator
         }
         conditions = normalized;
         var grouped = conditions.GroupBy(c => c.Kind).Where(g => g.Count() > 1).ToArray();
-        var groupFactors = new List<SearchSelectivityEstimate>();
         foreach (var group in grouped)
         {
             var joint = EstimateSameResult(plan, group.ToArray());
@@ -143,6 +156,7 @@ internal static partial class EventResultProbabilityEstimator
             issue = "NoSupportedEventResultFactor";
             return null;
         }
+        if (factors.FirstOrDefault(item => item.IsPriced && item.Probability == 0) is { } impossible) return impossible;
         if (factors.Any(item => !item.IsPriced || !item.Probability.HasValue))
         {
             issue = factors.First(item => !item.IsPriced || !item.Probability.HasValue).EvidenceCode;
@@ -151,7 +165,7 @@ internal static partial class EventResultProbabilityEstimator
         if (factors.Count == 1) return factors[0];
 
         double probability = factors.Aggregate(1d, (current, item) => current * item.Probability!.Value);
-        return SearchSelectivityEstimate.Exact(
+        var combined = SearchSelectivityEstimate.Exact(
             probability,
             SearchSelectivityMethod.NamedStreamIndependenceModel,
             SearchSelectivityCoverage.ExactRequestedConjunction,
@@ -167,11 +181,15 @@ internal static partial class EventResultProbabilityEstimator
                 })
                 .Distinct(StringComparer.Ordinal)
                 .ToArray());
+        return factors.Any(f => f.PricingClass == SearchSelectivityPricingClass.ModeledPriced)
+            ? combined with { PricingClass = SearchSelectivityPricingClass.ModeledPriced, Confidence = factors.Min(f => f.Confidence) }
+            : combined;
     }
 
     private static SearchSelectivityEstimate? EstimateSameResult(SearchSelectivityInput plan, EventResultSearchCondition[] group)
     {
         var first = group[0]; double p;
+        if (first.Kind == EventResultConditionKind.CrystalSphereRewards) return CrystalSphereProbability.Estimate(plan, group);
         bool transform = EventResultTransformSemantics.IsTransform(first.Kind);
         if (transform)
         {

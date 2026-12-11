@@ -160,7 +160,8 @@ public static class RuntimeVersionCompatibility
     public const string Beta113Version = "0.113.0";
     public const string SupportedStableVersion = Stable111Version;
     public const string Beta114Version = "0.114.0";
-    public const string SupportedBetaVersion = Beta114Version;
+    public const string Beta115Version = "0.115.0";
+    public const string SupportedBetaVersion = Beta115Version;
 
     public const string LatestAuditedVersion = Beta111Version;
     public const string LatestProductionCompatibleVersion = SupportedBetaVersion;
@@ -186,9 +187,11 @@ public static class RuntimeVersionCompatibility
     private static readonly RuntimeVersionResolution[] SupportedReleases =
         Array.ConvertAll(MaintainedRuleReferences, AdaptedRelease);
 
-    internal static RuntimeVersionResolution AdaptedRelease(RuntimeVersionResolution rules)
+    internal static RuntimeVersionResolution AdaptedRelease(RuntimeVersionResolution rules) =>
+        AdaptedRelease(rules, rules.RulesAdaptedThroughVersion);
+
+    private static RuntimeVersionResolution AdaptedRelease(RuntimeVersionResolution rules, string target)
     {
-        string target = rules.RulesAdaptedThroughVersion;
         return rules with
         {
             GameVersionIdentity = new(target),
@@ -260,6 +263,8 @@ public static class RuntimeVersionCompatibility
 
         foreach (var release in SupportedReleases)
             if (normalized == release.DetectedVersion) return release;
+        if (normalized == Beta114Version)
+            return AdaptedRelease(SupportedReleases.Single(release => release.ReferenceVersion == Beta113Version), Beta114Version);
         if (normalized == "0.113.1")
             return SupportedReleases.Single(release => release.ReferenceVersion == Beta113Version) with
             {

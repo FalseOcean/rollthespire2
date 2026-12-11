@@ -103,6 +103,7 @@ internal static class CrystalSearchIntegrationChecks
             "A different captured native pool order changes continuation identity");
 
         var namedPlan = Prepare(authority, named);
+        CheckCardRouteContinuation(authority, namedPlan, named, Check);
         Check(!EventResultFamily.TryCreate(namedPlan.Model, FilterExecutionPreferences.From(namedPlan.RunOptions), out _) &&
             EventOpportunitySemantics.FilterRemainder(named.Kind, authority.ProfileId, authority.VersionResolution.SemanticProfileId) ==
                 EventOpportunitySemantics.CrystalFilterRemainder,
@@ -161,6 +162,69 @@ internal static class CrystalSearchIntegrationChecks
         return 0;
     }
 
+    private static void CheckCardRouteContinuation(RuntimeContextAuthoritySnapshot authority, PreparedSearch namedPlan,
+        EventResultSearchCondition named, Action<bool, string> check)
+    {
+        var namedSix = named with { CrystalDivinations = 6 };
+        var relic = namedSix with { CrystalTargetCards = null, RelicRarity = EffectRelicRarity.Rare };
+        var tier = named with { CrystalTargetCards = null, CrystalCards = CrystalSphereSeedCards.Rare };
+        string Prior(PreparedSearch plan) => SearchContinuationIdentity.For(plan.Model.CompiledSearch);
+        foreach (var plan in new[] { Prepare(authority, tier), Prepare(authority, relic), Prepare(authority, namedSix, relic) })
+            check(SearchContinuationIdentity.For(plan) == Prior(plan), "Unchanged Crystal paths keep their saved frontier");
+        foreach (var plan in new[] { namedPlan, Prepare(authority, named, relic), Prepare(authority, namedSix, relic with { CrystalRelics = null }) })
+            check(SearchContinuationIdentity.For(plan) != Prior(plan), "A separate relic premise cannot cover the named-card branch");
+
+        const ulong first = 4, next = 15;
+        var start = SearchPreparationCompiler.Compile(namedPlan.Model.CompiledSearch,
+            namedPlan.RunOptions with { StartSeed = Beta110SeedCodec.FormatOrdinal(first) }).Plan!;
+        var folder = Directory.CreateTempSubdirectory("rt2-crystal-resume-");
+        try
+        {
+            var store = new SearchWorkspace(folder.FullName, false);
+            store.EnsureEnvironment(new SearchEnvironmentSignature { GameVersionIdentity = Version, CaptureComplete = true,
+                Fingerprint = "crystal-card-route-environment" });
+            var draft = new WorkbenchSearchDraft(Hero, namedPlan.Model.Ascension, namedPlan.Model.CompiledSearch.NormalizedQuery,
+                namedPlan.Model.CompiledSearch.Context.EvaluationAssumptions.AncientEligibilityAssumptions);
+            void ValidateRow(EventResultSearchCondition row) => SearchPresetCompatibilityResolver.ValidateWorkbenchShape(
+                draft with { Query = draft.Query with { EventResultConditions = [row] } });
+            ValidateRow(named with { CrystalCards = CrystalSphereSeedCards.Uncommon | CrystalSphereSeedCards.Rare });
+            foreach (var invalid in new[] { named with { CrystalCards = (CrystalSphereSeedCards)8 },
+                         named with { CrystalRelics = (CrystalSphereSearchRelics)8 } })
+            {
+                try { ValidateRow(invalid); }
+                catch (InvalidDataException error) when (error.Message.StartsWith("PresetEnumValueUnsupported:", StringComparison.Ordinal)) { continue; }
+                throw new InvalidOperationException("An undefined Crystal flag survived workbench validation");
+            }
+            var oldRun = store.PrepareSearchStart(draft, start, null);
+            store.BindPreparedResultWorkspace(oldRun);
+            var old = new SearchContinuationSnapshot(start.Model.CompiledSearch.SemanticFingerprint, start.SnapshotFingerprint,
+                next, [], []) { ContinuationFingerprint = Prior(start), UnreceivedOrdinals = [] };
+            const int count = (int)(next - first);
+            var progress = new SearchProgressSnapshot(SearchRunState.Completed, count, 0, count, count, 0, 0,
+                SearchDisposition.Unknown, "", false);
+            store.SaveCheckpoint(progress, old, next, targetHistory: oldRun.History, targetBatch: oldRun.Batch);
+            store.FlushAll();
+            check(store.LastPersistenceFailure is null, $"Save Crystal checkpoint: {store.LastPersistenceFailure}");
+
+            store = new(folder.FullName, false);
+            check(store.QueryHistoryIssue.Length == 0 && store.RecentQueries.Count == 1, $"Read Crystal history: {store.QueryHistoryIssue}");
+            var atCursor = SearchPreparationCompiler.Compile(namedPlan.Model.CompiledSearch,
+                namedPlan.RunOptions with { StartSeed = store.CurrentNextCursorSeed }).Plan!;
+            var reopened = store.ResolveSearchStart(draft, atCursor);
+            check(atCursor.CanonicalStartSeed == Beta110SeedCodec.FormatOrdinal(next) &&
+                reopened.Plan.CanonicalStartSeed == start.CanonicalStartSeed && reopened.Continuation is null &&
+                reopened.InitialContinuation is { NextOrdinal: first } fresh && SearchContinuationIdentity.UsesPreviousScanRules(old, reopened.Plan) &&
+                SearchContinuationIdentity.Matches(fresh, reopened.Plan, SearchContinuationIdentity.For(reopened.Plan)),
+                "Saved Crystal window reopens from its first covered ordinal under the corrected route rules");
+            store.BindPreparedResultWorkspace(store.PrepareSearchStart(draft, atCursor, null));
+            store.FlushAll();
+            store = new(folder.FullName, false);
+            check(store.ResolveSearchStart(draft, atCursor).Continuation is { NextOrdinal: first },
+                "Reopening the corrected checkpoint resumes it without scheduling another restart");
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
     private static void CheckPartyRelicImpossibility(EventResultSearchCondition condition, Action<bool, string> check)
     {
         var captured = Beta109WorldFixtureFactory.Create();
@@ -186,6 +250,12 @@ internal static class CrystalSearchIntegrationChecks
                 { Conditions = SearchQuery.Empty with { EventResultConditions = [condition] } }]
         };
         var compiled = SearchCompiler.Compile(table, context);
+        var named = condition with { CrystalDivinations = 6, RelicRarity = null };
+        var relic = condition with { CrystalDivinations = 6, CrystalTargetCards = null };
+        var split = table with { Players = table.Players.Select(p => p with
+            { Conditions = SearchQuery.Empty with { EventResultConditions = [p.Slot == 0 ? named : relic] } }).ToArray() };
+        check(CrystalSphereSearchSemantics.CouldPreviouslyMissNamedCards(SearchCompiler.Compile(split, context)),
+            "A second player requesting a relic does not protect the first player's named-card frontier");
         check(SearchFeasibilityAnalyzer.Analyze(compiled).Proof?.ReasonCode == SearchImpossibilityReasonCode.CrystalRelicRequiresFourMoves &&
             compiled.NormalizedQuery.Players[1].Conditions.EventResultConditions.SequenceEqual([condition]),
             "a party member's impossible goal rejects the conjunction while retaining the authored condition");

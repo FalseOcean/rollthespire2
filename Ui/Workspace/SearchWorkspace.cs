@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Core.Authority;
@@ -53,8 +54,11 @@ internal sealed partial class SearchWorkspace
         (_cursorDirty && _documentFailures.ContainsKey(CursorMirrorFileName) && !_cursorBackedByCommit);
 
     public SearchWorkspace(string userDataDirectory, bool initializeSearchCursor = true)
+        : this(initializeSearchCursor, PlayerDataFiles.StateDirectory(userDataDirectory)) { }
+
+    private SearchWorkspace(bool initializeSearchCursor, string stateDirectory, bool importing = false)
     {
-        _directory = Path.Combine(userDataDirectory, "RolltheSpire2", "state");
+        _directory = stateDirectory;
         SearchInputs = new(_directory, "search");
         AnalysisInputs = new(_directory, "analysis");
         _json = new JsonSerializerOptions
@@ -86,7 +90,7 @@ internal sealed partial class SearchWorkspace
         NormalizeDocuments();
         ClearLegacyAppearance();
         InitializeFeaturePreferences();
-        LoadQueryHistory();
+        LoadQueryHistory(importing);
         if (initializeSearchCursor)
             EnsureCursorInitialized();
     }

@@ -49,6 +49,7 @@
     <Compile Include="CCompleteMatchingChecks.cs" />
     <Compile Include="CAssignmentEarlyChecks.cs" />
     <Compile Include="SimpleProbabilityPrinciplesChecks.cs" />
+    <Compile Include="CrystalSphereProbabilityChecks.cs" />
     <Compile Include="EtaCostClosureChecks.cs" />
     <Compile Include="SmallCandidateExactChecks.cs" />
     <Compile Include="SmallCandidateExactChecks.AdaptiveSession.cs" />
@@ -63,6 +64,7 @@
     <Compile Include="PredictorOperationMendChecks.cs" />
     <Compile Include="PredictorOperationChecks.cs" />
     <Compile Include="NeowOperationPreviewChecks.cs" />
+    <Compile Include="KaleidoscopePartialRunChecks.cs" />
     <Compile Include="PredictorOperationEventChecks.cs" />
     <Compile Include="PredictorOperationWuppyChecks.cs" />
     <Compile Include="PredictorOperationEventProjectionChecks.cs" />
@@ -80,6 +82,7 @@
     <Compile Include="CombinationRegressionChecks.Party.cs" />
     <Compile Include="CombinationRegressionChecks.CapsuleResume.cs" />
     <Compile Include="PersistenceChecks.cs" />
+    <Compile Include="AccountStorageChecks.cs" />
     <Compile Include="DeveloperNotesArchiveChecks.cs" />
     <Compile Include="PresetShareChecks.cs" />
     <Compile Include="PresetWorkbenchChecks.cs" />

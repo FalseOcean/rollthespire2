@@ -75,7 +75,8 @@ internal sealed partial class QueryWorkbenchFrame
 
     private string OrderUnitTitle(string key) => string.Join(" + ", key.Split('+').Select(id =>
     {
-        if (id is FishingRodDrawResearch.Id or MerchantRelicCondition.Domain) return FamilyTitle(id);
+        if (id is FishingRodDrawResearch.Id or MerchantRelicCondition.Domain or
+            RolltheSpire2.Search.FamilyExecution.CustomOpeningCardFilter.Id) return FamilyTitle(id);
         string shortId = id.Split('.')[0];
         string? category = shortId switch { "N" => "neow", "A" => "ancients", "C" => "combat_rewards",
             "E" => "events", "R" => "relics", "S" => "shop", "T" => "transform", _ => null };

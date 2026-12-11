@@ -50,27 +50,34 @@ internal sealed class NeowFamilyProjections
 
     internal FamilySurvivalProjection Survival(IReadOnlySet<string> passed)
     {
-        if (HasInitialRoomCoverage(passed))
-            return FamilySurvivalProjection.Unresolved(_id, "InitialRoomsPassedPopulationJointProbabilityUnavailable");
+        if (SharesTreasureBag(passed))
+            return FamilySurvivalProjection.Unresolved(_id, "InitialTreasureSharedCapsuleBagJointUnknown");
         bool conditioned = HasPassedSibling(passed);
-        if (_ambiguousRouteUnion && conditioned)
-            return FamilySurvivalProjection.Unresolved(_id, "IndependentUnpinnedRouteUnionsRequireIntersectionProbability_NotSameRouteJoint");
         NeowSearchFilter own = _capsule ? _r : _n;
-        if (!conditioned) return Projection(Probability(own), "UnconditionalOwnedPredicateAndReplayPrerequisites");
+        if (_ambiguousRouteUnion && conditioned)
+        {
+            // Each sieve independently accepts either pickup order. Only Exact
+            // requires a common witness. Model the residual within its offer gate.
+            double? residual = TransformationAggregateProbability.Conditional(Probability(own), IdentityProbability(_identity));
+            return Projection(residual, "UnpinnedRouteSieveGivenOffer;ResidualEffectsAssumedIndependent");
+        }
+        string rooms = passed.Contains(InitialRoomsInvocation.TreasureCoverage) || passed.Contains(InitialRoomsInvocation.UnknownCoverage)
+            ? ";DeclaredInitialRoomConditionsAssumedIndependent" : "";
+        if (!conditioned) return Projection(Probability(own), "UnconditionalOwnedPredicateAndReplayPrerequisites" + rooms);
         double? denominator = Probability(_capsule ? _n : _r);
         double? joint = Probability(Union(_n, _r));
         if (!denominator.HasValue || !joint.HasValue)
             return FamilySurvivalProjection.Unresolved(_id, "ConditionalCoverageJointOrDenominatorUnavailable");
         if (denominator == 0) return FamilySurvivalProjection.Resolved(_id, 0, "EmptyPassedCoveragePopulation");
         if (joint > denominator + 1e-12) return FamilySurvivalProjection.Unresolved(_id, "ConditionalJointExceedsParent");
-        return Projection(Math.Clamp(joint.Value / denominator.Value, 0, 1), "P(OwnAndPassedCoverage)/P(PassedCoverage)");
+        return Projection(Math.Clamp(joint.Value / denominator.Value, 0, 1), "P(OwnAndPassedCoverage)/P(PassedCoverage)" + rooms);
     }
 
     internal FamilyExpectedFilteringCostProjection Expected(IReadOnlySet<string> passed)
     {
-        if (HasInitialRoomCoverage(passed))
+        if (SharesTreasureBag(passed))
             return new(_id, Full.WorkUnitsPerInput + 1, null, null, 1, [],
-                "InitialRoomsPassedPopulationJointProbabilityUnavailable");
+                "InitialTreasureSharedCapsuleBagJointUnknown");
         FamilySurvivalProjection survival = Survival(passed);
         bool conditional = HasPassedSibling(passed);
         NeowSearchFilter parent = conditional ? (_capsule ? _n : _r) : NeowSearchFilter.Empty;
@@ -140,8 +147,10 @@ internal sealed class NeowFamilyProjections
     private FamilySurvivalProjection Projection(double? probability, string evidence) => probability.HasValue
         ? FamilySurvivalProjection.Resolved(_id, probability.Value, evidence)
         : FamilySurvivalProjection.Unresolved(_id, evidence + ":DonorProbabilityUnresolved");
-    private static bool HasInitialRoomCoverage(IReadOnlySet<string> passed) =>
-        passed.Contains(InitialRoomsInvocation.TreasureCoverage) || passed.Contains(InitialRoomsInvocation.UnknownCoverage);
+    // Question-mark rolls use the named room stream after accounting for declared Juzu.
+    // A capsule observation can still depend on the very bag used for a treasure.
+    private bool SharesTreasureBag(IReadOnlySet<string> passed) =>
+        (_capsule || _correlated) && passed.Contains(InitialRoomsInvocation.TreasureCoverage);
     private double? Probability(NeowSearchFilter filter)
     {
         // Family projections belong to one owner, including multiplayer slots.

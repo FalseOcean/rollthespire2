@@ -170,7 +170,7 @@ internal sealed partial class SearchWorkspace
             _historyFiles.VerifyCurrent(Path.Combine(_directory, WorkspaceFileName));
             if (owner.HistoryFiles is { } files && files.TryGetValue(owner.ActiveHistoryId, out int slot))
                 _historyFiles.VerifyCurrent(_historyFiles.StateFile(owner.ActiveHistoryId, slot));
-            AtomicFile.WriteAllBytes(Path.Combine(_directory, fileName), JsonSerializer.SerializeToUtf8Bytes(value, _checkpointJson));
+            PlayerDataFiles.WriteAllBytes(Path.Combine(_directory, fileName), JsonSerializer.SerializeToUtf8Bytes(value, _checkpointJson));
         }));
 
     private static SearchRecordRun SavedRun(SearchWorkspaceDocument owner, SearchCursorDocument cursor) =>
@@ -214,7 +214,7 @@ internal sealed partial class SearchWorkspace
             index.Results = []; index.ResultContinuation = null; index.ResultProgress = null; index.LatestSearchFeedback = null;
         }
         byte[] indexBytes = JsonSerializer.SerializeToUtf8Bytes(index, _checkpointJson);
-        AtomicFile.WriteAllBytes(path, indexBytes);
+        PlayerDataFiles.WriteAllBytes(path, indexBytes);
         _historyFiles.Observe(path, indexBytes);
         var previousFiles = owner.HistoryFiles;
         owner.HistoryFiles = _workspace.HistoryFiles = files;

@@ -10,6 +10,7 @@ public partial class ModEntry : Node
 
     public static void Initialize()
     {
+        Infrastructure.Persistence.PlayerDataFiles.Initialize(Ui.Persistence.LegacyPlayerData.Import);
         ModRuntime.Initialize();
     }
 }

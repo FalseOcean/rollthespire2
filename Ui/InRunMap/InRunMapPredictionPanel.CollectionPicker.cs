@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using Godot;
 using MegaCrit.Sts2.Core.Nodes.Screens.ScreenContext;
 using RolltheSpire2.Bootstrap;
@@ -21,7 +22,7 @@ internal sealed partial class InRunMapPredictionPanel
 
     private void InitializeCollectionPicker()
     {
-        string state = Path.Combine(OS.GetUserDataDir(), "RolltheSpire2", "state");
+        string state = PlayerDataFiles.StateDirectory(OS.GetUserDataDir());
         _collectionPreferenceStore = new(state);
         _collectionLibrary = new(state);
         _collectionPicker = new OptionButton { Name = "OverviewCardCollectionPicker", FitToLongestItem = false,

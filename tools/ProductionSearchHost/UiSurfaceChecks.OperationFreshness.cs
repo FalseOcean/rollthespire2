@@ -108,7 +108,8 @@ internal static partial class UiSurfaceChecks
             () => upgradable.DowngradeInternal());
         int points = SaveManager.Instance.Progress.WongoPoints;
         Mutation("account-wongo", () => SaveManager.Instance.Progress.WongoPoints = points + 1,
-            () => SaveManager.Instance.Progress.WongoPoints = points);
+            () => SaveManager.Instance.Progress.WongoPoints = points,
+            changesResult: typeof(MegaCrit.Sts2.Core.Unlocks.UnlockState).GetProperty("WongoPoints") is null);
         if (run.CurrentRoom is EventRoom eventRoom)
         {
             var eventRng = eventRoom.LocalMutableEvent.Rng;

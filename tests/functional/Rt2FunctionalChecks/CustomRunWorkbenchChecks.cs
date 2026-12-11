@@ -272,7 +272,7 @@ internal static class CustomRunWorkbenchChecks
                 EventResultConditions = [transforms[0]] } };
             try
             {
-                store.Runtime.Start(transformOnly, runtime, 1, 1, null);
+                store.Runtime.StartAsync(transformOnly, runtime, 1, 1, null).GetAwaiter().GetResult();
                 throw new InvalidOperationException("A paused transform started an empty search");
             }
             catch (InvalidOperationException e) when (e.Message == "query.custom.paused_only")

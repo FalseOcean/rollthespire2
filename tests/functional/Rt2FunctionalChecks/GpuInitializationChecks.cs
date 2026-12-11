@@ -76,49 +76,7 @@ internal static class GpuInitializationChecks
             throwingOwner.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
             Require(state.Capture().LastFailure?.Reason == injected.Message, "thrown creation failure retained as well as null failure");
 
-            // Inject only query receipts: no Vulkan loader/native call and no
-            // successful local-device creation is manufactured by these checks.
             const string numericEnvironment = "Vulkan|observed-main|numeric-device";
-            var numeric = new FamilyGpuInitialization();
-            numeric.ObserveEnvironment(numericEnvironment, true, "vulkan");
-            var numericBefore = numeric.Capture();
-            var noFloat64 = new VulkanNumericCapabilitySnapshot(numericEnvironment, "ObservedMainRenderingDevice", "vulkan",
-                "observed-main", 1, 2, false, false, "VulkanPhysicalDeviceFeaturesQueried",
-                "physicalSupportOnly=true;logicalEnablementUnverified=true;kernelExecutionUnverified=true");
-            Require(numeric.ObserveVulkanCapabilities(noFloat64), "current Vulkan environment accepts physical capability receipt");
-            var limited = numeric.Capture();
-            Require(!limited.CanAttemptFloat64 && limited.Float64Support == "ObservedDeviceUnsupported" &&
-                limited.GpuEligible == numericBefore.GpuEligible && limited.Attempt == numericBefore.Attempt &&
-                limited.State == FamilyGpuInitializationState.Unverified && limited.ActiveOwners == 0 && limited.LastFailure is null,
-                "negative main FP64 observation selects compatibility without disabling GPU, including when observed Int64 is false");
-            Require(limited.VulkanCapabilities is { Scope: "ObservedMainRenderingDevice" } mainEvidence && ReferenceEquals(mainEvidence, noFloat64),
-                "receipt retains its observed-main scope rather than certifying the local compute adapter");
-            var withFloat64 = noFloat64 with { ShaderFloat64 = true, ShaderInt64 = true };
-            Require(numeric.ObserveVulkanCapabilities(withFloat64) && numeric.Capture() is
-                { CanAttemptFloat64: true, Float64Support: "Unverified", State: FamilyGpuInitializationState.Unverified, LastFailure: null },
-                "positive physical support permits the native attempt but does not claim local creation or execution");
-            string queryFailureDetails = new InvalidOperationException("Vulkan query wrapper failed",
-                new EntryPointNotFoundException("vkGetPhysicalDeviceFeatures")).ToString();
-            var unknown = noFloat64 with { ShaderFloat64 = null, ShaderInt64 = null,
-                Reason = "ResolveVulkanQueryFailed", Details = queryFailureDetails, CleanupDetails = "loader-reference cleanup evidence" };
-            Require(numeric.ObserveVulkanCapabilities(unknown) && numeric.Capture() is
-                { CanAttemptFloat64: true, Float64Support: "Unverified", State: FamilyGpuInitializationState.Unverified,
-                    GpuEligible: true, LastFailure: null },
-                "failed capability query remains unknown and cannot become a device-creation failure");
-            numeric.ObserveEnvironment(numericEnvironment, true, "vulkan");
-            Require(numeric.Capture().VulkanCapabilities is { } retained && retained.Details == queryFailureDetails &&
-                retained.Reason == "ResolveVulkanQueryFailed" && retained.CleanupDetails == unknown.CleanupDetails &&
-                numeric.Capture().Float64Reason == unknown.Reason,
-                "same-environment refresh retains original query exception chain and separate cleanup details");
-            numeric.ObserveEnvironment(numericEnvironment + "-new", true, "vulkan");
-            var newNumericEnvironment = numeric.Capture();
-            Require(newNumericEnvironment.VulkanCapabilities is null && newNumericEnvironment.CanAttemptFloat64 &&
-                newNumericEnvironment.Float64Support == "Unverified", "new environment clears old numeric capability evidence");
-            Require(!numeric.ObserveVulkanCapabilities(noFloat64) && numeric.Capture() == newNumericEnvironment,
-                "late old-environment receipt is rejected without modifying the current snapshot");
-            numeric.ObserveEnvironment(numericEnvironment, true, "d3d12");
-            Require(!numeric.ObserveVulkanCapabilities(noFloat64) && numeric.Capture().VulkanCapabilities is null,
-                "Vulkan evidence is not applied to another backend even when its environment key matches");
 
             // Exercise real planning/admission with an existing tiny CPU corpus,
             // not a substitute scheduler. This process has no native GPU device.
@@ -148,7 +106,8 @@ internal static class GpuInitializationChecks
                     finally { session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult(); }
                 }
                 global.ObserveEnvironment(numericEnvironment, true, "vulkan");
-                Require(global.ObserveVulkanCapabilities(noFloat64), "planner receives current negative observed-main FP64 receipt");
+                Require(global.Capture() is { Float64Support: "Unverified", Float64Reason: "GodotLocalDeviceFloat64Unreported", GpuEligible: true },
+                    "engine device availability leaves local FP64 unverified");
                 var beforePlanning = global.Capture();
                 var neowWorkload = ProductionSearchReplay.Read<ProductionSearchReplayWorkload>("tools/ProductionSearchHost/Corpus/v1/cases/N-entry.json");
                 var neowRequest = SearchPreparationCompiler.Compile(SearchCompiler.Compile(neowWorkload.Query, context.Context),
@@ -163,15 +122,15 @@ internal static class GpuInitializationChecks
                         integerQuote.Evidence.Contains("NumericalVariant=IntegerUnitFloat", StringComparison.Ordinal)) &&
                     normalPlan.OrderedFamilies.All(f => (f.GpuNumericRequirements &
                         (GpuNumericRequirements.Float64 | GpuNumericRequirements.Unspecified)) == 0),
-                    "normal planning selects actual integer N GPU with explicit price provenance from observed Vulkan FP64=false");
+                    "normal planning selects actual integer N GPU with explicit price provenance when local FP64 is unknown");
                 Require(global.Capture() == beforePlanning && normalPlan.DecisionEvidence.Any(e =>
-                    e.StartsWith("GpuFloat64Unavailable;", StringComparison.Ordinal)),
+                    e.StartsWith("GpuFloat64Unavailable;", StringComparison.Ordinal) &&
+                    e.Contains("float64Reason=GodotLocalDeviceFloat64Unreported;", StringComparison.Ordinal)),
                     "managed planning preserves unknown local creation state and records the numeric selection without GPU execution");
             }
             finally
             {
                 global.ObserveEnvironment(original.EnvironmentKey, original.MainDeviceAvailable, original.RenderingBackend);
-                if (original.VulkanCapabilities is { } numericEvidence) global.ObserveVulkanCapabilities(numericEvidence);
             }
             Console.WriteLine($"gpu_initialization=passed;checks={checks}");
             return true;

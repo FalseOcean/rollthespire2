@@ -1124,7 +1124,8 @@ internal static partial class FamilyNeowChecks
         if (!RelicFullGpuPlan.TryCreate(request.Model, route, out RelicFullGpuPlan? plan, out string issue) || plan is null)
             throw new Exception($"Rfull supported fixture unavailable: {name}:{issue}");
         var selected = FamilyExecutionCoordinator.Plan(request);
-        var r = FamilyExecutionCoordinator.CreateRegisteredFamilies(request).SingleOrDefault(body => body.FamilyId == "R.Relic");
+        var r = FamilyExecutionCoordinator.CreateRegisteredFamilies(request, gpuAvailable: true, gpuFloat64Available: true)
+            .SingleOrDefault(body => body.FamilyId == "R.Relic");
         // Default greedy ordering may choose a coupled or private transport unit.
         // Registration still exposes the standalone numerical Rfull body.
         if (!sourceFixture && !name.StartsWith("CapsuleOnly", StringComparison.Ordinal) &&

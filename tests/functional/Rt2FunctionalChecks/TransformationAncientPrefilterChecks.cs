@@ -260,6 +260,11 @@ internal static class TransformationAncientPrefilterChecks
         var compiled = SearchCompiler.Compile(nativeQuery, nativeContext);
         var nativeModel = new SearchModel(compiled, CompiledSearchEvaluationProjector.Project(compiled).Evaluation,
             CombatRewardRoutePolicyContract.None, compiled.SemanticFingerprint);
+        var openingFamily = new NeowFamily(nativeModel, NeowReplayPlan.Compile(nativeModel, false), preferGpu: false);
+        var offerAfterCards = openingFamily.ResolveSurvival(new HashSet<string> { TransformationAggregateFamily.Id });
+        Check(openingFamily.Survival.SurvivalProbability is > 0 and < 1 &&
+            offerAfterCards.SurvivalProbability == openingFamily.Survival.SurvivalProbability,
+            "Ancient-only card draws leave the opening offer to N at its ordinary probability");
         var fixedPool = TransformationAncientNumericalPlan.TryCreate(nativeModel) ??
             throw new InvalidOperationException("A native Capsule precedes Pandora at cursor zero");
         var kaleido = nativeModel with { Evaluation = nativeModel.Evaluation with { NeowRoute = new(BaseGameModelKeys.Relics.Kaleidoscope) } };

@@ -85,26 +85,45 @@ internal sealed record VariantOpeningWorldSurvival(
                 return Unknown("W.Act1OverrideProjectionMissing", pA);
             plans[(1, overrideKey)] = act;
         }
-        double? pW = 1, pAW = 1;
+        double? pW = 0, pAW = 0;
         bool guarantees = true;
         var notes = new HashSet<string>(StringComparer.Ordinal);
-        for (int i = 0; i < groups.Length; i++)
+        var bodyRates = new Dictionary<ushort, (double? Probability, string Evidence)>();
+        bool multipleLaterAncients = actualWorldPlan.Acts.Where(act => act.HasAncientIdentityPredicate &&
+            act.Act != groups[0].Act).Select(act => act.Act).Distinct().Skip(1).Any();
+        bool splitShared = multipleLaterAncients && actualWorldPlan.SharedAncients.Length == 1;
+        if (splitShared) notes.Add("W.SingleSharedAncientJointAllocation");
+        else if (multipleLaterAncients && actualWorldPlan.SharedAncients.Length > 1)
+            notes.Add("W.MultipleSharedAncientsApproximateProductOfActMarginals");
+        foreach (var (assignedAct, assignmentWeight) in SharedDestinations(actualWorldPlan, splitShared))
         {
-            double? world = 0, joint = 0;
-            foreach (var (key, weight) in priors[i])
+            double? assignmentWorld = 1, assignmentJoint = 1;
+            for (int i = 0; i < groups.Length; i++)
             {
-                if (!plans.TryGetValue((groups[i].Act, key), out var act)) return Unknown("W.SelectedActPlanMissing", pA);
-                double? accepted = EstimateAct(actualWorldPlan, act, groups[i].Act == groups[^1].Act, out string reason);
-                notes.Add(reason);
-                world = Sum(world, Scale(accepted, weight));
-                bool allowed = prepared.Allows(groups[i].Act, key);
-                joint = Sum(joint, allowed ? Scale(accepted, weight) : 0);
-                // A direct zero from this actual body's predicates is sufficient
-                // even if an unrelated Ancient probability remains unavailable.
-                if (!allowed && weight > 0 && accepted != 0) guarantees = false;
+                double? world = 0, joint = 0;
+                foreach (var (key, weight) in priors[i])
+                {
+                    if (!plans.TryGetValue((groups[i].Act, key), out var act)) return Unknown("W.SelectedActPlanMissing", pA);
+                    if (!bodyRates.TryGetValue(act.ActId, out var body))
+                        bodyRates[act.ActId] = body = EstimateNonAncientBody(actualWorldPlan, act, i == groups.Length - 1);
+                    notes.Add(body.Evidence);
+                    double? accepted = body.Probability;
+                    if (act.HasAncientIdentityPredicate && (act.Act <= actualWorldPlan.MaxRequiredAct || actualWorldPlan.RequiresSecondBoss))
+                    {
+                        var ancient = EstimateAncientIdentity(actualWorldPlan, act, assignedAct);
+                        notes.Add(ancient.HasValue ? "W.CompiledAncientIdentityPoolMixture" : "W.AncientIdentityMixtureUnavailable");
+                        accepted = Product(accepted, ancient);
+                    }
+                    world = Sum(world, Scale(accepted, weight));
+                    bool allowed = prepared.Allows(groups[i].Act, key);
+                    joint = Sum(joint, allowed ? Scale(accepted, weight) : 0);
+                    if (!allowed && weight > 0 && accepted != 0) guarantees = false;
+                }
+                assignmentWorld = Product(assignmentWorld, world);
+                assignmentJoint = Product(assignmentJoint, joint);
             }
-            pW = Product(pW, world);
-            pAW = Product(pAW, joint);
+            pW = Sum(pW, Scale(assignmentWorld, assignmentWeight));
+            pAW = Sum(pAW, Scale(assignmentJoint, assignmentWeight));
         }
         if (pW == 0) guarantees = true;
         return new(pA, pW, pAW, guarantees,
@@ -122,23 +141,58 @@ internal sealed record VariantOpeningWorldSurvival(
         return true;
     }
 
-    private static double? EstimateAct(Beta110WorldFastPlan plan, WorldFastActPlan act, bool finalAct, out string evidence)
+    // A single shared entry has a one-half chance of being assigned to each
+    // later act while still available. Act zero represents an unused entry.
+    private static IEnumerable<(int? AssignedAct, double Weight)> SharedDestinations(Beta110WorldFastPlan plan, bool split)
     {
-        if (!act.FamilyVariantAllowed) { evidence = "W.ActualVariantReject"; return 0; }
-        if (!plan.RequiresSecondBoss && act.Act > plan.MaxRequiredAct) { evidence = "W.NoObservationAtAct"; return 1; }
-        if (act.HasEncounterPredicate) { evidence = "W.EncounterQueueProbabilityUnpriced"; return null; }
+        if (!split) { yield return (null, 1); yield break; }
+        double remaining = 1;
+        foreach (var group in plan.ActSelectionGroups.Skip(1))
+        {
+            remaining *= .5;
+            yield return (group.Act, remaining);
+        }
+        yield return (0, remaining);
+    }
+
+    private static (double? Probability, string Evidence) EstimateNonAncientBody(Beta110WorldFastPlan plan,
+        WorldFastActPlan act, bool finalAct)
+    {
+        if (!act.FamilyVariantAllowed) return (0, "W.ActualVariantReject");
+        if (!plan.RequiresSecondBoss && act.Act > plan.MaxRequiredAct) return (1, "W.NoObservationAtAct");
+        double? encounters = EstimateEncounterOpening(act, out string encounterEvidence);
         double? events = EstimateEvents(act, out string eventEvidence);
         double? bosses = EstimateBosses(plan, act, finalAct, out string bossEvidence);
-        var ancient = EstimateAncientIdentity(plan, act);
-        evidence = eventEvidence + ";" + bossEvidence + (act.HasAncientIdentityPredicate
-            ? ancient.HasValue ? ";W.CompiledAncientIdentityPoolMixture" : ";W.AncientIdentityMixtureUnavailable" : "");
-        return Product(Product(events, bosses), ancient);
+        return (Product(Product(events, bosses), encounters), eventEvidence + ";" + bossEvidence + encounterEvidence);
+    }
+
+    private static double? EstimateEncounterOpening(WorldFastActPlan act, out string evidence)
+    {
+        evidence = "";
+        if (!act.HasEncounterPredicate) return 1;
+        if (act.EncounterDiscoveryMode == 2) { evidence = ";W.DiscoveryDeferredToExact"; return 1; }
+        if (act.EncounterRejectsAct) { evidence = ";W.EncounterVariantOrHorizonReject"; return 0; }
+        // Weak and elite each start with an empty previous-encounter cursor.
+        // Strong follows the final weak fight and can have a different distribution.
+        var first = act.EncounterPredicates.Where(p => p.RangeValue == 1 &&
+            (p.Kind == EncounterQueueKind.Elite && act.FirstRunElitePrefix.Length == 0 ||
+             p.Kind == EncounterQueueKind.Weak && act.FirstRunNormalPrefix.Length == 0)).ToArray();
+        if (first.Length == 0) { evidence = ";W.EncounterQueueProbabilityUnpriced"; return null; }
+        double pass = 1;
+        foreach (var group in first.GroupBy(p => p.Kind))
+        {
+            var pool = group.Key == EncounterQueueKind.Weak ? act.WeakEncounters : act.EliteEncounters;
+            if (pool.Length == 0) { evidence = ";W.EncounterPoolUnavailable"; return null; }
+            pass *= pool.Count(entry => group.All(p => p.Allowed.Contains(entry.EncounterId))) / (double)pool.Length;
+        }
+        evidence = first.Length == act.EncounterPredicates.Length ? ";W.FirstEncounterPerQueue" : ";W.FirstEncounterUpperEnvelope";
+        return pass;
     }
 
     // W evaluates identity; the selected A body owns options and Sea Glass.
     // Mirror AssignSharedAncients: a shuffled shared prefix of uniform length
     // goes to each act after the first, leaving the remainder for later acts.
-    internal static double? EstimateAncientIdentity(Beta110WorldFastPlan plan, WorldFastActPlan act)
+    internal static double? EstimateAncientIdentity(Beta110WorldFastPlan plan, WorldFastActPlan act, int? assignedAct = null)
     {
         if (!act.HasAncientIdentityPredicate) return 1;
         int slot = Array.FindIndex(plan.ActSelectionGroups, group => group.Act == act.Act);
@@ -148,10 +202,10 @@ internal sealed record VariantOpeningWorldSurvival(
         int localHits = act.Ancients.Count(Accepts);
         int shared = plan.SharedAncients.Length;
         if (slot == 0 || shared == 0) return localHits / (double)act.Ancients.Length;
-        // Two later identities may compete for the very same shared entry.
-        // The per-act product used by this projection cannot represent that joint.
-        if (plan.Acts.Any(other => other.Act != act.Act && other.Act != plan.ActSelectionGroups[0].Act &&
-                other.HasAncientIdentityPredicate)) return null;
+        if (assignedAct.HasValue)
+            return assignedAct == act.Act
+                ? (localHits + (Accepts(plan.SharedAncients[0]) ? 1 : 0)) / (double)(act.Ancients.Length + 1)
+                : localHits / (double)act.Ancients.Length;
         double sharedHitRate = plan.SharedAncients.Count(Accepts) / (double)shared;
         var counts = new double[shared + 1];
         counts[shared] = 1;
@@ -250,6 +304,7 @@ internal sealed record VariantOpeningWorldSurvival(
     private static double? Product(double? left, double? right) => left == 0 || right == 0 ? 0 :
         Valid(left) && Valid(right) ? left * right : null;
     private static double? Conditional(double? joint, double? denominator) =>
+        joint == 0 && denominator == 0 ? 0 :
         Valid(joint) && denominator is > 0 and <= 1 ? Normalize(joint!.Value / denominator.Value) : null;
     private static bool Valid(double? value) => value is >= 0 and <= 1 && double.IsFinite(value.Value);
     private static double? Normalize(double value) => double.IsFinite(value) && value >= -1e-12 && value <= 1 + 1e-12

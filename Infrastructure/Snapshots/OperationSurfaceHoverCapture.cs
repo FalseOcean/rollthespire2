@@ -178,7 +178,7 @@ internal static class OperationSurfaceHoverCapture
         run = null;
         relic = null;
         if (!Visible(holder) || holder.Relic?.Model is not { IsMelted: false } actual ||
-            actual is not (WarHammer or FishingRod or PaelsTooth) || actual.Owner?.RunState is not RunState current ||
+            actual is not (WarHammer or FishingRod or PaelsTooth or DelicateFrond) || actual.Owner?.RunState is not RunState current ||
             !ReferenceEquals(LocalContext.GetMe(current), actual.Owner) ||
             !actual.Owner.Relics.Any(held => ReferenceEquals(held, actual))) return false;
         run = current;

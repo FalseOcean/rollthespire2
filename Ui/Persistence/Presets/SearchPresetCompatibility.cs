@@ -2,6 +2,7 @@ using RolltheSpire2.Ui.Workspace;
 using System.Collections;
 using System.Reflection;
 using RolltheSpire2.Core.Authority.Runtime;
+using RolltheSpire2.Core.Events;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.World.Snapshots;
@@ -165,9 +166,18 @@ internal static class SearchPresetCompatibilityResolver
             return;
         }
         Type type = value.GetType();
-        if (type.IsEnum && !Enum.IsDefined(type, value))
-            throw new InvalidDataException("PresetEnumValueUnsupported:" + path);
-        if (value is string || type.IsPrimitive || type.IsEnum || type.IsValueType) return;
+        if (type.IsEnum)
+        {
+            bool valid = value switch
+            {
+                CrystalSphereSeedCards cards => EventOpportunitySemantics.ValidCrystalCards(cards),
+                CrystalSphereSearchRelics relics => EventOpportunitySemantics.ValidCrystalRelics(relics),
+                _ => Enum.IsDefined(type, value)
+            };
+            if (!valid) throw new InvalidDataException("PresetEnumValueUnsupported:" + path);
+            return;
+        }
+        if (value is string || type.IsPrimitive || type.IsValueType) return;
         // Unlock state is a game-owned serializable DTO and carries no ModelKey
         // identity. Strict JSON materialization preserves it without interpretation.
         if (value is MegaCrit.Sts2.Core.Unlocks.SerializableUnlockState) return;

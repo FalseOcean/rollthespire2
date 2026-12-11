@@ -59,6 +59,7 @@ param(
     [switch]$DrawingDependenciesUi,
     [switch]$CollectionPickerUi,
     [switch]$ManualFamilyOrderUi,
+    [switch]$FamilyProbabilityUi,
     [switch]$MapEditorUi,
     [switch]$MapWitnessUi,
     [switch]$MapLossyPersistence,
@@ -93,7 +94,7 @@ if ($NeowCanonicalCost -and ($CpuOnly -or $Headless -or $CompatNoFp64 -or $Compa
 if (($CompatNoFp64 -or $CompatibilityChecks) -and ($CpuFamilyWorkers -or $Headless)) { throw 'Compatibility validation requires a rendering-enabled host and normal worker selection.' }
 # This editor slice uses a separate process, mock saves and its own state root;
 # it neither measures throughput nor reads the running game's RunState.
-if ($SearchGameExit -or $SearchNoticesUi -or $RuntimeIssuesUi -or $OwnerUiPolish -or $DrawingNoticesUi -or $DrawingBoundariesUi -or $DrawingOverblocksUi -or $DrawingCardOperationsUi -or $ManualFamilyOrderUi -or $CollectionPickerUi -or $DrawingDependenciesUi -or $MapEditorUi -or $MapWitnessUi -or $MapLossyPersistence) { $UiSurfaceChecks = $true }
+if ($SearchGameExit -or $SearchNoticesUi -or $RuntimeIssuesUi -or $OwnerUiPolish -or $DrawingNoticesUi -or $DrawingBoundariesUi -or $DrawingOverblocksUi -or $DrawingCardOperationsUi -or $ManualFamilyOrderUi -or $FamilyProbabilityUi -or $CollectionPickerUi -or $DrawingDependenciesUi -or $MapEditorUi -or $MapWitnessUi -or $MapLossyPersistence) { $UiSurfaceChecks = $true }
 if (-not $CardCollectionFlow -and -not $CardCollectionEditorUi -and -not $UiSurfaceChecks -and (Get-Process -Name SlayTheSpire2 -ErrorAction SilentlyContinue)) { throw 'Close SlayTheSpire2 before standalone measurements.' }
 $hostRoot = $PSScriptRoot
 # These native branches return before reading a replay in Main. All other
@@ -188,6 +189,13 @@ if ($DrawingCardOperationsUi) { $arguments += @('--in-run-map-drawing-ui', '--dr
 if ($DrawingDependenciesUi) { $arguments += @('--in-run-map-drawing-ui', '--drawing-dependencies-ui') }
 if ($CollectionPickerUi) { $arguments += @('--in-run-map-drawing-ui', '--collection-picker-ui') }
 if ($ManualFamilyOrderUi) { $arguments += '--manual-family-order-ui' }
+if ($FamilyProbabilityUi) {
+    $arguments += '--family-probability-ui'
+    if ($Context -and $Workload) {
+        $arguments += @('--context', (Quote-Argument (Resolve-Path -LiteralPath $Context).Path),
+            '--workload', (Quote-Argument (Resolve-Path -LiteralPath $Workload).Path))
+    }
+}
 if ($MapEditorUi) { $arguments += '--map-editor-ui-only' }
 if ($MapWitnessUi) { $arguments += '--map-witness-ui-only' }
 if ($MapLossyPersistence) { $arguments += '--map-lossy-persistence-only' }

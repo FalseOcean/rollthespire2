@@ -34,13 +34,15 @@ internal sealed record PredictorGeneratedRewards(PredictorState State, Immutable
 
 internal static class PredictorRewardGeneration
 {
+    internal static bool DropsPotion(float roll, float chance, bool elite) => roll < chance + (elite ? .125f : 0f);
+
     internal static void AddEncounterDrops(ref PredictorState state, List<PredictorRewardPlan> plans, PredictorCombatKind kind)
     {
         bool potion = PredictorSettlementEffects.Has(state, "WHITE_BEAST_STATUE");
         if (!potion)
         {
             var rng = state.Streams.Single(s => s.Stream == PredictorStream.Rewards).Restore();
-            potion = rng.NextFloat() < state.Odds.PotionDropChance + (kind == PredictorCombatKind.Elite ? .125f : 0);
+            potion = DropsPotion(rng.NextFloat(), state.Odds.PotionDropChance, kind == PredictorCombatKind.Elite);
             state = state.WithRng(PredictorStream.Rewards, rng) with { Odds = state.Odds with
                 { PotionDropChance = state.Odds.PotionDropChance + (potion ? -.1f : .1f) } };
         }
@@ -256,21 +258,25 @@ internal static class PredictorRewardGeneration
         var result = ImmutableArray.CreateBuilder<ModelKey>();
         for (int i = 0; i < count; i++)
         {
-            float roll = rng.NextFloat();
-            var rarity = PotionRarityRules.Evaluate(roll) switch
-            {
-                EffectPotionRarity.Rare => PredictorPotionRarity.Rare,
-                EffectPotionRarity.Uncommon => PredictorPotionRarity.Uncommon,
-                _ => PredictorPotionRarity.Common
-            };
-            var bucket = pool.Where(p => p.Rarity == rarity).ToArray();
-            if (bucket.Length == 0) throw new InvalidOperationException("PredictorPotionRarityDepleted");
-            var item = bucket[rng.NextInt(bucket.Length)];
+            var item = RollPotion(pool, rng);
             result.Add(item.Key);
             pool.Remove(item);
         }
         if (rngOverride == null) state = state.WithRng(stream, rng);
         return result.ToImmutable();
+    }
+
+    internal static PredictorPotionOption RollPotion(IReadOnlyList<PredictorPotionOption> pool, Xoshiro256StarStar rng)
+    {
+        var rarity = PotionRarityRules.Evaluate(rng.NextFloat()) switch
+        {
+            EffectPotionRarity.Rare => PredictorPotionRarity.Rare,
+            EffectPotionRarity.Uncommon => PredictorPotionRarity.Uncommon,
+            _ => PredictorPotionRarity.Common
+        };
+        var bucket = pool.Where(p => p.Rarity == rarity).ToArray();
+        if (bucket.Length == 0) throw new InvalidOperationException("PredictorPotionRarityDepleted");
+        return bucket[rng.NextInt(bucket.Length)];
     }
 
     internal static ModelKey PullRelic(PredictorContext context, ref PredictorState state, Xoshiro256StarStar? rngOverride = null)

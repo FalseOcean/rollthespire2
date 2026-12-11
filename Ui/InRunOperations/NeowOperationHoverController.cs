@@ -43,7 +43,7 @@ internal sealed partial class NeowOperationHoverController : Control
     private sealed class RoyaltiesHypothesis { internal bool Played; }
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MegaCrit.Sts2.Core.Events.EventOption, RoyaltiesHypothesis>
         RoyaltiesChoices = new();
-    private bool _swallowRoyaltiesRelease;
+    private bool _swallowRightRelease;
 
     static NeowOperationHoverController()
     {
@@ -200,7 +200,24 @@ internal sealed partial class NeowOperationHoverController : Control
         if (input is not InputEventMouseButton { ButtonIndex: MouseButton.Right } mouse) return;
         if (!mouse.Pressed)
         {
-            if (_swallowRoyaltiesRelease) { _swallowRoyaltiesRelease = false; GetViewport().SetInputAsHandled(); }
+            if (_swallowRightRelease) { _swallowRightRelease = false; GetViewport().SetInputAsHandled(); }
+            return;
+        }
+        if (_owner is NRelicInventoryHolder holder && holder.GetGlobalRect().HasPoint(GetGlobalMousePosition()) &&
+            OperationSurfaceHoverCapture.TryHeldRelic(holder, out _, out var held) && held?.Id.Entry == "DELICATE_FROND" &&
+            InRunFeaturePreferences.OperationPredictionEnabled &&
+            InRunFeaturePreferences.GetOperationMode("relic:DELICATE_FROND") != OperationPredictionMode.Off)
+        {
+            try
+            {
+                const string id = "extra:frond-belt";
+                var mode = InRunFeaturePreferences.GetOperationMode(id) == OperationPredictionMode.Off
+                    ? OperationPredictionMode.Auto : OperationPredictionMode.Off;
+                RolltheSpire2.Ui.Workspace.SearchWorkspace.Open(OS.GetUserDataDir()).SetOperationPredictionMode(id, mode);
+                _swallowRightRelease = true;
+                GetViewport().SetInputAsHandled();
+            }
+            catch (Exception error) { RuntimeLog.Fault("operationUiFailed=true;stage=toggleFrondBelt", error); }
             return;
         }
         if (_owner is not NEventOptionButton button || !button.GetGlobalRect().HasPoint(GetGlobalMousePosition()) ||
@@ -216,7 +233,7 @@ internal sealed partial class NeowOperationHoverController : Control
                 LocalContext.GetMe(run!)?.Deck.Cards.Any(card => card.Id.Entry == "ROYALTIES") != true) return;
             var choice = RoyaltiesChoices.GetOrCreateValue(button.Option);
             choice.Played = !choice.Played;
-            _swallowRoyaltiesRelease = true;
+            _swallowRightRelease = true;
             GetViewport().SetInputAsHandled();
             QueueRefresh();
         }
@@ -390,6 +407,8 @@ internal sealed partial class NeowOperationHoverController : Control
         }
         else if (_directTransformSelector != null)
             stamp = PredictorOperationCapture.DirectTransformObservationStamp(_snapshot!, _run!, _directTransformSelector);
+        else if (_request is { Kind: Kind.HeldRelic, Source.Entry: "DELICATE_FROND" })
+            stamp = CurrentFrond().Stamp;
         else if (_heldRelicProgress != null) stamp = PredictorLiveRunCapture.FishingRodProgress(_run!, _request!.Id).Stamp;
         else if (_heldRelicObservation is { } held)
         {
@@ -443,6 +462,14 @@ internal sealed partial class NeowOperationHoverController : Control
             _snapshot = null;
             _stamp = _potionObservation.Stamp;
             timing.CaptureMs = Elapsed(capture);
+        }
+        else if (request is { Kind: Kind.HeldRelic, Source.Entry: "DELICATE_FROND" })
+        {
+            var forecast = CurrentFrond();
+            _stamp = forecast.Stamp;
+            if (forecast.Error != null) RuntimeLog.Fault("operationPredictionFailed=true;stage=heldFrond;source=" + request.Id, forecast.Error);
+            PrepareView(HeldRelicOperationPreview.Frond(request.Source, forecast));
+            return;
         }
         else if (request.Kind == Kind.HeldRelic)
         {
@@ -705,6 +732,9 @@ internal sealed partial class NeowOperationHoverController : Control
         _preparedPreview = preview;
         _viewLayoutFrame = _view.SummaryDesiredSize.Y > 0 ? Engine.GetProcessFrames() : null;
     }
+    private FrondPotionForecast CurrentFrond() => FrondPotionForecast.Capture(_run!, LocalContext.GetMe(_run!)!, includeDiscards: true,
+        refillRoute: InRunFeaturePreferences.GetOperationMode("extra:brew-route") != OperationPredictionMode.Off);
+
     private void RestoreNativeTip()
     {
         if (_nativeTextTip != null && IsInstanceValid(_nativeTextTip)) _nativeTextTip.Position = _nativeTextTipPosition;

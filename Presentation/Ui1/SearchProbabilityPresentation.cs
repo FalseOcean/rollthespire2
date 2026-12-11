@@ -158,7 +158,8 @@ internal static class SearchProbabilityPresentationBuilder
 
         bool hasBossEvent = resolved.BossFilters.Any(item => !item.IsEmpty) ||
                             resolved.BossOrdinalFilters.Any(item => !item.IsEmpty) ||
-                            resolved.EventSequenceConditions.Any(item => !item.IsEmpty) || compiled.NormalizedQuery.VariantBossBranches.Count > 0;
+                            resolved.EventSequenceConditions.Any(item => !item.IsEmpty) || resolved.EncounterQueues.Count > 0 ||
+                            compiled.NormalizedQuery.VariantBossBranches.Count > 0;
         if (hasBossEvent || hasAncientIdentity)
         {
             double? worldProbability;
@@ -171,6 +172,7 @@ internal static class SearchProbabilityPresentationBuilder
                 var worldQuery = SearchQuery.Empty with
                 {
                     VariantBossBranches = query.VariantBossBranches,
+                    EncounterQueues = query.EncounterQueues,
                     EventSequenceConstraints = query.EventSequenceConstraints,
                     AncientBranches = query.AncientBranches.Select(branch => branch with
                     {
@@ -202,7 +204,9 @@ internal static class SearchProbabilityPresentationBuilder
             .ToArray();
         if (eventResults.Length > 0)
         {
-            SearchSelectivityEstimate? eventBlock = EventResultProbabilityEstimator.EstimateBlock(input, eventResults, out _);
+            var eventBlock = FamilyAuxiliaryEvidence.Read<SearchSelectivityEstimate?>(nameof(SearchProbabilityPresentationBuilder),
+                "EventResultQuickView", () => EventResultProbabilityEstimator.EstimateBlock(input, eventResults, out _),
+                null, compiled.SemanticFingerprint);
             rows.Add(new SearchProbabilityQuickViewRow(
                 SearchProbabilityRowKind.EventResult,
                 eventBlock?.IsPriced == true ? eventBlock.Probability : null));

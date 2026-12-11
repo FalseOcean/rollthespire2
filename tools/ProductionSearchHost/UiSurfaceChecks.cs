@@ -13,6 +13,15 @@ using RolltheSpire2.Presentation.DeveloperNotes;
 // Exercise the product workspace. Retired windows are not test fixtures.
 internal static partial class UiSurfaceChecks
 {
+    private static MegaCrit.Sts2.Core.Saves.CharacterStats IroncladWithOneLoss()
+    {
+        var stats = new MegaCrit.Sts2.Core.Saves.CharacterStats { Id = new("CHARACTER", "IRONCLAD") };
+        // From 0.115 the native save keeps standard solo losses in their own record.
+        var solo = stats.GetType().GetProperty("StandardStats")?.GetValue(stats) ?? stats;
+        solo.GetType().GetProperty("TotalLosses")!.SetValue(solo, 1);
+        return stats;
+    }
+
     // Share the required native catalogs, isolated saves and thread binding only.
     internal static async Task InitializeNativeWorkspaceAsync(Node root, string output)
     {
@@ -77,7 +86,17 @@ internal static partial class UiSurfaceChecks
         }
         if (args.Contains("--combat-reward-opening-settings"))
         {
-            runtime = runtime with { Detection = new("0.114.0", "0.114.0", "beta", "CombatRewardOpeningSettings", true, "") };
+            // Both requested Act 1 events occur in Overgrowth. A fresh profile
+            // always visits the newly unlocked Underdocks first in solo play.
+            var save = MegaCrit.Sts2.Core.Saves.SaveManager.Instance;
+            var progress = save.Progress.ToSerializable();
+            progress.DiscoveredActs = MegaCrit.Sts2.Core.Models.ModelDb.Acts.Select(act => act.Id).ToList();
+            save.Progress = MegaCrit.Sts2.Core.Saves.ProgressState.FromSerializable(progress,
+                new MegaCrit.Sts2.Core.Saves.Validation.DeserializationContext());
+            MegaCrit.Sts2.Core.Localization.LocManager.Instance.SetLanguage("zhs");
+            string gamePack = args[Array.IndexOf(args, "--game-pck") + 1];
+            var detection = GameVersionDetector.DetectFromCandidates([Path.Combine(Path.GetDirectoryName(gamePack)!, "release_info.json")]);
+            runtime = runtime with { Detection = detection, Profile = RuntimeProfileRegistry.Select(detection) };
             RuntimeAuthorityEnvironment.CaptureOnMainThread(runtime);
         }
         if (args.Contains("--bones-transform-sources-ui-only"))
@@ -240,6 +259,11 @@ internal static partial class UiSurfaceChecks
         {
             var persistence = (SearchWorkspace)Field(shell, "_persistence");
             var workbench = (QueryWorkbenchFrame)Field(shell, "_references");
+            if (args.Contains("--family-probability-ui"))
+            {
+                await RunFamilyProbabilityUi(root, output, shell, workbench);
+                return;
+            }
             if (args.Contains("--manual-family-order-ui"))
             {
                 await RunManualFamilyOrderUi(root, output, shell, persistence, workbench);

@@ -11,6 +11,8 @@ internal static partial class StandardMapProbabilityEstimator
 
     internal static JointSelectivityResult EstimateParty(SearchSelectivityInput input)
     {
+        var conditions = UnresolvedCounts(input, out bool impossible);
+        if (impossible) return ImpossibleCounts();
         if (input.CompiledSearch.NormalizedQuery.ElitePrefixResearch is not null)
             return JointSelectivityResult.Unpriced("Probability.ElitePrefixResearch.Unmodeled",
                 "No probability model is provided for the universal first-Elite research predicate.",
@@ -19,8 +21,7 @@ internal static partial class StandardMapProbabilityEstimator
             return JointSelectivityResult.Unpriced("Probability.StandardMap.Party.RouteSequenceJointMissing",
                 "The paired scalar corpus does not observe ordered route groups.",
                 "No scalar frequency substituted for the route predicate.", ["M.StandardMap:RouteSequenceJointMissing"]);
-        var conditions = input.CompiledSearch.NormalizedQuery.StandardMaps;
-        if (conditions.Count == 0) return JointSelectivityResult.Exact(1,
+        if (conditions.Length == 0) return JointSelectivityResult.Exact(1,
             JointSelectivityCombinationMethod.SingleAuthorityTerm, "Probability.StandardMap.Party.Empty", "No map predicates.", "1");
         if (!UsesSampledMapRules(input) ||
             input.Authority.PlayersCount is < 2 or > 4 || !input.Authority.IsVanilla)

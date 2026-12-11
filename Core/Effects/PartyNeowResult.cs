@@ -12,6 +12,8 @@ public sealed record PartyNeowResult(int Slot, ModelKey Option, PartyNeowIntent 
     IReadOnlyList<PredictedEffectGroup> Results)
 {
     public string OpeningRouteId { get; init; } = "";
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ModelKey>? AcquisitionOrder { get; init; }
 }
 
 public static class PartyNeowAdmission

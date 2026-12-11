@@ -250,7 +250,6 @@ internal static partial class CompatibilityChecks
         var model = request.Model;
         var prefs = FilterExecutionPreferences.From(request.RunOptions);
         bool preparedEventGroups = false;
-        bool preparedWorldEncounters = false;
         switch (family.FamilyId)
         {
             case "E.EventResult":
@@ -272,15 +271,16 @@ internal static partial class CompatibilityChecks
                 bodies.Add(("module", ancient.ShaderSource(), prior)); break;
             }
             case "C.CombatReward":
+                // Execution below compares CPU, FP64 and integer ABI1. Capture
+                // the live generated source when these shape-dependent donors change.
                 if (!CombatRewardFamily.TryPrepare(model,prefs,out var combat,true,variantMode) || combat?.GpuPlan is not {} combatPlan)
                     throw new InvalidDataException("CompatibilityFamilyParity.SourcePlanMissing:C");
-                bodies.Add(("module", combatPlan.ShaderSource(), PriorNativeCombatSource(combatPlan))); break;
+                bodies.Add(("module", combatPlan.ShaderSource(), null)); break;
             case "W.World":
                 var worldReplay = new WorldFamilyReplay(model);
                 var worldPlan = new WorldFamilyGpuPlan(worldReplay,model.Authority.PlayersCount == 1 &&
                     model.Authority.WorldAuthority?.Beta109Generation is { IsMultiplayer:false },variantMode);
-                preparedWorldEncounters = worldReplay.Plan.Acts.Any(act => act.HasEncounterPredicate);
-                bodies.Add(("module", worldPlan.ShaderSource(), PriorNativeWorldSource(worldPlan, worldReplay.Plan))); break;
+                bodies.Add(("module", worldPlan.ShaderSource(), null)); break;
             case "T.TransformationAggregate":
                 if (!TransformationAggregateFamily.TryPrepare(model,prefs,out var transform,true,variantMode) || transform is null)
                     throw new InvalidDataException("CompatibilityFamilyParity.SourcePlanMissing:T");
@@ -314,12 +314,8 @@ internal static partial class CompatibilityChecks
             bool? nativeMatchesPriorAssembler = variant == "native" && priorNative is not null ? source == priorNative : null;
             evidence.Add(new { Family = family.FamilyId, Variant = variant, File = file,
                 SourceSha256 = PublicSourceHash(source), NativeMatchesPriorAssembler = nativeMatchesPriorAssembler,
-                PriorAssemblerBaseline = priorNative is null ? null : family.FamilyId == "C.CombatReward"
-                    ? "C native assembly with captured DenseCarry8/opening-prefix/observed-opening/neutral-proof operands; same production resources; not historical numerical-source identity"
-                    : preparedEventGroups
+                PriorAssemblerBaseline = priorNative is null ? null : preparedEventGroups
                     ? "E request-groups native assembly with the selected immutable plan; same production resources; not historical numerical-source identity"
-                    : preparedWorldEncounters
-                    ? "W encounter-aware native assembly with the selected immutable queue plan; same production resources; not historical numerical-source identity"
                     : "413899657e6748b69acfc129865edc8360686b0e native expression; same production resources",
                 PriorAssemblerSha256 = priorNative is null ? null : PublicSourceHash(priorNative),
                 PhysicalRevision = family.ConditionPerformance.PhysicalImplementationRevision });
@@ -327,64 +323,6 @@ internal static partial class CompatibilityChecks
                 throw new InvalidDataException("CompatibilityFamilyParity.NativeSourceChanged:" + file);
             if (variant == "integer") GpuIntegerNumerics.RequireNoFloat64(source, family.FamilyId);
         }
-    }
-
-    // Baseline factory expressions retained as narrow source-identity checks.
-    // C reconstructs the selected immutable plan, including the newer opening
-    // and real-neutral proof operands; it does not assert historical source
-    // bytes. These expressions supply no executable substitutes or oracles.
-    private static string PriorNativeCombatSource(CombatRewardGpuPlan plan)
-    {
-        string source = FamilyGpuComputeUtility.LoadEmbeddedShader("CombatRewardFamily.comp.glsl")
-            .Replace("/*__C_OBSERVED_OPENING__*/", plan.UsesObservedOpening
-                ? "#define RT2_C_OBSERVED_OPENING 1\n#define RT2_C_OBSERVED_HOT " + (plan.UsesObservedOpeningHotLoop ? "1\n" : "0\n") +
-                  "#define RT2_C_BAG_CAPACITY " + Math.Max(1, plan.ObservedOpeningData[8]) + "\n" +
-                  FamilyGpuComputeUtility.LoadEmbeddedShader("CombatRewardOpening.glsl")
-                : "#define RT2_C_OBSERVED_OPENING 0\n", StringComparison.Ordinal)
-            .Replace("/*__C_DENSE_HELPERS__*/", plan.UsesDenseCarry8 ?
-                "uint64_t make_u64(uint lo,uint hi){return cr_make_u64(lo,hi);}\n" +
-                "uint64_t rotl64(uint64_t x,uint n){return cr_rotl64(x,n);}\n" +
-                FamilyGpuComputeUtility.LoadEmbeddedShader("VisibleSeedRootHashCommon.glsl") : "", StringComparison.Ordinal)
-            .Replace("/*__C_TERMINAL_CARD_GATE__*/", plan.TerminalCardGateSource, StringComparison.Ordinal)
-            .Replace("/*__C_CAPSULE_DEFINES__*/", "#define RT2_C_ASSIGNMENT " + (plan.Meta[56] + plan.Meta[59] > 0 ? "1\n" : "0\n") +
-                "#define RT2_C_MULTIPLAYER " + (plan.Meta[3] > 1 ? "1" : "0"), StringComparison.Ordinal)
-            .Replace("/*__C_HOT_DEFINES__*/", "#define RT2_C_DENSE_CARRY8 " + (plan.UsesDenseCarry8 ? "1\n" : "0\n") +
-                "#define RT2_C_HOT_OPENING_PREFIX " + (plan.UsesOpeningPrefixHotLoop ? "1\n" : "0\n") +
-                Beta110GpuCombatRewardHotLoopCompiler.BuildShaderDefines(plan.HotLoop,
-                Beta110GpuCombatRewardRoutePolicy.UnpinnedAssumeUnperturbed, Beta110GpuCombatRewardHotLoopVariant.OptimizedSingleRoute), StringComparison.Ordinal)
-            .Replace("/*__C_COMMON__*/", FamilyGpuComputeUtility.LoadEmbeddedShader("Beta110GpuCombatRewardCommon.glsl"), StringComparison.Ordinal)
-            .Replace("/*__C_STREAMING__*/", FamilyGpuComputeUtility.LoadEmbeddedShader("Beta110GpuCombatRewardStreamingP10A.glsl"), StringComparison.Ordinal);
-        source = source.Replace("/*__C_NEUTRAL_WITNESS__*/", plan.UsesNeutralWitness ?
-            CombatRewardNeutralWitness.ShaderGuard : "", StringComparison.Ordinal);
-        if (plan.UsesNeutralWitness)
-            source = source.Replace("bool c_keep_root(uint64_t root){", "bool c_numeric_keep_root(uint64_t root){",
-                StringComparison.Ordinal).Replace("bool c_keep_root_proven(uint64_t root){", "bool c_keep_root(uint64_t root){",
-                    StringComparison.Ordinal);
-        return source;
-    }
-
-    private static string PriorNativeWorldSource(WorldFamilyGpuPlan plan, Beta110WorldFastPlan world)
-    {
-        string donor = FamilyGpuComputeUtility.LoadEmbeddedShader("Beta110GpuWorldBossG1.comp.glsl");
-        string rng = donor[donor.IndexOf("uint64_t s0;", StringComparison.Ordinal)..donor.IndexOf("void write_shared_state", StringComparison.Ordinal)];
-        string numerical = donor[donor.IndexOf("bool encounter_eligible", StringComparison.Ordinal)..donor.IndexOf("void main()", StringComparison.Ordinal)];
-        string body = FamilyGpuComputeUtility.LoadFamilyShaderWithVisibleSeedRootHash("WorldFamily.comp.glsl")
-            .Replace("/*__W_DONOR__*/", rng + numerical, StringComparison.Ordinal)
-            .Replace("uint sharedIds[512]", $"uint sharedIds[{Math.Max(1, plan.Buffers[2][5])}]", StringComparison.Ordinal)
-            .Replace("uint maxAct=plan_meta_buffer.values[6u];", plan.VariantOnly ? "return true; uint maxAct=0u;" : "uint maxAct=plan_meta_buffer.values[6u];", StringComparison.Ordinal);
-        // Encounter requests opt into an extension of this same donor. Rebuild
-        // that selected shape before checking assembly identity; ordinary W
-        // still compares against its unchanged historical native expression.
-        if (world.Acts.Any(act => act.HasEncounterPredicate))
-            body = WorldEncounterGpuSource.Extend(body, numerical,
-                Math.Max(1, world.Acts.Max(act => act.WeakEncounterSlots + act.RegularEncounterSlots)),
-                Math.Max(1, world.Acts.Max(act => act.EliteEncounterSlots)));
-        if (plan.Revision(false).Contains(".SoloConstants.", StringComparison.Ordinal))
-            body = body.Replace("uint maxAct=plan_meta_buffer.values[6u];", "uint maxAct=" +
-                plan.Buffers[2][6].ToString(System.Globalization.CultureInfo.InvariantCulture) + "u;", StringComparison.Ordinal)
-                .Replace("bool second=plan_meta_buffer.values[7u]!=0u;", "bool second=" +
-                    (plan.Buffers[2][7] != 0 ? "true" : "false") + ";", StringComparison.Ordinal);
-        return body;
     }
 
     private static byte[] PublicOrdinalBytes(ulong[] ordinals)

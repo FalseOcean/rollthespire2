@@ -31,6 +31,7 @@ internal sealed record OperationPreviewCardGroup(long Id, ImmutableArray<Predict
 internal sealed record OperationPreviewSection(ModelKey Source, ImmutableArray<OperationPreviewRow> Rows,
     ImmutableArray<OperationPreviewCardGroup> CardGroups)
 {
+    internal PotionRefillStep? Refill { get; init; }
     // Explicit ownership for linked effects (e.g. Courier on a sacrifice button).
     internal OperationPredictionCategory? Category { get; init; }
     internal string? FeatureId { get; init; }

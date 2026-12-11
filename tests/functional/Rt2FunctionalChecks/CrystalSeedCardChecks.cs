@@ -34,6 +34,7 @@ internal static class CrystalSeedCardChecks
     {
         CheckCardSnapshotSerialization();
         CheckSeparateRewardCopies();
+        CheckCommonBeforeRare();
         CheckOffsetOnlyReroll();
         CheckGeneratedBoards();
         if (Environment.GetEnvironmentVariable("RT2_AUTHORED_GODOT_RUNNER") == "1") CheckNativeKernel();
@@ -68,6 +69,23 @@ internal static class CrystalSeedCardChecks
             Check(possible.Witness?.CardTakes.Select(take => take.SubscriptionIndex).Order().SequenceEqual([0, 1]) == true,
                 "Two subscriptions on one tile did not produce two distinct takes");
         }
+    }
+
+    private static void CheckCommonBeforeRare()
+    {
+        var (context, _) = CrystalSeedGoalChecks.CreateReplayFixture(12);
+        var pool = context.Catalog!.CharacterCards;
+        var rares = pool.Where(row => row.Rarity == EffectCardRarity.Rare).Select(row => row.CardKey).ToArray();
+        var rng = new Xoshiro256StarStar(0);
+        var card = NativeMenu(rares, rng, 6).Except(NativeMenu(rares, rng, 0)).First();
+        var targets = CrystalSphereSeedCardTargets.Create(pool, [card])!;
+        var board = new PredictorCrystalBoard([Tile(PredictorCrystalItemKind.RareCard, 1, 1),
+            Tile(PredictorCrystalItemKind.CommonCard, 7, 7)], true);
+        var result = new CrystalSphereSeedSolver(board, rng, 3, default, default, 24_000, targets).Solve();
+        Check(result.Witness is { Steps.Length: 3 } witness &&
+            witness.CardTakes.Single() == new CrystalSphereSeedCardTake(0, 0, card) &&
+            witness.Rewards.Select(reward => reward.ItemIndex).SequenceEqual([1, 0]),
+            $"The common reward must advance the event stream before the rare menu ({result.Verdict}/{result.Reason})");
     }
 
     private static void CheckOffsetOnlyReroll()

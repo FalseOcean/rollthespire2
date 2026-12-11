@@ -148,10 +148,8 @@ internal static partial class CompatibilityChecks
         if (captured.Context.Party is not null || source.Options.SkipExactValidation)
             throw new ArgumentException("Compatibility checks require a solo captured context with Production Exact");
         ExportProductionNeowSources(output);
-        if (FamilyDeviceProfileFoundation.NumericCapabilityCapture is { } capture) await capture;
         WriteEvidence(Path.Combine(output, "numeric-capability-capture.json"),
-            new { Initialization = FamilyDeviceProfileFoundation.Initialization.Capture(),
-                Vulkan = FamilyDeviceProfileFoundation.Initialization.Capture().VulkanCapabilities });
+            new { Initialization = FamilyDeviceProfileFoundation.Initialization.Capture(), AutomaticFloat64 = false });
         await CheckGpuNumericsAsync(output);
         var bounded = source with { Options = source.Options with {
             ScanCount = Math.Min(source.Options.ScanCount, 4099), TargetMatchCount = int.MaxValue } };
@@ -359,14 +357,14 @@ internal static partial class CompatibilityChecks
         ProductionSearchSession session;
         if (cancelBeforePublication)
         {
-            var plan = FamilyExecutionCoordinator.Plan(request, gpuFloat64Available: nativeGpu);
+            var plan = FamilyExecutionCoordinator.Plan(request, gpuFloat64Available: nativeGpu ? true : null);
             ProductionSearchReplay.LogSessionWorkload(request, label);
             session = new(request, plan, FamilySearchEtaProjectorV1.Project(SearchEstimationPreparation.ForRun(request, plan), plan),
                 FamilyExecutionCoordinator.ResolveExecutionWindowSize(request, plan.OrderedFamilies), 64, null, "",
                 failOnPhysicalRecovery: true, beforeCandidatePublish: BeforePublish, continuation: continuation);
         }
         else session = FamilyExecutionCoordinator.Start(request, failOnPhysicalRecovery: true,
-            gpuAvailable: cpuOnly ? false : null, continuation: continuation, gpuFloat64Available: cpuOnly ? null : nativeGpu);
+            gpuAvailable: cpuOnly ? false : null, continuation: continuation, gpuFloat64Available: nativeGpu ? true : null);
         await using var owned = session;
         observeSession(session);
         var semantics = new List<string>();
@@ -390,7 +388,7 @@ internal static partial class CompatibilityChecks
         var invocations = WriteInvocationReceipt(session, output, label, !cpuOnly && !nativeGpu);
         ProductionSearchReplay.Write(Path.Combine(output, label + ".continuation.json"), checkpoint);
         WriteEvidence(Path.Combine(output, label + ".summary.json"), new {
-            progress, families = session.FamilyIds, safeNextOrdinal = session.GetSafeNextOrdinal(),
+            progress, families = session.FamilyIds, session.ExecutionPlan.DecisionEvidence, safeNextOrdinal = session.GetSafeNextOrdinal(),
             diagnostics = session.GetDiagnosticSummary(), DurableNextOrdinal = checkpoint.NextOrdinal });
         Require(progress.State == (cancelBeforePublication ? SearchRunState.Cancelled : SearchRunState.Completed), "SessionState:" + label);
         Require(progress.PendingCandidateCount == 0 && progress.CleanupIssue.Length == 0 &&

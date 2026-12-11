@@ -13,13 +13,13 @@ internal sealed class ConsolePreferencesStore
     private bool _preserveUnreadable;
 
     internal ConsolePreferencesStore(string userDataDirectory)
-        => _path = Path.Combine(userDataDirectory, "RolltheSpire2", "state", "console_preferences.json");
+        => _path = Path.Combine(PlayerDataFiles.StateDirectory(userDataDirectory), "console_preferences.json");
 
     internal bool LoadCompactIcons(int category, bool fallback = true)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(category);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(category, CategoryKeys.Length);
-        try { return File.Exists(_path) ? ReadCompactIcons()[category] : fallback; }
+        try { return PlayerDataFiles.Exists(_path) ? ReadCompactIcons()[category] : fallback; }
         catch (Exception ex)
         {
             _preserveUnreadable = true;
@@ -37,11 +37,11 @@ internal sealed class ConsolePreferencesStore
         {
             // Revalidate before replacing an existing file, including one changed while
             // the console was open. A newer/unknown document is not ours to overwrite.
-            bool[] preferences = File.Exists(_path) ? ReadCompactIcons() : Enumerable.Repeat(true, CategoryKeys.Length).ToArray();
+            bool[] preferences = PlayerDataFiles.Exists(_path) ? ReadCompactIcons() : Enumerable.Repeat(true, CategoryKeys.Length).ToArray();
             preferences[category] = compactIcons;
             var compactIconsByCategory = CategoryKeys.Select((key, index) => (key, value: preferences[index]))
                 .ToDictionary(item => item.key, item => item.value);
-            AtomicFile.WriteAllBytes(_path, JsonSerializer.SerializeToUtf8Bytes(new { version = 2, compactIconsByCategory }));
+            PlayerDataFiles.WriteAllBytes(_path, JsonSerializer.SerializeToUtf8Bytes(new { version = 2, compactIconsByCategory }));
         }
         catch (Exception ex)
         {
@@ -52,7 +52,7 @@ internal sealed class ConsolePreferencesStore
 
     private bool[] ReadCompactIcons()
     {
-        using var document = JsonDocument.Parse(File.ReadAllBytes(_path));
+        using var document = JsonDocument.Parse(PlayerDataFiles.ReadAllBytes(_path));
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 2 ||
             !root.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.Number ||

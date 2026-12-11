@@ -12,7 +12,7 @@ internal static class WorldVariantQueryProbability
     {
         var q=input.CompiledSearch.NormalizedQuery;
         if(q.VariantBossBranches.Count>0) return true;
-        return AncientProbabilityEstimator.HasConditions(q) && (q.EventSequenceConstraints.Count>0 || q.LegacyWorld.BossFilters.Count>0 || q.LegacyWorld.BossOrdinalFilters.Count>0) &&
+        return AncientProbabilityEstimator.HasConditions(q) && (q.EventSequenceConstraints.Count>0 || q.EncounterQueues.Count>0 || q.LegacyWorld.BossFilters.Count>0 || q.LegacyWorld.BossOrdinalFilters.Count>0) &&
             input.Authority.WorldAuthority?.Beta109Generation?.ActSelectionGroups.Any(g=>g.EligibleActsInSourceOrder.Count>1)==true;
     }
     internal static JointSelectivityResult Compose(SearchSelectivityInput input, Func<SearchSelectivityInput,JointSelectivityResult> estimate)
@@ -20,8 +20,17 @@ internal static class WorldVariantQueryProbability
         var q=input.CompiledSearch.NormalizedQuery;
         var world=input.Authority.WorldAuthority;
         var generation=world?.Beta109Generation;
-        JointSelectivityResult Unknown(string code) => JointSelectivityResult.Unpriced("Probability.WorldVariant."+code,
-            "Variant-conditioned query could not be priced.","No missing variant mass substituted.");
+        JointSelectivityResult Unknown(string code)
+        {
+            // Remove the W/A predicates that need the missing Act mixture. Local
+            // event outcomes, personal pools and opening premises keep their scope.
+            var rest = q with { VariantBossBranches = [], AncientBranches = [], LegacyWorld = LegacyWorldSemanticConstraints.Empty,
+                EncounterQueues = [], EventSequenceConstraints = [] };
+            var remainder = estimate(SearchSelectivityInput.From(SearchCompiler.Compile(rest, input.CompiledSearch.Context)));
+            string evidence = "Probability.WorldVariant." + code;
+            return JointSelectivityEstimator.WithUnpricedBlock(remainder, evidence, "Variant-conditioned world probability unavailable.",
+                evidence, []);
+        }
         if(generation is null || !generation.ActSelectionAuthorityExact) return Unknown("AuthorityMissing");
         if(q.VariantBossBranches.GroupBy(b=>(b.Act,b.VariantKey)).Any(g=>g.Count()>1)) return Unknown("RepeatedVariantAlternatives");
         var groups=generation.ActSelectionGroups.OrderBy(g=>g.Act).ToArray();

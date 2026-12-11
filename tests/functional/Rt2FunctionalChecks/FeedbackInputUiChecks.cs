@@ -45,7 +45,7 @@ internal static class FeedbackInputUiChecks
             OpeningRoute = new(BaseGameModelKeys.Relics.NeowsBones) }, AncientOptionConditionProfile.BroadDefault);
         store.Preferences.SearchMode = "CPU";
         using (RuntimeLog.SearchScope("feedback-inputs-native-search"))
-            store.Runtime.Start(solo, runtime, 1, 1, shell.GetTree());
+            await store.Runtime.StartAsync(solo, runtime, 1, 1, shell.GetTree());
         var start = store.ResultBatch!.Start!;
         try
         {

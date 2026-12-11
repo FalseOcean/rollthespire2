@@ -57,6 +57,16 @@ internal static class VariantOpeningSurvivalChecks
             "logical event q cannot certify a partial actual W body");
         Check(!partialModel.WorldGuaranteesVariant, "partial W does not inherit Exact implication");
 
+        WorldFastEncounterPredicate firstElite = new(EncounterQueueKind.Elite, SearchSequenceRangeMode.FirstN, 1, [10, 11], false);
+        var firstEncounter = partial with { Acts = partial.Acts.Select(act => act with {
+            EliteEncounters = [new(10, 0, 0, 0, 0), new(10, 1, 1, 0, 0), new(11, 2, 2, 0, 0)],
+            EncounterPredicates = [firstElite, firstElite with { Allowed = [10] }] }).ToArray() };
+        Near(VariantOpeningWorldSurvival.Create(request, prep, firstEncounter).WorldProbability, 2d / 3,
+            "overlapping first-elite requirements inspect the same weighted queue entry");
+        var deferred = firstEncounter with { Acts = firstEncounter.Acts.Select(act => act with { EncounterDiscoveryMode = 2 }).ToArray() };
+        Near(VariantOpeningWorldSurvival.Create(request, prep, deferred).WorldProbability, 1,
+            "missing discovery leaves this physical queue for Exact");
+
         var stronger = Request(SearchQuery.Empty with { VariantBossBranches = [new(1, a, ModelKeySetFilter.Empty, ModelKeySetFilter.Empty, false)] });
         var both = physical with { Acts = [Act(0, true), Act(1, true), Act(2, false)] };
         var strongerModel = VariantOpeningWorldSurvival.Create(stronger, VariantOpeningPreparation.Prepare(stronger.CompiledSearch), both);
@@ -77,8 +87,28 @@ internal static class VariantOpeningSurvivalChecks
             "second act receives a uniform prefix of shared entries");
         Near(VariantOpeningWorldSurvival.EstimateAncientIdentity(sharedPlan, third), 2d / 27,
             "third act receives a uniform prefix of the previous remainder");
-        Check(VariantOpeningWorldSurvival.EstimateAncientIdentity(sharedPlan with { Acts = [second, third] }, second) is null,
-            "two acts competing for shared identities require a joint allocation model");
+        var authority = context.Authority.WorldAuthority!;
+        var generation = authority.Beta109Generation!;
+        var threeActs = context with { Authority = context.Authority.WithWorldAuthority(authority with {
+            Beta109Generation = generation with { ActSelectionGroups = [new(1, [a], true), new(2, [b], true), new(3, [c], true)],
+                OrderedActCatalog = generation.OrderedActCatalog.Select((row, i) => row with { Act = i + 1 }).ToArray() } }) };
+        var threeActRequest = Request(SearchQuery.Empty, threeActs);
+        var prepared = VariantOpeningPreparation.Prepare(threeActRequest.CompiledSearch);
+        VariantOpeningWorldSurvival Joint(ushort[] shared, ushort thirdTarget)
+        {
+            var worldPlan = sharedPlan with { SharedAncients = shared, MaxRequiredAct = 3, Acts = [
+                Act(0, true) with { EventPredicates = [] },
+                second with { ActId = 1, EventPredicates = [] },
+                third with { ActId = 2, EventPredicates = [], AncientBranchIdentityPredicates = [Any(thirdTarget)] }] };
+            return VariantOpeningWorldSurvival.Create(threeActRequest, prepared, worldPlan);
+        }
+        var disjoint = Joint([32], 30);
+        Near(disjoint.WorldProbability, .5 / 3 / 2, "shared identity in act two leaves only the local pool in act three");
+        Check(disjoint.Evidence.Contains("SingleSharedAncientJointAllocation"), "single shared allocation is identified");
+        Near(Joint([32], 32).WorldProbability, 0, "one shared entry cannot be drawn in two acts");
+        var approximate = Joint([32, 33], 33);
+        Near(approximate.WorldProbability, (5d / 36) * (2d / 27), "multiple shared entries use weighted act marginals");
+        Check(approximate.Evidence.Contains("ApproximateProductOfActMarginals"), "approximate joint is labelled");
 
         var unknown = physical with { Acts = physical.Acts.Select(act => act with {
             Ancients = [], AncientIdentityPredicates = [Any(30)] }).ToArray() };

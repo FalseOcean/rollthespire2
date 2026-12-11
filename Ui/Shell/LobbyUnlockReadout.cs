@@ -2,6 +2,7 @@ using Godot;
 using HarmonyLib;
 using System.Text.Json;
 using RolltheSpire2.Ui.Workspace;
+using RolltheSpire2.Infrastructure.Snapshots;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Modifiers;
@@ -87,12 +88,14 @@ internal static class LobbyUnlockReadout
         ArgumentNullException.ThrowIfNull(source);
         if (source.UnlockedEpochs is null || source.EncountersSeen is null)
             throw new InvalidOperationException("Incomplete lobby unlock data");
-        return new SerializableUnlockState
+        var copy = new SerializableUnlockState
         {
             UnlockedEpochs = source.UnlockedEpochs.ToList(),
             EncountersSeen = source.EncountersSeen.ToList(),
             NumberOfRuns = source.NumberOfRuns
         };
+        WongoPointCapture.SetDeclared(copy, WongoPointCapture.ReadDeclared(source));
+        return copy;
     }
 
 }

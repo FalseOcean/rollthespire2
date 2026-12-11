@@ -26,8 +26,8 @@ internal static class CrystalSphereSearchEvaluator
         var evidence = new List<SearchMatchEvidence>();
         SearchQueryEvaluation? unresolved = rows.Any(row => !row.condition.IsValid)
             ? SearchQueryEvaluation.Unsupported("CrystalSphere.InvalidCondition") : null;
-        foreach (var branch in rows.Where(row => row.condition.IsValid).GroupBy(row =>
-                     (Moves: row.condition.CrystalDivinations!.Value, Relics: row.condition.CrystalRelics.GetValueOrDefault())))
+        foreach (var branch in rows.Where(row => row.condition.IsValid)
+                     .GroupBy(row => CrystalSphereSearchSemantics.BranchKey(row.condition)))
         {
             cancellationToken.ThrowIfCancellationRequested();
             var categories = branch.Aggregate(CrystalSphereSeedCards.None, (v, row) => v | row.condition.CrystalCards.GetValueOrDefault());

@@ -304,8 +304,13 @@ internal static partial class UiSurfaceChecks
             check(preview.Style?.Text == OperationTextMode.GroupRows && Groups(preview).Length == 0,
                 "Entropic explicitly requests text rows rather than card or icon artwork");
         }
+        var prefs = RolltheSpire2.Ui.Workspace.SearchWorkspace.Open(OS.GetUserDataDir());
+        var priorRouteMode = InRunFeaturePreferences.GetOperationMode("extra:brew-route");
         try
         {
+            // These cases cover the individually configurable basic, inventory and order previews.
+            // The longest route is exercised on the real belt in RunHeldRelicHoverChecks.
+            prefs.SetOperationPredictionMode("extra:brew-route", OperationPredictionMode.Off);
             check(originalTurn == null && player.MaxPotionCount >= 3 && overlays.Peek() == null,
                 "potion fixture starts outside a turn loop with native reward stack empty and three normal slots");
             // The host constructed this full-rect stack with new NOverlayStack
@@ -684,6 +689,7 @@ internal static partial class UiSurfaceChecks
         finally
         {
             await Leave(); Combat(false); ClearInventory();
+            prefs.SetOperationPredictionMode("extra:brew-route", priorRouteMode);
             if (player.MaxPotionCount > originalSlots.Length)
                 player.SubtractFromMaxPotionCount(player.MaxPotionCount - originalSlots.Length);
             foreach (var (potion, index) in originalSlots.Select((potion, index) => (potion, index)))

@@ -1,7 +1,9 @@
 using System.Collections;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Ascension;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
@@ -48,11 +50,11 @@ internal static class KaleidoscopeCardCreationCapture
         var manager = (AscensionManager)(typeof(AscensionManager).GetConstructor([typeof(GameMode), typeof(int)])?.Invoke([gameMode, ascension])
             ?? Activator.CreateInstance(typeof(AscensionManager), ascension)!);
         if (playersCount == 1) roster ??= [(character, unlockState)];
+        if (roster is not null && (roster.Count != playersCount || roster[playerSlotIndex].Character.Id != character.Id))
+            throw new ArgumentException("Kaleidoscope opening roster does not match the selected player.", nameof(roster));
         Player player;
         if (roster is not null && seed is not null)
         {
-            if (roster.Count != playersCount || roster[playerSlotIndex].Character.Id != character.Id)
-                throw new ArgumentException("Kaleidoscope opening roster does not match the selected player.", nameof(roster));
             var rng = new RunRngSet(seed);
             var run = RunState.FromSerializable(new SerializableRun
             {
@@ -69,15 +71,29 @@ internal static class KaleidoscopeCardCreationCapture
         }
         else
         {
-            player = Player.FromSerializable(OpeningPlayer(character, unlockState, manager, playerSlotIndex));
-            foreach (var card in player.Deck.Cards) card.Owner = player;
-            var run = DispatchProxy.Create<IRunState, CardSelectionRun>();
-            var context = (CardSelectionRun)(object)run;
-            context.Party = new PartialParty(player, playerSlotIndex, playersCount);
-            context.Mode = gameMode;
-            context.Ascension = ascension;
-            player.RunState = run;
-            if (seed is not null) player.InitializeSeed(seed);
+            var members = new Player?[playersCount];
+            if (roster is null)
+                members[playerSlotIndex] = Player.FromSerializable(OpeningPlayer(character, unlockState, manager, playerSlotIndex));
+            else
+                for (int i = 0; i < roster.Count; i++)
+                    members[i] = Player.FromSerializable(OpeningPlayer(roster[i].Character, roster[i].Unlocks, manager, i));
+
+            var context = new CardSelectionRun(new PartialParty(members), gameMode, ascension);
+            var run = (IRunState)(object)context;
+            foreach (var member in context.Party.Known)
+            {
+                foreach (var card in member.Deck.Cards) card.Owner = member;
+                member.RunState = run;
+                if (seed is not null) member.InitializeSeed(seed);
+                else
+                {
+                    // Deserialization creates a seed-zero RNG even when the input has no seed.
+                    // The native candidate pool needs neither this RNG nor the odds that hold it.
+                    typeof(Player).GetProperty(nameof(Player.PlayerRng))!.SetValue(member, null);
+                    typeof(Player).GetProperty(nameof(Player.PlayerOdds))!.SetValue(member, null);
+                }
+            }
+            player = context.Party[playerSlotIndex];
         }
         AddKaleidoscope(player, 1);
         return player;
@@ -163,48 +179,66 @@ internal static class KaleidoscopeCardCreationCapture
         player.AddRelicInternal(relic, silent: true);
     }
 
-    internal sealed class PartialParty(Player player, int slot, int count) : IReadOnlyList<Player>
+    private sealed class PartialParty(Player?[] members) : IReadOnlyList<Player>
     {
-        public int Count => count;
-        internal Player Owner => player;
-        internal int Slot => slot;
-        public Player this[int index] => index == slot ? player :
+        public int Count => members.Length;
+        internal IEnumerable<Player> Known => members.OfType<Player>();
+        internal int SlotOf(Player player)
+        {
+            int index = Array.IndexOf(members, player);
+            return index >= 0 ? index : throw new NotSupportedException("Kaleidoscope card selection requires the other player's seat.");
+        }
+        public Player this[int index] => members[index] ??
             throw new NotSupportedException($"Kaleidoscope card selection requires the character in party slot {index}.");
-        public IEnumerator<Player> GetEnumerator() => Enumerable.Range(0, count).Select(i => this[i]).GetEnumerator();
+        public IEnumerator<Player> GetEnumerator() => Enumerable.Range(0, Count).Select(i => this[i]).GetEnumerator();
         IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
-    // With no complete lobby roster, native player-count rules need only Count.
-    // A selector requesting an unknown teammate receives an explicit missing input.
-    public class CardSelectionRun : DispatchProxy
+    // IRunState has different abstract members across game versions (e.g. the 0.111
+    // scaling model vs. 0.114 run models). Bind only the shared selection surface
+    // to the fixed C# implementation below. No proxy type or method is generated.
+    private sealed record CardSelectionRun(PartialParty Party, GameMode Mode, int Ascension) : IDynamicInterfaceCastable
     {
-        internal PartialParty Party { get; set; } = null!;
-        internal GameMode Mode { get; set; }
-        internal int Ascension { get; set; }
+        public bool IsInterfaceImplemented(RuntimeTypeHandle type, bool throwIfNotImplemented) =>
+            type.Equals(typeof(IRunState).TypeHandle) || type.Equals(typeof(IPlayerCollection).TypeHandle) ||
+            type.Equals(typeof(ICardScope).TypeHandle);
 
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
-            targetMethod?.Name switch
-            {
-                "get_" + nameof(IRunState.CardMultiplayerConstraint) => Party.Count > 1 ? CardMultiplayerConstraint.MultiplayerOnly : CardMultiplayerConstraint.SingleplayerOnly,
-                "get_" + nameof(IRunState.Players) => Party,
-                "get_" + nameof(IRunState.GameMode) => Mode,
-                "get_" + nameof(IRunState.AscensionLevel) => Ascension,
-                "get_" + nameof(IRunState.TotalFloor) or "get_" + nameof(IRunState.ActFloor) => 1,
-                "get_" + nameof(IRunState.CurrentActIndex) => 0,
-                "GetPlayerSlotIndex" when args?[0] == Party.Owner || Equals(args?[0], Party.Owner.NetId) => Party.Slot,
-                nameof(IRunState.IterateHookListeners) when args?[0] == null => KnownListeners(Party.Owner),
-                _ => throw new NotSupportedException($"Kaleidoscope card pool requested run member {targetMethod?.Name}.")
-            };
+        public RuntimeTypeHandle GetInterfaceImplementation(RuntimeTypeHandle type) => typeof(ICardSelectionRun).TypeHandle;
+    }
 
-        private static IEnumerable<AbstractModel> KnownListeners(Player player)
+    // Unimplemented slots intentionally fail on use. In particular an unknown
+    // teammate, map, or run RNG must never be supplied by a dummy native run.
+#pragma warning disable CA2256 // The supported interface is intentionally partial.
+    [DynamicInterfaceCastableImplementation]
+    private interface ICardSelectionRun : IRunState
+#pragma warning restore CA2256
+    {
+        private static CardSelectionRun Context(ICardSelectionRun run) => (CardSelectionRun)(object)run;
+        IReadOnlyList<Player> IPlayerCollection.Players => Context(this).Party;
+        Player? IPlayerCollection.GetPlayer(ulong netId) =>
+            throw new NotSupportedException("Kaleidoscope opening roster has no network player IDs.");
+        int IPlayerCollection.GetPlayerSlotIndex(Player player) => Context(this).Party.SlotOf(player);
+        GameMode IRunState.GameMode => Context(this).Mode;
+        int IRunState.AscensionLevel => Context(this).Ascension;
+        int IRunState.TotalFloor => 1;
+        int IRunState.ActFloor { get => 1; set => throw new NotSupportedException(); }
+        int IRunState.CurrentActIndex { get => 0; set => throw new NotSupportedException(); }
+        RunRngSet IRunState.Rng => throw new NotSupportedException("Kaleidoscope card selection requires the run RNG.");
+        IEnumerable<AbstractModel> IRunState.IterateHookListeners(ICombatState? combat) => combat is null
+            ? KnownListeners(Context(this).Party) : throw new NotSupportedException("Kaleidoscope card selection requires combat state.");
+
+        private static IEnumerable<AbstractModel> KnownListeners(PartialParty party)
         {
-            foreach (var card in player.Deck.Cards)
+            foreach (var card in party.Known.SelectMany(p => p.Deck.Cards))
             {
                 yield return card;
                 if (card.Enchantment is { } enchantment) yield return enchantment;
             }
-            foreach (var relic in player.Relics.Where(r => !r.IsMelted)) yield return relic;
-            foreach (var potion in player.Potions) yield return potion;
+            foreach (var player in party.Known)
+            {
+                foreach (var relic in player.Relics.Where(r => !r.IsMelted)) yield return relic;
+                foreach (var potion in player.Potions) yield return potion;
+            }
         }
     }
 
@@ -214,7 +248,7 @@ internal static class KaleidoscopeCardCreationCapture
         var initial = new CardCreationOptions([pool], CardCreationSource.Other, CardRarityOddsType.RegularEncounter)
             .WithFlags(CardCreationFlags.NoCardPoolModifications);
         var rng = player.PlayerRng;
-        var before = rng.ToSerializable();
+        var before = rng?.ToSerializable();
         var runRng = (player.RunState as RunState)?.Rng;
         var runBefore = runRng?.ToSerializable();
         try
@@ -230,7 +264,7 @@ internal static class KaleidoscopeCardCreationCapture
             // The one-card factory materializes Except(empty blacklist) before it applies the run filter.
             var candidates = options.GetPossibleCards(player).Distinct().ToList();
             var filtered = FilterForRun.Value(player.RunState, candidates).ToArray();
-            if (!SameRngStreams(PlayerRngStreams, before, rng.ToSerializable()) ||
+            if (before is not null && !SameRngStreams(PlayerRngStreams, before, rng!.ToSerializable()) ||
                 runBefore is not null && !SameRngStreams(RunRngStreams, runBefore, runRng!.ToSerializable()))
                 throw new NotSupportedException($"KaleidoscopeCandidateFilterConsumedRng:{pool.Id}");
             return filtered;
@@ -238,7 +272,7 @@ internal static class KaleidoscopeCardCreationCapture
         catch
         {
             // A lazy candidate filter can consume a stream and then throw.
-            rng.LoadFromSerializable(before);
+            if (before is not null) rng!.LoadFromSerializable(before);
             if (runBefore is not null) runRng!.LoadFromSerializable(runBefore);
             throw;
         }

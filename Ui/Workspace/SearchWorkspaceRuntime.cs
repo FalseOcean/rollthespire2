@@ -41,6 +41,9 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
     }
     private sealed record Cleanup(Task Task, string HistoryId, string BatchId, SearchProgressSnapshot? Progress);
     private Execution? _execution;
+    private CancellationTokenSource? _startupCancellation;
+    private Task<ProductionSearchSession>? _startupTask;
+    private bool _startupPlayingBudget, _exiting;
     private readonly List<Cleanup> _cleanup = [];
     private SceneTree? _tree;
     private long _lastFrame;
@@ -86,9 +89,10 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
     }
     internal void SetPlayingBudget(bool enabled)
     {
+        if (_startupCancellation is not null) _startupPlayingBudget = enabled;
         if (_execution?.Session is ProductionSearchSession production) production.PlayingBudget = enabled;
     }
-    internal bool Receiving => _execution is not null;
+    internal bool Receiving => _execution is not null || _startupCancellation is not null;
     internal bool IsReceivingSearchFeedback(SearchFeedbackAttempt attempt) => ReferenceEquals(_execution?.Feedback, attempt);
     internal bool HasSearchInFlight => Receiving || HasManualCandidateValidation;
     internal bool IsPolling => _tree is not null;
@@ -99,7 +103,7 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
         _execution?.Progress ?? store.Workspace.ResultProgress, ReferenceEquals(_lastBatch, store.ResultBatch) ? _eta : null,
         ReferenceEquals(_lastBatch, store.ResultBatch) ? _diagnostics : null, _receiptRevision, _receipt);
 
-    internal SearchFeasibilityResult Start(WorkbenchSearchDraft draft, ModRuntimeSnapshot runtime,
+    internal async Task<SearchFeasibilityResult> StartAsync(WorkbenchSearchDraft draft, ModRuntimeSnapshot runtime,
         int target, int workers, SceneTree? tree, long requestedAt = 0)
     {
         if (HasSearchInFlight) throw new InvalidOperationException("SearchAlreadyRunning");
@@ -134,12 +138,34 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
         var prepared = store.PrepareSearchStart(draft, execution.Plan, context);
         var start = prepared.Batch.Start!;
         RuntimeLog.TryBackgroundInfo($"searchBackendPreference={store.Preferences.SearchMode};requestedWorkers={start.Plan.WorkerCount}");
-        var session = FamilyExecutionCoordinator.Start(start.Plan, queueCapacity: 64,
-            gpuAvailable: store.Preferences.SearchMode == "CPU" ? false : null, continuation: start.Resolution.Continuation,
-            enableGpuPowerDiagnostics: store.Preferences.EnableGpuPowerDiagnostics);
+        bool? gpuAvailable = store.Preferences.SearchMode == "CPU" ? false : null;
+        ProductionSearchSession session;
+        bool playingAtStart;
+        using var cancellation = new CancellationTokenSource();
+        _startupCancellation = cancellation;
+        _startupPlayingBudget = false;
+        try
+        {
+            _startupTask = FamilyExecutionCoordinator.StartVerifiedAsync(start.Plan, cancellation.Token,
+                gpuAvailable: gpuAvailable, continuation: start.Resolution.Continuation);
+            Auxiliary(() => Bind(tree), "StartFrameBinding");
+            session = await _startupTask;
+            if (cancellation.IsCancellationRequested)
+            {
+                if (!_exiting) await session.DisposeAsync();
+                cancellation.Token.ThrowIfCancellationRequested();
+            }
+            playingAtStart = _startupPlayingBudget;
+        }
+        finally { _startupCancellation = null; _startupTask = null; }
         // The session belongs to this owner before any optional publication,
         // diagnostics, save or frame binding can fail.
         InstallStartedSession(session, start.Plan.Model.CompiledSearch.SemanticFingerprint, prepared, tree, requestedAt);
+        if (playingAtStart)
+        {
+            if (store.Preferences.PersistentSearch && _execution?.Batch is { } batch) _unseenBackgroundBatchId = batch.Id;
+            SetPlayingBudget(true);
+        }
         store.ResolvePresentationFailure("QueryAdmission");
         return feasibility;
     }
@@ -180,6 +206,7 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
 
     internal void Cancel(bool flush = true)
     {
+        if (_startupCancellation is { } startup) Auxiliary(startup.Cancel, "CancelSearchStartup");
         if (_execution is not { } active) return;
         Auxiliary(active.Session.Cancel, "CancelRequest");
         _frameRate.Release();
@@ -217,6 +244,16 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
     private void FinishOnGameExit()
     {
         if (_tree is { } tree) Unbind(tree);
+        _exiting = true;
+        if (_startupTask is { } startup)
+        {
+            Cancel(flush: false);
+            Auxiliary(() =>
+            {
+                try { startup.GetAwaiter().GetResult().DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+                catch (OperationCanceledException) { }
+            }, "SearchStartupExitCompletion");
+        }
         if (_execution is { } active)
         {
             // The worker releases its local RenderingDevice before Completion.

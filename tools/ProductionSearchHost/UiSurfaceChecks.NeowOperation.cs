@@ -191,6 +191,12 @@ internal static partial class UiSurfaceChecks
             // inventory/startup callbacks need full NRun infrastructure. Scope
             // these bypasses to this exact static visual tree only.
             foreach (Node node in Descendants(topBar).Concat(Descendants(nameBanner))) _neowStaticSceneNodes.Add(node);
+            if (OS.GetCmdlineUserArgs().Contains("--held-relic-hover-ui"))
+            {
+                var belt = topBar.GetNode<MegaCrit.Sts2.Core.Nodes.Potions.NPotionContainer>("%PotionContainer");
+                _neowStaticSceneNodes.Remove(belt);
+                Set(topBar, nameof(NTopBar.PotionContainer), belt);
+            }
             foreach (var type in _neowStaticSceneNodes.SelectMany(n =>
                 {
                     var hierarchy = new List<Type>();
@@ -250,8 +256,12 @@ internal static partial class UiSurfaceChecks
                 Texture = ResourceLoader.Load<Texture2D>("res://animations/backgrounds/neow_room/neow_bg.png"),
                 ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, MouseFilter = Control.MouseFilterEnum.Ignore
             });
+            if (!StartupPatchInstallation.Install(product, "NeowOperationUi", group => NeowOperationPredictionPatch.Install(group)))
+                throw new InvalidOperationException("FixturePatchGroupUnavailable:NeowOperationUi");
             game.AddChild(topBar); game.AddChild(hoverRoot);
-            foreach (var controlNode in Descendants(topBar).OfType<Control>()) controlNode.MouseFilter = Control.MouseFilterEnum.Ignore;
+            // Keep the mounted drop preview interactive while suppressing the static HUD fixture.
+            foreach (var controlNode in Descendants(topBar).OfType<Control>())
+                if (controlNode.GetParent() is not CombatPotionDropIcon) controlNode.MouseFilter = Control.MouseFilterEnum.Ignore;
             hoverRoot.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
             var dialogue = neow.DialogueSet.GetValidDialogues(player.Character.Id, 0, 0, true).First();
             layout.SetDialogue([dialogue.Lines.Last()]);
@@ -266,8 +276,6 @@ internal static partial class UiSurfaceChecks
                 throw new InvalidOperationException("FixturePatchGroupUnavailable:OperationShopRemoval");
             if (!StartupPatchInstallation.Install(productEventObservation, "OperationEventObservation", PredictorOperationEventCapture.Install))
                 throw new InvalidOperationException("FixturePatchGroupUnavailable:OperationEventObservation");
-            if (!StartupPatchInstallation.Install(product, "NeowOperationUi", group => NeowOperationPredictionPatch.Install(group)))
-                throw new InvalidOperationException("FixturePatchGroupUnavailable:NeowOperationUi");
             foreach (string method in new[] { "OnFocus", "OnUnfocus", "OnRelease", "_ExitTree" })
             {
                 var patches = Harmony.GetPatchInfo(AccessTools.Method(typeof(NEventOptionButton), method));

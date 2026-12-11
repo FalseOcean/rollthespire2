@@ -49,6 +49,28 @@ internal static class CustomOpeningSearch
         config.Modifiers.Select(m => (m.Id, Action: OpeningCardAction.For(m.Id)))
             .Where(p => p.Action != null).Select(p => (p.Id, p.Action!)).ToArray();
 
+    // Use the same ordered pools and starting-relic premises as GenerateOffers. Stop
+    // at the first unresolved action: every later offer shares this seat's Rewards RNG.
+    internal static IEnumerable<(string Source, OpeningCardAction Action, NeowEffectCardSnapshot[] Pool)>
+        PrepareFilterPools(RuntimeContextAuthoritySnapshot authority, CustomRunSearchConfig config)
+    {
+        var effects = authority.EffectAuthority;
+        if (!KnownRules(config) || !KnownStartingRelics(effects)) yield break;
+        var context = CreateContext(authority, effects, "", config);
+        var state = CreateState(context, authority, effects, 0, config);
+        foreach (var (source, action) in OpeningActions(config))
+        {
+            var recipe = action.Recipe;
+            if (PoolIssue(context, effects, recipe.Colorless, action.OffersSelection) != null) yield break;
+            var pool = PredictorRewardGeneration.ResolveCardPool(context, state, ref recipe, action.OffersSelection)
+                .Where(c => action.OffersSelection
+                    ? c.Rarity is EffectCardRarity.Common or EffectCardRarity.Uncommon or EffectCardRarity.Rare
+                    : c.Rarity is not (EffectCardRarity.Basic or EffectCardRarity.Ancient)).ToArray();
+            if (pool.Length < recipe.CardCount) yield break;
+            yield return (source, action, pool);
+        }
+    }
+
     internal static CustomOpeningPreview Preview(RuntimeContextAuthoritySnapshot authority, CustomRunSearchConfig config,
         TrustedRootHashInput input, bool? hasNeow)
     {

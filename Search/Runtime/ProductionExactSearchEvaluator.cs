@@ -616,7 +616,11 @@ internal static partial class ProductionExactSearchEvaluator
                 int before = evidence.Count;
                 evidence.AddRange(result.Evaluation.Evidence.Select(e => e with { Code = $"P{slot + 1}." + e.Code }));
                 transactions.Add(new(slot, choice.RelicKey, PartyNeowIntent.ResultTarget, [], choice.EffectGroups, choice.EffectGroups)
-                { OpeningRouteId = continuation?.Route.RouteId ?? "" });
+                {
+                    OpeningRouteId = continuation?.Route.RouteId ?? "",
+                    AcquisitionOrder = continuation?.Route.RouteKind == OpeningRewardRouteKind.BonesAcquisitionOrder
+                        ? continuation.Route.AcquisitionOrder : null
+                });
                 // Unknown shared state taints only a later consumer; independent family facts remain usable.
                 var found = Visit(slot + 1, !neutralPredecessor && nextSharedKnown ? continuation!.NicheState!.Restore() : niche,
                     !neutralPredecessor && nextSharedKnown ? continuation!.CombatPotionGenerationState!.Restore() : potions, nextSharedKnown);

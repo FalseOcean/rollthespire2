@@ -12,7 +12,7 @@ internal sealed partial class SearchWorkspace
     private SearchWorkspaceDocument ReadWorkspaceIndexOrLegacy(string path)
     {
         // Keep the byte image that produced these rows, including its BOM and whitespace.
-        byte[] original = AtomicFile.ReadAllBytes(path);
+        byte[] original = PlayerDataFiles.ReadAllBytes(path);
         _historyFiles.Observe(path, original);
         using var reader = new StreamReader(new MemoryStream(original));
         using var document = JsonDocument.Parse(reader.ReadToEnd());
@@ -67,7 +67,7 @@ internal sealed partial class SearchWorkspace
         try
         {
             string backup = path + ".recovery-" + Guid.NewGuid().ToString("N");
-            AtomicFile.WriteAllBytes(backup, original);
+            PlayerDataFiles.WriteAllBytes(backup, original);
             MarkWorkspaceDirty();
         }
         catch (Exception error)

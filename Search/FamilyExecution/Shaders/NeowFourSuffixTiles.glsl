@@ -10,8 +10,8 @@ void check_suffix_pair(uint64_t prefix, u64vec2 products, uint64_t shiftedLow, u
 __RT2_SUFFIX_AVALANCHE__
     bool first = rt2_interval_leafy(root.x);
     bool second = rt2_interval_leafy(root.y);
-    if (first) record_suffix_candidate(ordinal, root.x);
-    if (second) record_suffix_candidate(ordinal + 1156u, root.y);
+    if (first || batch.values[4u] == 2u) record_suffix_candidate(ordinal, root.x);
+    if (second || batch.values[4u] == 2u) record_suffix_candidate(ordinal + 1156u, root.y);
 }
 
 void check_suffix_column(uint64_t prefix, u64vec2 first, u64vec2 second, uint low, uint firstOrdinal) {

@@ -2,12 +2,14 @@ using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Tooltips;
 using Godot;
 using RolltheSpire2.Search.Semantics;
+using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Ui.Theme;
 namespace RolltheSpire2.Ui.Pages.Search;
 
 internal sealed partial class QueryWorkbenchFrame
 {
-    private sealed record FamilyEntry(string Id,string Title,double? Probability,string Speed,string Detail,string Source = "",bool JointlyAttributed = false);
+    private sealed record FamilyEntry(string Id,string Title,double? Probability,string Speed,string Detail,string Source = "",bool JointlyAttributed = false,
+        string ProbabilityNote = "");
     private readonly List<FamilyEntry> _familyEntries=[];
     private VBoxContainer? _familyRows, _estimateContent;
     private GridContainer? _liveReadings;
@@ -15,6 +17,7 @@ internal sealed partial class QueryWorkbenchFrame
     private string FamilyTitle(string id) => _text.Get(id switch
     {
         "N/R" => "workflow.family.nr_joint",
+        RolltheSpire2.Search.FamilyExecution.CustomOpeningCardFilter.Id => "query.custom.opening_cards",
         MerchantRelicCondition.Domain => "query.shop.ordinary.title",
         FishingRodDrawResearch.Id => "query.ideas.fishing_rod.title",
         _ => "workflow.family." + id.ToLowerInvariant()
@@ -148,11 +151,18 @@ internal sealed partial class QueryWorkbenchFrame
         UpdateResultNavigation();
     }
 
-    private void PresentExpectations(double? time, double? probability, double? rate)
+    private string OverallRarity(double? probability, double? known)
+    {
+        if (probability.HasValue) return Rarity(probability);
+        string unknown = _text.Get("coverage.unknown");
+        return known.HasValue ? Rarity(known) + " + " + unknown : unknown;
+    }
+
+    private void PresentExpectations(double? time, double? probability, double? rate, double? known = null)
     {
         if (_showResults ? _persistence.ResultBatch?.Start?.Plan.RunOptions.SkipExactValidation == true : _persistence.Preferences.SkipExactValidation)
         { time = null; rate = null; }
-        string[] values = [probability is null ? (_language == "zh" ? "未知" : "Unknown") : Rarity(probability), Rate(rate), Duration(time)];
+        string[] values = [OverallRarity(probability, known), Rate(rate), Duration(time)];
         for (int i = 0; i < values.Length; i++)
             if (_expectationValues[i] is { } label) label.Text = values[i];
         if (_expectationNote is not null)
@@ -173,7 +183,16 @@ internal sealed partial class QueryWorkbenchFrame
                 : _text.Get("workflow.conditions.empty"), 15, true);
             empty.AutowrapMode = TextServer.AutowrapMode.WordSmart; _familyRows.AddChild(empty);
         }
-        foreach(var entry in _familyEntries.OrderBy(e=>"NACERTMVWS".IndexOf(e.Id[0])))
+        var order = _showResults && _runEta is { } run
+            ? run.Plan.ExecutionOrderUnits.Select(FamilyExecutionCoordinator.FamilyOrderKey)
+            : _plannedFamilyOrder;
+        var ranks = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (string unit in order)
+        {
+            int position = ranks.Count;
+            foreach (string family in unit.Split('+')) ranks.TryAdd(family.Split('.')[0], position);
+        }
+        foreach(var entry in _familyEntries.OrderBy(e => e.Id.Split('/').Min(id => ranks.GetValueOrDefault(id, int.MaxValue))))
         {
             var row = new VBoxContainer
             {
@@ -209,6 +228,13 @@ internal sealed partial class QueryWorkbenchFrame
             speed.HorizontalAlignment = HorizontalAlignment.Right;
             speed.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             speed.MouseFilter = MouseFilterEnum.Ignore; reading.AddChild(speed);
+            if (entry.ProbabilityNote.Length > 0)
+            {
+                var note = _p.Label(entry.ProbabilityNote, 14, true);
+                note.Name = "FamilyProbabilityNote";
+                note.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+                note.MouseFilter = MouseFilterEnum.Ignore; row.AddChild(note);
+            }
             // These families can combine several editing sources. The other titles
             // already identify their source without repeating it on every row.
             if (entry.Source.Length > 0 && (entry.Id is "W" or "R" or "T" or "N/R" || entry.JointlyAttributed))

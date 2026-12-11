@@ -26,7 +26,7 @@ internal sealed class DrawingCardCollectionPreferenceStore
         try
         {
             byte[] bytes;
-            try { bytes = File.ReadAllBytes(_path); }
+            try { bytes = PlayerDataFiles.ReadAllBytes(_path); }
             catch (FileNotFoundException) { return null; }
             catch (DirectoryNotFoundException) { return null; }
             // Check the envelope first so future schemas retain their real cause.
@@ -75,7 +75,7 @@ internal sealed class DrawingCardCollectionPreferenceStore
                     Cards = captured.Cards.ToArray(), UpdatedAtUtc = captured.UpdatedAtUtc
                 }
             }, _json);
-            AtomicFile.WriteAllBytes(_path, bytes);
+            PlayerDataFiles.WriteAllBytes(_path, bytes);
         }
         catch (Exception exception)
         {

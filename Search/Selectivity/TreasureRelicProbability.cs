@@ -114,7 +114,13 @@ internal static class TreasureRelicProbability
     {
         var query = input.CompiledSearch.NormalizedQuery;
         if (input.CompiledSearch.Context.Party is not null)
-            return JointSelectivityResult.Unpriced("Probability.Treasure.PartyAllocationUnmodeled", "Party treasure allocation is outside the current supported authoring surface.", "No personal allocation is invented.");
+        {
+            var rest = query with { TreasureRelics = null, Players = query.Players.Select(player => player with
+                { Conditions = player.Conditions with { TreasureRelics = null } }).ToArray() };
+            const string evidence = "Probability.Treasure.PartyAllocationUnmodeled";
+            return JointSelectivityEstimator.WithUnpricedBlock(other(SearchSelectivityInput.From(SearchCompiler.Compile(rest, input.CompiledSearch.Context))),
+                evidence, "Party treasure allocation is outside the current supported authoring surface.", evidence, []);
+        }
         var remainder = SearchCompiler.Compile(query with { TreasureRelics = null }, input.CompiledSearch.Context);
         return FirstActUnknownEventProbability.Combine(other(SearchSelectivityInput.From(remainder)), EstimateComponent(input), "Treasure");
     }

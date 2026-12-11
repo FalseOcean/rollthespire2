@@ -35,16 +35,30 @@ internal static partial class ModernCapsuleRelicFamily
             ? FamilyAuxiliaryEvidence.Read<NeowFamilyProjections?>(RelicFamily.Id, "ModernCapsule.Survival",
                 () => new(model, route, true, plan.Pool), null, model.SnapshotFingerprint) : null;
         var unknown = FamilySurvivalProjection.Unresolved(RelicFamily.Id, "ModernCapsuleSelectionProbabilityUnpriced");
+        var heads = FamilyAuxiliaryEvidence.Read<double?>(RelicFamily.Id, "ModernCapsule.BagHeadProbability",
+            () => plan.EstimateHeadSurvival(), null, model.SnapshotFingerprint);
+        var identity = FamilyAuxiliaryEvidence.Read<double?>(RelicFamily.Id, "ModernCapsule.OfferProbability",
+            () => NeowFamilyProjections.IdentityProbability(route, route.Filter), null, model.SnapshotFingerprint);
+        FamilySurvivalProjection Survival(IReadOnlySet<string> passed)
+        {
+            if (projection?.Survival(passed) is { IsResolved: true } existing) return existing;
+            if (passed.Contains(InitialRoomsInvocation.TreasureCoverage))
+                return FamilySurvivalProjection.Unresolved(RelicFamily.Id, "InitialTreasureSharedCapsuleBagJointUnknown");
+            if (heads is null || identity is null) return unknown;
+            bool afterNeow = passed.Contains("N.Neow");
+            return FamilySurvivalProjection.Resolved(RelicFamily.Id, heads.Value * (afterNeow ? 1 : identity.Value),
+                "ModernCapsule.RequiredLaneHeadsAndEarlyUnknownUpperEnvelope;" +
+                (afterNeow ? "ConditionalOnOpening;AdditionalNeowEffectsAssumedIndependent" : "OpeningOfferIncluded"));
+        }
         var preparation = new PreparedFilter(RelicFamily.Id)
         {
             Coverage = [Obligation],
             Obligations = [new(Obligation, slot)],
             Remainders = plan.HasUnresolvedPickup ? [Obligation + ":UnresolvedPickupContinuationRetainedForExact"] : [],
             AnalyticalCost = new(RelicFamily.Id, CpuFilterExecution.Capacity, [], "ModernCapsuleHeadWorkUnpriced"),
-            Survival = projection is null ? unknown : FamilyAuxiliaryEvidence.Read(RelicFamily.Id, "ModernCapsule.OfferAndBag",
-                () => projection.Survival(new HashSet<string>()), unknown, model.SnapshotFingerprint),
-            HasConditionalProjections = projection is not null,
-            SurvivalResolver = projection is null ? null : projection.Survival
+            Survival = FamilyAuxiliaryEvidence.Read(RelicFamily.Id, "ModernCapsule.OfferAndBag",
+                () => Survival(new HashSet<string>()), unknown, model.SnapshotFingerprint),
+            HasConditionalProjections = true, SurvivalResolver = Survival
         };
         // Let a parallel lead feed its workers and the next family before
         // handing a tiny population to Exact. Each private CPU chunk stays 8192.
@@ -126,8 +140,18 @@ internal static partial class ModernCapsuleRelicFamily
 
     private static FilterBodyDescription Compose(FilterBodyDescription ordinary, FilterBodyDescription capsule)
     {
+        FamilySurvivalProjection Survival(IReadOnlySet<string> passed)
+        {
+            var bag = ordinary.ResolveSurvival(passed).SurvivalProbability;
+            var head = capsule.ResolveSurvival(passed).SurvivalProbability;
+            // Both stages inspect the same shuffled relic lanes.
+            double? upper = bag.HasValue && head.HasValue ? Math.Min(bag.Value, head.Value) : bag ?? head;
+            return upper is { } p ? FamilySurvivalProjection.Resolved(RelicFamily.Id, p, "ModernCapsule.OrdinaryAndHeadMinimumMarginalUpperEnvelope")
+                : FamilySurvivalProjection.Unresolved(RelicFamily.Id, "ModernCapsule.BothBagMarginalsUnavailable");
+        }
         var preparation = capsule.Preparation with
         {
+            Survival = Survival(new HashSet<string>()), SurvivalResolver = Survival,
             Coverage = [..ordinary.Coverage, ..capsule.Coverage],
             Obligations = [..ordinary.Preparation.EffectiveObligations, ..capsule.Preparation.EffectiveObligations]
         };

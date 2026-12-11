@@ -52,6 +52,8 @@ internal static partial class RelicFamily
             !plan.Predicates.Any(predicate => predicate.Lane == 3) &&
             string.Equals(Environment.GetEnvironmentVariable("RT2_R_SHOP_FIRST_TAIL"), "on", StringComparison.OrdinalIgnoreCase);
         string ruleRevision = plan.Pool.UsesChildShuffle ? ".Modern113" : "";
+        if (plan.RemovedCountsByLane.Any(count => count != 0) &&
+            model.CompiledSearch.Context.AppliedCustomRun?.ChangesRules == true) ruleRevision += ".ModifierBagRemoval.v1";
         string prefixRevision = directShop > 0 ? ".OrderedShopDraws.v1" :
             plan.RequiredPrefixMask() != 0 ? ".RequiredPrefixMask.v1" : "";
         ruleRevision += prefixRevision;

@@ -22,22 +22,33 @@ public sealed partial class ProductionSearchSession
 
     private async ValueTask<bool> PublishCandidateAsync(TrustedRootHashInput input, SearchBatch batch,
         ulong ordinal, CancellationToken cancellationToken, ProductionExactSearchResult? exact = null,
-        bool modeledNonHitSample = false)
+        bool modeledNonHitSample = false, bool retrying = false)
     {
-        int matchNumber = modeledNonHitSample ? 0 : TryReserveMatch();
-        if ((!modeledNonHitSample && matchNumber == 0) || !_recovery.BeginDelivery(ordinal, modeledNonHitSample)) return false;
+        bool countsTowardTarget = exact is null || exact.IsMatch;
+        bool limitedUnverified = !countsTowardTarget && !modeledNonHitSample && !retrying;
+        int reservation = countsTowardTarget ? TryReserve(ref _reservedMatches)
+            : limitedUnverified ? TryReserve(ref _reservedUnverified) : 0;
+        if (countsTowardTarget && reservation == 0) return false;
+        // Keep a bounded set of unresolved rows alongside the requested hits. Outstanding
+        // receipts from an earlier run must still be delivered even if its target was larger.
+        if ((limitedUnverified && reservation == 0) || !_recovery.BeginDelivery(ordinal, modeledNonHitSample))
+        {
+            _recovery.ResolveCandidate(ordinal);
+            return true;
+        }
         SearchCandidate output;
         try
         {
             output = CreateCandidate(input, batch, exact);
             if (_beforeCandidatePublish is not null && !modeledNonHitSample)
-                await _beforeCandidatePublish(matchNumber, cancellationToken).ConfigureAwait(false);
+                await _beforeCandidatePublish(reservation, cancellationToken).ConfigureAwait(false);
             await _candidates.Writer.WriteAsync(output, cancellationToken).ConfigureAwait(false);
         }
         catch
         {
             _recovery.AbandonDelivery(ordinal);
-            if (!modeledNonHitSample) Interlocked.Decrement(ref _reservedMatches);
+            if (countsTowardTarget) Interlocked.Decrement(ref _reservedMatches);
+            if (limitedUnverified) Interlocked.Decrement(ref _reservedUnverified);
             throw;
         }
         // Count only successfully published outputs, including in diagnostic candidate mode.
@@ -45,8 +56,9 @@ public sealed partial class ProductionSearchSession
             : Interlocked.Increment(ref _confirmedCandidates);
         Interlocked.Increment(ref _matches);
         if (modeledNonHitSample) Interlocked.Increment(ref _modeledNonHitSampleCount);
+        if (exact is not null) _recovery.ResolveCandidate(ordinal, published: true);
         RecordPublishedCandidate(output, classificationCount);
-        if (!modeledNonHitSample && Interlocked.Increment(ref _targetCandidates) >= _plan.TargetMatchCount)
+        if (countsTowardTarget && Interlocked.Increment(ref _targetCandidates) >= _plan.TargetMatchCount)
         {
             Interlocked.Exchange(ref _targetReached, 1);
             _lifetime.Cancel();

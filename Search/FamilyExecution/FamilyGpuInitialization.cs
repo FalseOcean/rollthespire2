@@ -13,7 +13,8 @@ internal sealed record FamilyGpuInitializationSnapshot(
     DateTimeOffset? AttemptedUtc, FamilyGpuInitializationFailure? LastFailure,
     string RenderingBackend = "Unknown")
 {
-    internal VulkanNumericCapabilitySnapshot? VulkanCapabilities { get; init; }
+    internal long EnvironmentGeneration { get; init; }
+    internal string NumericEnvironmentKey => $"{EnvironmentKey}|generation={EnvironmentGeneration}";
     public string Status => State.ToString();
     public string Stage => State switch
     {
@@ -24,19 +25,13 @@ internal sealed record FamilyGpuInitializationSnapshot(
     };
     public bool GpuEligible => MainDeviceAvailable && State != FamilyGpuInitializationState.Failed;
     public bool CanRetry => MainDeviceAvailable && ActiveOwners == 0;
-    // Backend language boundary, not a GPU-model blacklist or a successful
-    // capability probe. Godot 4.5 translates Metal shaders through MSL, whose
-    // double type is unsupported. A queried Vulkan physical-device negative
-    // selects the compatible body; positive/unknown remain an unverified attempt.
+    // Godot 4.5 exposes no FP64 capability for the search's local device.
+    // Metal's shader language separately establishes an unsupported case.
     // https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf
     // Godot 4.5 thirdparty/spirv-cross/spirv_msl.cpp: SPIRType::Double.
-    public bool CanAttemptFloat64 => !string.Equals(RenderingBackend, "metal", StringComparison.OrdinalIgnoreCase) &&
-        VulkanCapabilities?.ShaderFloat64 != false;
-    public string Float64Support => string.Equals(RenderingBackend, "metal", StringComparison.OrdinalIgnoreCase)
-        ? "KnownUnsupported" : VulkanCapabilities?.ShaderFloat64 == false ? "ObservedDeviceUnsupported" : "Unverified";
-    public string Float64Reason => string.Equals(RenderingBackend, "metal", StringComparison.OrdinalIgnoreCase)
-        ? "MetalMslDoubleUnsupported" : VulkanCapabilities?.ShaderFloat64 == false
-        ? "ObservedVulkanPhysicalDeviceFloat64Unavailable" : VulkanCapabilities?.Reason ?? "NotVerified";
+    private bool IsMetal => string.Equals(RenderingBackend, "metal", StringComparison.OrdinalIgnoreCase);
+    public string Float64Support => IsMetal ? "KnownUnsupported" : "Unverified";
+    public string Float64Reason => IsMetal ? "MetalMslDoubleUnsupported" : "GodotLocalDeviceFloat64Unreported";
 }
 
 /// <summary>
@@ -54,28 +49,16 @@ internal sealed class FamilyGpuInitialization
 
     internal FamilyGpuInitializationSnapshot Capture() { lock (_gate) return _snapshot; }
 
-    internal bool ObserveVulkanCapabilities(VulkanNumericCapabilitySnapshot evidence)
-    {
-        lock (_gate)
-        {
-            if (_snapshot.EnvironmentKey != evidence.EnvironmentKey ||
-                !string.Equals(_snapshot.RenderingBackend, "vulkan", StringComparison.OrdinalIgnoreCase)) return false;
-            // Main and local RD may choose different physical GPUs. A negative
-            // main observation selects the compatible body conservatively;
-            // positive/unknown observations never certify local execution.
-            _snapshot = _snapshot with { Revision = _snapshot.Revision + 1, VulkanCapabilities = evidence };
-            return true;
-        }
-    }
-
     internal void ObserveEnvironment(string environmentKey, bool mainDeviceAvailable, string renderingBackend = "Unknown")
     {
         lock (_gate)
         {
             if (_snapshot.EnvironmentKey == environmentKey && _snapshot.MainDeviceAvailable == mainDeviceAvailable &&
                 _snapshot.RenderingBackend == renderingBackend) return;
+            long generation = _snapshot.EnvironmentGeneration + 1;
             _snapshot = new(_snapshot.Revision + 1, environmentKey, mainDeviceAvailable,
-                FamilyGpuInitializationState.Unverified, ++_nextAttempt, _snapshot.ActiveOwners, null, null, renderingBackend);
+                FamilyGpuInitializationState.Unverified, ++_nextAttempt, _snapshot.ActiveOwners, null, null, renderingBackend)
+                { EnvironmentGeneration = generation };
         }
     }
 

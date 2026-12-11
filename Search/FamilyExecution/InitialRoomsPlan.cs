@@ -93,7 +93,7 @@ internal sealed partial class InitialRoomsPlan
     internal static InitialRoomsPlan? TryCompile(SearchModel request, bool includeTreasure = true, bool includeUnknown = true,
         GpuNumericalVariant numericalVariant = GpuNumericalVariant.NativeFloat64)
     {
-        if (CustomWorldRules.MayOverrideUnknownRooms(request.CompiledSearch.Context)) includeUnknown = false;
+        if (!CustomWorldRules.PreservesOrdinaryUnknownRooms(request.CompiledSearch.Context)) includeUnknown = false;
         if (request.CompiledSearch.Context.Party is not null)
         {
             if (!includeUnknown || !PartyInitialRooms.TryOrdinaryUnknown(request, out int prefix, out _)) return null;
@@ -134,6 +134,8 @@ internal sealed partial class InitialRoomsPlan
         for (int lane = 0; lane < 3; lane++)
             if (lanes.Count(value => value == lane) != 1)
             { issue = "InitialRooms.SharedLaneMissingOrAmbiguous"; return false; }
+        var removedByModifier = (world.Beta109Generation.RemovedOpeningBagRelics ?? [])
+            .Where(dense.ContainsKey).Select(key => dense[key]).ToHashSet();
         var seen = new HashSet<ushort>();
         var massive = new ModelKey("RELIC", "MASSIVE_SCROLL");
         var candy = StandardOpeningRelicEligibility.LastingCandy;
@@ -152,7 +154,8 @@ internal sealed partial class InitialRoomsPlan
                 bool isCandy = dense.TryGetValue(candy, out ushort candyId) && id == candyId;
                 if (isCandy && allowsCandy is null)
                 { issue = "InitialRooms.LastingCandyEligibilityUnavailable"; return false; }
-                if (isCandy && allowsCandy == false || dense.TryGetValue(massive, out ushort massiveId) && id == massiveId)
+                if (removedByModifier.Contains(id) || isCandy && allowsCandy == false ||
+                    dense.TryGetValue(massive, out ushort massiveId) && id == massiveId)
                 {
                     if (removed[lane] >= 0)
                     { issue = "InitialRooms.MultipleIneligibleRelicsInLane"; return false; }

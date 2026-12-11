@@ -143,36 +143,42 @@ internal static class AncientOptionPhysicalPricing
             OutputElementBytes: 8, OutputAlreadyOrdered: true, PublicTransportClass: "CpuOrderedAbi1");
     }
 
-    internal static FamilySurvivalProjection ResolveUnscopedOffer(SearchModel request, int act, ModelKey[] owners)
+    // A tries hypothetical owners within an act and requires each checked act to pass.
+    // Distinct event IDs seed distinct menu streams. All rows for one owner see one menu.
+    internal static FamilySurvivalProjection ResolveMenuSurvival(SearchModel request,
+        IEnumerable<(int Act, ModelKey[] Owners)> acts)
     {
+        const string family = "A.AncientOption";
         var input = SearchSelectivityInput.From(request);
-        var filters = request.Evaluation.AncientOptionFilters.Where(f => f.Act == act && !f.IsEmpty)
-            .Select(f => f.Keys).ToArray();
-        double probability = 0;
-        int possible = 0;
-        bool unknown = false;
-        foreach (var owner in owners)
+        var e = request.Evaluation;
+        var seen = new HashSet<ModelKey>();
+        bool sharedStream = false, missingAct = false;
+        double product = 1, smallest = 1;
+        foreach (var (act, owners) in acts)
         {
-            // A tries every hypothetical owner on the same root. The actual
-            // world identity and its occurrence probability belong to W/Exact.
-            var estimate = AncientOptionProbabilityEstimator.EstimateConditionalConjunction(
-                input, act, owner, [], filters, []);
-            if (estimate is not { IsPriced: true, Probability: { } p })
+            var branches = e.AncientBranchConditions.Where(row => row.Act == act).ToArray();
+            var options = e.AncientOptionFilters.Where(f => f.Act == act && !f.IsEmpty).Select(f => f.Keys).ToArray();
+            var sea = e.AncientSeaGlassTargetFilters.Where(f => f.Act == act && !f.IsEmpty).Select(f => f.Keys).ToArray();
+            double pass = 0;
+            bool missingOwner = false;
+            foreach (var owner in owners.Distinct())
             {
-                unknown = true;
-                continue;
+                var estimate = AncientOptionProbabilityEstimator.EstimateConditionalConjunction(input, act, owner, branches, options, sea);
+                if (estimate is not { IsPriced: true, Probability: { } p }) { missingOwner = true; continue; }
+                if (p == 1) { pass = 1; break; }
+                if (p == 0) continue;
+                sharedStream |= !seen.Add(owner);
+                pass += (1 - pass) * p;
             }
-            if (p == 1)
-                return FamilySurvivalProjection.Resolved("A.AncientOption", 1, "A.UnscopedOffer.UnconditionalOwner");
-            if (p == 0) continue;
-            possible++;
-            probability = p;
+            if (missingOwner && pass < 1) { missingAct = true; continue; }
+            if (pass == 0) return FamilySurvivalProjection.Resolved(family, 0, "A.NoAcceptedMenuAtCheckedAct");
+            product *= pass;
+            smallest = Math.Min(smallest, pass);
         }
-        // A union with a single possible member has that member's probability.
-        // For overlapping possible owners their individual marginals are insufficient.
-        return !unknown && possible <= 1
-            ? FamilySurvivalProjection.Resolved("A.AncientOption", probability, "A.UnscopedOffer.AtMostOnePossibleOwner")
-            : FamilySurvivalProjection.Unresolved("A.AncientOption", "A.UnscopedOffer.JointGeneratorProjectionUnknown");
+        if (missingAct) return FamilySurvivalProjection.Unresolved(family, "A.VisibleMenuDistributionUnavailable");
+        return FamilySurvivalProjection.Resolved(family, sharedStream ? smallest : product, sharedStream
+            ? "A.RepeatedOwnerStream;MinimumActMarginalUpperBound"
+            : "A.SameMenuBranchUnion;DistinctEventStreamsAssumedIndependent;WorldIdentityExcluded");
     }
 
     // Same distinct-event conditional projection formerly embedded in the private

@@ -276,12 +276,12 @@ internal static class MapLossyIntegrationChecks
             new(Seed(1146000000000), 65, 2, 1, MapLossy: new(true))).Plan!;
         var skipRequest = SearchPreparationCompiler.Compile(production.Model.CompiledSearch,
             production.RunOptions with { SkipExactValidation = true }).Plan!;
-        var restrictedPlan = FamilyExecutionCoordinator.Plan(skipRequest, gpuAvailable: true, gpuFloat64Available: false);
+        var restrictedPlan = FamilyExecutionCoordinator.Plan(skipRequest, gpuAvailable: true);
         var restrictedBody = restrictedPlan.ExecutionOrderUnits.Single(body => body.FamilyId == StandardMapFamily.Id);
         var restrictedDescription = MapLossyPlan.Describe(skipRequest.Model, skipRequest.MapLossy, true, false);
         Check(skipRequest.RunOptions.SkipExactValidation && restrictedPlan.FinalValidationSkipped && !restrictedBody.UsesGpu &&
             restrictedDescription.Applied && restrictedDescription.Reason == "Float64Unavailable",
-            "map-only FP64 absence selects equivalent CPU Round1+Final and preserves explicit SkipExact");
+            "map-only automatic mode with unknown FP64 selects equivalent CPU Round1+Final and preserves explicit SkipExact");
         await using (var restrictedExecution = new FilterRuntimeServices(requiresGpu: false))
         {
             var restrictedMap = (StandardMapExecution)restrictedBody.CreateExecution!(restrictedBody, restrictedExecution);

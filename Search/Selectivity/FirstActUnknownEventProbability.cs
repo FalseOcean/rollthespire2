@@ -100,6 +100,9 @@ internal static class FirstActUnknownEventProbability
                 "P(Query)=P(remainder) × P(component), under the approved independence model.", components,
                 baseline.UnknownComponents.Concat(component.Probability.HasValue ? [] : new[] { component.AuthoritySource }).ToArray(),
                 baseline.DependencyGraph, baseline.Branches, assumptions);
+        if (prefix > 0 && other > 0 && other * prefix == 0)
+            return JointSelectivityResult.Partial("Probability.Underflow", "The product is below the representable range.",
+                "Both factors are positive.", components, ["Probability.Underflow"], assumptions: assumptions);
         return JointSelectivityResult.Exact(other * prefix, JointSelectivityCombinationMethod.ConditionalChain,
             "Probability." + name + ".ModeledJoint",
             "The component and remaining authored predicates use the approved independence model.",

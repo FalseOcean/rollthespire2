@@ -207,7 +207,15 @@ internal static partial class UiSurfaceChecks
                     Click((Button)page.FindChild("OverviewTab", true, false));
                 }
                 await Frames(16);
-                if (tab == 3) continue;
+                if (scroll.ScrollVertical != 0)
+                    throw new Exception($"Opened report {tab} at the previous report's offset {scroll.ScrollVertical}");
+                if (tab == 3)
+                {
+                    foreach (string name in new[] { "ShopPreviewTab", "FullRelicQueueTab" })
+                        if (!scroll.GetGlobalRect().Encloses(((Button)page.FindChild(name, true, false)).GetGlobalRect()))
+                            throw new Exception($"Shop tab outside the report on entry: {name}");
+                    continue;
+                }
                 var map = (RolltheSpire2.Ui.Components.VerticalMapView)page.FindChild($"Act{tab + 1}OverviewMap", true, false);
                 for (int i = 0; i < 180 && !map.GetChildren().OfType<TextureRect>().Any(); i++) await Frames(1);
                 var rooms = map.GetChildren().OfType<TextureRect>().ToArray();
@@ -220,6 +228,18 @@ internal static partial class UiSurfaceChecks
                 if (previousRoomSize is float prior && !Mathf.IsEqualApprox(roomSize, prior))
                     throw new Exception($"Ordinary map nodes changed size with the act: {prior} -> {roomSize}");
                 previousRoomSize = roomSize;
+                if (tab == 2)
+                {
+                    var point = scroll.GetGlobalRect().GetCenter();
+                    point.X = bar.GetGlobalRect().Position.X - 6 * shell.Scale.X;
+                    var viewport = root.GetViewport();
+                    viewport.PushInput(new InputEventMouseMotion { Position = point }, true);
+                    viewport.PushInput(new InputEventMouseButton { Position = point, ButtonIndex = MouseButton.WheelDown, Pressed = true, Factor = 1 }, true);
+                    viewport.PushInput(new InputEventMouseButton { Position = point, ButtonIndex = MouseButton.WheelDown, Pressed = false }, true);
+                    await Frames();
+                    if (scroll.ScrollVertical == 0 || bar.MaxValue <= bar.Page)
+                        throw new Exception("The first wheel step on the collapsed third act lost the report's scroll range");
+                }
                 await DragToBottom("act " + (tab + 1));
             }
             if (size.X == 1280 && page.FindChild("UnknownJuzuToggle", true, false) is not CheckButton { Visible: true, ButtonPressed: true })
@@ -232,19 +252,25 @@ internal static partial class UiSurfaceChecks
             await DragToBottom("wide result");
             rows.RemoveChild(wide); wide.Free(); await Frames();
             await DragToBottom("after removal");
-            var rail = (ScrollContainer)page.FindChild("PredictorMapScroll", true, false);
+            var controlsScroll = (ScrollContainer)page.FindChild("PredictorMapControlsScroll", true, false);
+            var mapRail = (Control)page.FindChild("PredictorAuxiliaryRail", true, false);
+            var crowdedMap = (Control)page.FindChild("Act2OverviewMap", true, false);
+            var paper = crowdedMap.GetGlobalRect();
             var status = (Label)page.FindChild("MapRouteStatus", true, false);
             string originalStatus = status.Text;
             status.Text = string.Join("\n", Enumerable.Repeat(originalStatus, 12));
             await Frames();
-            var crowdedMap = (Control)page.FindChild("Act2OverviewMap", true, false);
-            if (rail.GetVScrollBar().MaxValue <= rail.GetVScrollBar().Page ||
+            if (controlsScroll.GetVScrollBar().MaxValue <= controlsScroll.GetVScrollBar().Page ||
                 !Mathf.IsEqualApprox(crowdedMap.GetChildren().OfType<TextureRect>().Max(icon => icon.Size.X), previousRoomSize!.Value))
-                throw new Exception("Map controls squeezed the room icons");
-            rail.ScrollVertical = (int)rail.GetVScrollBar().MaxValue;
+                throw new Exception("Long map instructions need an independent scroll area and readable nodes");
+            controlsScroll.ScrollVertical = (int)controlsScroll.GetVScrollBar().MaxValue;
             await Frames();
-            if (crowdedMap.GetGlobalRect().End.Y > rail.GetGlobalRect().End.Y + 1)
-                throw new Exception("Bottom of map unreachable below long route description");
+            var instructions = controlsScroll.GetGlobalRect();
+            float lastLine = status.GetGlobalRect().End.Y;
+            if (lastLine < instructions.Position.Y || lastLine > instructions.End.Y + 1 ||
+                !paper.IsEqualApprox(crowdedMap.GetGlobalRect()) || !mapRail.GetGlobalRect().Encloses(paper))
+                throw new Exception("Reading the end of the instructions moved or clipped the map");
+            GD.Print($"ANALYSIS_MAP_INSTRUCTIONS window={size};range={controlsScroll.ScrollVertical};lastLine={lastLine};view={instructions};paper={paper}");
             status.Text = originalStatus;
             await Frames();
             if (size.X == 1600)

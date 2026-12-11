@@ -1,11 +1,33 @@
 using System.Collections.Immutable;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.PredictorRuntime;
+using RolltheSpire2.Infrastructure.Snapshots;
 
 namespace RolltheSpire2.Ui.InRunOperations;
 
 internal static class HeldRelicOperationPreview
 {
+    internal static OperationPreview Frond(ModelKey source, FrondPotionForecast forecast)
+    {
+        if (forecast.Route is { } route) return RefillRoutePreview.Build(source, route);
+        var rows = ImmutableArray.CreateBuilder<OperationPreviewRow>();
+        int split = Math.Min(forecast.EmptySlots, forecast.Bottles.Length);
+        if (split > 0) rows.Add(new(OperationPreviewAction.GeneratePotion, forecast.Bottles[..split], [], false)
+            { Label = "UiText:operation.frond.open" });
+        if (split < forecast.Bottles.Length) rows.Add(new(OperationPreviewAction.GeneratePotion, forecast.Bottles[split..], [], false)
+            { Label = "UiText:operation.frond.extra" });
+        var section = new OperationPreviewSection(source, rows.ToImmutable(), [])
+        {
+            EmptyReason = forecast.Blocked ? "UiText:operation.frond.blocked" : forecast.Error != null && rows.Count == 0
+                ? "UiText:operation.frond.unknown" : null
+        };
+        return new(source, [], [], false, [new([], [section], [], 1, forecast.Error == null)], [])
+        {
+            Style = new(OperationTextMode.GroupRows, OperationCardLayout.Parallel),
+            Notices = forecast.Error != null && rows.Count > 0 ? ["UiText:operation.frond.unknown", "UiText:operation.frond.toggle"] : ["UiText:operation.frond.toggle"]
+        };
+    }
+
     internal static OperationPreview Build(ModelKey source, HeldRelicOperationObservation observation)
     {
         var result = HeldRelicOperationForecast.Calculate(observation);

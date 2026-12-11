@@ -164,11 +164,10 @@ internal sealed class AncientOptionFamilyPlan
         ScratchWords = Math.Max(1, gates.Where(g => g.OptionPlan != null).Select(g => g.OptionPlan!.MaxScratchCount).DefaultIfEmpty(1).Max());
         Capacity = Math.Min(1 << 20, Math.Max(64, (32 * 1024 * 1024 / 4 / ScratchWords / 64) * 64));
         // CPU predicates and their projections are complete before optional GPU packing.
-        Survival = FamilyAuxiliaryEvidence.Read("A.AncientOption", "InitialSurvival", () =>
-            _acts is [{ CoversPossibleOwners: true, Exact: true } act] &&
-            !e.AncientBranchConditions.Any(b => b.Act == act.Act) && !e.AncientSeaGlassTargetFilters.Any(f => !f.IsEmpty)
-                ? AncientOptionPhysicalPricing.ResolveUnscopedOffer(request, act.Act, act.Keys)
-                : AncientOptionPhysicalPricing.ResolveSurvival(request),
+        Survival = FamilyAuxiliaryEvidence.Read("A.AncientOption", "InitialSurvival", () => HasUsableAct
+            ? AncientOptionPhysicalPricing.ResolveMenuSurvival(request,
+                _acts.Where(act => act.CoversPossibleOwners && act.Keys.Length > 0).Select(act => (act.Act, act.Keys)))
+            : FamilySurvivalProjection.Unresolved("A.AncientOption", "A.PossibleOwnerContextsUnavailable"),
             FamilySurvivalProjection.Unresolved("A.AncientOption", "AuxiliarySurvivalFailed"), request.SnapshotFingerprint);
         Buffers = [];
         GpuPreparationIssue = !prepareGpu ? "CpuReferenceSelected" : !gpu || gates.Count == 0 ? "GpuPredicateNotAdmitted" : "";

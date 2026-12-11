@@ -34,6 +34,9 @@ internal static partial class EventResultFamily
             AnalyticalCost = new(Id, plan.Capacity, [], "EventLocalExpectedWorkUnavailable"),
             Survival = plan.Survival,
             Obligations = [new(Id, model.Authority.PlayerSlotIndex)],
+            Remainders = Semantics.CustomWorldRules.ClearsDeck(model.CompiledSearch.Context.AppliedCustomRun) &&
+                model.Evaluation.EventResultConditions.Any(c => Semantics.EventResultTransformSemantics.IsTransform(c.Kind))
+                ? [Id + ":CustomRun.EventInitialBasicsRemoved"] : [],
             Issues = plan.GpuPreparationFailureDetail.Length == 0 ? [] :
                 [new("GpuPreparation", "GpuPlanConstructionFailed", plan.GpuPreparationFailureDetail)]
         };

@@ -83,6 +83,10 @@ internal static class FishingRodDrawResearchChecks
                 var physical = FamilyExecutionCoordinator.Plan(request, gpuAvailable: false);
                 Check(physical.OrderedFamilies.Single().FamilyId == FishingRodDrawResearch.Id && !physical.AllConditionsUnfiltered &&
                     physical.FilterRemainders.Count == 0, "research registers actual CPU filtering");
+                var pass = physical.ExecutionOrderUnits.Single().ResolveSurvival(new HashSet<string>()).SurvivalProbability;
+                double expectedPass = current == compiled ? 1d / 55 : 1d / 12;
+                Check(pass.HasValue && Math.Abs(pass.Value - expectedPass) < 1e-12,
+                    "scheduler charges each distinct draw once at its strongest threshold");
                 await using var session = FamilyExecutionCoordinator.Start(request, gpuAvailable: false);
                 await session.Completion.WaitAsync(TimeSpan.FromSeconds(30));
                 var results = new List<SearchCandidate>();

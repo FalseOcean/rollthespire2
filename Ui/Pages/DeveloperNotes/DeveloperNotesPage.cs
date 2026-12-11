@@ -201,7 +201,7 @@ internal sealed partial class DeveloperNotesPage : MarginContainer, IAppPage, IR
 
     public void OpenChapter(string chapterId) => SelectChapter(chapterId);
 
-    internal void ShowExternalLinkResult(string url, bool opened)
+    internal void ShowExternalLinkResult(bool opened)
     {
         if (opened)
         {
@@ -211,8 +211,7 @@ internal sealed partial class DeveloperNotesPage : MarginContainer, IAppPage, IR
         }
         else
         {
-            _articleNotice.Text = JsonUiTextProvider.CreateUi13(_uiText?.LanguageCode ?? "en")
-                .Format("issues.notes_browser_failed", url);
+            _articleNotice.Text = JsonUiTextProvider.CreateUi13(_uiText?.LanguageCode ?? "en").Get("notes.link_copied");
             _articleNotice.Show();
         }
     }

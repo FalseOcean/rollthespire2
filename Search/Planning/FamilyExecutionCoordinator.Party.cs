@@ -16,11 +16,12 @@ public static partial class FamilyExecutionCoordinator
             : FamilyPlanner.PlanSimple(registered, includeCpuAlternatives: true);
 
     private static IReadOnlyList<FilterBodyDescription> CreatePartyFamilies(SearchModel model,
-        FilterExecutionPreferences preferences, bool gpu, bool gpuFloat64)
+        FilterExecutionPreferences preferences, bool gpu, bool gpuFloat64, bool gpuInt64, bool custom)
     {
         var result = new List<FilterBodyDescription>();
         var numerical = gpuFloat64 ? GpuNumericalVariant.NativeFloat64 : GpuNumericalVariant.IntegerRne;
-        if (NeowFamily.TryCreateParty(model, preferences, out var neow, gpu,
+        var unavailable = UnavailableNumerics(gpuFloat64, gpuInt64);
+        if (!custom && NeowFamily.TryCreateParty(model, preferences, out var neow, gpu,
             gpuPlanFactory: gpu && !gpuFloat64 ? NeowFamilyGpuPlan.TryCreateIntegerUnitFloat : null) && neow is not null)
             result.Add(neow);
         var children = model.CompiledSearch.PlayerSearches.Select(p => SearchPreparationCompiler.ForPlayer(model, p)).ToArray();
@@ -62,11 +63,14 @@ public static partial class FamilyExecutionCoordinator
 
         bool CreateShop(SearchModel child, out FilterBodyDescription? body) =>
             MerchantShopColorlessFamily.TryCreate(child, preferences, out body, gpu);
-        bool CreateRelic(SearchModel child, out FilterBodyDescription? body) =>
-            ModernCapsuleRelicFamily.TryCreate(child, preferences, out body, gpu, numerical) ||
-            (NeowReplayPlan.HasCapsule(child) && child.Authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113
+        bool CreateRelic(SearchModel child, out FilterBodyDescription? body)
+        {
+            if (!custom && ModernCapsuleRelicFamily.TryCreate(child, preferences, out body, gpu, numerical)) return true;
+            return !custom && NeowReplayPlan.HasCapsule(child) &&
+                child.Authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113
                 ? CapsuleRelicFamily.TryCreate(child, preferences, out body, gpu, numerical)
-                : RelicFamily.TryCreate(child, preferences, out body, gpu, numerical));
+                : RelicFamily.TryCreate(child, preferences, out body, gpu, numerical);
+        }
         bool CreateAncient(SearchModel child, out FilterBodyDescription? body) =>
             AncientOptionFamily.TryCreate(child, preferences, out body, gpu, numerical);
         bool CreateWorld(SearchModel child, out FilterBodyDescription? body) =>
@@ -88,12 +92,18 @@ public static partial class FamilyExecutionCoordinator
             foreach (var child in sharedOnly ? children.TakeLast(1) : children)
             {
                 if (!create(child, out var body) || body is null) continue;
-                if (!gpu || !gpuFloat64 && !CanRunWithoutFloat64(body))
+                if (!gpu || unavailable != GpuNumericRequirements.None && !RunsWith(body, unavailable))
                 {
                     var cpu = body.CpuAlternatives.FirstOrDefault(candidate => candidate.CpuWorkers == Math.Clamp(preferences.WorkerCount, 1, 32))
                         ?? body.CpuAlternatives.FirstOrDefault();
                     if (cpu is not null) body = cpu;
-                    else if (body.UsesGpu) throw new InvalidOperationException("Party.CpuRealizationMissing:" + body.FamilyId);
+                    else if (body.UsesGpu)
+                    {
+                        if (!gpu) throw new InvalidOperationException("Party.CpuRealizationMissing:" + body.FamilyId);
+                        RuntimeLog.TryBackgroundWarning($"partyFilterNumericUnavailable=true;family={body.FamilyId};" +
+                            $"slot={child.Authority.PlayerSlotIndex};requirements={body.NumericRequirements};remainingQueryOwner=ProductionExact");
+                        continue;
+                    }
                 }
                 stages.Add(new(child.Authority.PlayerSlotIndex, body));
             }

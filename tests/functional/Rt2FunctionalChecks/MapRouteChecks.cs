@@ -108,14 +108,16 @@ internal static class MapRouteChecks
         var below=above with {Comparison=RolltheSpire2.Search.Semantics.StandardMapComparison.AtMost,Value=0};
         Check(Math.Abs(Price(above).Probability!.Value+Price(below).Probability!.Value-1)<1e-12,"Map empirical complementary counts");
         Check(Price(above).Confidence==RolltheSpire2.Search.Selectivity.SearchSelectivityConfidence.Low,"Map is labeled empirical");
-        Check(Price(above with {Value=100}).Probability is null && !Price(above with {Value=100}).ExactlyImpossible,"Zero sample count is not a proof");
+        Check(Price(above with {Value=100}).ExactlyImpossible,"One Act cannot have a hundred elite rooms on one path");
         var total=above with {Scope=0,RouteObjective=true,Metric=RolltheSpire2.Search.Semantics.StandardMapMetric.ReachableMaxElite,Value=0};
-        Check(Math.Abs(Price(total).Probability!.Value-1)<1e-12 && Price(total).Assumptions.Any(a=>a.Contains("NotPairedSeedJointData")),"Total map convolution is explicitly modeled");
+        Check(Price(total).Probability == 1 && Price(total with {Value=2}).Assumptions.Any(a=>a.Contains("NotPairedSeedJointData")),
+            "Nonnegative counts are certain; nontrivial totals use the explicit convolution model");
         Check(Math.Abs(Price(total,above).Probability!.Value-Price(above).Probability!.Value)<1e-12,"Act property paid once inside total histogram model");
         var max=above with {Metric=RolltheSpire2.Search.Semantics.StandardMapMetric.ReachableMaxElite,Value=2};
         Check(Price(above,max).Probability is {} joint && joint<=Price(above).Probability && joint<=Price(max).Probability,"Same-map joint bounded by marginals");
         Check(Price(max,max with {Metric=RolltheSpire2.Search.Semantics.StandardMapMetric.ReachableMaxRest}).Probability is null,"Missing multiple-max projection stays unknown");
-        var unseen=Price(above with {Value=100});
+        var unseen=Price(above with {Value=12});
+        Check(unseen.Probability == null && !unseen.ExactlyImpossible, "No sampled success within room count bounds is not a proof");
         Check(RolltheSpire2.Ui.Pages.Search.QueryWorkbenchFrame.MapProbabilityExplanation(unseen.EvidenceCode,false,true).Contains("没有命中"),"No-sample explanation reaches UI");
         Check(RolltheSpire2.Ui.Pages.Search.QueryWorkbenchFrame.MapProbabilityExplanation(unseen.EvidenceCode,false,false).Contains("does not prove impossibility"),"No-sample is not impossible in English UI");
         var original = Price(above).Probability;

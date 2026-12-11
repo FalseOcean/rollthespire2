@@ -13,6 +13,8 @@ internal sealed record FeedbackBundleRequest(string OutputDirectory, string Rt2D
     internal string? SearchEvidenceJson { get; init; }
     internal string? AnalysisEvidenceJson { get; init; }
     internal string? PlayEvidenceJson { get; init; }
+    internal bool UsesGameLogApi { get; init; }
+    internal string? GameLogText { get; init; }
     internal bool? GodotFileLoggingEnabled { get; init; }
     internal IReadOnlyList<FeedbackInputAttachment> PredictionInputs { get; init; } = [];
 }
@@ -39,8 +41,9 @@ internal static class FeedbackBundle
     internal static FeedbackBundleResult Export(FeedbackBundleRequest request)
     {
         Directory.CreateDirectory(request.OutputDirectory);
+        string token = Guid.NewGuid().ToString("N")[..20];
         string path = Path.Combine(request.OutputDirectory,
-            $"RT2-feedback-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}.zip");
+            $"RT2-feedback-{DateTime.UtcNow:yyyyMMdd-HHmmss}-{token}.zip");
         string pending = path + ".partial";
         var warnings = request.CaptureWarnings.ToList();
         var receipts = new List<Receipt>();
@@ -49,10 +52,13 @@ internal static class FeedbackBundle
         string? currentLogSeed = null;
         var gaps = FeedbackBundleGaps.None;
         SelectLogs("rt2", request.Rt2Directory, "rt2_", ".log", request.CurrentRt2Log);
-        if (!string.IsNullOrWhiteSpace(request.GodotLog))
-            SelectLogs("godot", Path.GetDirectoryName(request.GodotLog)!,
-                Path.GetFileNameWithoutExtension(request.GodotLog), Path.GetExtension(request.GodotLog), request.GodotLog);
-        else warnings.Add("Godot log path unavailable.");
+        if (!request.UsesGameLogApi)
+        {
+            if (!string.IsNullOrWhiteSpace(request.GodotLog))
+                SelectLogs("godot", Path.GetDirectoryName(request.GodotLog)!,
+                    Path.GetFileNameWithoutExtension(request.GodotLog), Path.GetExtension(request.GodotLog), request.GodotLog);
+            else warnings.Add("Godot log path unavailable.");
+        }
         var substitutions = request.PrivatePaths.Where(p => !string.IsNullOrWhiteSpace(p.Key))
             .SelectMany(p => new[] { p, new KeyValuePair<string, string>(p.Key.Replace('\\', '/'), p.Value),
                 new KeyValuePair<string, string>(JsonSerializer.Serialize(p.Key)[1..^1], p.Value) })
@@ -80,6 +86,21 @@ internal static class FeedbackBundle
                 if (request.SearchEvidenceJson is not null) Write("search-evidence.json", request.SearchEvidenceJson);
                 if (request.AnalysisEvidenceJson is not null) Write("analysis-evidence.json", request.AnalysisEvidenceJson);
                 if (request.PlayEvidenceJson is not null) Write("play-evidence.json", request.PlayEvidenceJson);
+                if (request.UsesGameLogApi)
+                {
+                    const string entry = "godot/current.log";
+                    if (request.GameLogText is { Length: > 0 } gameLog)
+                    {
+                        Write(entry, gameLog);
+                        long captured = Encoding.UTF8.GetByteCount(gameLog);
+                        receipts.Add(new(entry, true, captured, captured, null, "complete"));
+                    }
+                    else
+                    {
+                        warnings.Add("ModHelper.GetLogText: current game log unavailable.");
+                        receipts.Add(new(entry, true, 0, 0, null, "unavailable"));
+                    }
+                }
                 var inputReceipts = new Dictionary<string, object>();
                 foreach (FeedbackInputAttachment attachment in request.PredictionInputs)
                 {
@@ -197,9 +218,11 @@ internal static class FeedbackBundle
                     当前编辑条件不等于出错时的查询。每份日志的最近搜索也不一定是出错搜索，请按会话 ID 核对。
                     manifest.json: log selection, snapshot lengths, timestamps and missing/partial evidence.
                     issue-zh.md / issue-en.md: prefilled Chinese/English report bodies for this bundle.
-                    Current logs are included first, followed by recent logs, up to five per source.
-                    RT2 is flushed before capture; Godot contains only data already written to disk.
-                    A running log is read only up to its length when opened; later records are not included.
+                    RT2 is flushed before capture. Current RT2 logs are included first, then up to four recent logs.
+                    On newer game versions, the game supplies a sanitized current log tail of up to 8 MiB.
+                    On older game versions, up to five game logs are read from disk, starting with the current one.
+                    Logs read from disk are bounded at open time; later records are excluded.
+                    新版游戏提供已脱敏的本次游戏日志末尾，最多 8 MiB；旧版从磁盘收集最近最多 5 份。
 
                     No save files are collected. Known local user paths and Steam account numbers are masked;
                     third-party logs may contain other personal information. Review before sharing publicly.
@@ -216,13 +239,14 @@ internal static class FeedbackBundle
                         ["analysis-evidence.json"] = Availability("AnalysisEvidence", request.AnalysisEvidenceJson),
                         ["play-evidence.json"] = Availability("PlayEvidence", request.PlayEvidenceJson)
                     },
-                    Selection = "Current log first, then newest; at most 5 RT2 + 5 Godot logs",
+                    Selection = request.UsesGameLogApi ? "At most 5 RT2 logs and the sanitized current game log tail from ModHelper.GetLogText"
+                        : "Current log first, then newest; at most 5 RT2 + 5 Godot logs",
                     PredictionInputs = inputReceipts, Logs = receipts, Warnings = warnings }, Json));
             }
             File.Move(pending, path);
             long size = new FileInfo(path).Length;
             if (!HasCompleteCurrentLog("rt2/")) gaps |= FeedbackBundleGaps.Rt2Log;
-            if (request.GodotFileLoggingEnabled == false || !HasCompleteCurrentLog("godot/"))
+            if ((!request.UsesGameLogApi && request.GodotFileLoggingEnabled == false) || !HasCompleteCurrentLog("godot/"))
                 gaps |= FeedbackBundleGaps.GodotLog;
             return new(path, size, receipts.Count(x => x.Status == "complete"), warnings.Count, size > AttachmentLimit,
                 chineseIssue, englishIssue) { Gaps = gaps };

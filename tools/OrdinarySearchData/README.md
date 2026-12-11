@@ -23,5 +23,6 @@ The data digest is SHA-256 over the concatenated Brotli resource bytes for that 
 | 0.113.0 | `A6CC282C52B96AD2E01D5692B1144B33AA8E3BA4E969582F648ECB13B2F751D7` | `ecc8c050b615e301c5bbdbc663d13474b7e15a41ca59951d500b995112a54930` |
 | 0.113.1 | `62ECBE91093E1FA862DE4329AAC865209DCB297804CAF0F0520D92D8C0B4A9C3` | `d92efe7e7c5d72cdb4aec3d0d27474c46e014cdd5f368bbf7fdeeb6787ea1771` |
 | 0.114.0 | `DDCEB87905B6096DEB7BE975922E24A53992453675DF26DF545B1C46B1826C5D` | `9ab46cf5384d04f006c2165933a04cc442df723e3d0dbfde4aa76a7e54b33f4b` |
+| 0.115.0 | `395DC11003EA6ABED934D9CE13CEC62C151715B30399A0D7805978A4E3BDBBF0` | `22cca95a63ecccc7872222acc8b341b7154b08f0eddf1b95ec12692386e9994c` |
 
-Every other exact version returns unavailable. The two 0.111 builds each contain five native characters. The three later builds each contain six. All 61 resources together occupy 2,604,907 bytes.
+Every other exact version returns unavailable. The two 0.111 builds each contain five native characters. The four later builds each contain six. All 74 resources together occupy 3,172,904 bytes.

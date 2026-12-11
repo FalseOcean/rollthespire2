@@ -10,20 +10,46 @@ internal static partial class EventResultProbabilityEstimator
     // Alternative branches of the same event share a stream. Until their joint
     // distribution is modeled, retain an unknown estimate instead of multiplying
     // marginals. This never changes execution or the authored predicates.
-    private static bool HasUnpricedOpportunityDependence(IReadOnlyList<EventResultSearchCondition> conditions)
+    private static bool HasUnpricedOpportunityDependence(IReadOnlyList<EventResultSearchCondition> conditions) =>
+        conditions.Any(c => c.Kind == EventResultConditionKind.DollRoomRandomRelic) &&
+        conditions.Any(c => c.Kind == EventResultConditionKind.DollRoomTakeSomeTimeRelic);
+
+    private static SearchSelectivityEstimate RarityJoint(SearchSelectivityInput plan, EventResultSearchCondition[] rows)
     {
-        if (conditions.Any(c => c.Kind == EventResultConditionKind.DollRoomRandomRelic) &&
-            conditions.Any(c => c.Kind == EventResultConditionKind.DollRoomTakeSomeTimeRelic)) return true;
-        var rarity = conditions.Where(c => c.Kind == EventResultConditionKind.EventRelicRarityRoll).ToArray();
-        if (rarity.GroupBy(c => c.TargetKey).Any(g => g.Distinct().Count() > 1)) return true;
-        return rarity.Any(c => c.TargetKey.Entry == "TRIAL") && conditions.Any(c =>
-            c.Kind is EventResultConditionKind.TrialCase or EventResultConditionKind.TrialNondescriptInitialBasicsContains);
+        if (!EventOpportunitySemantics.SupportsProfile(EventResultConditionKind.EventRelicRarityRoll, plan.ProfileId,
+                plan.Authority.VersionResolution.SemanticProfileId))
+            return SearchSelectivityEstimate.Unpriced("Probability.EventResult.OpportunityRulesUnavailable", "No rarity rule for this profile.");
+        var specs = rows.Select(row => (Row: row, Rule: EventOpportunitySemantics.FindRarityOpportunity(row)!)).ToArray();
+        // Branches of one event can observe the same RNG words. Enumerate the
+        // distinct observed positions once (at most three in the native rules).
+        int first = specs.Min(s => EventRelicRarityProjector.PrefixDraws(s.Rule.Branch));
+        int length = specs.Max(s => EventRelicRarityProjector.PrefixDraws(s.Rule.Branch) + s.Rule.RollCount) - first;
+        var draws = new EffectRelicRarity[length];
+        double common = FloatBelowProbability(.5f), combined = FloatBelowProbability(.83f);
+        double Visit(int position)
+        {
+            if (position == length)
+                return specs.All(s => EventOpportunitySemantics.MatchesRolledRarities(s.Row,
+                    draws.AsSpan(EventRelicRarityProjector.PrefixDraws(s.Rule.Branch) - first, s.Rule.RollCount))) ? 1 : 0;
+            draws[position] = EffectRelicRarity.Common;
+            double p = common * Visit(position + 1);
+            draws[position] = EffectRelicRarity.Uncommon;
+            p += (combined - common) * Visit(position + 1);
+            draws[position] = EffectRelicRarity.Rare;
+            return p + (1 - combined) * Visit(position + 1);
+        }
+        double probability = Visit(0);
+        if (specs.Any(s => s.Rule.Branch == EventRelicRarityBranch.MerchantGuilty)) probability /= 3;
+        return SearchSelectivityEstimate.Exact(probability, SearchSelectivityMethod.ConditionalChain,
+            SearchSelectivityCoverage.ExactRequestedConjunction, SearchSelectivityDependencyClass.SharedContinuation,
+            "Probability.EventResult.SharedRarityRolls", "One rarity per distinct event-local draw; the Trial case is paid once.");
     }
 
     private static SearchSelectivityEstimate? EstimateOpportunity(SearchSelectivityInput plan, EventResultSearchCondition condition)
     {
-        if ((EventOpportunitySemantics.IsEventLocalOpportunity(condition.Kind) ||
-             condition.Kind == EventResultConditionKind.CrystalSphereRewards) &&
+        if (condition.Kind == EventResultConditionKind.CrystalSphereRewards)
+            return CrystalSphereProbability.Estimate(plan, [condition]);
+        if (EventOpportunitySemantics.IsEventLocalOpportunity(condition.Kind) &&
             !EventOpportunitySemantics.SupportsProfile(condition.Kind, plan.Authority.ProfileId,
                 plan.Authority.VersionResolution.SemanticProfileId))
             return SearchSelectivityEstimate.Unpriced("Probability.EventResult.OpportunityRulesUnavailable",
@@ -58,14 +84,6 @@ internal static partial class EventResultProbabilityEstimator
                 };
                 if (condition.RelicRarityBranch == EventRelicRarityBranch.MerchantGuilty) probability /= 3;
                 break;
-            case EventResultConditionKind.CrystalSphereRewards:
-                if (condition.CrystalDivinations < CrystalSphereSeedSearch.MinimumRelicDivinations && condition.RelicRarity.HasValue)
-                    return SearchSelectivityEstimate.Exact(0, SearchSelectivityMethod.StructuralAssignment,
-                        SearchSelectivityCoverage.ExactRequestedPredicate, SearchSelectivityDependencyClass.StructuralDependence,
-                        "Probability.EventResult.CrystalRelicRequiresFourMoves",
-                        "A 4x4 relic has four corners; each native reveal reaches at most one, so three moves cannot complete it.");
-                return SearchSelectivityEstimate.Unpriced("Probability.EventResult.CrystalGeometryUnpriced",
-                    "Same-board attainable reward combinations are solved per candidate; no measured seed probability is available.");
             default:
                 return null;
         }

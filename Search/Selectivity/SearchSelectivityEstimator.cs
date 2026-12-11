@@ -757,12 +757,11 @@ internal static class SearchSelectivityEstimator
 
     private static SearchSelectivityEstimate EstimateWorld(SearchSelectivityInput plan)
     {
-        if (ProbabilitySemanticProjection.From(plan).NumericalFilter.EncounterQueues.Count > 0)
-            return SearchSelectivityEstimate.Unpriced("Probability.EncounterQueue.Unpriced", "Initial encounter queues include shared no-repeat tags and refill ordering; no joint estimator is available.");
         bool hasAncient = AncientProbabilityEstimator.HasConditions(plan.CompiledSearch.NormalizedQuery);
         bool hasBossOrEvent = ProbabilitySemanticProjection.From(plan).NumericalFilter.BossFilters.Any(item => !item.IsEmpty) ||
                               ProbabilitySemanticProjection.From(plan).NumericalFilter.BossOrdinalFilters.Any(item => !item.IsEmpty) ||
-                              ProbabilitySemanticProjection.From(plan).NumericalFilter.EventSequenceConditions.Any(item => !item.IsEmpty);
+                              ProbabilitySemanticProjection.From(plan).NumericalFilter.EventSequenceConditions.Any(item => !item.IsEmpty) ||
+                              plan.CompiledSearch.NormalizedQuery.EncounterQueues.Count > 0;
         if (hasAncient && !hasBossOrEvent)
         {
             JointSelectivityResult? ancient = AncientProbabilityEstimator.Estimate(plan);

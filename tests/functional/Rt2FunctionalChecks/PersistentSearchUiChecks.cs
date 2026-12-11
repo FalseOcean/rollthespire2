@@ -19,7 +19,7 @@ namespace RolltheSpire2.Tests.FastSearch;
 
 internal static class PersistentSearchUiChecks
 {
-    internal static int Run()
+    public static async Task<int> RunAsync()
     {
         var runtime = NativeWorkbenchCheckEnvironment.Initialize("PersistentSearch");
         var scene = new Control { Size = new(1600, 900) };
@@ -69,7 +69,7 @@ internal static class PersistentSearchUiChecks
         }
         try
         {
-            store.Runtime.Start(draft, runtime, 100000, 2, menu.GetTree());
+            await store.Runtime.StartAsync(draft, runtime, 100000, 2, menu.GetTree());
             menu.CleanupForTopLevelClose();
             var session = Session();
             if (!session.PlayingBudget) throw new Exception("Closing the menu did not reduce the search budget");
@@ -90,7 +90,7 @@ internal static class PersistentSearchUiChecks
             if (store.Runtime.SessionProgress?.State != SearchRunState.Cancelled) throw new Exception("In-run stop failed");
             overlay.Free();
 
-            store.Runtime.Start(draft, runtime, 1, 1, menu.GetTree());
+            await store.Runtime.StartAsync(draft, runtime, 1, 1, menu.GetTree());
             menu.CleanupForTopLevelClose();
             WaitFor(() => !store.Runtime.Receiving);
             overlay = OpenRunSearch();

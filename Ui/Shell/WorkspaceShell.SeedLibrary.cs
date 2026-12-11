@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using Godot;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Ui.Persistence;
@@ -13,7 +14,7 @@ internal sealed partial class WorkspaceShell
     private CardCollectionStore? _cardCollections;
 
     private CardCollectionStore CardCollections => _cardCollections ??= new(
-        Path.Combine(_persistenceDirectory, "RolltheSpire2", "state"));
+        PlayerDataFiles.StateDirectory(_persistenceDirectory));
 
     private void InitializeLibraryNavigation()
     {
@@ -67,7 +68,7 @@ internal sealed partial class WorkspaceShell
 
     private void InitializeSeedLibrary(string userDataDirectory)
     {
-        var store = new SeedLibraryStore(Path.Combine(userDataDirectory, "RolltheSpire2", "state"));
+        var store = new SeedLibraryStore(PlayerDataFiles.StateDirectory(userDataDirectory));
         _seedLibrary = new(store, _references is null ? null : _persistence, _languageCode, CardCollections,
             _runtime.Detection.NormalizedVersion) { Visible = false };
         // The in-run prediction page can save a favorite without opening Search.

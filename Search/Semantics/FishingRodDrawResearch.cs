@@ -34,6 +34,9 @@ internal static class FishingRodDrawResearch
     internal static string OutcomeIdentity(IReadOnlyList<FishingRodDrawRequirement> rows) => string.Join(';',
         rows.Select(row => FormattableString.Invariant($"call{row.DrawOrdinal}={row.PoolSize}/{row.PoolSize}")));
 
+    internal static double LastSlotProbability(IReadOnlyList<FishingRodDrawRequirement> normalized) =>
+        normalized.Aggregate(1d, (p, row) => p / row.PoolSize);
+
     internal static bool Matches(ulong rootHash, IReadOnlyList<FishingRodDrawRequirement> rows)
     {
         var stream = new Xoshiro256StarStar(unchecked(rootHash + StreamSalt));

@@ -78,8 +78,14 @@ internal static partial class UiSurfaceChecks
                 store.SaveCheckpoint(finished, continuation, 88, targetHistory: first.History, targetBatch: first.Batch);
                 frame.ShowCurrentSessionResults();
                 await Frames();
-                Check(LabelWith(text.Format("workflow.result_history_limit", 30)) && LabelWith(text.Get("workflow.validation_unknown")) &&
-                    !LabelWith(text.Get("workflow.incomplete_warning")) && ButtonWith(pending.Seed), "quota, unknown verdict and pending seed");
+                Check(LabelWith(text.Format("workflow.result_history_limit", 30)) && ButtonWith(pending.Seed), "history limit and pending seed");
+                Check(!LabelWith(text.Get("workflow.validation_unknown")), "thirty confirmed results fill the first page");
+                var nextPage = rows.FindChildren("*", "Button", true, false).OfType<Button>()
+                    .Single(button => button.IsVisibleInTree() && button.Text == (language == "zh" ? "下一页" : "Next"));
+                nextPage.EmitSignal(BaseButton.SignalName.Pressed);
+                await Frames();
+                Check(LabelWith(text.Get("workflow.validation_unknown")) && !LabelWith(text.Get("workflow.incomplete_warning")),
+                    "the unverified seed remains accessible on the next page");
                 store.FlushWorkspace();
                 var other = draft with { Ascension = draft.Ascension == 0 ? 1 : 0 };
                 var second = store.PrepareResultWorkspace("B", other, context);

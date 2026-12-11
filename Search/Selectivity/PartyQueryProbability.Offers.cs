@@ -39,7 +39,8 @@ internal static partial class PartyQueryProbability
         double sum = 0, compensation = 0;
         var assumptions = new HashSet<string>();
         var missing = new HashSet<string>();
-        JointSelectivityResult? baseline = null;
+        List<JointSelectivityComponent>? invariant = null;
+        SearchSelectivityConfidence? confidence = null;
         void Visit(int index, HashSet<ModelKey> excluded, int sign)
         {
             if (all.Any(excluded.Contains)) return;
@@ -51,7 +52,14 @@ internal static partial class PartyQueryProbability
                 return;
             }
             var result = Evaluate([], excluded);
-            baseline ??= result;
+            confidence ??= result.Confidence;
+            // An inclusion/exclusion term uses a different initial offer filter.
+            // Only unchanged local factors describe every one of those terms.
+            if (invariant is null)
+                invariant = result.KnownComponents.Where(c => c.Probability.HasValue &&
+                    c.Condition != nameof(SearchSelectivityDomain.Neow) && c.Id != "shared:capsule-relic-cur").ToList();
+            else invariant.RemoveAll(c => !result.KnownComponents.Any(other => c.Id == other.Id &&
+                c.Condition == other.Condition && c.Probability == other.Probability && c.AuthoritySource == other.AuthoritySource));
             assumptions.UnionWith(result.Assumptions);
             if (result.Probability is not { } p)
             { missing.UnionWith(result.UnknownComponents.DefaultIfEmpty(result.EvidenceCode)); return; }
@@ -61,12 +69,12 @@ internal static partial class PartyQueryProbability
         Visit(0, banned, 1);
         if (missing.Count > 0) return JointSelectivityResult.Partial("Probability.Party.InitialOfferConjunctionPartial",
             "A personal conditional term lacks its probability authority.", "Inclusion/exclusion of complete personal-query terms",
-            [], missing.ToArray(), assumptions: assumptions.ToArray());
+            invariant ?? [], missing.ToArray(), assumptions: assumptions.ToArray());
         return JointSelectivityResult.Exact(Math.Clamp(sum, 0, 1), JointSelectivityCombinationMethod.FiniteMixture,
             "Probability.Party.InitialOfferConjunction", "Every initial offer Any clause is required on the same three offers.",
             "Sum (-1)^|S| P(personal query and none of the Any groups in S)",
-            components: baseline?.KnownComponents, assumptions: assumptions.ToArray())
-            with { Confidence = baseline?.Confidence ?? SearchSelectivityConfidence.Medium };
+            components: invariant, assumptions: assumptions.ToArray())
+            with { Confidence = confidence ?? SearchSelectivityConfidence.Medium };
     }
 
 }

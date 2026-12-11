@@ -92,7 +92,7 @@ internal sealed record FamilyExecutionPlan(
 /// <summary>Orders necessary filters by the local cost per expected rejection.</summary>
 internal static class FamilyPlanner
 {
-    internal const string SelectionPolicyId = "FamilyPlanner.GreedyUnitEliminationCost.20261026.v2";
+    internal const string SelectionPolicyId = "FamilyPlanner.GreedyUnitEliminationCost.20261210.v3";
 
     // Project the cost and survival of an order the caller has already chosen.
     // Conditional input references use the coverage passed at each position.
@@ -216,7 +216,8 @@ internal static class FamilyPlanner
         }
         var decisions = new List<string> { "GreedyUnitCostPerRejectedCandidate;DenseEntryThenCompact;NoCompleteSuffixQuoteRequired",
             "NoPermutationOrCpuGpuCombinationEnumeration;NoTargetKRootHorizonOrExactTailPriceRequired",
-            "CpuAlternativesRequirePricedRegisteredBodyInSameInputRole;UnknownNotInfinity" };
+            "CpuAlternativesRequirePricedRegisteredBodyInSameInputRole;UnknownNotInfinity",
+            "UnresolvedSurvivalScoreLowerBound=QuotedCostPerInput;MissingPriceKeepsRegistrationOrder" };
         while (remaining.Count > 0)
         {
             bool compact = ordered.Count > 0;

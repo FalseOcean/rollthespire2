@@ -64,6 +64,8 @@ internal sealed record SeedLibraryResultProvenance(bool IsUnverified, bool IsUnf
     public MapSearchProvenance? MapSearch { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CustomOpeningAward[]? CustomOpening { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CombatRewardOpeningChoice[]? RewardOpenings { get; init; }
     public IReadOnlyList<PersistedMapRouteWitness> MapRouteWitnesses { get; init; } = [];
     private IReadOnlyList<PersistedTreasureSource> _treasureSources = [];
     public IReadOnlyList<PersistedTreasureSource> TreasureSources
@@ -81,14 +83,14 @@ internal sealed record SeedLibraryResultProvenance(bool IsUnverified, bool IsUnf
             ReplayEstimate = result.ReplayEstimate, MapSearch = result.MapSearch, SourceSeed = result.Seed, SourceEnvironmentFingerprint = origin?.EnvironmentFingerprint ?? "",
             SourceContextIdentity = result.Context is { } context ? SeedLibraryStore.ContextIdentity(result.Seed, context) : "",
             TreasureSources = result.TreasureSources.ToArray(), MapRouteWitnesses = result.MapRouteWitnesses.ToArray(),
-            CustomOpening = result.CustomOpening };
+            CustomOpening = result.CustomOpening, RewardOpenings = result.RewardOpenings };
     internal static SeedLibraryResultProvenance From(SearchCandidate result, SeedQueryAssociation? origin) => new(
         result.IsUnverified, result.IsUnfiltered, result.ValidationDisposition, result.ValidationIssue,
         result.SupportScope, origin?.QueryKey ?? "", origin?.SearchRecordId ?? "")
         { TrialEvidence = result.ValidationDisposition == SearchDisposition.Match ? FavoriteTrialEvidence.Unaffected : FavoriteTrialEvidence.Unrecorded,
             ReplayEstimate = result.Evaluation.ReplayEstimate, MapSearch = result.MapSearch, SourceSeed = result.Seed, SourceEnvironmentFingerprint = origin?.EnvironmentFingerprint ?? "",
             TreasureSources = SearchResultProjection.TreasureSources(result), MapRouteWitnesses = MapRouteWitnessProjection.FromCandidate(result),
-            CustomOpening = SearchResultProjection.CustomOpening(result) };
+            CustomOpening = SearchResultProjection.CustomOpening(result), RewardOpenings = SearchResultProjection.RewardOpenings(result) };
     internal SeedLibraryResultProvenance ForContext(string seed, SeedLibraryContext context) => this with
     {
         AppliesToCurrentContext = AppliesToCurrentContext &&
@@ -235,7 +237,7 @@ internal sealed class SeedLibraryStore
         int index = _user.FindIndex(e => e.Id == id);
         if (index < 0) return false;
         string path = PathFor(id);
-        try { if (File.Exists(path)) File.Delete(path); }
+        try { if (PlayerDataFiles.Exists(path)) PlayerDataFiles.Delete(path); }
         catch (Exception ex)
         {
             RuntimeLog.WarnException("seedLibraryDeleteFailed=true;path=" + path, ex);
@@ -248,12 +250,12 @@ internal sealed class SeedLibraryStore
 
     private void Load()
     {
-        if (!Directory.Exists(_directory)) return;
+        if (!PlayerDataFiles.DirectoryExists(_directory)) return;
         var identities = new HashSet<string>(StringComparer.Ordinal);
         string[] paths;
         try
         {
-            paths = Directory.EnumerateFiles(_directory, "*.json").OrderBy(p => p, StringComparer.Ordinal).ToArray();
+            paths = PlayerDataFiles.GetFiles(_directory, "*.json").OrderBy(p => p, StringComparer.Ordinal).ToArray();
         }
         catch (Exception ex)
         {
@@ -266,7 +268,7 @@ internal sealed class SeedLibraryStore
         {
             try
             {
-                SeedLibraryEntry entry = Read(File.ReadAllText(path), SeedLibrarySource.User);
+                SeedLibraryEntry entry = Read(PlayerDataFiles.ReadAllText(path), SeedLibrarySource.User);
                 if (_paths.ContainsKey(entry.Id)) throw new InvalidDataException("SeedLibraryDuplicateId");
                 if (entry.Context is not null && !identities.Add(Identity(entry.Seed, entry.Context)))
                     throw new InvalidDataException("SeedLibraryDuplicateContext");
@@ -301,7 +303,7 @@ internal sealed class SeedLibraryStore
                 ResultProvenance = entry.ResultProvenance, ManualSaveEnvironment = entry.ManualSaveEnvironment,
                 SavedQueries = entry.SavedQueries.Count == 0 ? null : entry.SavedQueries };
         string path = PathFor(entry.Id);
-        AtomicFile.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(document, Json));
+        PlayerDataFiles.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(document, Json));
         _paths[entry.Id] = path;
     }
 

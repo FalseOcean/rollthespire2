@@ -533,7 +533,8 @@ internal static class FamilyAllocationPricingChecks
                     bonesRevision += NeowCapsuleNicheContinuation.Revision;
                 foreach (bool skip in new[] { false, true })
                 {
-                    var selected = FamilyExecutionCoordinator.Plan(request with { RunOptions = request.RunOptions with { SkipExactValidation = skip } }, true);
+                    var selected = FamilyExecutionCoordinator.Plan(request with { RunOptions = request.RunOptions with { SkipExactValidation = skip } },
+                        gpuAvailable: true, gpuFloat64Available: true);
                     var first = selected.Stages.First();
                     Check(first.Family.UsesGpu && first.Family.InputModes == FilterInputModes.Dense &&
                         (fixture.Bones ? first.ConditionPerformance.PhysicalImplementationRevision == bonesRevision && first.Family.PhysicalRevision == bonesRevision :
@@ -549,7 +550,7 @@ internal static class FamilyAllocationPricingChecks
                     "Restricted backend never reconstructs an unavailable native coupled body");
                 string control = fixture.Bones ? "RT2_BONES_CAPSULE_BOUNDARY" : "RT2_DIRECT_CAPSULE_EXPERIMENT";
                 Environment.SetEnvironmentVariable(control, fixture.Bones ? "local" : "fused");
-                var explicitPlan = FamilyExecutionCoordinator.Plan(request, true);
+                var explicitPlan = FamilyExecutionCoordinator.Plan(request, gpuAvailable: true, gpuFloat64Available: true);
                 Check(!explicitPlan.AllowSmallCandidateExact && explicitPlan.RankingAuthority == FamilyPlannerRankingAuthority.UnpricedPhysicalTrial,
                     "Explicit numerical trial directly selects its body without an early Exact policy");
                 Environment.SetEnvironmentVariable(control, null);
@@ -1450,9 +1451,13 @@ internal static class FamilyAllocationPricingChecks
             (legacy with { Evaluation = SearchQueryEvaluation.Match() }).ValidationDisposition == SearchDisposition.Match,
             "Explicit skipped and confirmed evaluations retain distinct candidate interpretation");
         var limited = Run([SearchDisposition.Unknown, SearchDisposition.Unsupported, SearchDisposition.Match], 2);
-        check(limited.Progress.State == SearchRunState.Completed && limited.Candidates.Length == 2 &&
-            limited.Progress.MatchCount == 0 && limited.Progress.UnverifiedCandidateCount == 2 && limited.Progress.DeliveredCandidateCount == 2,
-            "Target stops at actual unresolved deliveries without waiting for confirmed matches");
+        check(limited.Progress.State == SearchRunState.Completed && limited.Cursor == 4 && limited.Candidates.Length == 4 &&
+            limited.Progress.MatchCount == 2 && limited.Progress.TargetCandidateCount == 2 && limited.Progress.UnverifiedCandidateCount == 2,
+            "Two unresolved candidates leave both target slots available for the later confirmed seeds");
+        var noHits = Run([SearchDisposition.Unknown], 1);
+        check(noHits.Cursor == 4 && noHits.Progress.ScannedCount == 4 && noHits.Candidates.Length == 1 &&
+            noHits.Progress.TargetCandidateCount == 0 && noHits.Progress.State == SearchRunState.Completed,
+            "An all-unknown interval completes the scan, keeping a bounded sample without target credit");
         var withoutPayload = Run([SearchDisposition.Match], 1, "missingMatch");
         check(withoutPayload.Progress.MatchCount == 1 && withoutPayload.Candidates.Length == 1 &&
             withoutPayload.Candidates[0].Facts is null && !withoutPayload.Candidates[0].IsUnverified &&

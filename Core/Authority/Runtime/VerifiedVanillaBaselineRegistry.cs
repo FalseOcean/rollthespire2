@@ -31,7 +31,17 @@ internal static class VerifiedVanillaBaselineRegistry
             VerificationEvidence = "Stable111Schema1:2026-11-20:captured-seven-domains-and-unlock-universe-match-0.111.0"
         },
         VerifiedVanillaBaselineBeta113Schema1.Value,
-        VerifiedVanillaBaselineBeta114Schema1.Value
+        VerifiedVanillaBaselineBeta114Schema1.Value,
+        VerifiedVanillaBaselineBeta114Schema1.Value with
+        {
+            GameVersion = "0.115.0",
+            DomainHashes = new Dictionary<string, string>(VerifiedVanillaBaselineBeta114Schema1.Value.DomainHashes, StringComparer.Ordinal)
+            {
+                [RuntimeAuthorityDomains.Cards] = "e346baaba4a40cb73a330964b32602a5c73271316bf058d4c0d33f2833ae9c46"
+            },
+            OverallSemanticHash = "1e06b71df17c6808e7856a93248e27bab152efc1244ab1de918fc9947a0ec321",
+            VerificationEvidence = "Vanilla115Schema1:5b7e59a8:2026-12-11:candidate-sha256=62e399e7fd6c80464b38b8182b40582c3b141fb7f851bff990fc4ace7b1cf78a"
+        }
     };
 
     public static IReadOnlyList<VerifiedVanillaBaseline> GetAll() => Entries;

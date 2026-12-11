@@ -177,9 +177,9 @@ internal sealed partial class NeowFamilyGpuExecutor
             if (checkpoint && stage == 0)
             {
                 // Every feasible pickup order needs one of the compiled first-draw intervals.
-                const string dense = "if (leafy_pre_gate(root) && rt2_interval_curse(root))";
+                const string dense = "leafy_pre_gate(root) && rt2_interval_curse(root)";
                 if (!source.Contains(dense, StringComparison.Ordinal)) throw new InvalidOperationException("N.LeafyStrikeCheckpointDenseSeam");
-                source = source.Replace(dense, "if (rt2_interval_leafy(root))", StringComparison.Ordinal);
+                source = source.Replace(dense, "rt2_interval_leafy(root)", StringComparison.Ordinal);
             }
             else if (stage == 4 && stage == leafyCheckpointStage)
             {

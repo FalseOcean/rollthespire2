@@ -1181,8 +1181,8 @@ public static class NormalCombatRewardSequencePredictor
         var output = new List<OpeningRewardContinuation>();
         foreach (NeowChoiceResult choice in choices.OrderBy(choice => choice.SlotIndex))
         {
-            IReadOnlyList<OpeningRewardContinuation> routes = choice.OpeningRewardContinuations?.Routes ??
-                OpeningRewardContinuationAnalysis.Unknown(
+            var routes = choice.OpeningRewardContinuations?.Routes is { Count: > 0 } observed
+                ? observed : OpeningRewardContinuationAnalysis.Unknown(
                     choice.RelicKey,
                     "OpeningRewardContinuationMissingForChoice",
                     choice.EffectEvidenceCode).Routes;

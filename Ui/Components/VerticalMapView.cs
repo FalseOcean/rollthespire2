@@ -40,10 +40,6 @@ internal sealed partial class VerticalMapView : Control
         _highlight = Array.Empty<MapPosition>(); _stroke.Clear(); _resolvedRooms.Clear();
         _currentPosition = null; _previewRooms.Clear();
         _map = map; _bossIcons = bosses; _ancientIcon = ancient; _text = text;
-        // In the scrollable overview rail, extra controls and longer acts need
-        // more paper, while the room icons keep the same reading size.
-        if (PreferredRoomSize > 0)
-            CustomMinimumSize = new(0, Mathf.Ceil(VerticalPadding + map.Points.Max(p => p.Position.Row) * PreferredRoomSize / RoomFraction));
         DrawMap();
     }
     internal void SetWalkedRoute(Persistence.SeenAct? seen)

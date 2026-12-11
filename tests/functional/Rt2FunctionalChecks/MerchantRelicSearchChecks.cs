@@ -15,6 +15,7 @@ using RolltheSpire2.Search.Compilation;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Runtime;
+using RolltheSpire2.Search.Selectivity;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Tests.FastSearch;
 using RolltheSpire2.Ui.Persistence;
@@ -76,6 +77,15 @@ internal static class MerchantRelicSearchChecks
             for (int i = 5; i < 42; ++i) nativeShops.NextFloat();
         }
         Check113Bags(authority, root.RootHash);
+        JointSelectivityResult Odds(SearchQuery q) => JointSelectivityEstimator.EstimateQuery(
+            SearchSelectivityInput.From(SearchCompiler.Compile(q, context)));
+        var firstOdds = Odds(SearchQuery.Empty with { MerchantRelicConditions = [new(1, 1, left)] });
+        Check(firstOdds.Probability is > 0 and < 1, "first ordinary shelf has pool-based probability: " +
+            string.Join(",", firstOdds.UnknownComponents));
+        var windowOdds = Odds(SearchQuery.Empty with { MerchantRelicConditions = [new(1, 2, left)] });
+        Check(windowOdds.Probability >= firstOdds.Probability, "enlarging an ordinary shop window preserves prior successes");
+        var disjoint = Odds(SearchQuery.Empty with { MerchantRelicConditions = [new(1,1,left),new(3,3,left)] });
+        Check(disjoint.ExactlyImpossible, "the same unique ordinary relic cannot reappear two shops later");
         CheckRawTailGate(authority);
         CheckRelicPoolCapture();
         Check113PotionStock();

@@ -52,7 +52,7 @@ internal sealed class CardCollectionStore
         {
             // Directory.Exists hides access failures; enumerate directly so their
             // actual causes remain visible, while a never-created store is normal.
-            paths = Directory.GetFiles(_directory, "*.json", SearchOption.TopDirectoryOnly);
+            paths = PlayerDataFiles.GetFiles(_directory, "*.json");
             Array.Sort(paths, StringComparer.Ordinal);
         }
         catch (DirectoryNotFoundException) { return; }
@@ -65,7 +65,7 @@ internal sealed class CardCollectionStore
         {
             try
             {
-                byte[] bytes = File.ReadAllBytes(path);
+                byte[] bytes = PlayerDataFiles.ReadAllBytes(path);
                 CardCollectionSnapshot snapshot = Read(bytes);
                 if (_entries.ContainsKey(snapshot.Id))
                     throw new InvalidDataException("Duplicate card collection id: " + snapshot.Id);
@@ -97,7 +97,7 @@ internal sealed class CardCollectionStore
                 SchemaVersion = SchemaVersion, Id = saved.Id, Name = saved.Name,
                 Revision = saved.Revision, Cards = detached, UpdatedAtUtc = saved.UpdatedAtUtc
             }, _json);
-            AtomicFile.WriteAllBytes(path, bytes);
+            PlayerDataFiles.WriteAllBytes(path, bytes);
             _entries[saved.Id] = new(saved, path, bytes);
         }
         catch (Exception exception)
@@ -114,7 +114,7 @@ internal sealed class CardCollectionStore
         try
         {
             EnsureUnchanged(entry, entry.Path);
-            File.Delete(entry.Path);
+            PlayerDataFiles.Delete(entry.Path);
             _entries.Remove(id);
             return true;
         }
@@ -131,9 +131,9 @@ internal sealed class CardCollectionStore
         // Refresh is an explicit way to observe external edits before retrying.
         if (previous is null)
         {
-            if (File.Exists(path)) throw new IOException("Card collection path already exists: " + path);
+            if (PlayerDataFiles.Exists(path)) throw new IOException("Card collection path already exists: " + path);
         }
-        else if (!File.ReadAllBytes(path).AsSpan().SequenceEqual(previous.Bytes))
+        else if (!PlayerDataFiles.ReadAllBytes(path).AsSpan().SequenceEqual(previous.Bytes))
             throw new IOException("Card collection file changed; refresh before editing: " + path);
     }
 

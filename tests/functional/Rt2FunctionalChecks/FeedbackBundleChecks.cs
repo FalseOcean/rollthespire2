@@ -130,6 +130,28 @@ internal static class FeedbackBundleChecks
             "old diagnostics do not claim evidence is missing from the current bundle");
         var disabledLogging = FeedbackBundle.Export(request with { GodotFileLoggingEnabled = false });
         Check(disabledLogging.Gaps == FeedbackBundleGaps.GodotLog, "old game log is not claimed as evidence from the current run");
+        string apiLogText = "[...truncated, showing last ~8 MB...]\n<game user data>/example 你好\n";
+        var apiLog = FeedbackBundle.Export(request with { UsesGameLogApi = true, GameLogText = apiLogText });
+        using (var zip = ZipFile.OpenRead(apiLog.Path))
+        using (var log = new StreamReader(zip.GetEntry("godot/current.log")!.Open()))
+        using (var manifest = JsonDocument.Parse(zip.GetEntry("manifest.json")!.Open()))
+        {
+            Check(apiLog.Logs == 6 && apiLog.Gaps == FeedbackBundleGaps.None && log.ReadToEnd() == apiLogText,
+                "sanitized current game log tail is included verbatim");
+            Check(zip.Entries.Count(e => e.FullName.StartsWith("godot/", StringComparison.Ordinal)) == 1 &&
+                manifest.RootElement.GetProperty("Selection").GetString()!.Contains("ModHelper.GetLogText"),
+                "game log API bypasses the legacy file path and reports its source");
+        }
+        var unavailableApiLog = FeedbackBundle.Export(request with { UsesGameLogApi = true });
+        using (var zip = ZipFile.OpenRead(unavailableApiLog.Path))
+        using (var manifest = JsonDocument.Parse(zip.GetEntry("manifest.json")!.Open()))
+        {
+            Check(unavailableApiLog.Logs == 5 && unavailableApiLog.Gaps == FeedbackBundleGaps.GodotLog &&
+                !zip.Entries.Any(e => e.FullName.StartsWith("godot/", StringComparison.Ordinal)), "no raw fallback for unavailable modern game log");
+            Check(manifest.RootElement.GetProperty("Logs").EnumerateArray().Any(log =>
+                log.GetProperty("Entry").GetString() == "godot/current.log" && log.GetProperty("Status").GetString() == "unavailable"),
+                "unavailable sanitized game log is recorded separately from complete RT2 logs");
+        }
         string blocked = Path.Combine(root, "not-a-directory"); File.WriteAllText(blocked, "keep");
         bool failed = false;
         try { FeedbackBundle.Export(request with { OutputDirectory = blocked }); } catch (IOException) { failed = true; }

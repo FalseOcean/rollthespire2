@@ -20,10 +20,9 @@ internal static class StandardMapFamily
         bool preferGpu = false, bool float64Available = true)
     {
         var lossy = MapLossyPlan.Create(model, preferences.MapLossy);
-        bool int64Available = FamilyDeviceProfileFoundation.Initialization.Capture().VulkanCapabilities?.ShaderInt64 != false;
-        bool gpu = lossy.Enabled && preferGpu && float64Available && int64Available;
+        bool gpu = lossy.Enabled && preferGpu && float64Available;
         string reason = !preferGpu ? "CpuSelectedOrGpuUnavailable" : !float64Available ? "Float64Unavailable" :
-            !int64Available ? "Int64Unavailable" : lossy.Enabled ? "GpuSelected" : lossy.Reason;
+            lossy.Enabled ? "GpuSelected" : lossy.Reason;
         var plan = new StandardMapFilterPlan(model.CompiledSearch.NormalizedQuery.StandardMaps,
             model.CompiledSearch.NormalizedQuery.StandardMapRoutes.Select(c => (c.Act, c.ToSequenceQuery())).ToArray(),
             model.Ascension, model.Authority.PlayersCount, lossy, model.CompiledSearch.NormalizedQuery.ElitePrefixResearch,

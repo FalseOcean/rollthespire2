@@ -72,21 +72,21 @@ internal static class FamilyComputationBoundaryChecks
             var measuredRequest = Request(SearchQuery.Empty with { CombatCardRewards = new(6,
                 CombatRewardSequenceOrderMode.Ordered, [null, null, null, null, null, card]) },
                 options: new("000000000000", 1 << 24, 30, curve.Key.ConfiguredWorkers));
-            var measuredFamily = FamilyExecutionCoordinator.CreateRegisteredFamilies(measuredRequest)
+            var measuredFamily = FamilyExecutionCoordinator.CreateRegisteredFamilies(measuredRequest, gpuAvailable: true, gpuFloat64Available: true)
                 .Single(body => body.FamilyId == "C.CombatReward");
             var publicGeometry = new FamilyPhysicalQuoteRequest(false, false, 1 << 24);
             var publicQuote = measuredFamily.QuotePhysicalWork(publicGeometry);
             var original = curve.Points.Single(p => p.N == 1 << 24);
             var historical = new FamilyCanonicalCostSnapshot(asset.Rows, asset.CompleteCallCurves)
                 .Quote(curve.Key with { RootWindow = 1 << 24 }, publicGeometry);
-            // The current unpinned Dense body owns the FT03 real-neutral proof,
-            // carry hashing and compiled identity facts. None relabels the old knot.
+            // With exact neutral reward inputs, the GPU compares the cards and Exact
+            // checks that the menu offers a qualifying opening for each survivor.
             const string historicalPhysical = "C.CombatReward.Gpu.NeutralHotLoop.Dense.CanonicalAbi1Ready.20260907.v1";
-            string currentPhysical = "C.CombatReward.Gpu.NeutralHotLoop" + CombatRewardNeutralWitness.Revision +
+            string currentPhysical = "C.CombatReward.Gpu.NeutralHotLoop" +
                 ".DenseCarry8.20261030.v1.Dense.CanonicalAbi1Ready.20260907.v1" +
                 NeowIdentityOfferFacts.Revision + GpuRngRotation.Revision;
-            Check(new CombatRewardReplay(measuredRequest.Model).UsesNeutralWitness,
-                "the actual unpinned body retains its real-neutral proof rather than borrowing the old synthetic knot");
+            Check(measuredRequest.Model.CombatRewardRoutePolicy.IsUnpinned && !new CombatRewardReplay(measuredRequest.Model).UsesNeutralWitness,
+                "an unpinned solo card search prices the unchanged reward computation; Exact checks the opening");
             Console.WriteLine($"FamilyComputationBoundary historical={curve.Key.PhysicalRevision};actual={measuredFamily.ConditionPerformance.PhysicalImplementationRevision};" +
                 $"historicalCanonical={FamilyCanonicalMeasuredCost.IsCanonicalQuote(historical)};currentCanonical={FamilyCanonicalMeasuredCost.IsCanonicalQuote(publicQuote)};currentShape={publicQuote?.Shape}");
             Check(FamilyCanonicalMeasuredCost.IsCanonicalQuote(historical) &&
@@ -107,7 +107,8 @@ internal static class FamilyComputationBoundaryChecks
                 "actual ranking reference contains computation without public submit/readback/sort");
             var preview = WorkbenchProbabilityPreview.Compute(measuredRequest.Model.CompiledSearch, 1,
                 measuredRequest.WorkerCount, cpuOnly: false);
-            var previewBody = measuredFamily.QuotePhysicalWork(new(false, false, 1 << 20) { ComputationOnly = true });
+            var previewFamily = FamilyExecutionCoordinator.CreateRegisteredFamilies(measuredRequest).Single(f => f.FamilyId == measuredFamily.FamilyId);
+            var previewBody = previewFamily.QuotePhysicalWork(new(false, false, 1 << 20) { ComputationOnly = true });
             Check(preview.Issues.Count == 0 && previewBody is not null &&
                 preview.Costs[measuredFamily.FamilyId].Gpu == previewBody.NanosecondsPerInput,
                 "actual preview family check rate uses computation rather than the public complete-call curve");
@@ -195,6 +196,17 @@ internal static class FamilyComputationBoundaryChecks
                 "manual NTW remains executable with V inheriting its former W duty position");
             Check(GreedyUnitOrder.Select(new[] { "missing", "priced" }, x => x == "priced" ? .1 : null,
                 _ => .1, _ => null) == "missing", "missing price retains its obligation instead of becoming infinite cost");
+            string First(double? worldCost, double transformCost) => GreedyUnitOrder.Select(
+                new[] { "opening", "world", "transform" },
+                family => family switch { "opening" => 1d, "world" => worldCost, _ => transformCost },
+                family => family switch { "opening" => .5d, "world" => null, _ => 0d }, _ => null);
+            Check(First(5, 1.5) == "transform", "a cheaper known rejection can cross a priced world stage with unknown survival");
+            Check(First(1.5, 1.5) == "opening" && First(1, 1.5) == "opening" && First(null, 1.5) == "opening",
+                "equal, overlapping or missing prices keep the unresolved registration boundary");
+            Check(GreedyUnitOrder.Select(new[] { "world", "unknown", "transform" },
+                family => family switch { "world" => 5d, "unknown" => null, _ => .2d },
+                family => family == "transform" ? 0d : null, _ => null) == "world",
+                "a known candidate must beat every intervening unresolved lower bound");
         }
         finally
         {

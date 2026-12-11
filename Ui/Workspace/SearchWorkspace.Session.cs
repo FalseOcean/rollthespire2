@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using RolltheSpire2.Ui.Persistence;
 using Godot;
 using RolltheSpire2.Bootstrap;
@@ -41,7 +42,7 @@ internal sealed partial class SearchWorkspace
         var preferences = ReadFeaturePreferences(key);
         // Console styling may initialize the feature font on this same call.
         // Seed the directory's existing feature cache from the one cold read.
-        InRunFeaturePreferences.Initialize(Path.Combine(key, "RolltheSpire2", "state"), preferences);
+        InRunFeaturePreferences.Initialize(PlayerDataFiles.StateDirectory(key), preferences);
         return InRunLauncherPreferences.From(preferences);
     }
 

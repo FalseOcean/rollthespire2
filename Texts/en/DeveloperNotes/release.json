@@ -4,6 +4,21 @@
   "Blocks": [
     {
       "Type": "Heading",
+      "ReleaseVersion": "1.5.2",
+      "Text": "RT2 1.5.2 Release Notes"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Updated for the Slay the Spire 2 v0.115.0 beta and the new game APIs.",
+        "Migrated existing player data under the new mod guidelines. Each game account now stores its data separately.",
+        "Improved automatic GPU compatibility to reduce the risk of missing matching seeds due to calculation errors on some graphics cards.",
+        "Added probability calculations for some seed filters and improved the order in which filters are evaluated.",
+        "Improved layout and scrolling in parts of the interface."
+      ]
+    },
+    {
+      "Type": "Heading",
       "ReleaseVersion": "1.5.1",
       "Text": "RT2 1.5.1 Release Notes"
     },

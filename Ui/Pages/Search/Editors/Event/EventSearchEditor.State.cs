@@ -109,7 +109,7 @@ internal sealed partial class EventSearchEditor
     internal void ImportEditorState(EventEditorStateSnapshot state)
     {
         if (state.CrystalDivinations is not (3 or 6) ||
-            (state.CrystalRelics & ~(CrystalSphereSearchRelics.Driftwood | CrystalSphereSearchRelics.PrismaticGem | CrystalSphereSearchRelics.DingyRug)) != 0 ||
+            !EventOpportunitySemantics.ValidCrystalRelics(state.CrystalRelics) ||
             state.CharacterColor < -1 || state.CharacterColor >= LegacyColorChoices.Length || state.TrialCase is < -1 or > 2 ||
             state.TinkerType is < -1 or > 2 || state.Results.Any(pair =>
                 pair.Value.Length != ResultSlotCount(pair.Key)) ||

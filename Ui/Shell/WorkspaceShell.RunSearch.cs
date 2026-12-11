@@ -110,6 +110,11 @@ internal sealed partial class WorkspaceShell
             var row = new HBoxContainer();
             var seed = rows[index].Seed;
             var label = _palette.Label(seed + " · " + text.Get(_runSearchStatusKeys[index]), 18);
+            if (!rows[index].IsUnverified && SearchResultValidationDisplay.RewardOpeningText(rows[index].RewardOpenings, text) is { Length: > 0 } pick)
+            {
+                label.Text += "\n" + pick;
+                label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            }
             label.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             row.AddChild(label);
             var copy = _palette.Button(text.Get("integration.copy"));

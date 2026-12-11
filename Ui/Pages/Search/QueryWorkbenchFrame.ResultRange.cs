@@ -104,9 +104,10 @@ internal sealed partial class QueryWorkbenchFrame
         }
         var checks = new List<ResultCheckRow>();
         int skip = _resultPage * pageSize, remaining = pageSize;
-        foreach (var group in groups)
+        foreach (var sourceGroup in groups)
         {
-            if (skip >= group.Rows.Count) { skip -= group.Rows.Count; continue; }
+            if (skip >= sourceGroup.Rows.Count) { skip -= sourceGroup.Rows.Count; continue; }
+            var group = sourceGroup with { Rows = sourceGroup.Rows.OrderBy(row => row.IsUnverified).ToArray() };
             var source = _p.Label(ResultSourceLabel(group), 16, true);
             source.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             source.SizeFlagsHorizontal = SizeFlags.ExpandFill;
@@ -207,7 +208,8 @@ internal sealed partial class QueryWorkbenchFrame
             current.Name = "CurrentSeedCheck";
             resultColumn.AddChild(current);
             if (group.History is { } history && EligibleForCurrentCheck(group, saved))
-                checks.Add(new(seed, _persistence.NormalizeQueryKey(history.QueryKey), history.Draft, current));
+                checks.Add(new(seed, _persistence.NormalizeQueryKey(history.QueryKey), history.Draft, current,
+                    SearchResultValidationDisplay.RewardOpeningText(saved.RewardOpenings, _text)));
         }
         foreach (var source in saved.TreasureSources)
         {

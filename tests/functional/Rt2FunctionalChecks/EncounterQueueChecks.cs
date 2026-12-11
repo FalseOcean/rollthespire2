@@ -165,7 +165,7 @@ internal static class EncounterQueueChecks
     {
         var method = typeof(SearchContinuationIdentity).GetMethod("QueryPayload", BindingFlags.Static | BindingFlags.NonPublic)
             ?? throw new MissingMethodException("SearchContinuationIdentity.QueryPayload");
-        JsonObject Payload(SearchQuery query) => ((JsonNode)method.Invoke(null, [query])!).AsObject();
+        JsonObject Payload(SearchQuery query) => ((JsonNode)method.Invoke(null, [query, true])!).AsObject();
         var legacyEmpty = Payload(SearchQuery.Empty);
         check(!legacyEmpty.ContainsKey("EncounterQueues") && !legacyEmpty.ContainsKey("NeowOfferWhitelist") &&
             !legacyEmpty.ContainsKey("FirstActUnknownMonsterPrefixCount"), "new neutral fields preserve historical v1 resume payload");

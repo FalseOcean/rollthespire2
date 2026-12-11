@@ -1,5 +1,6 @@
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Compatibility;
+using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Seed;
@@ -114,7 +115,16 @@ internal sealed partial class CombatRewardReplay
                 ExplicitContext = Beta110CombatRewardExplicitContext.Empty(request.ProfileId),
                 Fingerprint = Plan.Fingerprint + ":PartyNeutralOpening" };
         if (!Plan.Enabled) throw new InvalidOperationException("C.CombatReward.CompilationFailure:" + Plan.DisableReason);
-        if (request.CombatRewardRoutePolicy.IsUnpinned)
+        // A solo card sequence on an unchanged reward stream has the same rolls after
+        // every qualifying opening. A numerical miss rules out the request even before
+        // identifying an offer. Exact must still find a real opening for every hit.
+        bool unchangedSoloCards = request.Authority.PlayersCount == 1 && !request.Evaluation.HasNeowConstraints &&
+            request.Evaluation.CombatCardRewardSequence is { IsEmpty: false } &&
+            request.Authority.EffectAuthority is { Completeness: SnapshotCompleteness.Complete, UsesBestEffortModel: false,
+                HasExactCharacterRewardPool: true, HasExactPotions: true, CardRewardHooksNoOpExact: true } rewardAuthority &&
+            rewardAuthority.CapturedProfileId == request.ProfileId;
+        if (request.CombatRewardRoutePolicy.IsUnpinned && !unchangedSoloCards &&
+            request.CompiledSearch.Context.AppliedCustomRun?.ChangesRules != true)
             NeutralWitness = new(request, Catalog);
         _playerSlot = request.Authority.PlayerSlotIndex;
         _players = request.Authority.PlayersCount;

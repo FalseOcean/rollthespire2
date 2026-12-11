@@ -49,9 +49,11 @@ internal static class OperationPredictionCatalog
             "ORRERY", "PHIAL_HOLSTER", "SAND_CASTLE", "SCROLL_BOXES", "SEA_GLASS", "SMALL_CAPSULE",
             "TOY_BOX", "WAR_PAINT", "WHETSTONE", "SILKEN_TRESS", "WING_CHARM", "FRESNEL_LENS",
             "GLITTER", "LAVA_LAMP", "MOLTEN_EGG", "TOXIC_EGG", "FROZEN_EGG", "SILVER_CRUCIBLE",
-            "WAR_HAMMER", "FISHING_ROD", "PAELS_TOOTH",
+            "WAR_HAMMER", "FISHING_ROD", "PAELS_TOOTH", "DELICATE_FROND",
             "DREAM_CATCHER", "TINY_MAILBOX", "SHOVEL");
         entries.AddRange(RolltheSpire2.Compatibility.ModPrediction.ModOperationPredictions.Settings);
+        Named("extra:frond-belt", OperationPredictionCategory.RelicEffect, true);
+        Named("extra:combat-potion-drop", OperationPredictionCategory.PotionResult);
         Named("extra:obtain-chain", OperationPredictionCategory.RelicEffect, true);
         Sources("EVENT", OperationPredictionCategory.EventOption, EventOperationForecast.InteractiveSources.ToArray());
         Named("extra:event-continuation", OperationPredictionCategory.EventOption, true);
@@ -59,6 +61,7 @@ internal static class OperationPredictionCatalog
         Sources("POTION", OperationPredictionCategory.PotionResult,
             "ATTACK_POTION", "SKILL_POTION", "POWER_POTION", "COLORLESS_POTION", "COSMIC_CONCOCTION", "OROBIC_ACID", "ENTROPIC_BREW",
             "BOTTLED_SONG");
+        Named("extra:brew-route", OperationPredictionCategory.PotionResult, true);
         Named("extra:potion-order", OperationPredictionCategory.PotionResult, true);
         Named("extra:potion-inventory", OperationPredictionCategory.PotionResult, true);
         return entries.ToImmutable();

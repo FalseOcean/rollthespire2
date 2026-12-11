@@ -1,4 +1,5 @@
 using RolltheSpire2.Core.Authority;
+using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Core.World.Snapshots;
@@ -9,6 +10,28 @@ internal static class CustomWorldRules
 {
     internal static bool ClearsDeck(CustomRunSearchConfig? config) =>
         config?.ClearsStarterDeck == true;
+
+    internal static bool CanReuseVanillaFamilies(SearchContext context) =>
+        context.AppliedCustomRun is { ChangesRules: true } config && CustomRunPredicates.Unsupported(config) == null &&
+        context.Detection.NormalizedVersion is (RuntimeVersionCompatibility.Beta114Version or RuntimeVersionCompatibility.Beta115Version) &&
+        context.Authority.IsVanilla && (context.Party?.Players.All(p => p.IsVanilla) ?? true);
+
+    internal static bool PreservesOrdinaryUnknownRooms(SearchContext context) =>
+        !MayOverrideUnknownRooms(context) && context.AppliedCustomRun?.Has("DEADLY_EVENTS") != true;
+
+    internal static bool PreservesOrdinaryCombatRewards(SearchContext context, SearchQuery query)
+    {
+        if (context.AppliedCustomRun is not { ChangesRules: true } config) return true;
+        // Ordinary C starts from the untouched personal Rewards stream and uses
+        // standard card/potion generation, including between-battle advancement.
+        if (!context.Authority.IsVanilla || config.Modifiers.Any(m => CustomRunPredicates.GivesCards(m.Id) ||
+            m.Id is "VINTAGE" or "BIG_GAME_HUNTER" || m.Id == "CHARACTER_CARDS" &&
+            m.Character != context.CharacterKey.Entry)) return false;
+        if (config.Has("MIDAS") && query.LegacyCombatRewardConstraints.Any(c => c.MinimumGold.HasValue || c.MaximumGold.HasValue))
+            return false;
+        var unlock = context.Authority.SupportEvidence.Unlock;
+        return context.CharacterKey.Entry != "IRONCLAD" || unlock.NumberOfRuns is > 0 || !unlock.RevealedEpochs.IsDefaultOrEmpty;
+    }
 
     internal static bool MayOverrideUnknownRooms(SearchContext context) =>
         context.AppliedCustomRun != null && EncounterRunCount(context) is not > 0;

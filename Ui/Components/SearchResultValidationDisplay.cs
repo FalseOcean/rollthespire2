@@ -3,6 +3,7 @@ using Godot;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Presentation.ContentNames;
+using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Theme;
@@ -49,7 +50,10 @@ internal static class SearchResultValidationDisplay
     {
         MapSearchProvenanceDisplay.Add(content, result.MapSearch, palette, text);
         if (result.EffectiveValidationDisposition == SearchDisposition.Match)
+        {
+            AddRewardOpening(content, result.RewardOpenings, palette, text);
             AddOpening(content, result.CustomOpening, palette, text);
+        }
         AddReason(content, result.IsUnverified, result.EffectiveValidationDisposition, result.ValidationIssue, result.ReplayEstimate, palette, text);
         // A completed Exact check already covers CPU/GPU filter fallback. Keep the
         // execution evidence on the saved row and in feedback for diagnosis.
@@ -65,15 +69,20 @@ internal static class SearchResultValidationDisplay
     {
         MapSearchProvenanceDisplay.Add(content, origin.MapSearch, palette, text);
         if (origin.AppliesToCurrentContext && origin.ValidationDisposition == SearchDisposition.Match)
+        {
+            AddRewardOpening(content, origin.RewardOpenings, palette, text);
             AddOpening(content, origin.CustomOpening, palette, text);
+        }
         AddReason(content, origin.IsUnverified, origin.ValidationDisposition, origin.ValidationIssue, origin.ReplayEstimate, palette, text);
     }
 
     private static void AddReason(VBoxContainer content, bool unverified, SearchDisposition disposition, string issue, SearchReplayEstimate? estimate,
         WorkspacePalette palette, IUiTextProvider text)
     {
+        issue ??= "";
         bool incomplete = disposition is SearchDisposition.Unknown or SearchDisposition.Unsupported;
         if (!incomplete && (!unverified || string.IsNullOrWhiteSpace(issue))) return;
+        string reason = issue.Split('\n', 2)[0];
         if (estimate is not null)
         {
             if (estimate.Assumptions.Length > 0)
@@ -86,11 +95,41 @@ internal static class SearchResultValidationDisplay
                     string.Join(", ", fact.OrderedOptionKeys?.Select(key => key.Serialized) ?? []) }
                     .Where(value => !string.IsNullOrWhiteSpace(value)));
         }
-        string explanation = disposition == SearchDisposition.Unsupported
-            ? text.Get("workflow.validation_unsupported") : text.Get("workflow.incomplete_detail");
+        string explanation = text.Get(reason switch
+        {
+            "NoEligibleUnpinnedRewardRoute" => "workflow.reward_opening_unverified",
+            "NeutralRewardOpeningImpactUnknown" => "workflow.reward_opening_impact_unknown",
+            "AllOpeningsChangeCombatRewards" => "workflow.reward_opening_all_changed",
+            _ => disposition == SearchDisposition.Unsupported ? "workflow.validation_unsupported" : "workflow.incomplete_detail"
+        });
         if (estimate?.Assumptions.Length > 0)
             explanation += "\n" + text.Format("workflow.replay_assumptions", ReplayAssumptionPresentation.Describe(text, estimate.Assumptions));
         AddDetails(content, palette, text.Get("workflow.validation_reason"), () => explanation, issue, text);
+    }
+
+    internal static string RewardOpeningText(CombatRewardOpeningChoice[]? choices, IUiTextProvider text)
+    {
+        if (choices is not { Length: > 0 }) return "";
+        var names = RuntimeGameContentNameResolver.Create(text.LanguageCode);
+        string Name(string key) => ModelKey.TryParseExact(key, out var relic)
+            ? names.Resolve(relic, GameContentKind.Relic) : key;
+        return string.Join("\n", choices.Select(choice =>
+        {
+            string pick = text.Format("workflow.reward_opening_pick", Name(choice.Relic));
+            if (choice.Order is { Length: > 0 })
+                pick += " · " + text.Format("workflow.reward_opening_order", string.Join(" → ", choice.Order.Select(Name)));
+            return choice.Player is { } player ? $"P{player} · {pick}" : pick;
+        }));
+    }
+
+    private static void AddRewardOpening(VBoxContainer content, CombatRewardOpeningChoice[]? choices,
+        WorkspacePalette palette, IUiTextProvider text)
+    {
+        string pick = RewardOpeningText(choices, text);
+        if (pick.Length == 0) return;
+        var label = palette.Label(pick, 16);
+        label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        content.AddChild(label);
     }
 
     private static void AddOpening(VBoxContainer content, CustomOpeningAward[]? groups, WorkspacePalette palette, IUiTextProvider text)

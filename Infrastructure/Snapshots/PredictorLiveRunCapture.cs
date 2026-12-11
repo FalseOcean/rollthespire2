@@ -141,7 +141,7 @@ internal static partial class PredictorLiveRunCapture
             Catalog = catalog,
             AncientAuthority = authority.WorldAuthority?.Beta109Generation,
             OpeningEligibleRelics = authority.EffectAuthority?.BonesEligibleRelics?.ToImmutableArray() ?? [],
-            AccountWongoPoints = MegaCrit.Sts2.Core.Saves.SaveManager.Instance.Progress.WongoPoints,
+            AccountWongoPoints = WongoPointCapture.FromPlayer(player.UnlockState),
             Modifiers = run.Modifiers.Select(m => new PredictorRunModifier(Key(m),
                 m is MegaCrit.Sts2.Core.Models.Modifiers.CharacterCards cc ? Key(cc.CharacterModel) : null)).ToImmutableArray(),
             PotionPool = MegaCrit.Sts2.Core.Factories.PotionFactory.GetPotionOptions(player).Select(PotionOption).ToImmutableArray()
@@ -282,7 +282,7 @@ internal static partial class PredictorLiveRunCapture
             Acts = run.Acts.Select(a => a.ToSave()).ToArray(), Map = Map(run), Visited = run.VisitedMapCoords.ToArray(),
             History = run.MapPointHistory, Events = run.VisitedEventIds.OrderBy(k => k.ToString(), StringComparer.Ordinal).ToArray(),
             Extra = run.ExtraFields.ToSerializable(), Modifiers = run.Modifiers.Select(m => m.ToSerializable()).ToArray(),
-            AccountWongoPoints = MegaCrit.Sts2.Core.Saves.SaveManager.Instance.Progress.WongoPoints,
+            AccountWongoPoints = WongoPointCapture.FromPlayer(player.UnlockState),
             DiscoveredActs = MegaCrit.Sts2.Core.Saves.SaveManager.Instance.Progress.DiscoveredActs.Select(Key).ToArray(),
             // These lifetime sets are not saved properties. Read backing fields
             // rather than lazy getters which create a set on the real relic.

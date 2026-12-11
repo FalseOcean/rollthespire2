@@ -27,9 +27,15 @@ internal static partial class UiSurfaceChecks
         frame.SetProcess(false); Call("SuspendProbabilityPreview");
         var preset = persistence.Presets.GetAll().First(p => p.Source == SearchPresetSource.BuiltIn);
         string ShareCurrentConditions() => SearchPresetShare.Encode(preset with { Workbench = frame.CaptureDraft() });
-        var hashToggle = (CheckButton)frame.FindChild("RunCompatibleSeedHash", true, false);
-        Require(!hashToggle.ButtonPressed && !persistence.Preferences.UseCompatibleSeedHash, "new profiles default to the fast hash");
         string share = ShareCurrentConditions();
+        Require(frame.FindChild("RunCompatibleSeedHash", true, false) is null, "hash settings live in the main panel");
+        ((Button)typeof(WorkspaceShell).GetField("_settings", flags)!.GetValue(shell)!).EmitSignal(Button.SignalName.Pressed);
+        await AwaitPageReady(root, shell);
+        ((Button)shell.FindChild("SettingsCategory2", true, false)).EmitSignal(Button.SignalName.Pressed);
+        await AwaitPageReady(root, shell);
+        var hashToggle = (CheckButton)shell.FindChild("SettingsCompatibleSeedHash", true, false);
+        Require(hashToggle.IsVisibleInTree() && !hashToggle.ButtonPressed && !persistence.Preferences.UseCompatibleSeedHash,
+            "new profiles default to automatic hash selection in top-right settings");
         foreach (bool enabled in new[] { true, false })
         {
             hashToggle.ButtonPressed = enabled;
@@ -37,6 +43,9 @@ internal static partial class UiSurfaceChecks
             Require(reloaded.Preferences.UseCompatibleSeedHash == enabled && ShareCurrentConditions() == share,
                 "local hash preference survives reopening without changing the shared conditions");
         }
+        ((Button)shell.FindChild("SettingsBack", true, false)).EmitSignal(Button.SignalName.Pressed);
+        await AwaitPageReady(root, shell);
+        frame.SetProcess(false); Call("SuspendProbabilityPreview");
         string corpus = ProjectSettings.GlobalizePath("res://Corpus/owner-nwae-v1");
         var context = ProductionSearchReplay.Read<ProductionSearchReplayContext>(Path.Combine(corpus, "context.json"));
         var workload = ProductionSearchReplay.Read<ProductionSearchReplayWorkload>(Path.Combine(corpus, "NWAE_01.json"));

@@ -17,7 +17,8 @@ internal static class FishingRodDrawResearchFilter
         int workers = Math.Clamp(preferences.WorkerCount, 1, 32);
         var preparation = new PreparedFilter(id)
         {
-            Survival = FamilySurvivalProjection.Unresolved(id, "FishingRodDrawResearch.JointSurvivalUnmeasured")
+            Survival = FamilySurvivalProjection.Resolved(id, Math.Max(double.Epsilon, FishingRodDrawResearch.LastSlotProbability(rows)),
+                "FishingRod.NormalizedLastSlotIntervals;DistinctDrawWordsAssumedIndependent")
         };
         return new(preparation, revision, model.ProfileId)
         {

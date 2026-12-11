@@ -3,12 +3,13 @@ using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Workspace;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Ui.Persistence;
+using RolltheSpire2.Ui.Components;
 
 namespace RolltheSpire2.Ui.Pages.Search;
 
 internal sealed partial class QueryWorkbenchFrame
 {
-    private sealed record ResultCheckRow(string Seed, string Key, WorkbenchSearchDraft Draft, Label Label);
+    private sealed record ResultCheckRow(string Seed, string Key, WorkbenchSearchDraft Draft, Label Label, string OriginalOpening);
     private readonly SavedSeedLobbyWatch _resultCheckLobby = new();
     private List<ResultCheckRow> _visibleChecks = [];
     private SearchEnvironmentSignature? _checkedEnvironment;
@@ -105,6 +106,16 @@ internal sealed partial class QueryWorkbenchFrame
     private void ApplyResultChecks()
     {
         foreach (var row in _visibleChecks)
-            row.Label.Text = CurrentCheckText(_currentVerdicts!.GetValueOrDefault(row.Seed), attempted: true);
+        {
+            var current = _currentVerdicts!.GetValueOrDefault(row.Seed);
+            row.Label.Text = CurrentCheckText(current, attempted: true);
+            if (current?.EffectiveValidationDisposition != SearchDisposition.Match) continue;
+            string pick = SearchResultValidationDisplay.RewardOpeningText(current.RewardOpenings, _text);
+            if (pick.Length > 0 && pick != row.OriginalOpening)
+            {
+                row.Label.Text += " · " + pick;
+                row.Label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            }
+        }
     }
 }

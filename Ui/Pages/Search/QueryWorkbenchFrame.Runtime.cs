@@ -120,7 +120,9 @@ internal sealed partial class QueryWorkbenchFrame
                 batchLabel.Text += " · " + _text.Get("workflow.search_fps.active");
         }
         if(_showResults) {
-            PresentExpectations(_displayedRunEta?.FirstResultMeanMs,_runEta?.AcceptedResultProbability,EtaRate(_runEta));
+            var estimate = _runProbability is { } cached && cached.Batch == _persistence.ResultBatch?.Start?.BatchId
+                ? cached : (Batch: "", Total: _runEta?.AcceptedResultProbability, Known: (double?)null);
+            PresentExpectations(_displayedRunEta?.FirstResultMeanMs,estimate.Total,EtaRate(_runEta),estimate.Known);
         }
         string[] values=[Rate(_currentScanningSpeed),progress is null?"0":CompactNumber(progress.ScannedCount),
             Duration(progress is null?0:progress.ElapsedSeconds*1000),Duration(_displayedRunEta?.FirstResultMeanMs)];

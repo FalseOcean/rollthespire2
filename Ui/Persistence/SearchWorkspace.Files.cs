@@ -73,7 +73,7 @@ internal sealed partial class SearchWorkspace
             }
             if (exception is not InvalidDataException || !exception.Message.StartsWith("UnsupportedFutureSchema:", StringComparison.Ordinal))
                 Quarantine(path);
-            if (File.Exists(path)) _unreadableDocuments.Add(file);
+            if (PlayerDataFiles.Exists(path)) _unreadableDocuments.Add(file);
             RememberDocumentFailure(file, exception);
             throw new InvalidDataException("integration.load_shape", exception);
         }
@@ -108,13 +108,13 @@ internal sealed partial class SearchWorkspace
         // intent. Keep protection until both preservation and commit succeed.
         _unreadableDocuments.Add(file);
         byte[] payload = JsonSerializer.SerializeToUtf8Bytes(draft.WithoutSessionConfiguration().WithoutCapturedAuthority(), _json);
-        if (File.Exists(path))
+        if (PlayerDataFiles.Exists(path))
         {
             string backup = path + ".recovery-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff") + "-" + Guid.NewGuid().ToString("N");
-            AtomicFile.WriteAllBytes(backup, File.ReadAllBytes(path));
+            PlayerDataFiles.WriteAllBytes(backup, PlayerDataFiles.ReadAllBytes(path));
         }
         // Previously quarantined .corrupt files are deliberately left intact.
-        AtomicFile.WriteAllBytes(path, payload);
+        PlayerDataFiles.WriteAllBytes(path, payload);
         _unreadableDocuments.Remove(file);
         _workbenchReadFailures.Remove(file);
         _documentFailures.Remove(file);
@@ -126,7 +126,7 @@ internal sealed partial class SearchWorkspace
     private T? Load<T>(string fileName, Func<string, T>? read = null) where T : class
     {
         string path = Path.Combine(_directory, fileName);
-        if (!File.Exists(path)) return null;
+        if (!PlayerDataFiles.Exists(path)) return null;
         try
         {
             return read is null ? ReadDocument<T>(path, _json) : read(path);
@@ -144,7 +144,7 @@ internal sealed partial class SearchWorkspace
             // never overwrite a file whose failed read/quarantine left it intact.
             if (ex is not InvalidDataException || !ex.Message.StartsWith("UnsupportedFutureSchema:", StringComparison.Ordinal))
                 Quarantine(path);
-            if (File.Exists(path)) _unreadableDocuments.Add(fileName);
+            if (PlayerDataFiles.Exists(path)) _unreadableDocuments.Add(fileName);
             RememberDocumentFailure(fileName, ex);
             return null;
         }
@@ -152,8 +152,8 @@ internal sealed partial class SearchWorkspace
 
     internal static UserPreferencesDocument ReadFeaturePreferences(string userDataDirectory)
     {
-        string path = Path.Combine(userDataDirectory, "RolltheSpire2", "state", "user_preferences.json");
-        if (!File.Exists(path)) return new();
+        string path = Path.Combine(PlayerDataFiles.StateDirectory(userDataDirectory), "user_preferences.json");
+        if (!PlayerDataFiles.Exists(path)) return new();
         try { return ReadDocument<UserPreferencesDocument>(path, new() { PropertyNameCaseInsensitive = true }); }
         catch (Exception error)
         {
@@ -165,7 +165,7 @@ internal sealed partial class SearchWorkspace
 
     private static T ReadDocument<T>(string path, JsonSerializerOptions options) where T : class
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        using var stream = PlayerDataFiles.OpenRead(path);
         using var reader = new StreamReader(stream);
         string json = reader.ReadToEnd();
         using var header = JsonDocument.Parse(json);
@@ -186,9 +186,9 @@ internal sealed partial class SearchWorkspace
     {
         try
         {
-            if (!File.Exists(path)) return;
+            if (!PlayerDataFiles.Exists(path)) return;
             string quarantined = path + ".corrupt-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmssfff");
-            File.Move(path, quarantined, overwrite: false);
+            PlayerDataFiles.Move(path, quarantined);
             _historyFiles.Forget(path);
         }
         catch (Exception exception)
@@ -205,7 +205,7 @@ internal sealed partial class SearchWorkspace
     }
 
     private bool WriteNow<T>(string fileName, T document, bool backgroundCheckpoint = false) =>
-        TryWrite(fileName, backgroundCheckpoint, () => AtomicFile.WriteAllBytes(Path.Combine(_directory, fileName),
+        TryWrite(fileName, backgroundCheckpoint, () => PlayerDataFiles.WriteAllBytes(Path.Combine(_directory, fileName),
             JsonSerializer.SerializeToUtf8Bytes(document, fileName is WorkspaceFileName or RunFileName or CursorMirrorFileName ? _checkpointJson : _json)));
 
     private bool TryWrite(string fileName, bool backgroundCheckpoint, Action write)

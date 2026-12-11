@@ -17,14 +17,17 @@ internal static class SearchContinuationIdentity
     private const string CombatPoolRevision = ":CombatRewardOrderedPools.v1";
     private const string AncientPoolRevision = ":AncientOptionCompleteSharedPool.v1";
     private const string CapsuleOpeningRevision = ":ModernCapsuleOpening.v1:";
+    private const string CrystalCardRevision = ":CrystalNamedCardRoutes.v1";
 
     // The identities that could have been saved before each correction. A
     // history can only come from one of these successive versions.
-    private enum ScanRules { Released, TrialCase, CombatPools, AncientPool, CapsuleOpening }
-    private static readonly ScanRules[] PreviousRules = [ScanRules.AncientPool, ScanRules.CombatPools, ScanRules.TrialCase, ScanRules.Released];
-    private sealed record ScanIdentity(string Original, bool RevisesCombatPools, bool RevisesAncientPool, string CapsuleOpening)
+    private enum ScanRules { Released, TrialCase, CombatPools, AncientPool, CapsuleOpening, CrystalCardRoutes }
+    private const ScanRules CurrentRules = ScanRules.CrystalCardRoutes;
+    private static readonly ScanRules[] PreviousRules = [ScanRules.CapsuleOpening, ScanRules.AncientPool, ScanRules.CombatPools, ScanRules.TrialCase, ScanRules.Released];
+    private sealed record ScanIdentity(string Original, bool RevisesCombatPools, bool RevisesAncientPool, string CapsuleOpening,
+        bool RevisesCrystalCards)
     {
-        internal bool HasScanRevision => RevisesCombatPools || RevisesAncientPool || CapsuleOpening.Length != 0;
+        internal bool HasScanRevision => RevisesCombatPools || RevisesAncientPool || CapsuleOpening.Length != 0 || RevisesCrystalCards;
     }
 
     private static readonly ConditionalWeakTable<SearchModel, Lazy<ScanIdentity>> ModelIdentities = new();
@@ -32,7 +35,8 @@ internal static class SearchContinuationIdentity
 
     private static Lazy<ScanIdentity> IdentityFor(SearchModel model) => ModelIdentities.GetValue(model, static source =>
         new(() => new(For(source.CompiledSearch, source.CombatRewardRoutePolicy), RevisesCombatPools(source),
-            AncientOptionFamilyPlan.CouldPreviouslyRejectIncompleteAncientSet(source), CapsuleContinuationRevision.For(source))));
+            AncientOptionFamilyPlan.CouldPreviouslyRejectIncompleteAncientSet(source), CapsuleContinuationRevision.For(source),
+            CrystalSphereSearchSemantics.CouldPreviouslyMissNamedCards(source.CompiledSearch))));
 
     private static bool RevisesCombatPools(SearchModel model) => model.CompiledSearch.Context.Party is { } party
         ? model.CompiledSearch.PlayerSearches.Take(party.Players.Count).Where(child => child.NormalizedQuery.HasCombatRewardConstraints &&
@@ -53,7 +57,7 @@ internal static class SearchContinuationIdentity
         });
     }
 
-    internal static string For(PreparedSearch plan) => For(plan, IdentityFor(plan.Model).Value, ScanRules.CapsuleOpening);
+    internal static string For(PreparedSearch plan) => For(plan, IdentityFor(plan.Model).Value, CurrentRules);
 
     private static string For(PreparedSearch plan, ScanIdentity identity, ScanRules rules)
     {
@@ -67,6 +71,8 @@ internal static class SearchContinuationIdentity
             model += AncientPoolRevision;
         if (rules >= ScanRules.CapsuleOpening && identity.CapsuleOpening.Length != 0)
             model += CapsuleOpeningRevision + identity.CapsuleOpening;
+        if (rules >= ScanRules.CrystalCardRoutes && identity.RevisesCrystalCards)
+            model += CrystalCardRevision;
         // Preserve full-search identities and keep lossy frontiers in their own scope.
         return plan.MapLossy.Enabled ? model + ":MapLossy:" + plan.MapLossy.Identity : model;
     }
@@ -81,7 +87,7 @@ internal static class SearchContinuationIdentity
         if (fingerprint.Length == 0)
             return MatchesMapScope(continuation.MapSearch, plan.MapLossy);
 
-        return fingerprint != For(plan, identity, ScanRules.CapsuleOpening) &&
+        return fingerprint != For(plan, identity, CurrentRules) &&
             PreviousRules.Any(rules => fingerprint == For(plan, identity, rules));
     }
 
@@ -212,5 +218,6 @@ internal static class SearchContinuationIdentity
     private static bool HasScanRevision(string fingerprint) =>
         fingerprint.Contains(CombatPoolRevision, StringComparison.Ordinal) ||
         fingerprint.Contains(AncientPoolRevision, StringComparison.Ordinal) ||
-        fingerprint.Contains(CapsuleOpeningRevision, StringComparison.Ordinal);
+        fingerprint.Contains(CapsuleOpeningRevision, StringComparison.Ordinal) ||
+        fingerprint.Contains(CrystalCardRevision, StringComparison.Ordinal);
 }

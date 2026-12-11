@@ -49,12 +49,14 @@ internal sealed partial class QueryWorkbenchFrame
         environment.CustomMinimumSize = new(0, 38);
         Components.SeedSearchEnvironmentControls.Bind(environment, _persistence, _text);
 
-        var target = Field(controls, _persistence.Preferences.SkipExactValidation ? _text.Get("workflow.candidate_target") : (_language == "zh" ? "结果数量" : "Results"));
+        bool candidatesOnly = _persistence.Preferences.SkipExactValidation;
+        var target = Field(controls, _text.Get(candidatesOnly ? "workflow.candidate_target" : "workflow.confirmed_target"));
         _targetCount = new SpinBox { MinValue = 1, MaxValue = 1000, Value = _target,
             SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new(0, 38) };
         _targetCount.AddThemeFontSizeOverride("font_size", 17);
-        SearchTooltip.Set(_targetCount, _text.Get("workflow.result_target_hint"));
-        SearchTooltip.Set(_targetCount.GetLineEdit(), _text.Get("workflow.result_target_hint"));
+        string targetHint = _text.Get(candidatesOnly ? "workflow.candidate_target_hint" : "workflow.result_target_hint");
+        SearchTooltip.Set(_targetCount, targetHint);
+        SearchTooltip.Set(_targetCount.GetLineEdit(), targetHint);
         _targetCount.ValueChanged += v => { _target = (int)v; _analysisKey = ""; }; target.AddChild(_targetCount);
         var plan = Field(controls, _text.Get("workflow.compute_mode")); plan.SizeFlagsStretchRatio = 1.4f;
         _planSelector = ContextOptions(0, 0, 144); _planSelector.Reparent(plan, false);
@@ -81,16 +83,6 @@ internal sealed partial class QueryWorkbenchFrame
         {
             _persistence.SetWorkbenchSearchMode(index == 1 ? "CPU" : "Auto");
             gpu.Visible = index != 1;
-            _analysisKey = "";
-        };
-
-        var compatibility = Field(settings, _text.Get("settings.search_compatibility.title"));
-        var compatibleHash = new CheckButton { Name = "RunCompatibleSeedHash", Text = _text.Get("settings.compatible_seed_hash"),
-            AutowrapMode = TextServer.AutowrapMode.WordSmart };
-        compatibility.AddChild(compatibleHash);
-        compatibleHash.Toggled += enabled =>
-        {
-            _persistence.SetCompatibleSeedHash(enabled);
             _analysisKey = "";
         };
 
@@ -165,7 +157,6 @@ internal sealed partial class QueryWorkbenchFrame
         {
             gpu.Visible = _persistence.Preferences.SearchMode != "CPU";
             _searchFrameRateToggle.SetPressedNoSignal(_persistence.Preferences.LowerSearchFrameRate);
-            compatibleHash.SetPressedNoSignal(_persistence.Preferences.UseCompatibleSeedHash);
             batch.Select(batch.GetItemIndex(_persistence.Preferences.GpuRootBatchSize));
             budget.SetValueNoSignal(_persistence.SearchWorkers);
             automatic.SetPressedNoSignal(_persistence.Preferences.SearchWorkerBudget is null);

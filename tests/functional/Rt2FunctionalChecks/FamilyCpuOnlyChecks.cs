@@ -211,21 +211,21 @@ internal static class FamilyCpuOnlyChecks
         ProductionSearchReplayWorkload donor, Action<bool, string> check)
     {
         var state = new FamilyGpuInitialization();
-        check(state.Capture().CanAttemptFloat64 && state.Capture().Float64Support == "Unverified",
-            "unknown backend retains an attempt without claiming FP64 support");
+        check(state.Capture().Float64Support == "Unverified",
+            "unknown backend carries no FP64 claim");
         state.ObserveEnvironment("adapter", true, "MeTaL");
         var metal = state.Capture();
-        check(metal.RenderingBackend == "MeTaL" && !metal.CanAttemptFloat64 &&
+        check(metal.RenderingBackend == "MeTaL" &&
             metal.Float64Support == "KnownUnsupported" && metal.Float64Reason == "MetalMslDoubleUnsupported" &&
             metal.GpuEligible && metal.State == FamilyGpuInitializationState.Unverified && metal.LastFailure is null,
             "exact Metal driver excludes only FP64 and preserves device creation evidence");
         long attempt = state.BeginCreation(); state.CreationSucceeded(attempt); state.OwnerStopped();
-        check(!state.Capture().CanAttemptFloat64 && state.Capture().State == FamilyGpuInitializationState.Available,
+        check(state.Capture().Float64Support == "KnownUnsupported" && state.Capture().State == FamilyGpuInitializationState.Available,
             "successful device creation does not make Metal FP64 supported");
         foreach (string backend in new[] { "d3d12", "vulkan", "Unknown", "", "metal-via-wrapper" })
         {
             state.ObserveEnvironment("adapter", true, backend);
-            check(state.Capture().RenderingBackend == backend && state.Capture().CanAttemptFloat64 &&
+            check(state.Capture().RenderingBackend == backend &&
                 state.Capture().Float64Support == "Unverified", "non-Metal driver is unverified: " + backend);
         }
 
@@ -606,7 +606,7 @@ internal static class FamilyCpuOnlyChecks
             SamePlan(originalEvent, metalEvent, "Metal does not reject or broaden existing CPU-only event SkipExact plan");
             check(metalEvent.FinalValidationSkipped && !metalEvent.DecisionEvidence.Any(e => e.StartsWith("GpuFloat64Unavailable;", StringComparison.Ordinal)),
                 "intrinsic CPU event filtering is not reported as a new Metal degradation");
-            Console.WriteLine("FP64_PLANNING_CHECKS PASS nativeExecution=false;backendBoundary=Metal;otherDrivers=Unverified");
+            Console.WriteLine("FP64_PLANNING_CHECKS PASS nativeExecution=false;backendBoundary=Metal;otherDrivers=Unverified;automaticFloat64=false");
         }
         finally { foreach (var (name, value) in originalControls) Environment.SetEnvironmentVariable(name, value); }
     }

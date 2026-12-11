@@ -28,7 +28,7 @@ public partial class Runner : Node
             System.Environment.SetEnvironmentVariable("RT2_AUTHORED_GODOT_RUNNER", "1");
             var assembly = Assembly.Load("Rt2FunctionalChecks");
             var asyncCheck = check switch { "--result-map-layout" => "ResultMapLayoutChecks",
-                "--feedback-inputs-ui" => "FeedbackInputUiChecks", _ => null };
+                "--feedback-inputs-ui" => "FeedbackInputUiChecks", "--persistent-search-ui" => "PersistentSearchUiChecks", _ => null };
             if (asyncCheck is not null)
                 result = await (System.Threading.Tasks.Task<int>)assembly.GetType("RolltheSpire2.Tests.FastSearch." + asyncCheck, true)!
                     .GetMethod("RunAsync")!.Invoke(null, null)!;

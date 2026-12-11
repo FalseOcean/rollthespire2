@@ -22,6 +22,11 @@ internal sealed partial class NeowOperationOverlay : Control
     private Rect2 _summaryBounds, _cardsBounds;
     private Rect2[]? _potionGroupRegions;
     private float _summaryNaturalWidth;
+    private float _refillRowWidth;
+    private const int MaxBottlesPerRow = 16;
+    private bool _multiLineRefill;
+    private int SummaryPanelGap => _multiLineRefill ? 5 : 12;
+    private int SummaryPanelInset => _multiLineRefill ? 15 : 33;
     internal bool ExternallyFramed { get; init; }
     private readonly List<Control> _visibleCardRegions = [];
 
@@ -35,10 +40,10 @@ internal sealed partial class NeowOperationOverlay : Control
             // Native NHoverTipSet uses 360px. Grow only for content that needs
             // it; compact results should not inherit the old fixed 460/620px.
             float width = Math.Clamp(_summaryNaturalWidth + 42, Math.Min(360, screenWidth - 36),
-                Math.Min(IsComplex ? screenWidth * .82f : 620, screenWidth - 36));
+                Math.Min(IsComplex ? screenWidth * .82f : Math.Max(620, _refillRowWidth + 42), screenWidth - 36));
             if (_courierTipWidth is { } courierWidth) width = Math.Min(courierWidth, screenWidth - 36);
-            return new(Math.Max(1, width), Mathf.Ceil(_summaryPanels.Sum(panel => panel.Content.GetCombinedMinimumSize().Y + 33) +
-                Math.Max(0, _summaryPanels.Count - 1) * 12));
+            return new(Math.Max(1, width), Mathf.Ceil(_summaryPanels.Sum(panel => panel.Content.GetCombinedMinimumSize().Y + SummaryPanelInset) +
+                Math.Max(0, _summaryPanels.Count - 1) * SummaryPanelGap));
         }
     }
     public Vector2 CardsDesiredSize => CardsSizeForWidth(float.PositiveInfinity);
@@ -101,14 +106,14 @@ internal sealed partial class NeowOperationOverlay : Control
         LayoutMapSummaryNames(_summaryBounds.Size.X);
         _summary.Size = new(_summaryBounds.Size.X, Math.Min(_summaryBounds.Size.Y, SummaryDesiredSize.Y));
         float natural = SummaryDesiredSize.Y;
-        float available = Math.Max(1, _summary.Size.Y - Math.Max(0, _summaryPanels.Count - 1) * 12);
-        float naturalPanels = Math.Max(1, natural - Math.Max(0, _summaryPanels.Count - 1) * 12);
+        float available = Math.Max(1, _summary.Size.Y - Math.Max(0, _summaryPanels.Count - 1) * SummaryPanelGap);
+        float naturalPanels = Math.Max(1, natural - Math.Max(0, _summaryPanels.Count - 1) * SummaryPanelGap);
         float y = 0;
         foreach (var panel in _summaryPanels)
         {
-            float height = (panel.Content.GetCombinedMinimumSize().Y + 33) * Math.Min(1, available / naturalPanels);
+            float height = (panel.Content.GetCombinedMinimumSize().Y + SummaryPanelInset) * Math.Min(1, available / naturalPanels);
             panel.Shell.Position = new(0, y); panel.Shell.Size = new(_summary.Size.X, height);
-            y += height + 12;
+            y += height + SummaryPanelGap;
         }
     }
 
@@ -132,7 +137,7 @@ internal sealed partial class NeowOperationOverlay : Control
         _mapSummaryNames.Clear();
         _huntTrees.Clear();
         _stacks.Clear(); _iconGroups.Clear(); _visibleCardRegions.Clear(); _summaryPanels.Clear();
-        _summary = null; _summaryContent = null; _cardsArea = null; _summaryNaturalWidth = 0;
+        _summary = null; _summaryContent = null; _cardsArea = null; _summaryNaturalWidth = 0; _refillRowWidth = 0; _multiLineRefill = false;
         NativeCardCreateMilliseconds = 0; NativeCardReadyMilliseconds = 0; NativeCardCount = 0; NativeCardReuseCount = 0;
         if (_preview is not { } preview || !HasVisibleContent(preview)) { _cardReuse?.Clear(); return; }
         _rerollCardLayout = OperationDisplayPolicy.HasRerollCardGroups(preview);
@@ -147,7 +152,8 @@ internal sealed partial class NeowOperationOverlay : Control
         }
         foreach (var progress in preview.Notices.Where(IsSacrificeProgress))
             details.AddChild(WrappedText(NoticeText(progress)));
-        var effectDetails = new List<(ModelKey Source, VBoxContainer Content, string? Heading)>();
+        var effectDetails = new List<(ModelKey Source, VBoxContainer Content, string? Heading, int? DrinkStep)>();
+        string? refillHeading = null;
         var primarySource = preview.Source;
         if (!MapCardPresentation && preview.Source.Entry is ("RELIC_TRADER" or "HUNGRY_FOR_MUSHROOMS" or "THERMAE_NONUPEIPE" or "MUSEUM_OF_TORTURE") &&
             preview.Branches.Length == 1 &&
@@ -191,6 +197,28 @@ internal sealed partial class NeowOperationOverlay : Control
             else if (branchHasText && preview.Branches.Length > 1) block.AddChild(WrappedText(branchName, true));
             foreach (var section in DisplaySections(preview, branch, MapCardPresentation))
             {
+                if (section.Refill is { } refill)
+                {
+                    int round = branch.Sections.IndexOf(section);
+                    string title = refill.Drink switch
+                    {
+                        null => UiText.Get("operation.brewRoute.frond"),
+                        _ when round == 0 => UiText.Get("operation.brewRoute.brew"),
+                        { Round: -1 } => UiText.Format("operation.brewRoute.original", round + 1),
+                        { } origin => UiText.Format("operation.brewRoute.fromRound", round + 1, origin.Round + 1)
+                    };
+                    var content = round == 0 ? block : Column(5);
+                    if (round == 0) refillHeading = title;
+                    else effectDetails.Add((section.Source, content, title, refill.Drink is { Round: >= 0 } ? round + 1 : null));
+                    if (round == 0) content.AddChild(WrappedText(UiText.Get("operation.brewRoute.premise")));
+                    if (refill.Retained > 0)
+                        content.AddChild(WrappedText(UiText.Format(refill.Drink == null ? "operation.brewRoute.keep" : "operation.brewRoute.keepSpare", refill.Retained)));
+                    var used = branch.Sections.Select((s, i) => (Origin: s.Refill?.Drink, Step: i + 1))
+                        .Where(use => use.Origin?.Round == round).ToDictionary(use => use.Origin!.Value.Bottle, use => use.Step);
+                    if (!refill.Bottles.IsEmpty) AddBottles(content, refill.Bottles, used, refill.FreeSlots);
+                    else if (section.EmptyReason != null) content.AddChild(WrappedText(LocalizedLabel(section.Source, section.EmptyReason)));
+                    continue;
+                }
                 if (limited && AboveHuntDisplayLimit(section)) continue;
                 var style = OperationDisplayPolicy.Resolve(preview, section);
                 bool nestedBrew = section.Source.Entry == "ENTROPIC_BREW" &&
@@ -224,7 +252,7 @@ internal sealed partial class NeowOperationOverlay : Control
                         laterSacrifices = sectionBlock;
                         heading = JoinCaption(NameOf(section.Source), UiText.Get("operation.ifSacrificingFurther"));
                     }
-                    effectDetails.Add((section.Source, sectionBlock, heading));
+                    effectDetails.Add((section.Source, sectionBlock, heading, null));
                 }
                 bool pathReplacesOrdinal = section.Label == "RewardRerollOrdinal" && !section.CardGroups.IsDefaultOrEmpty &&
                     (section.CardGroups.All(group => !group.IconPaths.IsDefaultOrEmpty) ||
@@ -251,7 +279,9 @@ internal sealed partial class NeowOperationOverlay : Control
                     if (text)
                     {
                         if (rowName.Length > 0) sectionBlock.AddChild(WrappedText(rowName));
-                        if (!row.Models.IsDefaultOrEmpty) AddModelRow(sectionBlock, action, row.Models,
+                        if (section.Source.Entry == "DELICATE_FROND" && !row.Models.IsEmpty)
+                            AddBottles(sectionBlock, row.Models);
+                        else if (!row.Models.IsDefaultOrEmpty) AddModelRow(sectionBlock, action, row.Models,
                             row.Action == OperationPreviewAction.GeneratePotion || style.Text == OperationTextMode.CardRows);
                         if (!row.Cards.IsDefaultOrEmpty)
                         {
@@ -372,9 +402,9 @@ internal sealed partial class NeowOperationOverlay : Control
             _summary = new Control { Name = "Rt2NeowSummary", MouseFilter = MouseFilterEnum.Ignore };
             AddChild(_summary);
             if (details.GetChildCount() > 0) AddSummaryPanel(details, primarySource, true,
-                primarySource != preview.Source ? NameOf(primarySource) : null);
+                refillHeading ?? (primarySource != preview.Source ? NameOf(primarySource) : null));
             else details.QueueFree();
-            foreach (var effect in effectDetails) AddSummaryPanel(effect.Content, effect.Source, false, effect.Heading);
+            foreach (var effect in effectDetails) AddSummaryPanel(effect.Content, effect.Source, false, effect.Heading, effect.DrinkStep);
             _summaryContent = _summaryPanels[0].Content;
         }
         else details.QueueFree();
@@ -438,16 +468,18 @@ internal sealed partial class NeowOperationOverlay : Control
             row.Action == OperationPreviewAction.TransformCard && row.ShowCards && !row.Cards.IsDefaultOrEmpty;
     }
 
-    private void AddSummaryPanel(VBoxContainer details, ModelKey source, bool primary, string? heading = null)
+    private void AddSummaryPanel(VBoxContainer details, ModelKey source, bool primary, string? heading = null, int? drinkStep = null)
     {
         if (!MapCardPresentation || !primary)
         {
             heading ??= primary ? _preview?.Heading : null;
             Control title = source.IsValid ? Identity(source, heading ?? NameOf(source), 32, true)
                 : Text(UiText.Get("operation.operation.prediction"), 22, true);
+            if (drinkStep is int step && title.GetChildren().OfType<TextureRect>().FirstOrDefault() is { } titleIcon)
+                AddBrewNumber(titleIcon, step);
             details.AddChild(title); details.MoveChild(title, 0);
         }
-        // Three Brew panels share vertical space with the native tooltip. Let the
+        // The refill panels share vertical space with the native tooltip. Let the
         // slot and continuation premises use available width before wrapping.
         int wrapWidth = source.Entry == "ENTROPIC_BREW" ? 578 : 318;
         _summaryNaturalWidth = Math.Max(_summaryNaturalWidth, NaturalWidth(details, wrapWidth));
@@ -460,10 +492,70 @@ internal sealed partial class NeowOperationOverlay : Control
         scroll.GetHScrollBar().MouseFilter = MouseFilterEnum.Ignore;
         scroll.AddChild(details);
         details.MinimumSizeChanged += () => Callable.From(LayoutSummaryAfterResize).CallDeferred();
-        var shell = Surface(scroll);
+        var shell = Surface(scroll, compactRefill: _multiLineRefill);
         shell.Name = primary ? "Rt2OperationPrimaryPanel" : source.Entry == "ENTROPIC_BREW"
             ? "Rt2EntropicChild_" + (_summaryPanels.Count + 1) : "Rt2OperationEffectPanel_" + source.Entry;
         _summary!.AddChild(shell); _summaryPanels.Add((shell, details));
+    }
+
+    private void AddBottles(VBoxContainer block, ImmutableArray<ModelKey> bottles, Dictionary<int, int>? used = null, int? freeSlots = null)
+    {
+        _multiLineRefill |= bottles.Length > MaxBottlesPerRow;
+        for (int start = 0; start < bottles.Length; start += MaxBottlesPerRow)
+        {
+            var line = new HFlowContainer { Name = start == 0 ? "Rt2RefillBottles" : "Rt2RefillBottles_" + start,
+                MouseFilter = MouseFilterEnum.Ignore };
+            block.AddChild(line);
+            int end = Math.Min(start + MaxBottlesPerRow, bottles.Length);
+            float width = (end - start - 1) * line.GetThemeConstant("h_separation");
+            for (int i = start; i < end; i++)
+            {
+                var item = RefillBottle(bottles[i], i, used != null && used.TryGetValue(i, out int step) ? step : null, freeSlots);
+                line.AddChild(item);
+                width += item.GetCombinedMinimumSize().X;
+            }
+            _refillRowWidth = Math.Max(_refillRowWidth, width);
+        }
+    }
+
+    private Control RefillBottle(ModelKey bottle, int index, int? drinkStep, int? freeSlots)
+    {
+        Control icon = ModelIcon(bottle, 42);
+        if (drinkStep is int step)
+        {
+            AddBrewNumber(icon, step);
+            var ring = new PanelContainer { Name = "Rt2ContinuedBrew_" + index, MouseFilter = MouseFilterEnum.Ignore };
+            var style = new StyleBoxFlat { DrawCenter = false, BorderColor = new Color("a6d8dc") };
+            style.SetBorderWidthAll(1);
+            style.SetCornerRadiusAll(6);
+            ring.AddThemeStyleboxOverride("panel", style);
+            ring.AddChild(icon);
+            icon = ring;
+        }
+        if (freeSlots is not { } free || bottle.Entry != "ENTROPIC_BREW") return icon;
+        int needed = Math.Max(0, index + 1 - free);
+        var caption = Text(needed == 0 ? UiText.Get("operation.brewRoute.noClear")
+            : UiText.Format("operation.brewRoute.clear", needed), 15);
+        var pair = new HBoxContainer { Name = "Rt2BrewCost_" + index, MouseFilter = MouseFilterEnum.Ignore };
+        pair.AddThemeConstantOverride("separation", 2);
+        pair.AddChild(icon);
+        pair.AddChild(caption);
+        return pair;
+    }
+
+    private static void AddBrewNumber(Control icon, int step)
+    {
+        var number = Text(step.ToString(), 17, true);
+        number.Name = "Rt2BrewNumber";
+        number.AddThemeColorOverride("font_color", new Color("e3f9ff"));
+        number.AddThemeColorOverride("font_outline_color", new Color("101c30"));
+        number.AddThemeConstantOverride("outline_size", 4);
+        icon.AddChild(number);
+        number.SetAnchorsAndOffsetsPreset(LayoutPreset.BottomLeft);
+        number.OffsetLeft = 1;
+        number.OffsetRight = 18;
+        number.OffsetBottom = 0;
+        number.OffsetTop = -number.GetCombinedMinimumSize().Y;
     }
 
     private void AddModelRow(VBoxContainer block, string action, ImmutableArray<ModelKey> models, bool onePerRow)

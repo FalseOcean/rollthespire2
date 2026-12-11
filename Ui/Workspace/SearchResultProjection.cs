@@ -39,8 +39,25 @@ internal static class SearchResultProjection
             ReplayEstimate = candidate.Evaluation.ReplayEstimate, ValidationIssue = candidate.ValidationIssue, SupportScope = candidate.SupportScope, MapSearch = candidate.MapSearch,
             ExecutionWarnings = candidate.ExecutionWarnings.ToArray(), WitnessOpeningRouteId = route?.OpeningRouteId ?? "",
             TreasureSources = TreasureSources(candidate), MapRouteWitnesses = MapRouteWitnessProjection.FromCandidate(candidate),
-            CustomOpening = CustomOpening(candidate)
+            CustomOpening = CustomOpening(candidate), RewardOpenings = RewardOpenings(candidate)
         };
+    }
+
+    internal static CombatRewardOpeningChoice[]? RewardOpenings(SearchCandidate candidate)
+    {
+        if (candidate.IsUnverified) return null;
+        if (candidate.Party is { Transactions.Count: > 0 } party &&
+            candidate.MatchEvidence.Any(e => e.ConditionId == "normal-combat-reward"))
+            return party.Transactions.Select(t => new CombatRewardOpeningChoice(t.Slot + 1, t.Option.Serialized,
+                t.AcquisitionOrder?.Select(key => key.Serialized).ToArray() ?? [])).ToArray();
+
+        var route = candidate.Witnesses.FirstOrDefault(w => w.MatchedConditions.Contains("normal-combat-reward"));
+        if (route is null) return null;
+        var proof = candidate.MatchEvidence.FirstOrDefault(e => e.Code == "NormalCombatRewardRouteMatched" &&
+            e.RouteId == route.OpeningRouteId);
+        if (proof?.RelatedKey is not { IsValid: true } relic) return null;
+        return [new(null, relic.Serialized, relic == BaseGameModelKeys.Relics.NeowsBones
+            ? route.AcquisitionOrder.Select(key => key.Serialized).ToArray() : [])];
     }
 
     internal static CustomOpeningAward[]? CustomOpening(SearchCandidate candidate)

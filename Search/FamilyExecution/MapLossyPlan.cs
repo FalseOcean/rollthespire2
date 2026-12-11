@@ -80,10 +80,9 @@ internal sealed record MapLossyPlan
     internal static MapLossyExecutionDescription Describe(SearchModel request, MapLossyOptions options, bool preferGpu, bool float64Available)
     {
         var plan = Create(request, options);
-        bool int64Available = FamilyDeviceProfileFoundation.Initialization.Capture().VulkanCapabilities?.ShaderInt64 != false;
-        string backend = !plan.Enabled ? "FullFinal" : preferGpu && float64Available && int64Available ? "Gpu" : "Cpu";
+        string backend = !plan.Enabled ? "FullFinal" : preferGpu && float64Available ? "Gpu" : "Cpu";
         string reason = !plan.Enabled ? plan.Reason : !preferGpu ? "CpuSelectedOrGpuUnavailable" :
-            !float64Available ? "Float64Unavailable" : !int64Available ? "Int64Unavailable" : "GpuSelected";
+            !float64Available ? "Float64Unavailable" : "GpuSelected";
         return new(options.Enabled, plan.Enabled, backend, plan.Enabled ? Strategy : "FullFinal",
             reason, plan.Scope, plan.Remainders.ToArray());
     }

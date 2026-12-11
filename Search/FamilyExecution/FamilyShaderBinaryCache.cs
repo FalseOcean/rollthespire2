@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Godot;
 using RolltheSpire2.Bootstrap;
+using RolltheSpire2.Infrastructure.Persistence;
 
 namespace RolltheSpire2.Search.FamilyExecution;
 
@@ -21,7 +22,7 @@ internal static class FamilyShaderBinaryCache
     private static long _bytes;
     private const int DigestBytes = 32;
     private static readonly Lazy<string> DirectoryPath = new(() =>
-        Path.Combine(OS.GetUserDataDir(), "RolltheSpire2", "cache", "gpu-modules-v1"));
+        Path.Combine(PlayerDataFiles.DataRoot, "cache", "gpu-modules-v1"));
     private static readonly Lazy<string> EngineBuild = new(() =>
     {
         using var info = Engine.GetVersionInfo();

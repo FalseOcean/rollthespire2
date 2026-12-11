@@ -14,26 +14,32 @@ internal static class GreedyUnitOrder
         if (available.Count == 0) throw new ArgumentException("At least one scheduling unit is required.", nameof(available));
         foreach (var cost in new[] { hardwareCost, analyticalCost })
         {
-            var scores = available.Select(item => Score(cost(item), survival(item))).ToArray();
-            if (!scores.Any(score => score.HasValue)) continue;
-            // Missing evidence is not an infinite price. Keep its stable
-            // registration boundary and compare only the preceding known block.
-            // Fully priced blocks retain the same greedy rejection rule.
-            int unknown = Array.FindIndex(scores, score => !score.HasValue);
-            if (unknown == 0) return available[0];
-            int limit = unknown < 0 ? available.Count : unknown;
             int best = -1;
             double bestScore = double.PositiveInfinity;
-            for (int index = 0; index < limit; index++)
+            double? earlierUnknownFloor = null;
+            bool hasResolvedScore = false;
+            for (int index = 0; index < available.Count; index++)
             {
-                double? score = scores[index];
-                if (score.HasValue && (best < 0 || score.Value < bestScore))
+                var item = available[index];
+                double? perInput = cost(item);
+                double? score = Score(perInput, survival(item));
+                if (score is null)
+                {
+                    // Even 100% rejection costs at least the quoted work per input.
+                    // A missing price has no positive lower bound.
+                    double floor = perInput is >= 0d && double.IsFinite(perInput.Value) ? perInput.Value : 0d;
+                    earlierUnknownFloor = Math.Min(earlierUnknownFloor ?? double.PositiveInfinity, floor);
+                    continue;
+                }
+                hasResolvedScore = true;
+                if ((earlierUnknownFloor is null || score.Value < earlierUnknownFloor.Value) &&
+                    (best < 0 || score.Value < bestScore))
                 {
                     best = index;
                     bestScore = score.Value;
                 }
             }
-            if (best >= 0) return available[best];
+            if (hasResolvedScore) return available[best >= 0 ? best : 0];
         }
         return available[0];
     }

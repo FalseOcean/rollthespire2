@@ -1,6 +1,8 @@
 using Godot;
 using RolltheSpire2.Bootstrap;
+using RolltheSpire2.Infrastructure.Persistence;
 using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Ui.Shell;
@@ -26,7 +28,8 @@ internal sealed partial class WorkspaceShell
     private CheckButton _skipExact = null!;
     private CheckButton _anyRewardOpening = null!;
     private CheckButton _searchFrameRate = null!;
-    private CheckButton _gpuPowerDiagnostics = null!;
+    private CheckButton _compatibleSeedHash = null!;
+    private Label _automaticSeedHashNotice = null!;
     private SpinBox _queryHistoryLimit = null!;
     private bool SettingsSearchBusy => _references?.HasActiveSearch == true || _persistence?.Runtime.HasSearchInFlight == true;
     private CheckButton _consoleEnabled = null!;
@@ -238,6 +241,16 @@ internal sealed partial class WorkspaceShell
         environment.AddChild(_settingsSearchEnvironment);
         Components.SeedSearchEnvironmentControls.Bind(_settingsSearchEnvironment, _persistence!,
             _settingsText ?? JsonUiTextProvider.CreateUi13(_languageCode));
+        var hashSettings = SettingsRow(rows, "settings.seed_hash.title", "settings.seed_hash.help");
+        _compatibleSeedHash = new() { Name = "SettingsCompatibleSeedHash" };
+        BindSettingsToggle(hashSettings, _compatibleSeedHash, "settings.seed_hash.always", enabled =>
+        {
+            _persistence!.SetCompatibleSeedHash(enabled);
+            _references?.SyncSearchPreferences();
+        });
+        _automaticSeedHashNotice = SettingsLabel("settings.seed_hash.auto_selected", 17, wrap: true);
+        _automaticSeedHashNotice.Visible = false;
+        hashSettings.AddChild(_automaticSeedHashNotice);
         _searchFrameRate = new() { Name = "SettingsLowerSearchFrameRate" };
         BindSettingsToggle(SettingsRow(rows, "settings.search_fps.title", "settings.search_fps.help"), _searchFrameRate,
             "settings.search_fps.enable", enabled => _persistence!.SetLowerSearchFrameRate(enabled));
@@ -289,33 +302,24 @@ internal sealed partial class WorkspaceShell
                 if (_liveRun is not null) _search.Visible = enabled || _persistence.Runtime.Receiving;
             });
         yield return null;
-
-        var gpuPower = SettingsRow(rows, "settings.gpu_power.title", "settings.gpu_power.help");
-        _gpuPowerDiagnostics = new() { Name = "SettingsGpuPowerDiagnostics", CustomMinimumSize = new(360, 44),
-            SizeFlagsHorizontal = SizeFlags.ShrinkBegin };
-        _gpuPowerDiagnostics.AddThemeFontSizeOverride("font_size", 20);
-        gpuPower.AddChild(_gpuPowerDiagnostics);
-        _settingsButtons.Add((_gpuPowerDiagnostics, "settings.gpu_power.enable"));
-        _gpuPowerDiagnostics.Toggled += enabled =>
-        {
-            _persistence!.SetGpuPowerDiagnosticsEnabled(enabled);
-        };
-        yield return null;
     }
 
     private IEnumerable<object?> BuildSettingsDiagnostics(VBoxContainer diagnostics)
     {
         _logPath = new() { Name = "SettingsLogPath", Editable = false,
             SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new(0, 40), ExpandToTextLength = false };
-        var logs = SettingsSection(diagnostics, "settings.logs.title", "settings.logs.help");
+        var logs = SettingsSection(diagnostics, "settings.logs.title",
+            PlayerDataFiles.CanShowFolder ? "settings.logs.mod_storage_help" : "settings.logs.help");
         StyleSettingsInput(_logPath); logs.AddChild(_logPath);
         var logActions = new HFlowContainer(); logActions.AddThemeConstantOverride("h_separation", 12); logs.AddChild(logActions);
-        logActions.AddChild(SettingsButton("settings.logs.open", OpenSettingsLogDirectory));
+        if (PlayerDataFiles.CanShowFolder)
+            logActions.AddChild(SettingsButton("settings.logs.open", OpenSettingsLogDirectory));
         logActions.AddChild(SettingsButton("settings.logs.copy", () =>
         {
             string path = RuntimeLog.CurrentLogPath;
-            if (string.IsNullOrWhiteSpace(path)) path = RuntimeLog.LogDirectory;
-            DisplayServer.ClipboardSet(path); _logReceiptKey = "settings.logs.copied"; RefreshSettings();
+            _logReceiptKey = string.IsNullOrWhiteSpace(path) ? "settings.logs.directory_copied" : "settings.logs.copied";
+            DisplayServer.ClipboardSet(string.IsNullOrWhiteSpace(path) ? RuntimeLog.LogDirectory : path);
+            RefreshSettings();
         }));
         _logFeedback = _palette.Label("", 17, true);
         _logFeedback.Visible = false;
@@ -486,8 +490,9 @@ internal sealed partial class WorkspaceShell
             Components.SeedSearchEnvironmentControls.Refresh(_settingsSearchEnvironment, persistence, text);
         if (_builtPageViews.Contains(2))
         {
+            _compatibleSeedHash.SetPressedNoSignal(persistence.Preferences.UseCompatibleSeedHash);
+            _automaticSeedHashNotice.Visible = NeowFamilyGpuExecutor.AutoSelectedCompatibleSeedHash;
             _deadSeedResearch.SetPressedNoSignal(persistence.Preferences.ShowDeadSeedResearch);
-            _gpuPowerDiagnostics.SetPressedNoSignal(persistence.Preferences.EnableGpuPowerDiagnostics);
             _anyRewardOpening.SetPressedNoSignal(persistence.Preferences.AllowAnyCombatRewardOpening);
             _skipExact.SetPressedNoSignal(persistence.Preferences.SkipExactValidation);
             _searchFrameRate.SetPressedNoSignal(persistence.Preferences.LowerSearchFrameRate);
@@ -509,20 +514,8 @@ internal sealed partial class WorkspaceShell
 
     private void OpenSettingsLogDirectory()
     {
-        try
-        {
-            OperationalFileLog.Flush();
-            string directory = RuntimeLog.LogDirectory;
-            Directory.CreateDirectory(directory);
-            var uri = new Uri(Path.GetFullPath(directory) + Path.DirectorySeparatorChar).AbsoluteUri;
-            _logReceiptKey = TryOpenExternalUrl(uri, "SettingsLogDirectory")
-                ? "settings.logs.opened" : "settings.logs.open_failed";
-        }
-        catch (Exception ex)
-        {
-            RuntimeLog.WarnException("openOperationalLogDirectoryFailed=true", ex);
-            _logReceiptKey = "settings.logs.open_failed";
-        }
+        OperationalFileLog.Flush();
+        _logReceiptKey = PlayerDataFiles.TryShowFolder() ? "" : "settings.logs.open_failed";
         RefreshSettings();
     }
 }

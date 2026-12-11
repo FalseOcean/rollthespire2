@@ -28,39 +28,6 @@ public sealed partial class ProductionSearchSession
     private readonly ConcurrentDictionary<string, byte> _executionWarnings = new(StringComparer.Ordinal);
     private string _cleanupIssue = "";
 
-    private async Task LogGpuPowerAsync()
-    {
-        try
-        {
-            // The search owns completion. A slow driver query must never hold up results or cleanup.
-            var interval = TimeSpan.FromSeconds(2);
-            long previousRoots = Interlocked.Read(ref _scanned);
-            double previousSeconds = _clock.Elapsed.TotalSeconds;
-            if (await Task.WhenAny(_completion, Task.Delay(interval)).ConfigureAwait(false) == _completion) return;
-            var adapter = SearchPerformanceProfileFoundation.CaptureKnownDeviceIdentity().GpuIdentity;
-            var sensor = new SearchGpuPowerSensor(adapter);
-            while (!_completion.IsCompleted && Volatile.Read(ref _gpuCreationCpuRecovery) is null)
-            {
-                var sample = await sensor.ReadAsync(CancellationToken.None).ConfigureAwait(false);
-                if (_completion.IsCompleted || Volatile.Read(ref _gpuCreationCpuRecovery) is not null) return;
-                long roots = Interlocked.Read(ref _scanned);
-                double seconds = _clock.Elapsed.TotalSeconds;
-                double duration = seconds - previousSeconds;
-                RuntimeLog.TryBackgroundInfo("gpuPowerSample=true;gpuPowerJson=" + RuntimeLog.SafeJson(new
-                {
-                    sample, scannedRoots = roots, sessionSeconds = seconds, intervalSeconds = duration,
-                    intervalRootsPerSecond = duration > 0 ? (roots - previousRoots) / duration : 0
-                }));
-                if (!string.IsNullOrEmpty(sample.UnavailableReason) && sample.AverageWatts is null &&
-                    sample.InstantWatts is null && sample.EnforcedLimitWatts is null) return;
-                previousRoots = roots;
-                previousSeconds = seconds;
-                if (await Task.WhenAny(_completion, Task.Delay(interval)).ConfigureAwait(false) == _completion) return;
-            }
-        }
-        catch (Exception error) { RecordDiagnosticFailure(error, "GpuPowerDiagnostics.Sample"); }
-    }
-
     public SearchDiagnosticSummarySnapshot GetDiagnosticSummary()
     {
         var first = Volatile.Read(ref _firstFailure);

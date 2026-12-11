@@ -53,16 +53,22 @@ public static partial class FamilyExecutionCoordinator
     }
 
     internal static FamilyExecutionPlan Plan(PreparedSearch plan, bool? gpuAvailable = null,
-        bool? gpuFloat64Available = null)
+        bool? gpuFloat64Available = null, bool? gpuInt64Available = null)
     {
         using var logScope = RuntimeLog.PlanningScope();
         bool gpu = GpuAvailability(gpuAvailable);
         var numeric = FamilyDeviceProfileFoundation.Initialization.Capture();
-        bool float64 = gpuFloat64Available ?? numeric.CanAttemptFloat64;
-        var registered = CreateRegisteredFamilies(plan, gpu, float64);
+        // A planning preview cannot establish FP64. Verified startup supplies
+        // the result from the local device that will execute the plan.
+        var preview = gpu && gpuFloat64Available is null && gpuInt64Available is null ? FamilyGpuNumerics.Preview() : null;
+        bool float64 = gpuFloat64Available ?? preview?.Float64 ?? false;
+        bool int64 = gpuInt64Available ?? preview?.Int64 ?? true;
+        var unavailable = UnavailableNumerics(float64, int64);
+        var registered = CreateRegisteredFamilies(plan, gpu, float64, int64);
         // The restriction belongs to the backend, even after registration has
         // replaced every affected body. Otherwise later selectors rebuild FP64.
-        bool numericRestriction = gpu && !float64;
+        bool numericRestriction = gpu && unavailable != GpuNumericRequirements.None;
+        string numericCode = int64 ? "GpuFloat64Unavailable" : "GpuInt64Unavailable";
         if (numericRestriction)
         {
             // An affected semantic family can already be CPU-only because its
@@ -74,8 +80,8 @@ public static partial class FamilyExecutionCoordinator
             if (plan.RunOptions.SkipExactValidation || explicitControl)
             {
                 var original = Plan(plan, gpuAvailable: gpu, gpuFloat64Available: true);
-                if (original.OrderedFamilies.All(CanRunWithoutFloat64)) return original;
-                var affected = original.ExecutionOrderUnits.Where(f => !CanRunWithoutFloat64(f)).ToArray();
+                if (original.OrderedFamilies.All(f => RunsWith(f, unavailable))) return original;
+                var affected = original.ExecutionOrderUnits.Where(f => !RunsWith(f, unavailable)).ToArray();
                 // M uses the identical Round1 proposal and full Final predicate on
                 // CPU. This physical substitution needs no extra Exact authority.
                 mapCpuEquivalent = !explicitControl && affected.Length > 0 && affected.All(f => f.FamilyId == StandardMapFamily.Id);
@@ -83,7 +89,7 @@ public static partial class FamilyExecutionCoordinator
             // Fused route-aware GPU filters can reject more than separate CPU
             // sieves. Only the unchanged final Exact can establish equivalence.
             if (plan.RunOptions.SkipExactValidation && !mapCpuEquivalent)
-                throw new InvalidOperationException("GpuFloat64UnavailableWithExactSkipped:ExistingCpuFiltersRequireProductionExact");
+                throw new InvalidOperationException(numericCode + "WithExactSkipped:ExistingCpuFiltersRequireProductionExact");
             if (explicitControl)
                 throw new InvalidOperationException("GpuFloat64PhysicalSelectionUnavailable:RequestedTrialRequiresUnavailableNumericImplementations");
         }
@@ -93,11 +99,12 @@ public static partial class FamilyExecutionCoordinator
         if (plan.Model.CompiledSearch.Context.Party is not null) selected = PlanParty(execution, registered);
         else selected = PlanSingleplayer(execution, registered, gpu, allowFloat64Allocations: !numericRestriction);
         selected = WithGpuRootBatchSize(selected, plan.RunOptions.GpuRootBatchSize);
-        if (numericRestriction && selected.OrderedFamilies.Any(f => !CanRunWithoutFloat64(f)))
+        if (numericRestriction && selected.OrderedFamilies.Any(f => !RunsWith(f, unavailable)))
             throw new InvalidOperationException("GpuNumericRequirementsViolation:RestrictedPlannerSelectedUnavailableBody");
         if (numericRestriction)
             selected = selected with { DecisionEvidence = [..selected.DecisionEvidence,
-                "GpuFloat64Unavailable;integerGpuPathsRetained=true;" +
+                $"{numericCode};int64Permitted={int64};float64Permitted={float64};" +
+                $"float64Reason={(gpuFloat64Available is null && preview is null ? numeric.Float64Reason : "SearchCapabilitySelection")};" +
                 $"selectedGpu={string.Join(',', selected.OrderedFamilies.Where(f => f.ConditionPerformance.UsesGpu).Select(f => f.FamilyId))};" +
                 $"selectedCpu={string.Join(',', selected.OrderedFamilies.Where(f => !f.ConditionPerformance.UsesGpu).Select(f => f.FamilyId))};" +
                 (plan.RunOptions.SkipExactValidation ? "remainingQueryOwner=UnverifiedOutput;FinalValidationSkipped=true" : "remainingQueryOwner=ProductionExact")] };
@@ -112,8 +119,12 @@ public static partial class FamilyExecutionCoordinator
                 $"AllConditionsUnfiltered={unfiltered};SelectedFilterCount={selected.Stages.Count};FinalValidation={(plan.RunOptions.SkipExactValidation ? "Skipped" : "ProductionExact")}"]
         };
     }
-    private static bool CanRunWithoutFloat64(FilterBodyDescription family) =>
-        (family.GpuNumericRequirements & (GpuNumericRequirements.Float64 | GpuNumericRequirements.Unspecified)) == 0;
+    private static GpuNumericRequirements UnavailableNumerics(bool float64, bool int64) =>
+        (float64 ? GpuNumericRequirements.None : GpuNumericRequirements.Float64) |
+        (int64 ? GpuNumericRequirements.None : GpuNumericRequirements.Int64);
+
+    private static bool RunsWith(FilterBodyDescription family, GpuNumericRequirements unavailable) =>
+        (family.GpuNumericRequirements & (unavailable | GpuNumericRequirements.Unspecified)) == 0;
 
     private static bool HasLocalGpuPhysicalControl()
     {
@@ -156,6 +167,8 @@ public static partial class FamilyExecutionCoordinator
         void Personal(SearchModel child, int? slot)
         {
             var e = child.Evaluation;
+            foreach (var goal in child.CompiledSearch.NormalizedQuery.CustomOpeningCardGoals ?? [])
+                Need(true, CustomOpeningCardFilter.Domain(goal.Source), slot);
             if (child.CombatRewardRoutePolicy.FastPolicy == CombatRewardFastRoutePolicy.DeferRealRoutesToExact)
                 anyOpeningRewardSeats.Add(slot);
             Need(e.HasNeowConstraints, "N.Neow", slot);
@@ -221,7 +234,10 @@ public static partial class FamilyExecutionCoordinator
             (custom || e.Domain == "C.CombatReward" && anyOpeningRewardSeats.Contains(e.PlayerSlot) ||
              e.Domain is Semantics.MerchantRelicCondition.Domain or "ElitePrefixResearch" or "CombatCardExclusion" or "R.Capsule" or InitialRoomsInvocation.TreasureCoverage or InitialRoomsInvocation.UnknownCoverage or VariantOpeningFamily.Id
                 ? ":ProductionExactOnly" : ":NoSelectedFilter")).ToList();
-        if (custom) remainder.Add("CustomRun:ProductionExactOnly");
+        if (custom && !Semantics.CustomWorldRules.CanReuseVanillaFamilies(model.CompiledSearch.Context))
+            remainder.Add("CustomRun:ProductionExactOnly");
+        if (query.CombatRelicRewards != null || query.Players.Any(p => p.Conditions.CombatRelicRewards != null))
+            remainder.Add("CustomRun.CombatRelicRewards:ProductionExactOnly");
         remainder.AddRange(eventResultRemainders);
         remainder.AddRange(Compilation.SearchRuleRemainders.For(model.CompiledSearch).Causes);
         if (!party)
@@ -344,26 +360,13 @@ public static partial class FamilyExecutionCoordinator
         bool failOnPhysicalRecovery = false,
         bool? gpuAvailable = null,
         SearchContinuationSnapshot? continuation = null,
-        bool? gpuFloat64Available = null) =>
-        Start(plan, false, queueCapacity, diagnosticSink, traceSingleCandidateSeed, failOnPhysicalRecovery,
-            gpuAvailable, continuation, gpuFloat64Available);
-
-    internal static ProductionSearchSession Start(
-        PreparedSearch plan,
-        bool enableGpuPowerDiagnostics,
-        int queueCapacity = 64,
-        IRuntimePredictionDiagnosticSink? diagnosticSink = null,
-        string traceSingleCandidateSeed = "",
-        bool failOnPhysicalRecovery = false,
-        bool? gpuAvailable = null,
-        SearchContinuationSnapshot? continuation = null,
         bool? gpuFloat64Available = null)
     {
         using var logScope = RuntimeLog.SearchScope(RuntimeLog.SessionId.Length > 0 ? RuntimeLog.SessionId : Guid.NewGuid().ToString("N"));
         try
         {
             SearchContinuationIdentity.BeginPreparation(plan);
-            return StartPrepared(plan, enableGpuPowerDiagnostics, queueCapacity, diagnosticSink, traceSingleCandidateSeed,
+            return StartPrepared(plan, queueCapacity, diagnosticSink, traceSingleCandidateSeed,
                 failOnPhysicalRecovery, gpuAvailable, continuation, gpuFloat64Available);
         }
         catch
@@ -373,21 +376,35 @@ public static partial class FamilyExecutionCoordinator
         }
     }
 
-    private static ProductionSearchSession StartPrepared(PreparedSearch plan, bool enableGpuPowerDiagnostics, int queueCapacity,
+    private static ProductionSearchSession StartPrepared(PreparedSearch plan, int queueCapacity,
         IRuntimePredictionDiagnosticSink? diagnosticSink, string traceSingleCandidateSeed, bool failOnPhysicalRecovery,
-        bool? gpuAvailable, SearchContinuationSnapshot? continuation, bool? gpuFloat64Available)
+        bool? gpuAvailable, SearchContinuationSnapshot? continuation, bool? gpuFloat64Available,
+        FamilyGpuNumericReceipt? numericReceipt = null, FamilyGpuExecutionOwner? verifiedOwner = null)
     {
         // Device eligibility constrains planning. A prior GPU failure does not
         // reject an allocation that can execute entirely on admitted CPU filters.
         long started=Stopwatch.GetTimestamp();
-        FamilyExecutionPlan executionPlan = Plan(plan, gpuAvailable, gpuFloat64Available);
+        // Only an owner verified for this session can promote a production
+        // execution. The legacy synchronous path remains conservative unless
+        // a controlled caller supplies an explicit capability override.
+        FamilyExecutionPlan executionPlan = Plan(plan, gpuAvailable, numericReceipt?.Float64 ?? gpuFloat64Available ?? false,
+            numericReceipt?.Int64 ?? true);
+        if (numericReceipt is not null)
+            executionPlan = executionPlan with { DecisionEvidence = [..executionPlan.DecisionEvidence,
+                $"LocalDeviceNumerics;int64={numericReceipt.Int64};fp64={numericReceipt.Float64}"] };
         double planningMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         FamilyAuxiliaryEvidence.Read(nameof(FamilyExecutionCoordinator), "AllocationDiagnostics", () =>
         {
-            if (executionPlan.DecisionEvidence.Any(e => e.StartsWith("GpuFloat64Unavailable;", StringComparison.Ordinal)))
-                Infrastructure.Diagnostics.RuntimeIssueLedger.Current.RecordDegradation("GpuFloat64Unavailable",
-                    nameof(FamilyExecutionCoordinator), "AllocationSelected", "issues.cpu_for_gpu_numeric_limit",
-                    $"reason=ShaderFloat64Unavailable;originalQueryRetained=true;plan={executionPlan.FormatSummary()}");
+            if (executionPlan.DecisionEvidence.FirstOrDefault(e => e.StartsWith("GpuFloat64Unavailable;", StringComparison.Ordinal) ||
+                e.StartsWith("GpuInt64Unavailable;", StringComparison.Ordinal)) is { } numericSelection)
+            {
+                RuntimeLog.TryBackgroundInfo($"searchNumericSelection=true;{numericSelection}");
+                if (!executionPlan.FinalValidationSkipped &&
+                    (executionPlan.AllConditionsUnfiltered || executionPlan.OrderedFamilies.Any(f => !f.UsesGpu)))
+                    Infrastructure.Diagnostics.RuntimeIssueLedger.Current.RecordDegradation(numericSelection.Split(';')[0],
+                        nameof(FamilyExecutionCoordinator), "AllocationSelected", "issues.cpu_for_gpu_numeric_limit",
+                        $"{numericSelection};originalQueryRetained=true;plan={executionPlan.FormatSummary()}");
+            }
             foreach (var fallback in executionPlan.GpuPreparationFallbacks)
                 Infrastructure.Diagnostics.RuntimeIssueLedger.Current.RecordDegradation("GpuPlanConstructionFailed",
                     fallback.FamilyId, "AllocationSelected", "issues.cpu_after_gpu_preparation_failure",
@@ -425,7 +442,10 @@ public static partial class FamilyExecutionCoordinator
         var session = new ProductionSearchSession(
             plan, executionPlan, eta, executionWindowSize, queueCapacity, diagnosticSink, traceSingleCandidateSeed, failOnPhysicalRecovery,
             continuation: continuation, allowInitialGpuCreationFallback: !HasExplicitPhysicalControl(),
-            enableGpuPowerDiagnostics: enableGpuPowerDiagnostics, logWorkload: true,
+            executionContextFactory: verifiedOwner is not null && families.Any(f => f.UsesGpu) ? () => new FilterRuntimeServices(
+                requiresGpu: true, failOnPhysicalRecovery, cpuWorkerCount: plan.WorkerCount, gpuOwnerFactory: () => verifiedOwner)
+                { CorrelationId = plan.SnapshotFingerprint, SkipExactValidation = plan.RunOptions.SkipExactValidation } : null,
+            logWorkload: true,
             enableAdaptiveGpuBatch: plan.RunOptions.GpuRootBatchSize == 0 && !HasExplicitPhysicalControl());
         RuntimeLog.TryBackgroundInfo($"searchStartup=true;phase=CoordinatorReturned;planningMs={planningMs:F4};allocationEvidenceMs={Stopwatch.GetElapsedTime(started, etaStarted).TotalMilliseconds - planningMs:F4};etaMs={Stopwatch.GetElapsedTime(etaStarted, sessionStarted).TotalMilliseconds:F4};sessionConstructionMs={Stopwatch.GetElapsedTime(sessionStarted).TotalMilliseconds:F4}");
         return session;
@@ -484,24 +504,36 @@ public static partial class FamilyExecutionCoordinator
     }
 
     internal static IReadOnlyList<FilterBodyDescription> CreateRegisteredFamilies(PreparedSearch plan, bool? gpuAvailable = null,
-        bool? gpuFloat64Available = null)
+        bool? gpuFloat64Available = null, bool? gpuInt64Available = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         bool gpu = GpuAvailability(gpuAvailable);
-        bool float64 = !gpu || (gpuFloat64Available ?? FamilyDeviceProfileFoundation.Initialization.Capture().CanAttemptFloat64);
+        var preview = gpu && gpuFloat64Available is null && gpuInt64Available is null ? FamilyGpuNumerics.Preview() : null;
+        bool float64 = !gpu || (gpuFloat64Available ?? preview?.Float64 ?? false);
+        bool int64 = gpuInt64Available ?? preview?.Int64 ?? true;
         var preferences = FilterExecutionPreferences.From(plan.RunOptions);
         var model = Compilation.SearchRuleRemainders.ForExecution(plan.Model, Compilation.SearchRuleRemainders.For(plan.Model.CompiledSearch));
-        var registered = Semantics.CustomRunPredicates.RequiresCustomFilters(model.CompiledSearch.NormalizedQuery)
-            ? CreateCustomRunFamilies(model, preferences, gpu, float64)
+        bool custom = Semantics.CustomRunPredicates.RequiresCustomFilters(model.CompiledSearch.NormalizedQuery);
+        bool reuseCustom = custom && Semantics.CustomWorldRules.CanReuseVanillaFamilies(model.CompiledSearch.Context);
+        IReadOnlyList<FilterBodyDescription> Register(bool withGpu) => custom && !reuseCustom
+            ? CreateLimitedCustomRunFamilies(model, preferences, withGpu, float64)
             : model.CompiledSearch.Context.Party is not null
-            ? CreatePartyFamilies(model, preferences, gpu, float64)
-            : CreateSingleplayerFamilies(model, preferences, gpu, float64);
-        if (!gpu || float64) return registered;
+            ? CreatePartyFamilies(model, preferences, withGpu, float64, int64, custom)
+            : CreateSingleplayerFamilies(model, preferences, withGpu, float64, custom);
+        var registered = Register(gpu);
+        if (reuseCustom && gpu && CustomOpeningCardFilter.Prepare(model, preferences) is { } opening)
+            registered = [..registered, opening];
+        var unavailable = UnavailableNumerics(float64, int64);
+        if (!gpu || unavailable == GpuNumericRequirements.None) return registered;
+        IReadOnlyList<FilterBodyDescription>? cpuRegistered = null;
         var compatible = new List<FilterBodyDescription>();
         foreach (var body in registered)
         {
-            if (CanRunWithoutFloat64(body)) { compatible.Add(body); continue; }
-            var cpu = body.CpuAlternatives.FirstOrDefault(c => c.CpuWorkers == body.CpuWorkers && CanRunWithoutFloat64(c)) ?? body.CpuAlternatives.FirstOrDefault(CanRunWithoutFloat64);
+            if (RunsWith(body, unavailable)) { compatible.Add(body); continue; }
+            var cpu = body.CpuAlternatives.FirstOrDefault(c => c.CpuWorkers == body.CpuWorkers && RunsWith(c, unavailable)) ??
+                body.CpuAlternatives.FirstOrDefault(c => RunsWith(c, unavailable));
+            if (cpu is null && !int64)
+                cpu = (cpuRegistered ??= Register(false)).FirstOrDefault(c => !c.UsesGpu && FamilyOrderKey(c) == FamilyOrderKey(body));
             if (cpu is not null) compatible.Add(cpu);
             RuntimeLog.TryBackgroundWarning($"filterNumericUnavailable=true;family={body.FamilyId};" +
                 $"requirements={body.NumericRequirements};replacement={(cpu is null ? "None" : "ExistingCpuFilter")};" +
@@ -510,7 +542,7 @@ public static partial class FamilyExecutionCoordinator
         return compatible;
     }
 
-    private static IReadOnlyList<FilterBodyDescription> CreateCustomRunFamilies(SearchModel model,
+    private static IReadOnlyList<FilterBodyDescription> CreateLimitedCustomRunFamilies(SearchModel model,
         FilterExecutionPreferences preferences, bool gpu, bool float64)
     {
         var compiled = model.CompiledSearch;
@@ -537,7 +569,7 @@ public static partial class FamilyExecutionCoordinator
     }
 
     private static IReadOnlyList<FilterBodyDescription> CreateSingleplayerFamilies(SearchModel model,
-        FilterExecutionPreferences preferences, bool preferGpu, bool preferGpuFloat64)
+        FilterExecutionPreferences preferences, bool preferGpu, bool preferGpuFloat64, bool custom)
     {
         if (model.Authority.PlayersCount != 1 || model.Authority.PlayerSlotIndex != 0)
             throw new InvalidOperationException("SingleplayerFamilyRegistrationRequiresSoloContext");
@@ -546,11 +578,12 @@ public static partial class FamilyExecutionCoordinator
         if (model.CompiledSearch.NormalizedQuery.FishingRodDrawResearch)
             families.Add(FishingRodDrawResearchFilter.Prepare(model, preferences));
         var numerical = preferGpuFloat64 ? GpuNumericalVariant.NativeFloat64 : GpuNumericalVariant.IntegerRne;
-        TransformationAggregateFamily.TryCreate(model, preferences, out var transformation, preferGpu, numerical);
+        FilterBodyDescription? transformation = null;
+        if (!custom) TransformationAggregateFamily.TryCreate(model, preferences, out transformation, preferGpu, numerical);
         bool scopedTransformation = model.Evaluation.TransformationAggregate is { UsesExtendedRequirements: true };
         if (transformation is not null && !scopedTransformation)
             families.Add(transformation);
-        if (NeowFamily.TryCreate(model, preferences, out var neow, preferGpu,
+        if (!custom && NeowFamily.TryCreate(model, preferences, out var neow, preferGpu,
             gpuPlanFactory: preferGpu && !preferGpuFloat64 ? NeowFamilyGpuPlan.TryCreateIntegerUnitFloat : null) && neow is not null)
             families.Add(neow);
         if (MerchantShopColorlessFamily.TryCreate(model, preferences, out var shop, preferGpu) && shop is not null) families.Add(shop);
@@ -566,10 +599,10 @@ public static partial class FamilyExecutionCoordinator
         bool deferReward = perRoute && query.HasCombatRewardConstraints ||
             Semantics.TransformationAggregateCondition.HasUnresolvedRewardContinuation(query);
         FilterBodyDescription? relic = null;
-        if (!ModernCapsuleRelicFamily.TryCreate(model, preferences, out relic, preferGpu, numerical,
-                includeOrdinary: !deferRelic) && !deferRelic)
+        if ((custom || !ModernCapsuleRelicFamily.TryCreate(model, preferences, out relic, preferGpu, numerical,
+                includeOrdinary: !deferRelic)) && !deferRelic)
         {
-            if (NeowReplayPlan.HasCapsule(model) &&
+            if (!custom && NeowReplayPlan.HasCapsule(model) &&
                 model.Authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113)
                 CapsuleRelicFamily.TryCreate(model, preferences, out relic, preferGpu, numerical);
             else RelicFamily.TryCreate(model, preferences, out relic, preferGpu, numerical);
@@ -595,7 +628,8 @@ public static partial class FamilyExecutionCoordinator
         if (EventResultFamily.TryCreate(model, preferences, out var events, preferGpu, numerical) && events is not null) families.Add(events);
         if ((model.CompiledSearch.NormalizedQuery.StandardMaps.Count > 0 || model.CompiledSearch.NormalizedQuery.StandardMapRoutes.Count > 0 ||
             model.CompiledSearch.NormalizedQuery.ElitePrefixResearch is not null) &&
-            model.ProfileId == RuntimeProfileId.Beta111)
+            model.ProfileId == RuntimeProfileId.Beta111 &&
+            (!custom || query.CustomRun is { } config && !config.Has("BIG_GAME_HUNTER") && !config.Has("FLIGHT")))
             families.Add(StandardMapFamily.Prepare(model, preferences, preferGpu, preferGpuFloat64));
         // Preserve the registration fallback for unpriced scoped replay;
         // fixed-pool numerical T participates with its own local quote.

@@ -177,9 +177,9 @@ internal sealed class SearchPresetStore
                 EnsureOverlayTarget(_presets[index], path);
                 var tombstone = ToPersisted(_presets[index], _json);
                 tombstone.Deleted = true;
-                AtomicFile.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(tombstone, _json));
+                PlayerDataFiles.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(tombstone, _json));
             }
-            else if (File.Exists(path)) File.Delete(path);
+            else if (PlayerDataFiles.Exists(path)) PlayerDataFiles.Delete(path);
         }
         catch (Exception ex)
         {
@@ -198,7 +198,7 @@ internal sealed class SearchPresetStore
         _presets.Clear();
         _paths.Clear();
         _loadIssues.Clear();
-        if (!Directory.Exists(_directory))
+        if (!PlayerDataFiles.DirectoryExists(_directory))
             return;
 
         var ids = new HashSet<string>(StringComparer.Ordinal);
@@ -206,7 +206,7 @@ internal sealed class SearchPresetStore
         string[] paths;
         try
         {
-            paths = Directory.EnumerateFiles(_directory, "*.json", SearchOption.TopDirectoryOnly)
+            paths = PlayerDataFiles.GetFiles(_directory, "*.json")
                 .OrderBy(path => path, StringComparer.OrdinalIgnoreCase).ToArray();
         }
         catch (Exception ex)
@@ -221,7 +221,7 @@ internal sealed class SearchPresetStore
             string fileName = Path.GetFileName(path);
             try
             {
-                string jsonText = File.ReadAllText(path);
+                string jsonText = PlayerDataFiles.ReadAllText(path);
                 if (string.IsNullOrWhiteSpace(jsonText))
                 {
                     _loadIssues.Add(LoadIssue(fileName, "EmptyFile"));
@@ -309,16 +309,16 @@ internal sealed class SearchPresetStore
         string path = PathForId(preset.Id);
         EnsureOverlayTarget(preset, path);
         PersistedSearchPreset persisted = ToPersisted(preset, _json);
-        AtomicFile.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(persisted, _json));
+        PlayerDataFiles.WriteAllBytes(path, JsonSerializer.SerializeToUtf8Bytes(persisted, _json));
         _paths[preset.Id] = path;
         return preset;
     }
 
     private void EnsureOverlayTarget(SearchPresetDefinition preset, string path)
     {
-        if (preset.PreservedSourceFileName.Length > 0 && File.Exists(path))
+        if (preset.PreservedSourceFileName.Length > 0 && PlayerDataFiles.Exists(path))
         {
-            var existing = JsonSerializer.Deserialize<PersistedSearchPreset>(File.ReadAllText(path), _json);
+            var existing = JsonSerializer.Deserialize<PersistedSearchPreset>(PlayerDataFiles.ReadAllText(path), _json);
             if (existing is null || existing.SchemaVersion != SchemaVersion || existing.Id != preset.Id ||
                 existing.PreservedSourceFileName != preset.PreservedSourceFileName)
                 throw new InvalidDataException("PresetOverlayPathConflict");

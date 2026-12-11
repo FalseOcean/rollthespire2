@@ -61,6 +61,7 @@ internal static partial class CombatRewardFamily
         if (model.CombatRewardRoutePolicy.FastPolicy == CombatRewardFastRoutePolicy.DeferRealRoutesToExact ||
             !HasPredicates(model)) return false;
         var query = model.CompiledSearch.NormalizedQuery;
+        if (!CustomWorldRules.PreservesOrdinaryCombatRewards(model.CompiledSearch.Context, query)) return false;
         if (model.Authority.PlayersCount == 1)
             return !TransformationAggregateCondition.HasUnresolvedRewardContinuation(query);
         if (model.ProfileId != RuntimeProfileId.Beta111 || !model.Authority.CanUseCurrentModel ||

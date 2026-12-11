@@ -54,6 +54,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
     private readonly Task _completion;
     private long _scanned;
     private int _reservedMatches;
+    private int _reservedUnverified;
     private int _matches;
     private int _targetCandidates;
     private int _confirmedCandidates;
@@ -113,7 +114,6 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         Action? recoveryReceiptWaitStarted = null,
         bool allowInitialGpuCreationFallback = false,
         Action<CancellationToken>? beforeExactEvaluate = null,
-        bool enableGpuPowerDiagnostics = false,
         bool logWorkload = false,
         bool enableAdaptiveGpuBatch = false)
     {
@@ -195,8 +195,6 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
             }
             _families = selectedExecutions;
             _completion = startRun is null ? Task.Run(RunAsync) : startRun(RunAsync);
-            if (enableGpuPowerDiagnostics && executionPlan.OrderedFamilies.Any(body => body.UsesGpu))
-                TryDiagnostic(() => { _ = Task.Run(LogGpuPowerAsync); }, "GpuPowerDiagnostics.Start");
         }
         catch (Exception failure)
         {
@@ -276,6 +274,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
             Volatile.Read(ref _userCancellationRequested) != 0)
         {
             UnverifiedCandidateCount = Volatile.Read(ref _unverifiedCandidates),
+            TargetCandidateCount = Volatile.Read(ref _targetCandidates),
             ModeledNonHitCount = Interlocked.Read(ref _modeledNonHits),
             ModeledNonHitSampleCount = Volatile.Read(ref _modeledNonHitSampleCount),
             ModeledNonHitSampleReceived = _recovery.ModeledNonHitSampleReceived,
@@ -416,10 +415,13 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
             if (_executionContext.LastFilterFailure is { } failure && ReferenceEquals(failure.Cause, ex))
                 Volatile.Write(ref _failedFilter, failure.FamilyId);
             bool deviceReleased = ex.GetBaseException() is ObjectDisposedException { ObjectName: "Godot.RenderingDevice" };
+            var hashMismatch = ex.GetBaseException() as GpuSeedHashMismatch;
             Volatile.Write(ref _gpuDeviceReleased, deviceReleased);
-            Volatile.Write(ref _failureCode, "FamilyExecutionFault:" + ex.GetType().Name + ":" + ex.Message);
+            Volatile.Write(ref _failureCode, hashMismatch is null ? "FamilyExecutionFault:" + ex.GetType().Name + ":" + ex.Message :
+                GpuSeedHashMismatch.Code + hashMismatch.Message);
             Volatile.Write(ref _state, (int)SearchRunState.Faulted);
-            LogFault(ex, "Execution", deviceReleased ? "issues.gpu_device_released" : "issues.search_failed");
+            LogFault(ex, "Execution", hashMismatch is not null ? "issues.gpu_seed_hash_failed" :
+                deviceReleased ? "issues.gpu_device_released" : "issues.search_failed");
         }
         finally
         {
@@ -923,18 +925,14 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
                 if (estimate.Disposition == SearchDisposition.NoMatch)
                 {
                     Interlocked.Increment(ref _modeledNonHits);
-                    bool sampled = await PublishCandidateAsync(input, batch, globalCandidate,
+                    return await PublishCandidateAsync(input, batch, globalCandidate,
                         cancellationToken, exact, modeledNonHitSample: true).ConfigureAwait(false);
-                    _recovery.ResolveCandidate(globalCandidate, published: sampled);
-                    return true;
                 }
             }
             if (evaluation.Disposition is SearchDisposition.Unknown or SearchDisposition.Unsupported)
             {
-                bool published = await PublishCandidateAsync(input, batch, globalCandidate,
-                    cancellationToken, exact).ConfigureAwait(false);
-                if (published) _recovery.ResolveCandidate(globalCandidate, published: true);
-                return published;
+                return await PublishCandidateAsync(input, batch, globalCandidate,
+                    cancellationToken, exact, retrying: retrying).ConfigureAwait(false);
             }
             _recovery.ResolveCandidate(globalCandidate);
             return true;
@@ -942,7 +940,6 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
 
         if (!await PublishCandidateAsync(input, batch, globalCandidate, cancellationToken, exact).ConfigureAwait(false))
             return false;
-        _recovery.ResolveCandidate(globalCandidate, published: true);
 
         TraceCandidate(seed, exact);
         return true;
@@ -972,13 +969,13 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         return checked(candidates.Batch.BatchBase + logicalOrdinal);
     }
 
-    private int TryReserveMatch()
+    private int TryReserve(ref int reservations)
     {
         while (true)
         {
-            int current = Volatile.Read(ref _reservedMatches);
+            int current = Volatile.Read(ref reservations);
             if (current >= _plan.TargetMatchCount) return 0;
-            if (Interlocked.CompareExchange(ref _reservedMatches, current + 1, current) == current) return current + 1;
+            if (Interlocked.CompareExchange(ref reservations, current + 1, current) == current) return current + 1;
         }
     }
 

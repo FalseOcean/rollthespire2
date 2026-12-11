@@ -160,7 +160,7 @@ internal static class PresetShareChecks
             Check(easyHits > 0 && easyHits < 128, "Expected a mix of matching and rejected seeds");
             Console.WriteLine($"PRESET_SHARE_BONES oldChars={LegacyCode(simple).Length};newChars={SearchPresetShare.Encode(simple).Length};seeds=128;matches={easyHits}");
             store.Preferences.SearchMode = "CPU";
-            store.Runtime.Start(loaded, runtime, 1, 1, canvas.GetTree());
+            store.Runtime.StartAsync(loaded, runtime, 1, 1, canvas.GetTree()).GetAwaiter().GetResult();
             Check(SpinWait.SpinUntil(() => { store.Runtime.Tick(.01); return !store.Runtime.Receiving; }, 30000)
                 && store.DisplayResults.Any(r => r.EffectiveValidationDisposition == SearchDisposition.Match
                     && r.Context?.Players.Single().UnlockSource == "AssumedFullyUnlocked"), "Shared search did not deliver a full-unlock match");

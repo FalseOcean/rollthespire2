@@ -3,13 +3,16 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using Godot;
 using RolltheSpire2.Bootstrap;
+using RolltheSpire2.Compatibility;
 using RolltheSpire2.Infrastructure.Diagnostics;
+using RolltheSpire2.Infrastructure.Persistence;
 
 namespace RolltheSpire2.Ui.Shell;
 
 internal sealed partial class WorkspaceShell
 {
     private const string FeedbackEmail = "rollthespire2@outlook.com";
+    private const string FeedbackReleasesUrl = "https://github.com/FalseOcean/rollthespire2/releases";
     private Button _feedback = null!;
     private Control _feedbackPage = null!;
     private Button _feedbackExport = null!, _feedbackFolder = null!, _feedbackCopy = null!;
@@ -108,15 +111,22 @@ internal sealed partial class WorkspaceShell
         });
         string godotLog = "";
         bool? godotFileLoggingEnabled = null;
-        try
+        bool usesGameLogApi = GameModHelper.CanReadGameLog;
+        string? gameLogText = null;
+        if (usesGameLogApi)
+            gameLogText = Optional("GameLog", GameModHelper.GetLogText);
+        else
         {
-            godotLog = ProjectSettings.GlobalizePath(ProjectSettings.GetSettingWithOverride("debug/file_logging/log_path").AsString());
-            godotFileLoggingEnabled = ProjectSettings.GetSettingWithOverride("debug/file_logging/enable_file_logging").AsBool();
-            environment["GodotFileLoggingEnabled"] = godotFileLoggingEnabled;
-            if (godotFileLoggingEnabled == false)
-                warnings.Add("Godot file logging is disabled; files may be from an earlier run.");
+            try
+            {
+                godotLog = ProjectSettings.GlobalizePath(ProjectSettings.GetSettingWithOverride("debug/file_logging/log_path").AsString());
+                godotFileLoggingEnabled = ProjectSettings.GetSettingWithOverride("debug/file_logging/enable_file_logging").AsBool();
+                environment["GodotFileLoggingEnabled"] = godotFileLoggingEnabled;
+                if (godotFileLoggingEnabled == false)
+                    warnings.Add("Godot file logging is disabled; files may be from an earlier run.");
+            }
+            catch (Exception ex) { CaptureIssue("GodotLogPath", ex); }
         }
-        catch (Exception ex) { CaptureIssue("GodotLogPath", ex); }
         environment["RuntimeIssues"] = RuntimeIssueLedger.Current.Snapshot();
         OperationalFileLog.Flush();
         if (RuntimeLog.LastFailureCode.Length > 0) warnings.Add(RuntimeLog.LastFailureCode);
@@ -124,10 +134,10 @@ internal sealed partial class WorkspaceShell
         var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         paths[System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile)] = "<USER_HOME>";
         paths[userData] = "<GAME_USER_DATA>";
-        return new(Path.Combine(userData, "RolltheSpire2", "feedback"), RuntimeLog.LogDirectory,
+        return new(Path.Combine(PlayerDataFiles.DataRoot, "feedback"), RuntimeLog.LogDirectory,
             RuntimeLog.CurrentLogPath, godotLog, JsonSerializer.Serialize(environment, new JsonSerializerOptions { WriteIndented = true }),
             editor, paths, warnings) { SearchEvidenceJson = search, AnalysisEvidenceJson = analysis, PlayEvidenceJson = play,
-                GodotFileLoggingEnabled = godotFileLoggingEnabled,
+                UsesGameLogApi = usesGameLogApi, GameLogText = gameLogText, GodotFileLoggingEnabled = godotFileLoggingEnabled,
                 PredictionInputs = _persistence is null ? [] : [_persistence.SearchInputsForExport(),
                     _persistence.AnalysisInputs.ForExport(_predictorController?.LastAttemptedRequestId ?? _predictor?.LastRequest?.RequestId.Serialized)] };
     }
@@ -146,7 +156,8 @@ internal sealed partial class WorkspaceShell
             return;
         }
         if (action.Length > 0) RequestFeedbackIssue(action);
-        else OpenFeedbackFolder();
+        else if (PlayerDataFiles.CanShowFolder) OpenFeedbackFolder();
+        else RefreshFeedback();
     }
 
     private void RecordFeedbackFailure(Exception ex)
@@ -158,40 +169,30 @@ internal sealed partial class WorkspaceShell
     private void OpenFeedbackFolder()
     {
         if (_feedbackResult is null) return;
-        try
-        {
-            string directory = Path.GetDirectoryName(_feedbackResult.Path)!;
-            var url = new Uri(Path.GetFullPath(directory) + Path.DirectorySeparatorChar).AbsoluteUri;
-            _feedbackExportMessage = TryOpenExternalUrl(url, "FeedbackFolder") ? "" : "feedback.open_failed";
-        }
-        catch (Exception ex)
-        {
-            RuntimeLog.WarnException("externalUrlOpenFailed=true;stage=FeedbackFolder", ex);
-            _feedbackExportMessage = "feedback.open_failed";
-        }
+        _feedbackExportMessage = PlayerDataFiles.TryShowFolder() ? "feedback.folder_location" : "feedback.open_failed";
         RefreshFeedback();
     }
 
-    private static bool TryOpenExternalUrl(string url, string? diagnosticContext = null)
+    private void OpenFeedbackReleases()
     {
-        try
+        _feedbackVersionMessage = "";
+        if (!GameModHelper.TryOpenLink(FeedbackReleasesUrl, "FeedbackVersions"))
         {
-            Error error = OS.ShellOpen(url);
-            if (error != Error.Ok && diagnosticContext is not null)
-                RuntimeLog.Warn($"externalUrlOpenFailed=true;stage={diagnosticContext};url={url};error={error}");
-            return error == Error.Ok;
+            DisplayServer.ClipboardSet(FeedbackReleasesUrl);
+            _feedbackVersionMessage = "feedback.versions.link_copied";
         }
-        catch (Exception ex)
-        {
-            if (diagnosticContext is not null)
-                RuntimeLog.WarnException($"externalUrlOpenFailed=true;stage={diagnosticContext};url={url}", ex);
-            return false;
-        }
+        RefreshFeedback();
     }
 
     private void RequestFeedbackIssue(string action)
     {
         if (_feedbackTask is not null) return;
+        if (action == "github" && !GameModHelper.CanOpenLink)
+        {
+            CopyFeedbackIssueLink();
+            RefreshFeedback();
+            return;
+        }
         if (_feedbackResult is not { } result)
         {
             _feedbackAfterExport = action;
@@ -208,15 +209,24 @@ internal sealed partial class WorkspaceShell
             return;
         }
         string? url = FeedbackIssueTemplate.PrefillUrl(issue);
-        if (url is not null && TryOpenExternalUrl(url))
+        if (url is not null && GameModHelper.TryOpenLink(url, "FeedbackIssuePrefill"))
             _feedbackSubmitMessage = "feedback.issue_opened";
         else
         {
-            DisplayServer.ClipboardSet(issue.Body);
-            // Also covers launchers that reject a URL below our bound. Never truncate the report.
             url = FeedbackIssueTemplate.NewIssueUrl + "?title=" + Uri.EscapeDataString(issue.Title);
-            _feedbackSubmitMessage = TryOpenExternalUrl(url) ? "feedback.issue_paste" : "feedback.issue_open_failed";
+            if (GameModHelper.TryOpenLink(url, "FeedbackIssueTitle"))
+            {
+                DisplayServer.ClipboardSet(issue.Body);
+                _feedbackSubmitMessage = "feedback.issue_paste";
+            }
+            else CopyFeedbackIssueLink();
         }
         RefreshFeedback();
+    }
+
+    private void CopyFeedbackIssueLink()
+    {
+        DisplayServer.ClipboardSet(FeedbackIssueTemplate.NewIssueUrl);
+        _feedbackSubmitMessage = "feedback.issue_link_copied";
     }
 }

@@ -28,6 +28,7 @@ internal sealed partial class AnalysisPage
 {
     private Control? _workbenchRoot;
     private VBoxContainer _wbCenter = null!, _wbRight = null!;
+    private ScrollContainer _reportScroll = null!;
     private MarginContainer _wbMainInset = null!, _wbAuxiliaryInset = null!;
     private ColorRect _wbAuxiliaryDivider = null!;
     private readonly List<Button> _wbTabs = [];
@@ -90,13 +91,18 @@ internal sealed partial class AnalysisPage
             button.CustomMinimumSize = new Vector2(0, WorkspaceLayout.HeaderHeight);
             button.ClipContents = true;
             button.AddThemeFontSizeOverride("font_size", 17);
-            button.Pressed += () => { if (_wbPage != page) { _wbPage = page; RenderWorkbench(); } };
+            button.Pressed += () =>
+            {
+                if (_wbPage == page) return;
+                _wbPage = page;
+                OpenReport();
+            };
             tabs.AddChild(button); _wbTabs.Add(button);
         }
         _wbMainInset = WorkbenchInset("PredictorMainInset", WorkspaceLayout.CenterLeft, WorkspaceLayout.CenterWidth,
             WorkspaceLayout.HeaderHeight, WorkspaceLayout.CanvasHeight - WorkspaceLayout.HeaderHeight);
         _workbenchRoot.AddChild(_wbMainInset);
-        var centerScroll = WScroll(); centerScroll.Name = "PredictorMainScroll";
+        var centerScroll = _reportScroll = WScroll(); centerScroll.Name = "PredictorMainScroll";
         // A wide result must scroll inside the column. Disabled propagates its
         // minimum width to the inset and moves the vertical thumb behind the map.
         centerScroll.HorizontalScrollMode = ScrollContainer.ScrollMode.Auto;
@@ -126,13 +132,9 @@ internal sealed partial class AnalysisPage
         _wbAuxiliaryInset = WorkbenchInset("PredictorAuxiliaryInset", WorkspaceLayout.RightRailLeft, WorkspaceLayout.RightRailWidth,
             WorkspaceLayout.HeaderHeight, WorkspaceLayout.CanvasHeight - WorkspaceLayout.HeaderHeight);
         _workbenchRoot.AddChild(_wbAuxiliaryInset);
-        var mapScroll = WScroll();
-        mapScroll.Name = "PredictorMapScroll";
-        mapScroll.HorizontalScrollMode = ScrollContainer.ScrollMode.Auto;
-        _wbAuxiliaryInset.AddChild(mapScroll);
         _wbRight = WColumn(); _wbRight.Name = "PredictorAuxiliaryRail";
-        _wbRight.AddThemeConstantOverride("separation", 12);
-        _wbRight.SizeFlagsVertical = SizeFlags.ExpandFill; mapScroll.AddChild(_wbRight);
+        _wbRight.AddThemeConstantOverride("separation", 6);
+        _wbAuxiliaryInset.AddChild(_wbRight);
         WorkbenchDivider("PredictorContextDivider", WorkspaceLayout.LeftRailWidth + WorkspaceLayout.RailGap / 2,
             WorkspaceLayout.DividerTop, WorkspaceLayout.DividerHeight);
         _wbAuxiliaryDivider = WorkbenchDivider("PredictorAuxiliaryDivider", WorkspaceLayout.RightRailLeft - WorkspaceLayout.RailGap / 2,
@@ -179,7 +181,16 @@ internal sealed partial class AnalysisPage
         var c = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         c.AddThemeConstantOverride("separation", 14); return c;
     }
-    private static ScrollContainer WScroll() => new() { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+    private static ScrollContainer WScroll()
+    {
+        var scroll = new ScrollContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        // MegaDot can discard the content extent when equally tall reports replace
+        // one another. Measure the current children before each native layout,
+        // including the layout initiated by the first wheel movement.
+        scroll.PreSortChildren += () => scroll.GetMinimumSize();
+        return scroll;
+    }
     private Label WLabel(string text, bool title = false, int? fontSize = null)
     {
         var label = new Label
@@ -236,13 +247,20 @@ internal sealed partial class AnalysisPage
         RefreshWorkbenchColumns();
         _wbRight.CustomMinimumSize = Vector2.Zero;
         ShowMapRail(true);
-        if (_wbPage == 3)
-            AddModelPremise(_wbCenter, SeedPredictionDomainSelection.RelicSequence);
-        else
-            AddModelPremise(_wbRight, SeedPredictionDomainSelection.World);
         // Partial/Unknown domains do not erase other known domains.
-        if (_wbPage == 3) RenderShopOverview();
+        if (_wbPage == 3)
+        {
+            AddModelPremise(_wbCenter, SeedPredictionDomainSelection.RelicSequence);
+            RenderShopOverview();
+        }
         else RenderActOverview(_wbPage + 1);
+    }
+
+    private void OpenReport()
+    {
+        _reportScroll.ScrollVertical = 0;
+        _reportScroll.ScrollHorizontal = 0;
+        RenderWorkbench();
     }
     private void AddModelPremise(Node parent, SeedPredictionDomainSelection domain)
     {
@@ -420,8 +438,8 @@ internal sealed partial class AnalysisPage
         _palette.SetActive(fullQueue, _shopFullQueue);
         subpages.AddChild(shops);
         subpages.AddChild(fullQueue);
-        shops.Pressed += () => { if (_shopFullQueue) { _shopFullQueue = false; RenderWorkbench(); } };
-        fullQueue.Pressed += () => { if (!_shopFullQueue) { _shopFullQueue = true; RenderWorkbench(); } };
+        shops.Pressed += () => { if (_shopFullQueue) { _shopFullQueue = false; OpenReport(); } };
+        fullQueue.Pressed += () => { if (!_shopFullQueue) { _shopFullQueue = true; OpenReport(); } };
 
         if (_shopFullQueue)
         {
@@ -748,14 +766,14 @@ internal sealed partial class AnalysisPage
         {
             var opening = WAction("predictor.opening_prediction"); opening.Name = "OpeningPredictionTab";
             _palette.SetActive(opening, openingPage); modes.AddChild(opening);
-            opening.Pressed += () => { if (!openingPage) { _openingSubview = true; _routeSubview = false; RenderWorkbench(); } };
+            opening.Pressed += () => { if (!openingPage) { _openingSubview = true; _routeSubview = false; OpenReport(); } };
         }
         var overview = WAction("predictor.overview"); overview.Name = "OverviewTab";
         _palette.SetActive(overview, !openingPage && !_routeSubview); modes.AddChild(overview);
-        overview.Pressed += () => { if (openingPage || _routeSubview) { _openingSubview = false; _routeSubview = false; RenderWorkbench(); } };
+        overview.Pressed += () => { if (openingPage || _routeSubview) { _openingSubview = false; _routeSubview = false; OpenReport(); } };
         // The seed-information route entry is temporarily hidden. Retain its
         // runtime for dedicated route checks and future entry restoration.
-        if (_routeSubview) { RenderRouteRuntime(act); return; }
+        if (_routeSubview) { AddModelPremise(_wbRight, SeedPredictionDomainSelection.World); RenderRouteRuntime(act); return; }
         var actInfo = _viewModel!.EventPoolSequenceDomain.Items.FirstOrDefault(a => a.Act == act);
         var actKey = OverviewActKey(act);
         bool mapSupported = LastRequest?.Authority.ProfileId == RolltheSpire2.Compatibility.RuntimeProfileId.Beta111;
@@ -791,9 +809,18 @@ internal sealed partial class AnalysisPage
         }
         if (!openingPage && mapSupported) BuildUnknownSequenceCard();
         ShowMapRail(true);
+        var controlsScroll = WScroll();
+        controlsScroll.Name = "PredictorMapControlsScroll";
+        controlsScroll.FollowFocus = true;
+        controlsScroll.HorizontalScrollMode = ScrollContainer.ScrollMode.Auto;
+        _wbRight.AddChild(controlsScroll);
+        var controls = WColumn();
+        controls.AddThemeConstantOverride("separation", 4);
+        controlsScroll.AddChild(controls);
+        AddModelPremise(controls, SeedPredictionDomainSelection.World);
         var mapHeader = new HBoxContainer { Name = "PredictorMapHeader", CustomMinimumSize = new Vector2(0, WorkspaceLayout.HeaderHeight) };
-        _wbRight.AddChild(mapHeader);
-        AddMapWitnessEntry(_wbRight, act);
+        controls.AddChild(mapHeader);
+        AddMapWitnessEntry(controls, act);
         var seen = SeenMap(act);
         bool canSwitch = mapSupported && act == 2 && actKey.Entry == "HIVE" && seen is null;
         string mapTitle = seen is not null ? "predictor.map.played" : canSwitch && SpoilsPreview ? "predictor.map.spoils_title" :
@@ -806,32 +833,33 @@ internal sealed partial class AnalysisPage
             var toggle = new CheckButton { Name = "SpoilsMapToggle", Text = Text("predictor.map.spoils_toggle"),
                 ButtonPressed = SpoilsPreview };
             toggle.Toggled += SetSpoilsPreview;
-            _wbRight.AddChild(toggle);
+            controls.AddChild(toggle);
         }
         if (!mapSupported)
-        { _wbRight.AddChild(WNote(Text("ui1.map.unavailable"))); return; }
+        { controls.AddChild(WNote(Text("ui1.map.unavailable"))); return; }
         if (!actKey.IsValid)
-        { _wbRight.AddChild(WNote(Text("predictor.map_act_unknown"))); return; }
+        { controls.AddChild(WNote(Text("predictor.map_act_unknown"))); return; }
         var routeStatus = WNote(Text("predictor.design.map_draw")); routeStatus.Name = "MapRouteStatus";
-        routeStatus.TooltipText = Text("predictor.design.map_ordinary"); _wbRight.AddChild(routeStatus);
+        routeStatus.TooltipText = Text("predictor.design.map_ordinary"); controls.AddChild(routeStatus);
         var saveNotice = WNote(""); saveNotice.Name = "MapRouteSaveNotice";
-        _wbRight.AddChild(saveNotice);
+        controls.AddChild(saveNotice);
         saveNotice.Hide();
         var mapStats = new GridContainer { Name = "MapMaximums", Columns = 4, CustomMinimumSize = new Vector2(0, 34) };
         mapStats.AddThemeConstantOverride("h_separation", 4);
         mapStats.AddThemeConstantOverride("v_separation", 4);
-        _wbRight.AddChild(mapStats);
+        controls.AddChild(mapStats);
         var routeBrowser = new HBoxContainer { Name = "MapRouteBrowser", Visible = false };
-        _wbRight.AddChild(routeBrowser);
+        controls.AddChild(routeBrowser);
         var actModel = ObservePreview("MapAppearance:" + actKey.Serialized,
             () => ModelDb.GetById<ActModel>(new ModelId(actKey.Category, actKey.Entry)));
         if (actModel is null)
         {
-            _wbRight.AddChild(WNote(Text("ui1.map.unavailable")));
+            controls.AddChild(WNote(Text("ui1.map.unavailable")));
             PopulateCombatDetails(act, null);
             return;
         }
-        var mapPanel = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
+        var mapPanel = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill,
+            SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsStretchRatio = 3 };
         mapPanel.AddThemeStyleboxOverride("panel", new StyleBoxFlat { BgColor = actModel.MapBgColor,
             CornerRadiusTopLeft = 6, CornerRadiusTopRight = 6, CornerRadiusBottomLeft = 6, CornerRadiusBottomRight = 6 });
         _wbRight.AddChild(mapPanel);
@@ -866,7 +894,7 @@ internal sealed partial class AnalysisPage
                 correlationId: $"seed={request.OriginalSeed};act={act}");
             if (!cancellation.IsCancellationRequested && IsInstanceValid(surface) && surface.IsInsideTree())
             {
-                _wbRight.AddChild(WLabel(Text("ui1.map.unavailable")));
+                mapStats.GetParent().AddChild(WLabel(Text("ui1.map.unavailable")));
                 PopulateCombatDetails(act, null);
             }
         }

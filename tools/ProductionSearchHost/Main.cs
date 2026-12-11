@@ -72,9 +72,10 @@ public partial class Main : Node
                 CustomOpeningCardChecks.Run(openingOutput);
                 return;
             }
-            if (args.Contains("--solo-search-lobby-ui"))
+            if (args.Contains("--solo-search-lobby-ui") || args.Contains("--custom-opening-gpu-workbench"))
             {
-                await UiSurfaceChecks.RunSoloSearchLobbyUiAsync(this, Path.GetFullPath(Arg("--output")), Arg("--game-pck"));
+                await UiSurfaceChecks.RunSoloSearchLobbyUiAsync(this, Path.GetFullPath(Arg("--output")), Arg("--game-pck"),
+                    checkOpeningGpu: args.Contains("--custom-opening-gpu-workbench"));
                 return;
             }
             if (args.Contains("--panel-open-performance"))
@@ -245,6 +246,11 @@ public partial class Main : Node
                 _session = null;
                 return;
             }
+            if (args.Contains("--search-device-probe-checks"))
+            {
+                await VerifiedSearchDeviceChecks.RunAsync(context, workload, output, session => _session = session);
+                return;
+            }
             if (args.Contains("--compat-no-fp64")) CompatibilityChecks.ExportProductionNeowSources(output);
             for (int run = -warmup; run < repeat; run++)
             {
@@ -315,8 +321,10 @@ public partial class Main : Node
                         !args.Contains("--cpu-only"), !args.Contains("--compat-no-fp64"))
                     : args.Contains("--cpu-family-workers")
                     ? FamilyPhysicalMatrix.StartCpuWorkerSession(result.Plan, Arg("--cpu-family-workers"), args.Contains("--cpu-only"))
-                    : (args.Contains("--logging-exact-fault") || args.Contains("--cpu-fault")) ? OperationalLoggingChecks.CreateFaultSession(result.Plan, args.Contains("--cpu-fault"), args.Contains("--cpu-only")) : FamilyExecutionCoordinator.Start(result.Plan, failOnPhysicalRecovery: true, gpuAvailable: args.Contains("--cpu-only") ? false : null,
-                        gpuFloat64Available: args.Contains("--compat-no-fp64") ? false : null);
+                    : (args.Contains("--logging-exact-fault") || args.Contains("--cpu-fault")) ? OperationalLoggingChecks.CreateFaultSession(result.Plan, args.Contains("--cpu-fault"), args.Contains("--cpu-only"))
+                    : args.Contains("--compat-no-fp64") ? FamilyExecutionCoordinator.Start(result.Plan, failOnPhysicalRecovery: true, gpuFloat64Available: false)
+                    : await FamilyExecutionCoordinator.StartVerifiedAsync(result.Plan, CancellationToken.None,
+                        failOnPhysicalRecovery: true, gpuAvailable: args.Contains("--cpu-only") ? false : null);
                 _session = session;
                 double sessionConstructionMs = observationWatch.Elapsed.TotalMilliseconds;
                 var cancelWatch = System.Diagnostics.Stopwatch.StartNew();
@@ -351,7 +359,7 @@ public partial class Main : Node
                 var continuationPath = System.IO.Path.Combine(output, label + ".continuation.json");
                 CompatibilityChecks.WriteEvidence(continuationPath, session.CaptureContinuation());
                 File.WriteAllText(System.IO.Path.Combine(output, label + ".summary.json"), JsonSerializer.Serialize(new
-                { progress, families = session.FamilyIds, safeNextOrdinal = session.GetSafeNextOrdinal(), diagnostics = session.GetDiagnosticSummary(),
+                { progress, families = session.FamilyIds, session.ExecutionPlan.DecisionEvidence, safeNextOrdinal = session.GetSafeNextOrdinal(), diagnostics = session.GetDiagnosticSummary(),
                     exactTrialMetrics = RolltheSpire2.Search.Runtime.ShionExactTrialMetrics.Snapshot(),
                     hostObservations = new { compilePreparationMs, sessionConstructionMs, completionAndDrainMs,
                         requestedGpuOptimizations = System.Environment.GetEnvironmentVariable("RT2_SHION_GPU_TRIAL") ?? "production-default",

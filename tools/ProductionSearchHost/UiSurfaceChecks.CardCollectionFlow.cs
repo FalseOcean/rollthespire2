@@ -92,7 +92,7 @@ internal static partial class UiSurfaceChecks
             // Establish progress before any request/environment/editor capture.
             var save = MegaCrit.Sts2.Core.Saves.SaveManager.Instance;
             var progressData = save.Progress.ToSerializable();
-            progressData.CharStats = [new() { Id = new("CHARACTER", "IRONCLAD"), TotalLosses = 1 }];
+            progressData.CharStats = [IroncladWithOneLoss()];
             progressData.Epochs = MegaCrit.Sts2.Core.Timeline.EpochModel.AllEpochIds.Select(id =>
                 new MegaCrit.Sts2.Core.Saves.SerializableEpoch(id, MegaCrit.Sts2.Core.Saves.EpochState.Revealed)).ToList();
             string[] discoveredActs = ["OVERGROWTH", "UNDERDOCKS", "HIVE", "GLORY"];

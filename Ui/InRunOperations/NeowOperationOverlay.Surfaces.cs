@@ -57,7 +57,7 @@ internal sealed partial class NeowOperationOverlay
         return row;
     }
 
-    private MarginContainer Surface(Control content, float minWidth = 0)
+    private MarginContainer Surface(Control content, float minWidth = 0, bool compactRefill = false)
     {
         var shell = new MarginContainer { MouseFilter = MouseFilterEnum.Ignore,
             CustomMinimumSize = new Vector2(minWidth, 0), SizeFlagsHorizontal = SizeFlags.ShrinkBegin };
@@ -70,7 +70,8 @@ internal sealed partial class NeowOperationOverlay
         }
         var margin = new MarginContainer { MouseFilter = MouseFilterEnum.Ignore };
         margin.AddThemeConstantOverride("margin_left", 19); margin.AddThemeConstantOverride("margin_right", 23);
-        margin.AddThemeConstantOverride("margin_top", 14); margin.AddThemeConstantOverride("margin_bottom", 17);
+        margin.AddThemeConstantOverride("margin_top", compactRefill ? 6 : 14);
+        margin.AddThemeConstantOverride("margin_bottom", compactRefill ? 7 : 17);
         margin.AddChild(content); shell.AddChild(margin);
         return shell;
     }

@@ -195,8 +195,10 @@ internal sealed partial class NeowOperationHoverController
                 bool full = offered && player.PotionSlots.All(p => p != null);
                 bool order = multiple && Extra("extra:potion-order") && (!full || inventory);
                 bool basic = Basic(primary);
-                potionDemand = new(basic, order, inventory);
-                may = basic || order || inventory; showPrimary = may;
+                bool route = entropic && !offered && Extra("extra:brew-route");
+                Show("extra:brew-route", route);
+                potionDemand = new(basic, order, inventory, route);
+                may = basic || order || inventory || route; showPrimary = may;
                 Show(primary, basic); Show("extra:potion-order", order); Show("extra:potion-inventory", inventory);
                 break;
             }

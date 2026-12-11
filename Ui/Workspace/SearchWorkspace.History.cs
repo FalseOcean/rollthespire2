@@ -320,7 +320,7 @@ internal sealed partial class SearchWorkspace
             result.SourceAssociation ??= AssociationFor(record, result);
     }
 
-    private void NormalizeQueryHistory()
+    private void NormalizeQueryHistory(bool importing)
     {
         _preferences.QueryHistoryLimit = Math.Clamp(_preferences.QueryHistoryLimit, 1, MaximumQueryHistoryLimit);
         _workspace.QueryHistory ??= [];
@@ -345,15 +345,15 @@ internal sealed partial class SearchWorkspace
             foreach (var result in _workspace.Results) Accumulate(migrated.Results, result);
             _workspace.ActiveHistoryId = migrated.Id;
         }
-        TrimQueryHistory();
+        if (!importing) TrimQueryHistory();
         if (ActiveHistory is { } active) ProjectActiveHistory(_workspace, active);
         else if (_workspace.Results.Count > ResultsPerQuery)
             _workspace.Results = _workspace.Results.TakeLast(ResultsPerQuery).ToList();
     }
 
-    private void LoadQueryHistory()
+    private void LoadQueryHistory(bool importing)
     {
-        try { NormalizeQueryHistory(); }
+        try { NormalizeQueryHistory(importing); }
         catch (Exception ex)
         {
             // Protect the original file just like unreadable workbench/preset

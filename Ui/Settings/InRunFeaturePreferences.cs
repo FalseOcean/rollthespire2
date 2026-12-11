@@ -1,3 +1,4 @@
+using RolltheSpire2.Infrastructure.Persistence;
 using Godot;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Workspace;
@@ -52,7 +53,7 @@ internal static class InRunFeaturePreferences
             if (_runtimeDirectory == null)
             {
                 string userDirectory = OS.GetUserDataDir();
-                string directory = Key(Path.Combine(userDirectory, "RolltheSpire2", "state"));
+                string directory = Key(PlayerDataFiles.StateDirectory(userDirectory));
                 if (!ByDirectory.ContainsKey(directory)) Initialize(directory, SearchWorkspace.ReadFeaturePreferences(userDirectory));
                 _runtimeDirectory = directory;
             }

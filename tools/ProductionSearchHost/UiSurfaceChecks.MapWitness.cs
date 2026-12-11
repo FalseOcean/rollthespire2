@@ -74,7 +74,7 @@ internal static partial class UiSurfaceChecks
         var save = MegaCrit.Sts2.Core.Saves.SaveManager.Instance;
         var originalProgress = save.Progress;
         var fixtureProgress = originalProgress.ToSerializable();
-        fixtureProgress.CharStats = [new() { Id = new("CHARACTER", "IRONCLAD"), TotalLosses = 1 }];
+        fixtureProgress.CharStats = [IroncladWithOneLoss()];
         fixtureProgress.Epochs = MegaCrit.Sts2.Core.Timeline.EpochModel.AllEpochIds.Select(id =>
             new MegaCrit.Sts2.Core.Saves.SerializableEpoch(id, MegaCrit.Sts2.Core.Saves.EpochState.Revealed)).ToList();
         fixtureProgress.DiscoveredActs = new[] { "OVERGROWTH", "UNDERDOCKS", "HIVE", "GLORY" }

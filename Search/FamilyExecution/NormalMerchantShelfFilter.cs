@@ -28,6 +28,8 @@ internal static class NormalMerchantShelfFilter
             return null;
         }
 
+        if (model.CompiledSearch.Context.AppliedCustomRun?.Has("DEADLY_EVENTS") == true)
+            revision += ".ModifierBagRemoval.v1";
         if (plan.UsesRawTailGate) revision += ".RawTailGate.v1";
         var profile = RuntimeProfileRegistry.Select(model.Detection);
         var preparation = new PreparedFilter(id)

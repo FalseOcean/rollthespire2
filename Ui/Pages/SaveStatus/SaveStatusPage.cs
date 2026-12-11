@@ -174,7 +174,7 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
 
         string key = compatibility switch
         {
-            { IsReleaseSupported: true } => Ui1TextKey.SaveStatusRulesAdapted,
+            { IsReleaseSupported: true } when compatibility.DetectedVersion == adaptedThrough => Ui1TextKey.SaveStatusRulesAdapted,
             { SupportKind: RuntimeVersionSupportKind.LatestKnownFallback } => Ui1TextKey.SaveStatusRulesFallback,
             { RuntimeAccepted: true } => Ui1TextKey.SaveStatusRulesOlder,
             _ => Ui1TextKey.SaveStatusRulesUnverified

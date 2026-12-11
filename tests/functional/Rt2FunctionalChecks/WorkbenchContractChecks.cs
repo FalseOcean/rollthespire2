@@ -2,6 +2,7 @@ using RolltheSpire2.Ui.Pages.Search;
 using RolltheSpire2.Ui.Workspace;
 using RolltheSpire2.Ui.Pages.Search.Editors;
 using RolltheSpire2.Ui.Controls.Pickers;
+using RolltheSpire2.Search.Selectivity;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -1208,7 +1209,7 @@ internal static class WorkbenchContractChecks
             cases[$"C.h{horizon}.{order}"]=SearchQuery.Empty with { CombatCardRewards=new(horizon,order,
                 Enumerable.Range(0,horizon).Select(i => i == horizon-1 ? (ModelKey?)catalog.RareCharacterCards.First() : null).ToArray()) };
         cases["M.act"]=SearchQuery.Empty with {StandardMaps=[new(1,StandardMapMetric.ReachableMaxElite,StandardMapComparison.AtLeast,3,true)]};
-        cases["M.nohits"]=SearchQuery.Empty with {StandardMaps=[new(1,StandardMapMetric.ReachableMaxElite,StandardMapComparison.AtLeast,99,true)]};
+        cases["M.nohits"]=SearchQuery.Empty with {StandardMaps=[new(1,StandardMapMetric.ReachableMaxElite,StandardMapComparison.AtLeast,12,true)]};
         cases["M.whole"]=SearchQuery.Empty with {StandardMaps=[new(0,StandardMapMetric.ReachableMaxRest,StandardMapComparison.AtLeast,9,true)]};
         cases["M.properties"]=SearchQuery.Empty with {StandardMaps=[new(2,StandardMapMetric.GuaranteedUnknown,StandardMapComparison.AtLeast,4),new(2,StandardMapMetric.ReachableMaxMonster,StandardMapComparison.AtMost,8)]};
         var archived=ProductionSearchReplay.Read<ProductionSearchReplayContext>("tools/ProductionSearchHost/Corpus/v1/context.json").Context;
@@ -1672,8 +1673,17 @@ internal static class WorkbenchContractChecks
             }
             if(name.StartsWith("M.",StringComparison.Ordinal))
             {
-                if(name=="M.nohits") Check(!probability.JointlyPriced && probability.Probability is null && !probability.ExactlyImpossible,
-                    "Map no observed hits stays Unknown, not impossible");
+                if(name=="M.nohits")
+                {
+                    Check(!probability.JointlyPriced && probability.Probability is null && !probability.ExactlyImpossible,
+                        "A count within the room limit with no measured rate remains unknown");
+                    var overLimit = SearchQuery.Empty with { StandardMaps =
+                        [new(1, StandardMapMetric.ReachableMaxElite, StandardMapComparison.AtLeast, 99, true)] };
+                    var compiledOverLimit = SearchCompiler.Compile(overLimit, executionCompiled.Context);
+                    var impossible = JointSelectivityEstimator.EstimateQuery(SearchSelectivityInput.From(compiledOverLimit));
+                    Check(impossible.ExactlyImpossible && impossible.Probability == 0,
+                        "Requiring 99 elite rooms on one standard act route exceeds the room limit");
+                }
                 else Check(probability.JointlyPriced || probability.UnknownComponents.Any(c=>c.StartsWith("M.StandardMap:")),
                     "Map is empirically priced or explicitly unknown, never omitted");
             }
@@ -2226,7 +2236,7 @@ internal static class WorkbenchContractChecks
                 string seed=Beta110SeedCodec.FormatOrdinal(ordinal);
                 TrustedRootHashInput.TryBindCanonicalSeed(Beta111Profile.Instance,Beta111Profile.Instance.ComputeRootSeed(seed),seed,out var input,out _);
                 var proof=ProductionExactSearchEvaluator.Evaluate(request.Model,input);
-                if(proof.IsMatch)accepted++; else Check(proof.FailureCode=="NoEligibleUnpinnedRewardRoute","Unexpected C6 Exact rejection: "+proof.FailureCode);
+                if(proof.IsMatch)accepted++; else Check(proof.FailureCode is "NoEligibleUnpinnedRewardRoute" or "AllOpeningsChangeCombatRewards","Unexpected C6 Exact rejection: "+proof.FailureCode);
             }
             exactWatch.Stop();
             Check(accepted>0 && accepted<=expected.Count,$"C6 low-survivor workload is non-vacuous and Exact agrees: {expected.Count}/{accepted}; target={rare}; common={common}");

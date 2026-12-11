@@ -277,6 +277,7 @@ internal sealed class CrystalSphereSeedSolver(
 
     private bool RelicsMatch(RewardProgress progress)
     {
+        if (_requestedRarities == 0) return true;
         int observed = 0;
         for (int slot = 0; slot < _relics.Length; slot++)
         {

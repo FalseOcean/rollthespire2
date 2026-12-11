@@ -33,7 +33,8 @@ internal static class JointSelectivityEstimator
             if (SearchFeasibilityAnalyzer.Analyze(plan.CompiledSearch) is { IsImpossible: true } impossible)
                 return JointSelectivityResult.Exact(0, JointSelectivityCombinationMethod.ExactImpossible,
                     "Probability.CustomRun.Impossible", impossible.Proof!.Diagnostic, "P=0");
-            return JointSelectivityResult.Unpriced("Probability.CustomRun", "Custom search probability has not been measured.",
+            return CustomOpeningProbability.Estimate(plan.CompiledSearch) ??
+                JointSelectivityResult.Unpriced("Probability.CustomRun", "The declared modifier effects have no complete probability model.",
                 "Exact evaluates the selected modifiers.", ["CustomRun"]);
         }
         var executable = Compilation.SearchRuleRemainders.For(plan.CompiledSearch);
@@ -51,21 +52,20 @@ internal static class JointSelectivityEstimator
         {
             var baseline = EstimateQuery(SearchSelectivityInput.From(SearchCompiler.Compile(
                 query with { MerchantRelicConditions = [] }, plan.CompiledSearch.Context)));
-            if (baseline.ExactlyImpossible) return baseline;
-            return JointSelectivityResult.Partial("Probability.MerchantRelic.Unmodeled",
-                "No joint probability model for ordinary merchant relics.",
-                "Production Exact checks both ordinary slots in the requested shop windows.", baseline.KnownComponents,
-                baseline.UnknownComponents.Append(MerchantRelicCondition.Domain).ToArray(), assumptions: baseline.Assumptions);
+            return MerchantRelicProbability.Compose(plan, baseline);
         }
         if (query.FishingRodDrawResearch && plan.CompiledSearch.Status != QueryNormalizationStatus.Impossible)
         {
             var baseline = EstimateQuery(SearchSelectivityInput.From(SearchCompiler.Compile(
-                query with { FishingRodDrawResearch = false }, plan.CompiledSearch.Context)));
+                query with { FishingRodDrawResearch = false, FishingRodDrawRequirements = null }, plan.CompiledSearch.Context)));
             if (baseline.ExactlyImpossible) return baseline;
-            return JointSelectivityResult.Partial("Probability.FishingRodDrawResearch.Unmodeled",
-                "No joint probability has been measured for these two draws and the other selected conditions.",
-                "Both draw conditions participate in seed filtering.", baseline.KnownComponents,
-                baseline.UnknownComponents.Append(FishingRodDrawResearch.Id).ToArray(), assumptions: baseline.Assumptions);
+            var rows = query.FishingRodDrawRequirements ?? FishingRodDrawResearch.DefaultRequirements;
+            double probability = FishingRodDrawResearch.LastSlotProbability(rows);
+            var component = new JointSelectivityComponent(FishingRodDrawResearch.Id, "Fishing rod draws", "Declared draw ordinals",
+                probability > 0 ? probability : null, "Probability.FishingRod.NormalizedDraws", JointSelectivityCombinationMethod.IndependentProduct,
+                SearchSelectivityDependencyClass.AssumedIndependent, true, true, "Last slot in each declared pool.",
+                ["DistinctDrawWordsAssumedIndependent;SameOrdinalCountedOnce"]);
+            return FirstActUnknownEventProbability.Combine(baseline, component, FishingRodDrawResearch.Id);
         }
         if (query.ElitePrefixResearch is not null || query.Players.Any(p => p.Conditions.ElitePrefixResearch is not null))
         {
@@ -179,15 +179,6 @@ internal static class JointSelectivityEstimator
         if (merchantColorlessSequences.Length > 0 || merchantColorless.Length > 0)
         {
             SearchSelectivityEstimate shopColorless = SearchSelectivityEstimator.EstimateMerchantColorlessConditions(plan);
-            if (!shopColorless.IsPriced || !shopColorless.Probability.HasValue)
-            {
-                return JointSelectivityResult.Unpriced(
-                    shopColorless.EvidenceCode,
-                    shopColorless.Notes,
-                    "Merchant Colorless sequence probability remains Unknown because runtime pool/shape authority or the requested local conjunction is unavailable.",
-                    new[] { "MerchantColorless:" + shopColorless.EvidenceCode },
-                    assumptions: shopColorless.Assumptions);
-            }
             ProbabilitySemanticView withoutShopColorless = semantic with
             {
                 NumericalFilter = semantic.NumericalFilter with
@@ -197,6 +188,9 @@ internal static class JointSelectivityEstimator
                 }
             };
             JointSelectivityResult baseResult = EstimateQueryCore(plan, withoutShopColorless);
+            if (!shopColorless.IsPriced || !shopColorless.Probability.HasValue)
+                return WithUnpricedBlock(baseResult, shopColorless.EvidenceCode, shopColorless.Notes,
+                    "MerchantColorless:" + shopColorless.EvidenceCode, shopColorless.Assumptions);
             return ComposeShopColorlessBlock(baseResult, shopColorless);
         }
 
@@ -206,20 +200,8 @@ internal static class JointSelectivityEstimator
                 plan,
                 eventResults,
                 out string eventIssue);
-            if (eventBlock is null)
-            {
-                return JointSelectivityResult.Unpriced(
-                    "Probability.EventResult.UnsupportedConjunction",
-                    "The selected Event Result conjunction contains a repeated local group without a registered joint model.",
-                    "Probability fails closed for the unsupported local conjunction; Search/Exact/Witness remain unchanged.",
-                    new[] { eventIssue },
-                    assumptions: new[] { "EventResultLocalJointAuthorityRequired=true" });
-            }
-
-            // Reuse the complete existing estimator for every non-EventResult
-            // domain, then add the known conditional result block once. This keeps
-            // Event occurrence, Neow, World, and other domains on their existing
-            // pricing path while making the cross-domain assumption explicit.
+            // A missing local event probability leaves the other factors and
+            // independent impossibility proofs available.
             ProbabilitySemanticView withoutEventResults = semantic with
             {
                 NumericalFilter = semantic.NumericalFilter with
@@ -228,6 +210,11 @@ internal static class JointSelectivityEstimator
                 }
             };
             JointSelectivityResult baseResult = EstimateQueryCore(plan, withoutEventResults);
+            if (eventBlock is null)
+                return WithUnpricedBlock(baseResult,
+                    eventIssue.StartsWith("Probability.", StringComparison.Ordinal) ? eventIssue : "Probability.EventResult.UnsupportedConjunction",
+                    "The selected event results lack a complete probability model.", eventIssue,
+                    ["EventResultLocalJointAuthorityRequired=true"]);
             return ComposeEventResultBlock(baseResult, eventBlock);
         }
 
@@ -264,7 +251,7 @@ internal static class JointSelectivityEstimator
 
         if (activeDomains.Length == 1 && activeDomains[0] == SearchSelectivityDomain.WorldEvent)
         {
-            if (!AncientProbabilityEstimator.HasConditions(semantic.NormalizedQuery) && semantic.NumericalFilter.EncounterQueues.Count == 0)
+            if (!AncientProbabilityEstimator.HasConditions(semantic.NormalizedQuery))
             {
                 JointSelectivityResult? world = WorldProbabilityEstimator.Estimate(plan);
                 if (world is not null) return world;
@@ -361,6 +348,20 @@ internal static class JointSelectivityEstimator
             });
     }
 
+    internal static JointSelectivityResult WithUnpricedBlock(JointSelectivityResult remainder, string evidence,
+        string notes, string missing, IReadOnlyList<string> assumptions)
+    {
+        if (remainder.ExactlyImpossible) return remainder;
+        const string derivation = "The other requested factors retain their evidence. The full conjunction requires the missing factor.";
+        var unknown = remainder.UnknownComponents.Append(missing).Distinct(StringComparer.Ordinal).ToArray();
+        var premises = remainder.Assumptions.Concat(assumptions).Distinct(StringComparer.Ordinal).ToArray();
+        if (remainder.KnownComponents.Count == 0)
+            return JointSelectivityResult.Unpriced(evidence, notes, derivation, unknown, remainder.DependencyGraph, premises)
+                with { Branches = remainder.Branches };
+        return JointSelectivityResult.Partial(evidence, notes, derivation, remainder.KnownComponents,
+            unknown, remainder.DependencyGraph, remainder.Branches, premises);
+    }
+
     private static SearchSelectivityEstimate EstimateStage(SearchSelectivityInput plan, SearchSelectivityDomain domain) =>
         FamilyAuxiliaryEvidence.Read(nameof(JointSelectivityEstimator), "StageProbability:" + domain,
             () => SearchSelectivityEstimator.EstimateStage(plan, domain),
@@ -444,7 +445,7 @@ internal static class JointSelectivityEstimator
         if (baseResult.Priced && baseResult.Probability.HasValue)
         {
             double probability = baseResult.Probability.Value * eventBlock.Probability!.Value;
-            return JointSelectivityResult.Exact(
+            var result = JointSelectivityResult.Exact(
                 probability,
                 JointSelectivityCombinationMethod.IndependentProduct,
                 "Probability.EventResult.CrossDomainAssumedIndependent",
@@ -454,6 +455,9 @@ internal static class JointSelectivityEstimator
                 components,
                 assumptions: assumptions,
                 dependencyCoverage: "CompleteWithEventResultAssumedIndependence");
+            return eventBlock.PricingClass == SearchSelectivityPricingClass.ModeledPriced
+                ? result with { Confidence = (SearchSelectivityConfidence)Math.Min((int)baseResult.Confidence, (int)eventBlock.Confidence) }
+                : result;
         }
 
         return JointSelectivityResult.Partial(

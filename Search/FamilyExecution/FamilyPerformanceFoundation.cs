@@ -126,9 +126,6 @@ internal static class FamilyDeviceProfileFoundation
     private static readonly object RetryGate = new();
     private static Task<string>? _retry;
     private static string _retryEnvironment = "";
-    private static string _numericEnvironment = "";
-    private static Task? _numericCapture;
-    internal static Task? NumericCapabilityCapture { get { lock (RetryGate) return _numericCapture; } }
     internal static Task<string>? RetryTask
     {
         get { lock (RetryGate) return _retryEnvironment == Initialization.Capture().EnvironmentKey ? _retry : null; }
@@ -169,28 +166,7 @@ internal static class FamilyDeviceProfileFoundation
         {
             var known = SearchPerformanceProfileFoundation.CaptureKnownDeviceIdentity();
             SearchPerformanceProfileFoundation.ObserveGpuIdentity(device.GetDeviceName(), known.RenderingBackend);
-            if (string.Equals(backend, "vulkan", StringComparison.OrdinalIgnoreCase))
-            {
-                string environment = Initialization.Capture().EnvironmentKey;
-                lock (RetryGate)
-                    if (_numericEnvironment != environment)
-                    {
-                        _numericEnvironment = environment;
-                        _numericCapture = CaptureNumericCapabilitiesAsync(environment);
-                    }
-            }
         }
-    }
-
-    private static async Task CaptureNumericCapabilitiesAsync(string environment)
-    {
-        var evidence = await VulkanNumericCapabilities.CaptureAsync(environment).ConfigureAwait(false);
-        bool applied = Initialization.ObserveVulkanCapabilities(evidence);
-        string message = $"vulkanNumericCapabilities=true;applied={applied};scope={evidence.Scope};" +
-            $"device={evidence.DeviceName};float64={evidence.ShaderFloat64};int64={evidence.ShaderInt64};" +
-            $"reason={evidence.Reason};details={evidence.Details};cleanup={evidence.CleanupDetails}";
-        if (evidence.FeaturesKnown && evidence.CleanupDetails.Length == 0) RuntimeLog.TryBackgroundInfo(message);
-        else RuntimeLog.TryBackgroundWarning(message);
     }
 
     internal static FamilyDeviceProfile Capture()

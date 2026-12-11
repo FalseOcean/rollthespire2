@@ -56,7 +56,10 @@ internal static class EncyclopediaEditionChecks
                 Check(Shows("0.111.0") && Body().Contains("Niche"), "Manual111OnAdaptedBeta." + language);
                 Select(Picker().GetItemText(0));
                 canvas.Refresh(language, Version("0.115.0"));
-                Check(Shows("0.111.0") && !Picker().Text.Contains("0.115"), "NoAutomaticEditionForProvisionalSeries." + language);
+                Check(Picker().Selected == 0 && Picker().Text.Contains("0.115.0") && Shows("0.113") &&
+                    Body().Contains("NonCombatGeneration"), "LatestBetaUsesReferenceEdition." + language);
+                canvas.Refresh(language, Version("0.115.1"));
+                Check(Shows("0.111.0") && !Picker().Text.Contains("0.115.1"), "NoAutomaticEditionForProvisionalSeries." + language);
                 canvas.Refresh(language, modern);
                 canvas.Open(null);
                 var search = canvas.GetChildren().OfType<LineEdit>().Single();

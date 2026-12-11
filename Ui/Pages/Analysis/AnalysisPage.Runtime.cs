@@ -28,7 +28,7 @@ internal sealed partial class AnalysisPage
     private RuntimeContextAuthoritySnapshot? _routeAuthority;
     private MegaCrit.Sts2.Core.Unlocks.SerializableUnlockState? _routePredictionUnlocks;
     private readonly Dictionary<int, ImmutableArray<MapPosition>> _routeEdits = [];
-    private string RouteSavePath => System.IO.Path.Combine(OS.GetUserDataDir(), "RolltheSpire2", "state", "routes",
+    private string RouteSavePath => System.IO.Path.Combine(PlayerDataFiles.StateDirectory(OS.GetUserDataDir()), "routes",
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_routeRuntimeKey))) + ".json");
     private string RText(string key) => Text("predictor.runtime." + key);
     private string RGold(PredictorReward reward) => reward.GoldAmountUnspecified
@@ -143,10 +143,10 @@ internal sealed partial class AnalysisPage
         string key = _routeSeed + "/" + request.Character.CharacterKey.Serialized + "/" + request.Ascension;
         if (_routeRuntime != null && key == _routeRuntimeKey) return;
         // Never silently overwrite a failed/mismatched saved run.
-        string path = System.IO.Path.Combine(OS.GetUserDataDir(), "RolltheSpire2", "state", "routes",
+        string path = System.IO.Path.Combine(PlayerDataFiles.StateDirectory(OS.GetUserDataDir()), "routes",
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))) + ".json");
         PredictorRun created;
-        if (System.IO.File.Exists(path))
+        if (PlayerDataFiles.Exists(path))
         {
             var frozen = PredictorRunStore.ReadFrozenContext(path);
             if (frozen.Seed != _routeSeed || frozen.Character != request.Character.CharacterKey || frozen.Ascension != request.Ascension)
@@ -200,7 +200,7 @@ internal sealed partial class AnalysisPage
         {
             _routeRuntime = PredictorRunStore.Load(RouteSavePath, run.Context.CatalogFingerprint, run.Context.UnlockFingerprint);
             _routeEditingCombat = _routeRuntime.Project().CombatInputForEditing != null;
-        }), System.IO.File.Exists(RouteSavePath));
+        }), PlayerDataFiles.Exists(RouteSavePath));
         if (_routeMessage.Length > 0) _wbCenter.AddChild(WLabel(_routeMessage));
         _wbCenter.AddChild(WLabel(RText("from_seed")));
         _wbCenter.AddChild(WLabel(RText("premise")));

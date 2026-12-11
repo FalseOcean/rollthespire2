@@ -19,7 +19,8 @@ internal static class ReleaseCompatibilityChecks
     {
         int checks=0;
         void Check(bool value,string issue){checks++;if(!value)throw new InvalidOperationException(issue);}
-        foreach (string releaseVersion in new[] { RuntimeVersionCompatibility.SupportedStableVersion, RuntimeVersionCompatibility.SupportedBetaVersion })
+        foreach (string releaseVersion in new[] { RuntimeVersionCompatibility.SupportedStableVersion,
+            RuntimeVersionCompatibility.Beta114Version, RuntimeVersionCompatibility.SupportedBetaVersion })
         {
             int schema = RuntimeAuthorityFingerprintSchema.Current;
             var baseline = VerifiedVanillaBaselineRegistry.GetAll().SingleOrDefault(b =>
@@ -55,7 +56,7 @@ internal static class ReleaseCompatibilityChecks
         {
             var w=ProductionSearchReplay.Read<ProductionSearchReplayWorkload>(corpus+"v1/cases/"+id+".json");
             var baseline=Compile(w,current);
-            int knownTruth = 0, emptyNeutralSubsets = 0;
+            int knownTruth = 0, allOpeningsChanged = 0;
             foreach(var c in new[]{newer,cosmetic})
             {
                 var p=Compile(w,c);
@@ -64,28 +65,24 @@ internal static class ReleaseCompatibilityChecks
                     var input=TrustedRootHashInput.FromCanonicalSeed(Beta111Profile.Instance,Beta110SeedCodec.FormatOrdinal(i));
                     var a=ProductionExactSearchEvaluator.Evaluate(baseline.Model,input);
                     var b=ProductionExactSearchEvaluator.Evaluate(p.Model,input);
-                    // Unpinned rewards observe proven-neutral real openings only.
-                    // An empty subset cannot disprove every actual opening; retain
-                    // that specific Unknown and its cause in this metadata check.
-                    bool emptyNeutralSubset = id == "C-three-potions" &&
-                        a.Evaluation.Disposition == SearchDisposition.Unknown &&
-                        a.Evaluation.FailureCode == "NoEligibleUnpinnedRewardRoute";
-                    Check(a.Evaluation.Disposition is SearchDisposition.Match or SearchDisposition.NoMatch || emptyNeutralSubset,
+                    bool unclassifiedOpening = id == "C-three-potions" && a.Evaluation.Disposition == SearchDisposition.Unknown &&
+                        a.Evaluation.FailureCode is "NoEligibleUnpinnedRewardRoute" or "NeutralRewardOpeningImpactUnknown";
+                    Check(a.Evaluation.Disposition is SearchDisposition.Match or SearchDisposition.NoMatch || unclassifiedOpening,
                         $"{id} baseline truth available;ordinal={i};evaluation={JsonSerializer.Serialize(a.Evaluation,options)}");
-                    if (emptyNeutralSubset)
+                    if (a.FailureCode == "AllOpeningsChangeCombatRewards")
                     {
-                        emptyNeutralSubsets++;
-                        Check(a.Evaluation.Witnesses.Count == 0 && a.Evaluation.MatchedRouteIds.Count == 0,
-                            id+" empty neutral subset cannot carry a confirmed witness");
+                        allOpeningsChanged++;
+                        Check(a.Evaluation.Disposition == SearchDisposition.NoMatch && a.Evaluation.Witnesses.Count == 0 &&
+                            a.Evaluation.MatchedRouteIds.Count == 0, id+" fully classified nonneutral offers cannot match the default");
                     }
-                    else knownTruth++;
+                    if (!unclassifiedOpening) knownTruth++;
                     Check(a.Evaluation.Disposition==b.Evaluation.Disposition,id+" metadata-only Exact disposition");
                     Check(a.Evaluation.FailureCode==b.Evaluation.FailureCode,id+" metadata-only Exact cause");
                     Check(JsonSerializer.Serialize(a.Evaluation.Witnesses,options)==JsonSerializer.Serialize(b.Evaluation.Witnesses,options),id+" witness");
                 }
             }
             Check(knownTruth > 0,id+" still exercises confirmed baseline truth");
-            if (id == "C-three-potions") Check(emptyNeutralSubsets > 0,id+" exercises the real unpinned observation boundary");
+            if (id == "C-three-potions") Check(allOpeningsChanged > 0,id+" exercises the real unpinned opening rejection");
         }
         var partialNode=JsonNode.Parse(raw)!;
         var auth=partialNode["Context"]!["Authority"]!;

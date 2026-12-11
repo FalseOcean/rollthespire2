@@ -6,6 +6,8 @@ internal static class PlayerIssueText
     {
         if (progress.FailureCode.StartsWith("SearchRecoveryCapacityReached:", StringComparison.Ordinal))
             return text.Get("workflow.recovery_capacity");
+        if (progress.FailureCode.StartsWith(Search.FamilyExecution.GpuSeedHashMismatch.Code, StringComparison.Ordinal))
+            return text.Get("issues.gpu_seed_hash_failed");
         var domain = FilterDomain(progress.FailedFilter);
         return domain is null ? text.Get("issues.search_failed") : text.Format("issues.search_filter_stopped", text.Get(domain));
     }
@@ -14,6 +16,8 @@ internal static class PlayerIssueText
     {
         if (progress.FailureCode.StartsWith("SearchRecoveryCapacityReached:", StringComparison.Ordinal))
             return NoticeDetail(text, "workflow.recovery_capacity");
+        if (progress.FailureCode.StartsWith(Search.FamilyExecution.GpuSeedHashMismatch.Code, StringComparison.Ordinal))
+            return NoticeDetail(text, "issues.gpu_seed_hash_failed");
         if (progress.GpuDeviceReleased) return NoticeDetail(text, "issues.gpu_device_released");
         var domain = FilterDomain(progress.FailedFilter);
         return domain is null ? NoticeDetail(text, "issues.search_failed") :

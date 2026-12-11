@@ -71,10 +71,12 @@ internal static class QueryHistoryIdentity
     internal static string EnvironmentKey(WorkbenchSearchDraft draft, string runtimeFingerprint) => Hash(new
     {
         EnvironmentVersion = 2, Runtime = runtimeFingerprint,
+        // Only these seat facts change seed-filter results. Keep the persisted hash stable
+        // when the native serialized unlock object gains unrelated fields such as Wongo points.
         Players = draft.Players.Select(p => new { p.Slot, Unlocks = p.Unlocks is not { } unlocks ? null :
-            new MegaCrit.Sts2.Core.Unlocks.SerializableUnlockState {
-                UnlockedEpochs = unlocks.UnlockedEpochs, EncountersSeen = unlocks.EncountersSeen,
-                NumberOfRuns = unlocks.NumberOfRuns == 0 ? 0 : 1
+            new {
+                unlocked_epochs = unlocks.UnlockedEpochs, encounters_seen = unlocks.EncountersSeen,
+                number_of_runs = unlocks.NumberOfRuns == 0 ? 0 : 1
             } }).ToArray()
     });
     internal static string RecordId(string queryKey, string environmentFingerprint) => Hash(new { Query = queryKey, Environment = environmentFingerprint });

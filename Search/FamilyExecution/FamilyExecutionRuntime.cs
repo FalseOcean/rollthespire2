@@ -199,6 +199,8 @@ internal sealed class FamilyGpuExecutionOwner : IAsyncDisposable
     private readonly FamilyGpuInitialization? _initialization;
     private readonly long _initializationAttempt;
     private readonly string _initializationEnvironment;
+    private readonly string _numericEnvironment;
+    private FamilyGpuNumerics.DeviceKey? _numericKey;
     private FamilyGpuCreationFailure? _creationFailure;
     private int _disposed;
     private int _faulted;
@@ -218,7 +220,9 @@ internal sealed class FamilyGpuExecutionOwner : IAsyncDisposable
         var previousState = initialization?.Capture().State ?? FamilyGpuInitializationState.Unverified;
         try { _initializationAttempt = initialization?.BeginCreation(explicitRetry) ?? 0; }
         catch { _queue.Dispose(); throw; }
-        _initializationEnvironment = initialization?.Capture().EnvironmentKey ?? "UntrackedOwner";
+        var environment = initialization?.Capture();
+        _initializationEnvironment = environment?.EnvironmentKey ?? "UntrackedOwner";
+        _numericEnvironment = environment?.NumericEnvironmentKey ?? "UntrackedOwner";
         RuntimeLog.TryBackgroundInfo($"searchStartup=true;phase=GpuOwnerRequested;processId={System.Environment.ProcessId};lifetime={(explicitRetry ? "InitializationProbe" : "PerSearch")}");
         _thread = new Thread(ThreadMain)
         {
@@ -238,6 +242,15 @@ internal sealed class FamilyGpuExecutionOwner : IAsyncDisposable
 
     public int OwnerThreadId { get; private set; }
     public bool IsStable => Volatile.Read(ref _faulted) == 0;
+
+    internal ValueTask<FamilyGpuNumericReceipt> VerifyNumericsAsync(CancellationToken token,
+        Func<FamilyGpuNumericProbe, bool>? injectMismatch = null) =>
+        ExecuteAsync(device =>
+        {
+            var key = FamilyGpuNumerics.Identity(device, _numericEnvironment);
+            _numericKey = key;
+            return FamilyGpuNumerics.Verify(device, key, token, injectMismatch);
+        }, token);
 
     internal bool TryGetCreationFailure(Exception propagated, out FamilyGpuCreationFailure? failure)
     {
@@ -322,8 +335,12 @@ internal sealed class FamilyGpuExecutionOwner : IAsyncDisposable
             }
             catch (Exception diagnosticsFailure)
             { RuntimeLog.TryBackgroundWarning("familyGpuDeviceDiagnosticsFailed=true;failure=" + diagnosticsFailure); }
+            Action invalidateNumerics = () =>
+            {
+                if (_numericKey is { } key) FamilyGpuNumerics.Invalidate(key);
+            };
             foreach (IWorkItem item in _queue.GetConsumingEnumerable())
-                item.Execute(device);
+                item.Execute(device, invalidateNumerics);
         }
         catch (Exception ex)
         {
@@ -389,7 +406,7 @@ internal sealed class FamilyGpuExecutionOwner : IAsyncDisposable
 
     private interface IWorkItem
     {
-        void Execute(RenderingDevice device);
+        void Execute(RenderingDevice device, Action invalidateNumerics);
         void Fail(Exception exception);
     }
 
@@ -412,7 +429,7 @@ internal sealed class FamilyGpuExecutionOwner : IAsyncDisposable
         public void Cancel(CancellationToken cancellationToken) =>
             _completion.TrySetCanceled(cancellationToken);
 
-        public void Execute(RenderingDevice device)
+        public void Execute(RenderingDevice device, Action invalidateNumerics)
         {
             using var logScope = RuntimeLog.SearchScope(_logSession);
             if (_cancellationToken.IsCancellationRequested)
@@ -434,6 +451,8 @@ internal sealed class FamilyGpuExecutionOwner : IAsyncDisposable
             }
             catch (Exception exception)
             {
+                if (exception is not (GpuRootWindowBindingRefused or GpuStorageAllocationRefused or GpuSeedHashMismatch))
+                    invalidateNumerics();
                 _completion.TrySetException(exception);
             }
         }

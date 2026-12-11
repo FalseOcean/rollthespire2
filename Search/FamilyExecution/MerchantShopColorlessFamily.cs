@@ -23,7 +23,8 @@ internal static partial class MerchantShopColorlessFamily
         out MerchantShopColorlessPreparedBody? result, bool preferGpu = true)
     {
         result = null;
-        if (!model.Evaluation.RequiresMerchantColorlessDomain) return false;
+        if (!model.Evaluation.RequiresMerchantColorlessDomain ||
+            !Semantics.CustomWorldRules.PreservesColorlessShelf(model.CompiledSearch.Context, model.Authority)) return false;
         var profile = RuntimeProfileRegistry.Select(model.Detection);
         var authority = Beta111MerchantColorlessAuthority.From(model.Authority);
         if (profile.ProfileId != RuntimeProfileId.Beta111 || !authority.HasExactV1Inputs || authority.PlayersCount > 4) return false;

@@ -130,6 +130,7 @@ if (args.Contains("--capsule-obtain-policy")) return FamilyNeowChecks.CheckCapsu
 if (args.Contains("--capsule-noncombat-continuation")) return NeowCapsuleNonCombatChecks.Run();
 if (args.Contains("--bones-order-reuse")) return BonesOrderReuseChecks.Run();
 if (args.Contains("--combination-regressions", StringComparer.Ordinal)) return CombinationRegressionChecks.Run();
+if (args.Contains("--account-storage", StringComparer.Ordinal)) return AccountStorageChecks.Run();
 if (args.Contains("--persistence", StringComparer.Ordinal)) return PersistenceChecks.Run();
 if (args.Contains("--in-run-feature-defaults", StringComparer.Ordinal)) return PersistenceChecks.Run(featurePreferencesOnly: true);
 if (args.Contains("--developer-notes-document", StringComparer.Ordinal))
@@ -154,7 +155,7 @@ if (args.Contains("--card-collection-workbench", StringComparer.Ordinal)) return
 if (args.Contains("--predictability-math", StringComparer.Ordinal)) return PredictabilityMathChecks.Run();
 if (args.Contains("--workbench-contract")) return WorkbenchContractChecks.Run();
 if (args.Contains("--result-navigation")) return WorkbenchContractChecks.RunResultNavigation();
-if (args.Contains("--persistent-search-ui", StringComparer.Ordinal)) return PersistentSearchUiChecks.Run();
+if (args.Contains("--persistent-search-ui", StringComparer.Ordinal)) return PersistentSearchUiChecks.RunAsync().GetAwaiter().GetResult();
 if (args.Contains("--save-status-version-ui", StringComparer.Ordinal)) return SaveStatusVersionChecks.Run();
 if (args.Contains("--combat-rarity-audit")) return CombatRarityAuditChecks.Run();
 if (args.Contains("--object-picker-context")) return ObjectPickerContextChecks.Run();

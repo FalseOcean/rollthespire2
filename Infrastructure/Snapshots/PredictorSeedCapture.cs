@@ -36,7 +36,7 @@ internal static class PredictorSeedCapture
             unlocks.UnlockedEpochs.ToImmutableArray(),
             unlocks.EncountersSeen.Select(k => new ModelKey(k.Category, k.Entry)).ToImmutableArray(),
             discovered, unlocks.NumberOfRuns)
-        { AccountWongoPoints = MegaCrit.Sts2.Core.Saves.SaveManager.Instance.Progress.WongoPoints };
+        { AccountWongoPoints = WongoPointCapture.FromDeclared(unlocks, authority.GameVersion) };
         return CreateRun(context, authority);
     }
 
@@ -61,7 +61,7 @@ internal static class PredictorSeedCapture
         var context = new PredictorContext(canonicalSeed, gameVersion, character, ascension,
             authority.CatalogFingerprint, authority.UnlockSnapshotFingerprint, serialized.UnlockedEpochs.ToImmutableArray(),
             serialized.EncountersSeen.Select(k => new ModelKey(k.Category, k.Entry)).ToImmutableArray(), discovered, serialized.NumberOfRuns)
-        { AccountWongoPoints = save.Progress.WongoPoints };
+        { AccountWongoPoints = WongoPointCapture.FromPlayer(unlocks) };
         return CreateRun(context, authority);
     }
 
@@ -75,8 +75,7 @@ internal static class PredictorSeedCapture
         if (!RuntimeProfilePolicies.SupportsPredictorSeedInitialization(context.VersionResolution))
             throw new InvalidOperationException("PredictorSeedInitializationVersionUnsupported:" + context.GameVersion);
         PredictorSeedState.ValidateContext(context);
-        var unlocks = new UnlockState(context.RevealedEpochs,
-            context.SeenEncounters.Select(k => new ModelId(k.Category, k.Entry)), context.NumberOfRuns);
+        var unlocks = RestoreUnlocks(context);
         var authority = RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(
             context.RuntimeProfile, context.Seed,
             CharacterIdentity.FromKey(context.Character), context.Ascension, context.GameVersion,
@@ -87,6 +86,18 @@ internal static class PredictorSeedCapture
             authority.UnlockSnapshotFingerprint != context.UnlockFingerprint)
             throw new InvalidOperationException("PredictorDeclaredAuthorityFingerprintMismatch");
         return CreateRun(context, authority);
+    }
+
+    private static UnlockState RestoreUnlocks(PredictorContext context)
+    {
+        var serialized = new SerializableUnlockState
+        {
+            UnlockedEpochs = context.RevealedEpochs.ToList(),
+            EncountersSeen = context.SeenEncounters.Select(k => new ModelId(k.Category, k.Entry)).ToList(),
+            NumberOfRuns = context.NumberOfRuns
+        };
+        WongoPointCapture.SetDeclared(serialized, context.AccountWongoPoints);
+        return UnlockState.FromSerializable(serialized);
     }
 
     internal static ImmutableArray<PredictorCardLevelMetadata> CaptureLevels(CardModel canonical)
@@ -167,7 +178,7 @@ internal static class PredictorSeedCapture
             }).ToImmutableArray();
         var potions = context.PotionPool.Select(p => p with
         { CanBeGeneratedInCombat = ModelDb.GetById<PotionModel>(new ModelId(p.Key.Category, p.Key.Entry)).CanBeGeneratedInCombat }).ToImmutableArray();
-        var unlocks = new UnlockState(context.RevealedEpochs, context.SeenEncounters.Select(k => new ModelId(k.Category, k.Entry)), context.NumberOfRuns);
+        var unlocks = RestoreUnlocks(context);
         var capturedCharacterCards = effects.CharacterRewardPool!.Where(c => c.IsUnlockedInCapturedPool && !c.IsMultiplayerOnly &&
             c.Rarity is RolltheSpire2.Core.Effects.Snapshots.EffectCardRarity.Common or RolltheSpire2.Core.Effects.Snapshots.EffectCardRarity.Uncommon or RolltheSpire2.Core.Effects.Snapshots.EffectCardRarity.Rare)
             .Select(c => c.CardKey);
@@ -202,7 +213,7 @@ internal static class PredictorSeedCapture
         var curses = modifierCurses.OrderBy(c => c.Entry, StringComparer.Ordinal).ToImmutableArray();
         var shopRelics = ModelDb.AllRelics.Select(r => new PredictorShopRelicOption(new(r.Id.Category, r.Id.Entry), r.Rarity.ToString(),
             r.MerchantCost, r.IsAllowedInShops)).ToImmutableArray();
-        return context with { AccountWongoPoints = context.AccountWongoPoints ?? MegaCrit.Sts2.Core.Saves.SaveManager.Instance.Progress.WongoPoints,
+        return context with { AccountWongoPoints = context.AccountWongoPoints ?? WongoPointCapture.LegacyAccountPoints(context.GameVersion),
             PotionPool = potions, OpeningEligibleRelics = effects.BonesEligibleRelics?.ToImmutableArray() ?? [], Catalog = context.Catalog! with
         { Encounters = encounters, AllCharacterCards = allCards, CardDefinitions = definitions, TransformationPools = transformPools,
             KaleidoscopePools = effects.KaleidoscopePools?.OrderBy(p => p.PoolOrder).Select(p =>
