@@ -6,6 +6,8 @@ using RolltheSpire2.Presentation.DeveloperNotes;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Pages.DeveloperNotes;
 
+using RolltheSpire2.Ui.Tooltips;
+
 namespace RolltheSpire2.Ui.Shell;
 
 internal sealed partial class WorkspaceShell
@@ -14,6 +16,7 @@ internal sealed partial class WorkspaceShell
     private DeveloperNotesDocument? _notesDocument;
     private DeveloperNotesPage? _notesPage;
     private VBoxContainer? _notesHost;
+    private Label _notesMarker = null!;
     private bool _notesPending;
     private const double NotesPulseDuration = 4.8;
     private double _notesPulseElapsed = NotesPulseDuration;
@@ -54,8 +57,9 @@ internal sealed partial class WorkspaceShell
     {
         _notesPending = _notesDocument?.Chapters.Any(chapter => _persistence!.NeedsNotesAcknowledgement(chapter)) == true;
         var text = JsonUiTextProvider.CreateUi13(_languageCode);
-        _notes.Text = text.Get("shell.about") + (_notesPending ? "  •" : "");
-        _notes.TooltipText = text.Get(_notesPending ? "notes.unread" : "shell.about_hint");
+        _notes.AccessibilityName = "RolltheSpire2 · " + text.Get("shell.about");
+        _notesMarker.Text = _notesPending ? "•" : "";
+        UiTooltip.Set(_notes, text.Get(_notesPending ? "notes.unread" : "shell.about_hint"));
         if (!_notesPending) _notesPulseElapsed = NotesPulseDuration;
         ApplyNotesReminderColor();
         _notesPage?.RefreshAcknowledgements();
@@ -77,14 +81,10 @@ internal sealed partial class WorkspaceShell
 
     private void ApplyNotesReminderColor()
     {
-        // Three soft pulses on opening, then steady gold. Never hide the label
-        // or restart the animation merely because the reader switches pages.
+        // Only the unread marker pulses. Reading the last chapter keeps the
+        // title and adjacent navigation in place.
         float pulse = _notesPulseElapsed < NotesPulseDuration
             ? (float)(.5 - .5 * Math.Cos(_notesPulseElapsed * Math.Tau / 1.6)) : 0;
-        Color normal = _notesPending ? new Color("DCC58D").Lerp(new Color("FFE6AD"), pulse)
-            : _palette.Color(_workspace == Workspace.Notes ? _palette.Text : _palette.Secondary);
-        _notes.AddThemeColorOverride("font_color", normal);
-        foreach (string state in new[] { "font_hover_color", "font_pressed_color", "font_focus_color" })
-            _notes.AddThemeColorOverride(state, _notesPending ? normal : _palette.Color(_palette.Text));
+        _notesMarker.AddThemeColorOverride("font_color", new Color("DCC58D").Lerp(new Color("FFE6AD"), pulse));
     }
 }

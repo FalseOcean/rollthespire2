@@ -14,6 +14,7 @@ internal static class CustomOpeningProbability
         var q = compiled.NormalizedQuery;
         if (q.CustomRun is not { } config || CustomRunPredicates.Unsupported(config) != null) return null;
         bool reuse = CustomWorldRules.CanReuseVanillaFamilies(compiled.Context);
+        bool standardMap = StandardMapProbabilityEstimator.UsesStandardLayout(compiled.Context);
         // These observations read the same event-local word, initial shop bag or
         // projected act catalog under the standard custom lobby. The ordinary
         // estimator receives the already projected world (including bag removals).
@@ -21,6 +22,9 @@ internal static class CustomOpeningProbability
         {
             AllowAnyCombatRewardOpening = source.AllowAnyCombatRewardOpening,
             MerchantRelicConditions = source.MerchantRelicConditions,
+            MerchantPotionConditions = source.MerchantPotionConditions,
+            StandardMaps = standardMap ? source.StandardMaps : [],
+            StandardMapRoutes = standardMap ? source.StandardMapRoutes : [],
             RelicShopSequenceConditions = source.RelicShopSequenceConditions,
             EncounterQueues = source.EncounterQueues, VariantBossBranches = source.VariantBossBranches,
             LegacyWorld = SearchQuery.Empty.LegacyWorld with { BossFilters = source.LegacyWorld.BossFilters,

@@ -66,7 +66,9 @@ internal sealed class TransformationAggregateGpuPlan
         (ScopedJoint ? (PartialRows ? "T.Gpu.ScopedJoint.NecessaryRows.20261201.v1." : "T.Gpu.ScopedJoint.20261125.v1.") : HasEventPrefix ? "T.Gpu.ScopedStreamCount.EventPrefix.20261124.v1." : ScopedCount ? "T.Gpu.ScopedStreamCount.20261124.v2." : "T.Gpu.Ancient.FixedPool.PrefixTable.20261121.v1.") +
         (RareRemainder ? (LimitTargetCopies ? "ExactCopies." : "") + "RareRemainder.20261125.v1." : "") +
         (compact ? "CompactAbi1" : "Dense") + (ScopedCountInterval ? ".ScopedCountInterval.20261206.v1" : "") +
-        (RequiredDrawPrefix is not null && (ScopedCount || !compact) ? ".RequiredDrawPrefix.20261208.v1" : "") + (UsesDenseTiles && !compact ? ".DenseSuffixTiles.20261209.v1" : "") + NumericalRevision + GpuRngRotation.Revision :
+        (RequiredDrawPrefix is not null ? ".RequiredDrawPrefix.20261212.v2" : "") +
+        (UsesDenseTiles ? compact ? ".CompactSuffixProducts.20261213.v1" : ".PairedSuffixTiles.20261213.v2" : "") +
+        NumericalRevision + GpuRngRotation.Revision :
         (BonesOptimized ? "T.Gpu.BonesTracked."+(FullTarget?"TransformFirst.Carry8.AllRequired":"OpeningFirst.Generic")+".20261001.v1" :
         FullTarget?FullTargetRevision:GenericRevision)+"."+(compact?"CompactAbi1":"Dense")+".CanonicalAbi1Ready" + NumericalRevision +
         (EntryIdentityTracked ? EntryIdentityRevision : "") + (PrefixReuse ? PrefixReuseRevision : "") +
@@ -100,6 +102,7 @@ internal sealed class TransformationAggregateGpuPlan
         ScopedJoint = true;
         PartialRows = plan.PartialCoverage is not null;
         RareRemainder = plan.NeedsAllDraws;
+        BindRequiredDrawPrefix(plan.CompileRequiredDrawPrefix());
     }
     private TransformationAggregateGpuPlan(uint[][] buffers, GpuNumericalVariant numericalVariant)
     {
@@ -236,24 +239,24 @@ internal sealed class TransformationAggregateGpuPlan
                 string interval = FamilyGpuComputeUtility.LoadEmbeddedShader("TransformationScopedCountInterval.glsl");
                 ancient = ancient.Replace(scopedCount, interval.TrimEnd() + "\n" + scopedCount, StringComparison.Ordinal);
             }
-            if (RequiredDrawPrefix is { } prefix && (ScopedCount || !compactOnly))
+            if (RequiredDrawPrefix is { } prefix)
             {
-                string prefixDefines = FormattableString.Invariant($"#define PREFIX_META {Buffers[0].Length - prefix.Words.Length}u\n#define PREFIX_DRAWS {prefix.Draws}u\n#define PREFIX_MINIMUM {prefix.Minimum}u\n");
-                string helper = prefixDefines + FamilyGpuComputeUtility.LoadEmbeddedShader("TransformationCountPrefix.glsl");
-                helper = GpuIntegerNumerics.ReplaceUnique(helper, "/*__RT2_T_EXTRA_RANK_RANGE__*/",
-                    prefix.IntervalCount == 2 ? " || approx - plan.v[at + 4u] < plan.v[at + 5u]" : "", "T");
+                string helper = prefix.Shader(Buffers[0].Length - prefix.Words.Length, "plan.v");
                 ancient = GpuIntegerNumerics.ReplaceUnique(ancient, "void main() {", helper + "\nvoid main() {", "T");
                 ancient = GpuIntegerNumerics.ReplaceUnique(ancient, "if (matches(root))",
-                    ScopedCount ? "if (may_supply_prefix(root) && matches(root))" :
-                    "if ((batch.v[4] != 0u || may_supply_prefix(root)) && matches(root))", "T");
+                    "if (may_supply_prefix(root) && matches(root))", "T");
             }
-            if (UsesDenseTiles && !compactOnly)
+            if (UsesDenseTiles)
             {
-                const string main = "void main() {";
-                string tiles = FamilyGpuComputeUtility.LoadEmbeddedShader("TransformationDenseTiles.glsl")
-                    .Replace("/*__TABLE_OFFSET__*/", NeowPrefixHashCache.SuffixProducts.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
-                ancient = GpuIntegerNumerics.ReplaceUnique(ancient, main, tiles + "\n" + main +
-                    "\n    if (batch.v[4] == 0u && batch.v[7] != 0u) { evaluate_tiles(); return; }", "T");
+                // Sparse ordinals use the same immutable two-character products
+                // for both public and private input. Only dense input uses tiles.
+                ancient = compactOnly
+                    ? GpuIntegerNumerics.ReplaceUnique(ancient, "void main() {",
+                        GpuSeedOrdinalPrefix.ProductLookup() + "\nvoid main() {", "T")
+                    : GpuSeedOrdinalPrefix.WithDenseTiles(ancient, "void main() {",
+                        "may_supply_prefix(root) && matches(root)", "T");
+                ancient = GpuIntegerNumerics.ReplaceUnique(ancient, "prefix ^ (uint64_t(tail) * prime1())",
+                    "prefix ^ (suffix_product(suffix / 1156u) + (suffix_product(suffix % 1156u) << 16u))", "T");
             }
             return NumericalVariant == GpuNumericalVariant.IntegerRne ? TransformationAggregateGpuNumericalSource.IntegerRne(ancient) : ancient;
         }

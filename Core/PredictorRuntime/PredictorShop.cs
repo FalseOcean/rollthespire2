@@ -94,52 +94,77 @@ internal sealed partial class PredictorRun
         if (Context.Catalog?.ShopRelics.IsDefaultOrEmpty != false)
             throw new InvalidOperationException("PredictorShopRelicCatalogMissing");
         var state = Working with { Position = position };
-        var entries = ImmutableArray.CreateBuilder<PredictorShopEntry>();
-        (int sale, state) = state.Draw(PredictorStream.Shops, 0, 5);
+        // Since 0.113 the inventory constructor rolls relics and potions before
+        // Setup populates any cards. AllEntries and Parasol still visit cards first.
+        var entries = ImmutableArray.CreateBuilder<PredictorShopEntry>(14);
+        bool modern = Context.UsesNonCombatGeneration;
+        var supplies = modern ? GenerateShopSupplies(ref state) : null;
+        int sale = -1;
+        if (!modern) (sale, state) = state.Draw(PredictorStream.Shops, 0, 5);
+        long nextId = state.NextInstanceId;
+        Span<EffectCardRarity> rarities = stackalloc EffectCardRarity[5];
         for (int i = 0; i < 5; i++)
         {
             var type = i switch { 0 or 1 => EffectCardType.Attack, 2 or 3 => EffectCardType.Skill, _ => EffectCardType.Power };
-            (var card, state) = ShopCard(state, Context.Catalog.CharacterCards, entries, type, null);
-            (int cost, state) = PriceCard(state, card, false, i == sale);
-            entries.Add(new(state.NextInstanceId, PredictorShopEntryKind.CharacterCard, card.Key, card, cost, i == sale, true, 0));
-            state = state with { NextInstanceId = state.NextInstanceId + 1 };
+            (var card, rarities[i], state) = ShopCard(state, Context.Catalog.CharacterCards, entries, type, null);
+            (int cost, state) = PriceCard(state, rarities[i], false);
+            entries.Add(new(nextId++, PredictorShopEntryKind.CharacterCard, card.Key, card, cost, false, true, 0));
+            if (i == sale) SetOnSale(i, rarities[i]);
         }
         foreach (var rarity in new[] { EffectCardRarity.Uncommon, EffectCardRarity.Rare })
         {
-            (var card, state) = ShopCard(state, Context.Catalog.ColorlessCards, entries, null, rarity);
-            (int cost, state) = PriceCard(state, card, true, false);
-            entries.Add(new(state.NextInstanceId, PredictorShopEntryKind.ColorlessCard, card.Key, card, cost, false, true, 0));
-            state = state with { NextInstanceId = state.NextInstanceId + 1 };
+            (var card, _, state) = ShopCard(state, Context.Catalog.ColorlessCards, entries, null, rarity);
+            (int cost, state) = PriceCard(state, rarity, true);
+            entries.Add(new(nextId++, PredictorShopEntryKind.ColorlessCard, card.Key, card, cost, false, true, 0));
         }
+        if (modern)
+        {
+            (sale, state) = state.Draw(PredictorStream.Shops, 0, 5);
+            SetOnSale(sale, rarities[sale]);
+        }
+        foreach (var (kind, key, cost) in supplies ?? GenerateShopSupplies(ref state))
+            entries.Add(new(nextId++, kind, key, null, cost, false, true, 0));
+        int removeCost = RemovalBaseCost + RemovalIncrease * state.CardShopRemovalsUsed;
+        entries.Add(new(nextId++, PredictorShopEntryKind.CardRemoval, null, null, removeCost, false,
+            !Context.HasRunModifier("HOARDER"), 0));
+        state = state with { NextInstanceId = nextId };
+        state.Validate();
+        Working = state;
+        ResetShop();
+        _shopEntries = entries.MoveToImmutable();
+        _inputs = [];
+        Rewards = [];
+        Phase = PredictorPhase.Shop;
+        _requestId++;
+
+        // SetOnSale rolls the price again, even when the first quote was just generated.
+        void SetOnSale(int slot, EffectCardRarity rarity)
+        {
+            var entry = entries[slot];
+            (int cost, state) = PriceCard(state, rarity, false);
+            entries[slot] = entry with { BaseCost = cost / 2, IsOnSale = true };
+        }
+    }
+
+    private List<(PredictorShopEntryKind Kind, ModelKey Key, int Cost)> GenerateShopSupplies(ref PredictorState state)
+    {
+        var supplies = new List<(PredictorShopEntryKind, ModelKey, int)>(6);
         string[] rarities = new string[3];
-        for (int i = 0; i < 2; i++) (rarities[i], state) = RollRelicRarity(state);
+        for (int i = 0; i < 2; i++) (rarities[i], state) = RollShopRelicRarity(state);
         rarities[2] = "Shop";
         foreach (string rarity in rarities)
         {
             (var key, state) = ShopRelic(state, rarity, []);
-            (int cost, state) = PriceRelic(state, key);
-            entries.Add(new(state.NextInstanceId, PredictorShopEntryKind.Relic, key, null, cost, false, true, 0));
-            state = state with { NextInstanceId = state.NextInstanceId + 1 };
+            (int cost, state) = PriceMerchantRelic(state, key);
+            supplies.Add((PredictorShopEntryKind.Relic, key, cost));
         }
         var potions = PredictorRewardGeneration.GeneratePotions(Context, ref state, 3, PredictorStream.Shops);
         foreach (var potion in potions)
         {
             (int cost, state) = PricePotion(state, potion);
-            entries.Add(new(state.NextInstanceId, PredictorShopEntryKind.Potion, potion, null, cost, false, true, 0));
-            state = state with { NextInstanceId = state.NextInstanceId + 1 };
+            supplies.Add((PredictorShopEntryKind.Potion, potion, cost));
         }
-        int removeCost = RemovalBaseCost + RemovalIncrease * state.CardShopRemovalsUsed;
-        entries.Add(new(state.NextInstanceId, PredictorShopEntryKind.CardRemoval, null, null, removeCost, false,
-            !Context.HasRunModifier("HOARDER"), 0));
-        state = state with { NextInstanceId = state.NextInstanceId + 1 };
-        state.Validate();
-        Working = state;
-        ResetShop();
-        _shopEntries = entries.ToImmutable();
-        _inputs = [];
-        Rewards = [];
-        Phase = PredictorPhase.Shop;
-        _requestId++;
+        return supplies;
     }
 
     private int RemovalBaseCost => Context.Ascension >= 6 ? 100 : 75;
@@ -420,19 +445,17 @@ internal sealed partial class PredictorRun
                     type = actual.Type;
                     rarity = actual.Rarity;
                 }
-                (var card, state) = ShopCard(state, pool, _shopEntries, type, rarity);
+                (var card, var cardRarity, state) = ShopCard(state, pool, _shopEntries, type, rarity);
                 RecordRestockIdentity(card.Key, card);
-                (int cardPrice, state) = PriceCard(state, card, old.Kind == PredictorShopEntryKind.ColorlessCard, false,
-                    Context.Operation != null && old.OperationRefill != null ? pool.FirstOrDefault(c => c.CardKey == card.Key)?.Rarity : null);
+                (int cardPrice, state) = PriceCard(state, cardRarity, old.Kind == PredictorShopEntryKind.ColorlessCard);
                 replacement = old with { Key = card.Key, Card = card, BaseCost = cardPrice, IsOnSale = false, Revision = _shopRevision + 1 };
                 break;
             case PredictorShopEntryKind.Relic:
-                (string relicRarity, state) = RollRelicRarity(state, Context.UsesNonCombatGeneration
-                    ? PredictorStream.Shops : PredictorStream.Rewards);
+                (string relicRarity, state) = RollShopRelicRarity(state);
                 var blacklist = _shopEntries.Where(e => e.Kind == PredictorShopEntryKind.Relic && e.Key != null).Select(e => e.Key!.Value).ToImmutableHashSet();
                 (var key, state) = ShopRelic(state, relicRarity, blacklist);
                 RecordRestockIdentity(key, null);
-                (int relicPrice, state) = PriceRelic(state, key);
+                (int relicPrice, state) = PriceMerchantRelic(state, key);
                 replacement = old with { Key = key, BaseCost = relicPrice, Revision = _shopRevision + 1 };
                 break;
             case PredictorShopEntryKind.Potion:
@@ -487,7 +510,7 @@ internal sealed partial class PredictorRun
         return card;
     }
 
-    private (PredictorCard Card, PredictorState State) ShopCard(PredictorState state,
+    private (PredictorCard Card, EffectCardRarity Rarity, PredictorState State) ShopCard(PredictorState state,
         ImmutableArray<NeowEffectCardSnapshot> initialPool, IEnumerable<PredictorShopEntry> current,
         EffectCardType? type, EffectCardRarity? fixedRarity)
     {
@@ -508,14 +531,13 @@ internal sealed partial class PredictorRun
         pool = pool.Where(c => c.Rarity is not (EffectCardRarity.Basic or EffectCardRarity.Ancient) &&
             c.IsUnlockedInCapturedPool && (Context.Operation?.PlayerCount > 1 || !c.IsMultiplayerOnly)).ToList();
         var rng = state.Streams.Single(s => s.Stream == PredictorStream.Shops).Restore();
+        var stream = ShopRarityStream;
+        var rolls = stream == PredictorStream.Shops ? rng : state.Streams.Single(s => s.Stream == stream).Restore();
         EffectCardRarity rarity;
         if (fixedRarity is { } fixedValue) rarity = fixedValue;
         else
         {
-            var rarityRng = modern ? rng : state.Streams.Single(s => s.Stream == PredictorStream.Rewards).Restore();
-            float roll = rarityRng.NextFloat();
-            if (!modern) state = state.WithRng(PredictorStream.Rewards, rarityRng);
-            rarity = CardRarityRules.EvaluateWithOffset(roll, CardBaseOddsType.Shop,
+            rarity = CardRarityRules.EvaluateWithOffset(rolls.NextFloat(), CardBaseOddsType.Shop,
                 Context.Ascension, state.Odds.CardRarityOffset).Rarity;
             var first = rarity;
             while (!pool.Any(c => c.Rarity == rarity && c.CardType == type))
@@ -528,31 +550,25 @@ internal sealed partial class PredictorRun
         var options = pool.Where(c => c.Rarity == rarity && (type == null || c.CardType == type)).ToArray();
         if (options.Length == 0) throw new InvalidOperationException("PredictorShopCardPoolDepleted");
         var selected = options[rng.NextInt(options.Length)];
-        var upgradeRng = modern ? rng : state.Streams.Single(s => s.Stream == PredictorStream.Rewards).Restore();
-        upgradeRng.NextFloat();
+        rolls.NextFloat(); // Merchant cards still consume a zero-chance upgrade roll.
         state = state.WithRng(PredictorStream.Shops, rng);
-        if (!modern) state = state.WithRng(PredictorStream.Rewards, upgradeRng);
+        if (stream != PredictorStream.Shops) state = state.WithRng(stream, rolls);
         var card = ApplyMerchantCardResults(PredictorInitialization.ToCard(selected));
-        return (card, state);
+        return (card, selected.Rarity, state);
     }
 
-    private (int Cost, PredictorState State) PriceCard(PredictorState state, PredictorCard card, bool colorless, bool sale,
-        EffectCardRarity? capturedRarity = null)
+    private static (int Cost, PredictorState State) PriceCard(PredictorState state, EffectCardRarity rarity, bool colorless)
     {
-        var rarity = capturedRarity ?? (colorless ? Context.Catalog!.ColorlessCards : Context.Catalog!.AllCharacterCards)
-            .First(c => c.CardKey == card.Key).Rarity;
         var rng = state.Streams.Single(s => s.Stream == PredictorStream.Shops).Restore();
         int price = MerchantCardPrice.Calculate(rarity, colorless, rng.NextDouble());
-        if (sale)
-        {
-            price = MerchantCardPrice.Calculate(rarity, colorless, rng.NextDouble()) / 2;
-        }
         return (price, state.WithRng(PredictorStream.Shops, rng));
     }
 
-    private static (string Rarity, PredictorState State) RollRelicRarity(PredictorState state,
-        PredictorStream stream = PredictorStream.Rewards)
+    private PredictorStream ShopRarityStream => Context.UsesNonCombatGeneration ? PredictorStream.Shops : PredictorStream.Rewards;
+
+    private (string Rarity, PredictorState State) RollShopRelicRarity(PredictorState state)
     {
+        var stream = ShopRarityStream;
         var rng = state.Streams.Single(s => s.Stream == stream).Restore();
         float roll = rng.NextFloat();
         return (roll < .5f ? "Common" : roll < .83f ? "Uncommon" : "Rare", state.WithRng(stream, rng));
@@ -561,10 +577,11 @@ internal sealed partial class PredictorRun
     private (ModelKey Key, PredictorState State) ShopRelic(PredictorState state, string rarity, ImmutableHashSet<ModelKey> blacklist)
     {
         var catalog = Context.Catalog!.ShopRelics;
-        bool Allowed(ModelKey k) => catalog.Any(r => r.Key == k && r.IsAllowedInShops) &&
-            PredictorRewardGeneration.RelicAllowed(Context, state, k) &&
-            !state.Relics.Any(r => !r.Melted && r.Key == k);
-        var pulled = state.PersonalBag.Pull(rarity, true, Allowed, k => !blacklist.Contains(k));
+        // Only run-wide disallowance prunes the bag. Unsellable relics and
+        // entries blocked by this refill stay available for future rewards.
+        var pulled = state.PersonalBag.Pull(rarity, true,
+            k => PredictorRewardGeneration.RelicAllowed(Context, state, k),
+            k => !blacklist.Contains(k) && catalog.Any(r => r.Key == k && r.IsAllowedInShops));
         var key = pulled.Key ?? new ModelKey("RELIC", "CIRCLET");
         return (key, state with { PersonalBag = pulled.Bag, SharedBag = state.SharedBag.Remove(key) });
     }
@@ -577,20 +594,19 @@ internal sealed partial class PredictorRun
         return (cost, state.WithRng(PredictorStream.Shops, rng));
     }
 
-    private (int Cost, PredictorState State) PriceRelic(PredictorState state, ModelKey key) =>
-        PriceMerchantRelic(state, key);
-
     private (int Cost, PredictorState State) PricePotion(PredictorState state, ModelKey key)
     {
-        var option = Context.PotionPool.Single(p => p.Key == key);
-        int baseCost = option.Rarity switch { PredictorPotionRarity.Rare => 100, PredictorPotionRarity.Uncommon => 75, _ => 50 };
+        var option = Context.PotionPool.First(p => p.Key == key);
+        var rarity = option.Rarity switch
+        {
+            PredictorPotionRarity.Rare => EffectPotionRarity.Rare,
+            PredictorPotionRarity.Uncommon => EffectPotionRarity.Uncommon,
+            _ => EffectPotionRarity.Common
+        };
         var rng = state.Streams.Single(s => s.Stream == PredictorStream.Shops).Restore();
-        int cost = (int)MathF.Round(baseCost * NextRange(rng, .95f, 1.05f));
+        int cost = NormalMerchantPotionProjector.Price(rarity, rng);
         return (cost, state.WithRng(PredictorStream.Shops, rng));
     }
-
-    private static float NextRange(Xoshiro256StarStar rng, float min, float max) =>
-        (float)(rng.NextDouble() * (double)(max - min) + (double)min);
 
     private bool ShopGainsBlock(PredictorCard card) =>
         PredictorObtainSources.GainsBlockForFresnel(Context, card);

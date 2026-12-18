@@ -57,6 +57,8 @@ internal sealed record FilterBodyDescription(PreparedFilter Preparation, string 
     internal GpuLargeWindowRole LargeWindowRole { get; init; }
     // Minimum live scratch alongside the dense ordinal output at the base GPU window.
     internal int DenseGpuCheckpointBytesAtBaseWindow { get; init; }
+    // A tighter first-port bound must cover intermediate writes as well as final ordinals.
+    internal int DensePrivateWordsAtBaseWindow { get; init; } = PrivateOrdinalBuffer.Capacity;
     internal int MaximumGpuRootWindow { get; init; }
     internal int WindowCapacity { get; init; } = FamilyPhysicalExecutionDefaults.DefaultCandidateBatchSize;
     internal int CpuChunkCapacity { get; init; } = 65536;
@@ -86,6 +88,10 @@ internal sealed record FilterBodyDescription(PreparedFilter Preparation, string 
     internal Func<Godot.RenderingDevice, PrivateOrdinalBuffer?, PrivateOrdinalBuffer?, FamilyPrivateGpuExecution>? BindPrivate { get; init; }
     internal Func<Godot.RenderingDevice, PrivateOrdinalBuffer?, PrivateOrdinalBuffer?, IPrivateGpuScratchLease, FamilyPrivateGpuExecution>? BindPrivateShared { get; init; }
     internal FamilyFirstDraw? FirstDraw { get; init; }
+    internal NeowEventFirstDrawGate.PreparedSource? NeowFirstDrawSource { get; init; }
+    internal TransformationAggregateGpuPlan? TransformPrefixSource { get; init; }
+    internal EventResultFamilyPlan? EventTransformSource { get; init; }
+    internal TransformationCountPrefix? PrecheckedDraws { get; init; }
     internal bool SupportsDenseBatchGrouping { get; init; }
     internal bool UsesSmallPrivateOutput { get; init; }
     internal bool RequiresBonesCapsuleDiagnostics { get; init; }
@@ -94,6 +100,8 @@ internal sealed record FilterBodyDescription(PreparedFilter Preparation, string 
     internal IReadOnlyList<FilterBodyDescription> PhysicalBodies { get; init; } = [];
     internal IReadOnlyList<FamilyExecutionPlanStage> EstimationStages { get; init; } = [];
     internal bool IsPrivateTransport { get; init; }
+    internal bool AllowsBoundedCpuTail { get; init; }
+    internal bool MirrorsCpuTail { get; init; }
     internal FamilyConditionPerformanceProjection ConditionPerformance => ResolveConditionPerformance(false);
     internal FamilyConditionPerformanceProjection ResolveConditionPerformance(bool compact) => PerformanceProjection?.Invoke(compact) ??
         new(FamilyId, PhysicalRevision + (compact ? ".CompactAbi1" : ".Dense"), "PreparedBody", 1, "PreparedNumericalBody", UsesGpu);

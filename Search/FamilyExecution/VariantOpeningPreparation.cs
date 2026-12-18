@@ -65,6 +65,8 @@ internal sealed record VariantOpeningPreparation(
                 bool possible = true;
                 var variant = generation!.OrderedActCatalog.FirstOrDefault(item => item.Act == act && item.ActKey == key);
                 if (events.Length > 0 && closed && variant is not null &&
+                    !generation.UsesFirstRunQueue(variant, compiled.Context.Authority.WorldAuthority?.EncounterNumberOfRuns) &&
+                    !generation.EventOrderUnknown(variant, compiled.Context.Authority.WorldAuthority?.EncounterNumberOfRuns) &&
                     EventPoolSequenceProjector.TryPrepare(act, key, variant.EventRngConsumptionExact,
                         variant.OrderedRawEvents, generation.EventAuthority.OrderedSharedEventsRaw,
                         generation.EventAuthority, variant.OrderedEligibleEvents, out var prepared, out _) && prepared is not null)

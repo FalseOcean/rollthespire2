@@ -19,6 +19,7 @@ using RolltheSpire2.Ui.Components;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Theme;
 using RolltheSpire2.Ui.Persistence;
+using RolltheSpire2.Ui.Tooltips;
 
 namespace RolltheSpire2.Ui.Pages.Analysis;
 
@@ -30,11 +31,16 @@ internal sealed partial class AnalysisPage
     private VBoxContainer _wbCenter = null!, _wbRight = null!;
     private ScrollContainer _reportScroll = null!;
     private MarginContainer _wbMainInset = null!, _wbAuxiliaryInset = null!;
-    private ColorRect _wbAuxiliaryDivider = null!;
+    private WorkspaceDivider _wbAuxiliaryDivider = null!;
     private readonly List<Button> _wbTabs = [];
     private int _wbPage;
-    private bool _openingSubview = true;
-    private bool _shopFullQueue;
+    private enum ShopSection { Stock, RelicQueue, PartyChest }
+    private ShopSection _shopSection;
+    private bool _moreShops, _shopGuideExpanded;
+    private const int ShopPreviewCount = Beta111NormalMerchantColorlessSequenceProjector.PreviewMerchantCount;
+    private HBoxContainer _shopToolbar = null!;
+    private VBoxContainer _shopReport = null!;
+    private Action? _selectShopSection;
     private bool _wbHasResult;
     private string _wbStatusKey = "";
     private SeedLibraryResultProvenance? _resultOrigin;
@@ -49,15 +55,17 @@ internal sealed partial class AnalysisPage
         {
             _declaredCapsulePickups = pickups;
             if (_wbPage == 3) RenderWorkbench();
+            else ClearShopPanes();
         }
     }
 
     private IEnumerable<RelicSequenceLaneViewModel> PlayerRelicLanes()
     {
+        var pickups = CurrentRelicPickups();
         foreach (var lane in _viewModel!.RelicSequenceDomain.Items)
         {
-            if (_declaredCapsulePickups.Count == 0 || lane.Kind == RelicSequenceKind.Shop) { yield return lane; continue; }
-            var remaining = RelicSequencePredictionResult.AfterDeclaredPickups(lane.FullEntries, _declaredCapsulePickups,
+            if (pickups is not { Count: > 0 } || lane.Kind == RelicSequenceKind.Shop) { yield return lane; continue; }
+            var remaining = RelicSequencePredictionResult.AfterDeclaredPickups(lane.FullEntries, pickups,
                 entry => entry.RelicDisplay.ModelKey).Select((entry, i) => entry with { Position = i + 1 }).ToArray();
             yield return lane with { FullEntries = remaining, TotalCount = remaining.Length };
         }
@@ -69,7 +77,6 @@ internal sealed partial class AnalysisPage
     private void BuildWorkbench(IReadOnlyList<ModelKey> characters)
     {
         AddChild(_encounterPortraits);
-        _neowChoiceStrip.HorizontalChoices = true;
         _workbenchRoot = new Control { Name = "PredictorWorkbench" };
         AddChild(_workbenchRoot);
         var rail = new VBoxContainer { Name = "PredictorContextRail", SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -107,7 +114,15 @@ internal sealed partial class AnalysisPage
         // minimum width to the inset and moves the vertical thumb behind the map.
         centerScroll.HorizontalScrollMode = ScrollContainer.ScrollMode.Auto;
         centerScroll.VerticalScrollMode = ScrollContainer.ScrollMode.Reserve;
-        _wbMainInset.AddChild(centerScroll);
+        // Keep shop navigation and the range switch reachable from the second row.
+        var reportStack = WColumn();
+        reportStack.SizeFlagsVertical = SizeFlags.ExpandFill;
+        reportStack.AddThemeConstantOverride("separation", 9);
+        _wbMainInset.AddChild(reportStack);
+        _shopToolbar = new HBoxContainer { Name = "ShopToolbar", Visible = false };
+        _shopToolbar.AddThemeConstantOverride("separation", 12);
+        reportStack.AddChild(_shopToolbar);
+        reportStack.AddChild(centerScroll);
         var thumb = centerScroll.GetVScrollBar();
         foreach (var (part, color) in new[] { ("scroll", _palette.ContentSurface), ("grabber", _palette.Disabled),
                      ("grabber_highlight", _palette.Secondary), ("grabber_pressed", _palette.Active) })
@@ -116,7 +131,9 @@ internal sealed partial class AnalysisPage
             MainPanelTheme.SetMargins(box, 6, 8, 6, 8);
             thumb.AddThemeStyleboxOverride(part, box);
         }
-        var contentInset = new MarginContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        // Let the stock preview use spare viewport height without increasing the
+        // scroll minimum when names wrap, details open or six shops are visible.
+        var contentInset = new MarginContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
         contentInset.AddThemeConstantOverride("margin_right", 12);
         centerScroll.AddChild(contentInset);
         var report = WColumn();
@@ -127,11 +144,20 @@ internal sealed partial class AnalysisPage
         _liveRunNotice.Visible = false;
         report.AddChild(_liveRunNotice);
         _wbCenter = WColumn();
-        _wbCenter.AddThemeConstantOverride("separation", 18);
-        report.AddChild(_wbCenter);
+        _wbCenter.AddThemeConstantOverride("separation", 7);
+        var actInset = new MarginContainer { Name = "ActReportInset" };
+        actInset.AddThemeConstantOverride("margin_top", 8);
+        actInset.AddChild(_wbCenter);
+        report.AddChild(actInset);
+        _shopReport = WColumn();
+        _shopReport.SizeFlagsVertical = SizeFlags.ExpandFill;
+        _shopReport.AddThemeConstantOverride("separation", 9);
+        _shopReport.Hide();
+        report.AddChild(_shopReport);
         _wbAuxiliaryInset = WorkbenchInset("PredictorAuxiliaryInset", WorkspaceLayout.RightRailLeft, WorkspaceLayout.RightRailWidth,
             WorkspaceLayout.HeaderHeight, WorkspaceLayout.CanvasHeight - WorkspaceLayout.HeaderHeight);
         _workbenchRoot.AddChild(_wbAuxiliaryInset);
+        _wbAuxiliaryInset.MinimumSizeChanged += FitMapRail;
         _wbRight = WColumn(); _wbRight.Name = "PredictorAuxiliaryRail";
         _wbRight.AddThemeConstantOverride("separation", 6);
         _wbAuxiliaryInset.AddChild(_wbRight);
@@ -159,11 +185,10 @@ internal sealed partial class AnalysisPage
         return inset;
     }
 
-    private ColorRect WorkbenchDivider(string name, float left, float top, float height)
+    private WorkspaceDivider WorkbenchDivider(string name, float left, float top, float height)
     {
-        var divider = new ColorRect { Name = name, Position = new(left, top), Size = new(1, height),
-            MouseFilter = MouseFilterEnum.Ignore };
-        MainPanelTheme.SetBackground(divider, _palette.Line);
+        var divider = new WorkspaceDivider { Name = name, Position = new(left, top), Size = new(1, height),
+            Color = _palette.Color(_palette.Line) };
         _workbenchRoot!.AddChild(divider);
         return divider;
     }
@@ -173,8 +198,14 @@ internal sealed partial class AnalysisPage
         bool shops = _wbPage == 3;
         _wbMainInset.Size = new(shops ? WorkspaceLayout.CanvasWidth - WorkspaceLayout.CenterLeft : WorkspaceLayout.CenterWidth,
             WorkspaceLayout.CanvasHeight - WorkspaceLayout.HeaderHeight);
+        FitMapRail();
         _wbAuxiliaryInset.Visible = _wbAuxiliaryDivider.Visible = !shops;
     }
+
+    // Godot can retain a larger size after the previous result's controls
+    // shrink. The map occupies the fixed rail, independently of report scroll.
+    private void FitMapRail() => _wbAuxiliaryInset.Size =
+        new(WorkspaceLayout.RightRailWidth, WorkspaceLayout.CanvasHeight - WorkspaceLayout.HeaderHeight);
 
     private static VBoxContainer WColumn()
     {
@@ -215,6 +246,9 @@ internal sealed partial class AnalysisPage
         RefreshWorkbenchLabels();
         _wbStatusKey = status;
         ShowMapRail(false);
+        ClearShopPanes();
+        _wbCenter.GetParent<Control>().Show();
+        _wbCenter.Show();
         DetachOpeningDonors(); WClear(_wbCenter); WClear(_wbRight);
         RefreshWorkbenchColumns();
         if (status.Length > 0) _wbCenter.AddChild(WLabel(Text(status)));
@@ -225,33 +259,59 @@ internal sealed partial class AnalysisPage
         if (_neowChoiceStrip.GetParent() != _openingDonors) _neowChoiceStrip.Reparent(_openingDonors);
         if (_neowChoiceDetail.GetParent() != _openingDonors) _neowChoiceDetail.Reparent(_openingDonors);
     }
-    private void RefreshWorkbenchLabels()
+    private void RefreshWorkbenchLabels(bool refreshPreviews = true)
     {
         RefreshWorkbenchColumns();
         RefreshFavoriteSeed();
         RefreshLiveRunNotice();
         for (int i = 0; i < _wbTabs.Count; i++)
-        { RenderActTab(i); _palette.SetActive(_wbTabs[i], _wbPage == i); }
+        {
+            if (refreshPreviews) RenderActTab(i);
+            _palette.SetActive(_wbTabs[i], _wbPage == i);
+        }
     }
+
     private void RenderWorkbench()
     {
         if (_workbenchRoot is null || _uiText is null) return;
         RefreshWorkbenchLabels();
+        ClearShopPanes();
+        RenderReportBody();
+    }
+
+    // Rebuilding the map or opening choices can recreate these controls without
+    // changing the report. Each rebuilt shop rechecks its marked slots and prices.
+    private void ClearShopPanes()
+    {
+        if (_selectShopSection is null) return;
+        _selectShopSection = null;
+        _shopReport.Hide();
+        _shopToolbar.Hide();
+        WClear(_shopToolbar);
+        WClear(_shopReport);
+    }
+
+    private void RenderReportBody()
+    {
         if (!_wbHasResult || _viewModel is null) return;
         _wbStatusKey = "";
         _unknownSequenceRows = null;
         _juzuToggle = null;
         _refreshUnknownRoute = null;
         _combatSurface = null; _ancientSurface = null; DetachOpeningDonors(); WClear(_wbCenter); WClear(_wbRight);
+        if (_liveRunPremises is not null) ClearShopPanes();
+        _wbCenter.GetParent<Control>().Visible = _wbPage != 3;
+        _wbCenter.Visible = _wbPage != 3;
+        _shopToolbar.Visible = _shopReport.Visible = _wbPage == 3;
         // Clear the previous page's minimum width before restoring the narrower act body.
         RefreshWorkbenchColumns();
         _wbRight.CustomMinimumSize = Vector2.Zero;
-        ShowMapRail(true);
+        ShowMapRail(_wbPage != 3);
         // Partial/Unknown domains do not erase other known domains.
         if (_wbPage == 3)
         {
-            AddModelPremise(_wbCenter, SeedPredictionDomainSelection.RelicSequence);
-            RenderShopOverview();
+            _selectShopSection ??= BuildShopSections();
+            _selectShopSection();
         }
         else RenderActOverview(_wbPage + 1);
     }
@@ -260,7 +320,9 @@ internal sealed partial class AnalysisPage
     {
         _reportScroll.ScrollVertical = 0;
         _reportScroll.ScrollHorizontal = 0;
-        RenderWorkbench();
+        // Tab previews belong to the current report, so reuse them during navigation.
+        RefreshWorkbenchLabels(refreshPreviews: false);
+        RenderReportBody();
     }
     private void AddModelPremise(Node parent, SeedPredictionDomainSelection domain)
     {
@@ -281,7 +343,11 @@ internal sealed partial class AnalysisPage
         row.AddChild(new TextureRect { Texture = descriptor.Texture, CustomMinimumSize = new Vector2(size, size),
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
             MouseFilter = MouseFilterEnum.Ignore });
-        row.AddChild(WLabel(name ?? _contentNames!.Resolve(key, kind), true)); return row;
+        string label = name ?? _contentNames!.Resolve(key, kind);
+        row.AddChild(WLabel(label, true));
+        if (kind is GameContentKind.Relic or GameContentKind.Potion or GameContentKind.Card)
+            UiTooltip.BindItem(row, key, kind, label);
+        return row;
     }
     private Control WCompactIdentity(ModelKey key, GameContentKind kind, string name, int iconSize = 30)
     {
@@ -301,6 +367,8 @@ internal sealed partial class AnalysisPage
         label.SizeFlagsHorizontal = SizeFlags.Fill;
         label.VerticalAlignment = VerticalAlignment.Center;
         tile.AddChild(label);
+        if (kind is GameContentKind.Relic or GameContentKind.Potion or GameContentKind.Card)
+            UiTooltip.BindItem(tile, key, kind, name);
         return tile;
     }
     private static string? AncientOptionPremiseTextKey(ModelKey option) => option.Entry switch
@@ -313,20 +381,21 @@ internal sealed partial class AnalysisPage
         "NUTRITIOUS_SOUP" => Ui1TextKey.AncientConditionTezcataraBasicStrike,
         "BEAUTIFUL_BRACELET" => Ui1TextKey.AncientConditionNonupeipeSwift,
         "TRI_BOOMERANG" => Ui1TextKey.AncientConditionTanxInstinct,
-        "PANDORAS_BOX" => Ui1TextKey.AncientConditionDarvPandorasBox,
         _ => null
     };
 
     private Control WAncientOption(ModelKey key, string name)
     {
-        var identity = WCompactIdentity(key, GameContentKind.Relic, name, 32);
-        BindWorkbenchTooltip(identity, key, GameContentKind.Relic, name);
-        return identity;
-    }
-    private void RenderOpeningOverview()
-    {
-        if (_customOpening is null) RenderOpeningInspector();
-        else RenderCustomOpening(_customOpening);
+        // A read-only offer keeps its item hover, without a button or keyboard stop.
+        var offer = WCompactIdentity(key, GameContentKind.Relic, name, 32);
+        offer.Name = "AncientIdentity_" + key.Entry;
+        offer.CustomMinimumSize = new(0, 50);
+        var caption = offer.GetChildren().OfType<Label>().Single();
+        caption.AddThemeFontSizeOverride("font_size", 17);
+        caption.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        caption.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        offer.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        return offer;
     }
     private Control WTile(ModelKey key, GameContentKind kind, string? name = null)
     {
@@ -343,7 +412,8 @@ internal sealed partial class AnalysisPage
             SizeFlagsVertical = SizeFlags.ShrinkCenter,
             Texture = _icons.Resolve(key, kind, IconVariant.Small).Texture,
         };
-        BindWorkbenchTooltip(icon, key, kind, label);
+        icon.MouseFilter = MouseFilterEnum.Ignore;
+        UiTooltip.BindItem(tile, key, kind, label);
         tile.AddChild(icon);
         var nameLabel = WLabel(label, title: true, fontSize: 16);
         nameLabel.CustomMinimumSize = new Vector2(0, 50);
@@ -352,12 +422,12 @@ internal sealed partial class AnalysisPage
         tile.AddChild(nameLabel);
         return tile;
     }
-    private Control WShopCard(ModelKey key, double priceRoll)
+    private Control WShopCard(PricedShop shop, PriceSlot slot, ModelKey key, double priceRoll)
     {
         const float width = 100f, height = 142f, scale = .29f;
-        var tile = new Control { CustomMinimumSize = new Vector2(width, height),
-            SizeFlagsHorizontal = SizeFlags.ShrinkBegin, SizeFlagsVertical = SizeFlags.ShrinkBegin };
-        BindWorkbenchTooltip(tile, key, GameContentKind.Card, _contentNames!.Resolve(key, GameContentKind.Card));
+        var tile = new Control { Name = "ShopCard" + slot, CustomMinimumSize = new Vector2(width, height),
+            SizeFlagsHorizontal = SizeFlags.ShrinkCenter, SizeFlagsVertical = SizeFlags.ShrinkBegin };
+        string displayName = _contentNames!.Resolve(key, GameContentKind.Card);
 
         // Use the same read-only native card scene as the Neow card picker.
         var model = ModelDb.GetById<CardModel>(new ModelId(key.Category, key.Entry)).ToMutable();
@@ -373,46 +443,22 @@ internal sealed partial class AnalysisPage
             IgnoreShopCardInput(card);
         };
         tile.AddChild(card);
-        var column = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        var column = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore, SizeFlagsHorizontal = SizeFlags.ExpandFill };
         column.AddThemeConstantOverride("separation", 2);
         column.AddChild(tile);
         var price = ObservePreview<int?>($"ShopCardPrice/{key}", () =>
         {
+            if (UsesOrdinaryEnvironment)
+                return MerchantCardPrice.Calculate(slot == PriceSlot.RareCard ? EffectCardRarity.Rare : EffectCardRarity.Uncommon,
+                    colorless: true, priceRoll);
             Enum.TryParse<EffectCardRarity>(model.Rarity.ToString(), out var rarity);
             return MerchantCardPrice.Calculate(rarity, model.Pool is ColorlessCardPool, priceRoll);
         });
-        column.AddChild(WShopPrice(price, BoxContainer.AlignmentMode.Center));
+        column.AddChild(ShopPriceTag(shop, slot, key, displayName, price, centered: true));
         return column;
     }
 
     private Texture2D? _shopGoldIcon;
-    private Control WShopPrice(int? gold, BoxContainer.AlignmentMode alignment)
-    {
-        var row = new HBoxContainer { Alignment = alignment, MouseFilter = MouseFilterEnum.Ignore };
-        row.AddThemeConstantOverride("separation", 4);
-        const string iconPath = "res://images/packed/sprite_fonts/gold_icon.png";
-        string description = gold is int amount ? _uiText!.Format("predictor.shop_relics.gold", amount)
-            : Text("predictor.shop_relics.unknown_price");
-        if (gold.HasValue && _shopGoldIcon is null && ResourceLoader.Exists(iconPath))
-            _shopGoldIcon = GD.Load<Texture2D>(iconPath);
-        string priceText = description;
-        if (gold is int value && _shopGoldIcon is not null)
-        {
-            priceText = value.ToString();
-            row.AddChild(new TextureRect { Texture = _shopGoldIcon, CustomMinimumSize = new Vector2(15, 15),
-                Modulate = _palette.Color(_palette.Selected).Lightened(.18f),
-                SizeFlagsVertical = SizeFlags.ShrinkCenter, ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
-                StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered, MouseFilter = MouseFilterEnum.Ignore });
-        }
-        var label = WLabel(priceText, fontSize: 15);
-        label.AutowrapMode = TextServer.AutowrapMode.Off;
-        label.AccessibilityName = description;
-        label.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
-        if (gold.HasValue)
-            label.AddThemeColorOverride("font_color", _palette.Color(_palette.Selected).Lerp(_palette.Color(_palette.Text), .5f));
-        row.AddChild(label);
-        return row;
-    }
     private static void IgnoreShopCardInput(Node node)
     {
         node.SetProcessInput(false);
@@ -425,49 +471,148 @@ internal sealed partial class AnalysisPage
         }
         foreach (var child in node.GetChildren()) IgnoreShopCardInput(child);
     }
-    private void RenderShopOverview()
+    private Action BuildShopSections()
     {
-        ShowMapRail(false);
-        var subpages = new HBoxContainer();
-        subpages.AddThemeConstantOverride("separation", 12);
-        _wbCenter.AddChild(subpages);
-        var shops = _palette.Button(Text("predictor.shop_first_three"));
-        var fullQueue = _palette.Button(Text("predictor.relic_full_queue"));
-        shops.Name = "ShopPreviewTab"; fullQueue.Name = "FullRelicQueueTab";
-        _palette.SetActive(shops, !_shopFullQueue);
-        _palette.SetActive(fullQueue, _shopFullQueue);
-        subpages.AddChild(shops);
-        subpages.AddChild(fullQueue);
-        shops.Pressed += () => { if (_shopFullQueue) { _shopFullQueue = false; OpenReport(); } };
-        fullQueue.Pressed += () => { if (!_shopFullQueue) { _shopFullQueue = true; OpenReport(); } };
-
-        if (_shopFullQueue)
+        AddModelPremise(_shopReport, SeedPredictionDomainSelection.RelicSequence);
+        if (!HasPartyChest && _shopSection == ShopSection.PartyChest) _shopSection = ShopSection.Stock;
+        var subpages = _shopToolbar;
+        // Own the native card scenes and the long relic list only for this report.
+        // A language, seed, seat or premise change replaces the whole report.
+        var panes = new List<(ShopSection Section, Button Tab, VBoxContainer Body, Action<Node> Build)>();
+        var hint = WNote("");
+        var prices = new WorkbenchHint(HintPreferences, "hint.analysis.prices", hint, _uiText!);
+        bool hasPrices = false;
+        var guide = _palette.Button("");
+        guide.Name = "ShopGuideToggle";
+        void UpdateGuide()
         {
-            RenderFullRelicQueues();
-            return;
+            if (_shopReport.FindChild("ShopGuide", true, false) is Control notes)
+                notes.Visible = _shopGuideExpanded;
+            prices.SetRelevant(hasPrices && !_shopGuideExpanded);
+            guide.Text = Text(_shopGuideExpanded ? "predictor.shop_guide.hide" : "predictor.shop_guide.show");
+        }
+        guide.Pressed += () => { _shopGuideExpanded = !_shopGuideExpanded; UpdateGuide(); };
+        UpdateGuide();
+        // Reserve the hidden-selection check so returning to the three-shop
+        // view never moves the switch out from under the pointer.
+        var more = _palette.Button(Text("predictor.shop_more") + "  ✓");
+        more.Name = "ShopMore";
+        GridContainer? shops = null;
+        void UpdateRange()
+        {
+            if (shops is null) return;
+            for (int index = 3; index < shops.GetChildCount(); index++)
+                shops.GetChild<Control>(index).Visible = _moreShops;
+            more.Text = Text(_moreShops ? "predictor.shop_less" : "predictor.shop_more");
+            if (!_moreShops && _markedPrices.Any(p => p.Shop > 3)) more.Text += "  ✓";
+        }
+        more.Pressed += () =>
+        {
+            if (shops is null) return;
+            _moreShops = !_moreShops;
+            UpdateRange();
+            if (!_moreShops) _reportScroll.ScrollVertical = 0;
+        };
+        Add(ShopSection.Stock, "ShopPreviewTab", "predictor.shop_first_three", parent =>
+        {
+            shops = RenderShopStock(parent);
+            UpdateRange();
+        });
+        Add(ShopSection.RelicQueue, "FullRelicQueueTab", "predictor.relic_full_queue", RenderRelicInspector);
+        if (HasPartyChest) Add(ShopSection.PartyChest, "PartyChestTab", "query.treasure.party.title", RenderPartyChest);
+        hint.Name = "ShopPriceHint";
+        hint.HorizontalAlignment = HorizontalAlignment.Right;
+        hint.VerticalAlignment = VerticalAlignment.Center;
+        // Keep the range and help buttons right aligned even after dismissal.
+        var flexible = new MarginContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        flexible.AddChild(prices);
+        subpages.AddChild(flexible);
+        subpages.AddChild(more);
+        more.CustomMinimumSize = more.GetCombinedMinimumSize();
+        subpages.AddChild(guide);
+        return ShowSection;
+
+        void Add(ShopSection section, string name, string title, Action<Node> build)
+        {
+            var tab = _palette.Button(Text(title));
+            tab.Name = name;
+            subpages.AddChild(tab);
+            var body = WColumn();
+            if (section == ShopSection.Stock) body.SizeFlagsVertical = SizeFlags.ExpandFill;
+            body.AddThemeConstantOverride("separation", _shopReport.GetThemeConstant("separation"));
+            body.Hide();
+            _shopReport.AddChild(body);
+            panes.Add((section, tab, body, build));
+            tab.Pressed += () =>
+            {
+                if (_shopSection == section) return;
+                _shopSection = section;
+                _reportScroll.ScrollVertical = _reportScroll.ScrollHorizontal = 0;
+                ShowSection();
+            };
         }
 
-        bool showOrdinaryRelics = LastRequest?.Authority.VersionResolution.SemanticProfileId ==
-            RolltheSpire2.Compatibility.RngSemanticProfileId.Modern113;
+        void ShowSection()
+        {
+            foreach (var (section, tab, body, build) in panes)
+            {
+                bool selected = section == _shopSection;
+                _palette.SetActive(tab, selected);
+                body.Visible = selected;
+                // A live merchant can have changed while another pane was open.
+                if (!selected && section == ShopSection.Stock && _liveRunPremises is not null)
+                    WClear(body);
+                if (!selected) continue;
+                if (body.GetChildCount() == 0) build(body);
+                guide.Visible = more.Visible = section == ShopSection.Stock;
+                hasPrices = section == ShopSection.Stock &&
+                    body.FindChild("ShopPrice*", true, false) is not null;
+                hint.Text = Text(_displayedShopStock is null ? "hint.analysis.prices" : "hint.analysis.live_prices");
+                prices.SetRelevant(hasPrices && !_shopGuideExpanded);
+            }
+        }
+    }
+
+    private MegaCrit.Sts2.Core.Runs.IRunState? ObserveShopRun()
+    {
         var run = _liveRunPremises is { GameMode: not "Blitz" } && _liveShopRun?.Rng.StringSeed == LastRequest?.OriginalSeed &&
             LastRequest?.Authority.ProfileId == Compatibility.RuntimeProfileId.Beta111 ? _liveShopRun : null;
+        if (_markedPrices.Count > 0 && (_displayedShopStock is { } previous
+                ? run is null || ObservePreview("LiveShopStock", () => previous.IsCurrent(run, LastRequest!.PlayerSlotIndex)) != true
+                : run is not null))
+            _markedPrices.Clear();
         _displayedShopStock = run is null ? null : ObservePreview("LiveShopStock", () => LiveMerchantStock.Read(run, LastRequest!.PlayerSlotIndex));
+        return run;
+    }
+
+    private GridContainer RenderShopStock(Node parent)
+    {
+        AddBlitzShopPreview(parent);
+        bool showOrdinaryRelics = LastRequest?.Authority.VersionResolution.SemanticProfileId ==
+            RolltheSpire2.Compatibility.RngSemanticProfileId.Modern113;
+        var run = ObserveShopRun();
         var current = _displayedShopStock;
         NormalMerchantRelicProjection? ordinary = null;
         if (showOrdinaryRelics)
         {
             if (run is not null && current is not null)
-                ordinary = ObservePreview("LiveShopRelics", () => current.Project(run, LastRequest!.Authority, ReadMerchantCost));
+                ordinary = ObservePreview("LiveShopRelics", () => current.Project(run, LastRequest!.Authority, ReadMerchantCost, ShopPreviewCount));
             else if (run is null && LastFacts?.Relics is { } sequences && TryGetProjectionRoot(out ulong root))
                 ordinary = ObservePreview("ShopRelics", () => NormalMerchantRelicProjector.ProjectForSeat(root, LastRequest!.Authority, sequences,
-                    NormalMerchantRelicProjector.MerchantCount, ReadMerchantCost));
+                    ShopPreviewCount, ReadMerchantCost));
         }
-        _wbCenter.AddChild(WNote(Text("predictor.shop_relics.chest")));
-        _wbCenter.AddChild(WNote(Text(run is not null ? "predictor.shop_relics.live_scope" :
+        var notes = WColumn();
+        notes.Name = "ShopGuide";
+        notes.AddChild(WNote(Text(run is not null ? "predictor.shop_relics.live_scope" :
             showOrdinaryRelics ? "predictor.shop_relics.scope" : "predictor.design.shop_scope")));
+        notes.AddChild(WNote(Text("predictor.shop_subtotal.hint")));
+        notes.AddChild(WNote(Text("predictor.shop_relics.chest")));
+        if (LastRequest?.PlayersCount == 1) notes.AddChild(WNote(Text("predictor.treasure.initial_order_premise")));
+        notes.Visible = _shopGuideExpanded;
+        parent.AddChild(notes);
         var shop = _viewModel!.RelicSequenceDomain.Items.FirstOrDefault(l => l.Kind == RelicSequenceKind.Shop);
-        var liveExclusive = ordinary?.Merchants.Count != NormalMerchantRelicProjector.MerchantCount && run is not null && current is not null
-            ? ObservePreview("LiveShopExclusive", () => current.ExclusivePrefix(run)) : null;
+        var liveExclusive = ordinary?.Merchants.Count != ShopPreviewCount && run is not null && current is not null
+            ? ObservePreview("LiveShopExclusive", () => current.ExclusivePrefix(run, ShopPreviewCount)) : null;
         var colorless = run is null ? BuildMerchantColorlessProjection() :
             current is null ? null : ProjectMerchantColorlessCards(current.Shops);
         if (colorless is { ReplayAssumption.Length: > 0 })
@@ -475,9 +620,9 @@ internal sealed partial class AnalysisPage
             var reason = ReplayAssumptionPresentation.Describe(_uiText!, colorless.ReplayAssumption);
             var note = WNote(_uiText!.Format("predictor.analysis.assumed.MerchantColorless", reason));
             note.Name = "AnalysisAssumptionMerchantColorless";
-            _wbCenter.AddChild(note);
+            parent.AddChild(note);
         }
-        if (colorless is { Merchants.Count: < Beta111NormalMerchantColorlessSequenceProjector.MerchantCount })
+        if (colorless is { Merchants.Count: < ShopPreviewCount })
         {
             string reason = colorless.EvidenceCode.Split(':', 2)[0] switch
             {
@@ -489,77 +634,108 @@ internal sealed partial class AnalysisPage
                 "MerchantPotionCloneRuleUnobserved" => "potion_rule",
                 _ => "inventory"
             };
-            _wbCenter.AddChild(WNote(Text("predictor.shop_colorless.issue." + reason)));
+            parent.AddChild(WNote(Text("predictor.shop_colorless.issue." + reason)));
         }
-        var grid = WResponsiveGrid(_wbCenter, "ShopPreviews", 238, 5);
-        for (int i = 1; i <= 5; i++)
+        ModelKey? Exclusive(int ordinal, NormalMerchantRelics? offers)
         {
-            var col = WCard(grid, ""); col.Name = "ShopPreview" + i;
-            col.AddThemeConstantOverride("separation", 8);
-            var heading = WLabel(_uiText!.Format(run is null ? "predictor.shop_number" : "predictor.shop_upcoming_number", i), true);
-            heading.AddThemeFontSizeOverride("font_size", 17);
-            heading.Modulate = _palette.Color(_palette.Selected);
-            col.AddChild(heading);
+            if (showOrdinaryRelics && offers is not null) return offers.Quotes?.RightRelic;
+            if (run is not null) return liveExclusive is not null && ordinal <= liveExclusive.Count
+                ? liveExclusive[ordinal - 1] : null;
+            return showOrdinaryRelics ? NormalMerchantRelicProjector.KnownExclusiveSlot(LastFacts?.Relics, ordinal) :
+                shop?.Entries.OrderBy(e => e.Position).Skip(ordinal - 1).FirstOrDefault()?.RelicDisplay.ModelKey;
+        }
+        bool normalShop = (_liveRunPremises ?? _searchRunPremises)?.GameMode != "Blitz" &&
+            (_liveRunPremises is null || run is not null);
+        var sales = normalShop ? ProjectShopPotionsAndSale(run) : null;
+        if (normalShop) ShowShopPotionIssues(parent, sales);
+        ShowShopTargets(parent, (goal, ordinal) =>
+        {
+            if (goal.Kind == ShopGoalKind.Potion)
+                return sales?.Merchants.FirstOrDefault(m => m.MerchantOrdinal == ordinal)?.Slots.Any(s => s.Key == goal.Key);
+            var row = ordinary?.Merchants.FirstOrDefault(m => m.MerchantOrdinal == ordinal);
+            if (goal.Kind == ShopGoalKind.OrdinaryRelic)
+            {
+                if (row?.Left.RelicKey == goal.Key || row?.Middle.RelicKey == goal.Key) return true;
+                return row?.Left.RelicKey is null || row.Middle.RelicKey is null ? null : false;
+            }
+            if (goal.Kind == ShopGoalKind.ExclusiveRelic)
+                return Exclusive(ordinal, row) is { } right ? right == goal.Key : null;
+            var pair = colorless?.Merchants.FirstOrDefault(m => m.MerchantOrdinal == ordinal);
+            return pair is null ? null :
+                (goal.Kind == ShopGoalKind.Uncommon ? pair.UncommonColorless : pair.RareColorless) == goal.Key;
+        });
+        var grid = WResponsiveGrid(parent, "ShopPreviews", 366, 3);
+        for (int i = 1; i <= ShopPreviewCount; i++)
+        {
+            var stock = sales?.Merchants.FirstOrDefault(m => m.MerchantOrdinal == i);
+            var shelf = ShopColumn(grid, i, run is not null, stock?.SaleSlot);
+            // Keep both card centres under the corresponding stock columns even when a long name wraps.
+            const int columnGap = 8;
+            var inventory = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
+            inventory.AddThemeConstantOverride("separation", columnGap);
+            shelf.Body.AddChild(inventory);
+            var col = WColumn();
+            col.AddThemeConstantOverride("separation", 4);
+            inventory.AddChild(col);
             var offers = ordinary?.Merchants.FirstOrDefault(merchant => merchant.MerchantOrdinal == i);
             if (showOrdinaryRelics)
             {
-                AddOrdinaryRelic("Left", "predictor.shop_relics.left", offers?.Left.RelicKey, offers?.Left.Rarity, offers?.Quotes?.Left);
-                AddOrdinaryRelic("Middle", "predictor.shop_relics.middle", offers?.Middle.RelicKey, offers?.Middle.Rarity, offers?.Quotes?.Middle);
+                AddOrdinaryRelic(PriceSlot.Left, offers?.Left.RelicKey, offers?.Left.Rarity, offers?.Quotes?.Left);
+                AddOrdinaryRelic(PriceSlot.Middle, offers?.Middle.RelicKey, offers?.Middle.Rarity, offers?.Quotes?.Middle);
             }
-            void AddOrdinaryRelic(string id, string slotLabel, ModelKey? key, RelicSequenceKind? rarity, int? price)
+            void AddOrdinaryRelic(PriceSlot id, ModelKey? key, RelicSequenceKind? rarity, int? price)
             {
-                string label = Text(slotLabel);
-                var row = key is { } item
-                    ? WRelicTile(item, _contentNames!.Resolve(item, GameContentKind.Relic), label, price, showPrice: true)
-                    : WNote(label + "  " + (rarity.HasValue ? Text("rarity." + rarity.Value.ToString().ToLowerInvariant()) + " · " : "")
-                        + Text("predictor.unavailable"));
+                Control row;
+                if (key is { } item)
+                {
+                    var name = _contentNames!.Resolve(item, GameContentKind.Relic);
+                    row = WRelicTile(item, name, null, ShopPriceTag(shelf, id, item, name, price));
+                }
+                else row = WNote((rarity.HasValue ? Text("rarity." + rarity.Value.ToString().ToLowerInvariant()) + " · " : "")
+                    + Text("predictor.unavailable"));
                 row.Name = "ShopRelic" + id;
                 col.AddChild(row);
             }
-            var relic = shop?.Entries.OrderBy(e => e.Position).Skip(i - 1).FirstOrDefault();
+            var right = Exclusive(i, offers);
             if (showOrdinaryRelics)
-            {
-                var right = offers is not null ? offers.Quotes?.RightRelic :
-                    run is null ? NormalMerchantRelicProjector.KnownExclusiveSlot(LastFacts?.Relics, i) :
-                    liveExclusive is not null && i <= liveExclusive.Count ? liveExclusive[i - 1] : (ModelKey?)null;
-                AddOrdinaryRelic("Right", "predictor.shop_relics.right", right, null, offers?.Quotes?.Right);
-            }
-            else if (run is not null)
-            {
-                if (liveExclusive is not null && i <= liveExclusive.Count)
-                    col.AddChild(WRelicTile(liveExclusive[i - 1], _contentNames!.Resolve(liveExclusive[i - 1], GameContentKind.Relic), null));
-                else WEmpty(col);
-            }
-            else if (relic is not null)
-                col.AddChild(WRelicTile(relic.RelicDisplay.ModelKey, relic.RelicDisplay.DisplayName, null));
+                AddOrdinaryRelic(PriceSlot.Right, right, null, offers?.Quotes?.Right);
+            else if (right is { } relic)
+                col.AddChild(WRelicTile(relic, _contentNames!.Resolve(relic, GameContentKind.Relic), null));
             else WEmpty(col);
+            if (normalShop) AddShopPotions(inventory, shelf, stock);
             var cards = colorless?.Merchants.FirstOrDefault(m => m.MerchantOrdinal == i);
             if (cards is not null)
             {
-                var cardRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill,
-                    Alignment = BoxContainer.AlignmentMode.Center };
-                cardRow.AddThemeConstantOverride("separation", 6);
-                cardRow.AddChild(WShopCard(cards.UncommonColorless, cards.UncommonPriceRoll));
-                cardRow.AddChild(WShopCard(cards.RareColorless, cards.RarePriceRoll));
-                col.AddChild(cardRow);
+                var cardRow = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+                cardRow.AddThemeConstantOverride("separation", columnGap);
+                cardRow.AddChild(WShopCard(shelf, PriceSlot.UncommonCard, cards.UncommonColorless, cards.UncommonPriceRoll));
+                cardRow.AddChild(WShopCard(shelf, PriceSlot.RareCard, cards.RareColorless, cards.RarePriceRoll));
+                shelf.Body.AddChild(cardRow);
             }
-            else WEmpty(col);
+            else WEmpty(shelf.Body);
         }
-        var bags = WResponsiveGrid(_wbCenter, "RelicBagPreviews", 560, 2);
+        ShowRelicTargets(parent, "RelicPreviewSearchScope");
+        var bags = WResponsiveGrid(parent, "RelicBagPreviews", 560, LastRequest?.PlayersCount == 1 ? 2 : 1);
+        bags.SizeFlagsVertical = SizeFlags.ExpandFill;
         var playerBag = RenderRelicPreviewRow(bags, run is null ? "predictor.player_relic_bag" : "predictor.initial_player_relic_bag", PlayerRelicLanes().ToArray());
         playerBag.Name = "PlayerRelicBagPreview";
         if (LastRequest?.PlayersCount == 1) AlignRelicPreviewRows(playerBag, RenderInitialTreasureRelicPreview(bags));
-        else RenderRelicPreviewRow(bags, "predictor.chest_shared_bag", _viewModel.TreasureRoomRelicSequenceDomain.Items);
+        return grid;
     }
     private VBoxContainer RenderInitialTreasureRelicPreview(Node parent)
     {
-        var section = WCard(parent, "");
+        var section = WCard(parent, "", compact: true);
+        section.GetParent<PanelContainer>().SizeFlagsVertical = SizeFlags.ExpandFill;
+        section.AddThemeConstantOverride("separation", 4);
         section.Name = "InitialTreasureRelicPreview";
         section.AddChild(WLabel(Text("predictor.treasure.initial_order_title"), true, 18));
-        section.AddChild(WNote(Text("predictor.treasure.initial_order_premise")));
-        var body = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        section.AddChild(new Control { Name = "ChestDeductionSpacer", MouseFilter = MouseFilterEnum.Ignore });
+        var body = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
         body.AddThemeConstantOverride("separation", 4);
-        body.AddChild(new Control { Name = "InitialTreasureRaritySpacer", MouseFilter = MouseFilterEnum.Ignore });
+        // The chest has no rarity headings. Use the matching line for its hint.
+        var caption = new MarginContainer { Name = "InitialTreasureRaritySpacer" };
+        caption.AddChild(Teaching("hint.analysis.chest"));
+        body.AddChild(caption);
         section.AddChild(body);
         var sequences = LastFacts?.Relics;
         if (sequences is null || !TryGetProjectionRoot(out ulong rootHash)) { WEmpty(body); return section; }
@@ -567,7 +743,8 @@ internal sealed partial class AnalysisPage
             ? RolltheSpire2.Compatibility.Beta111Profile.Instance : _runtime.Profile;
         var prediction = ObservePreview("InitialTreasureOrder", () => TreasureRelicPredictor.PredictInitialOrderPreview(profile, rootHash, sequences));
         if (prediction?.Status != SeedDomainEvaluationStatus.Evaluated) { WEmpty(body); return section; }
-        var grid = new GridContainer { Name = "InitialTreasureRelicEntries", Columns = 3, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        var grid = new GridContainer { Name = "InitialTreasureRelicEntries", Columns = 3,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
         grid.AddThemeConstantOverride("h_separation", 10);
         grid.AddThemeConstantOverride("v_separation", 4);
         body.AddChild(grid);
@@ -576,8 +753,9 @@ internal sealed partial class AnalysisPage
             Control tile = entry.RelicKey is { } relic
                 ? WRelicPreviewTile(new RelicSequenceEntryViewModel(entry.EncounterOrdinal,
                     GameContentDisplayPresentationBuilder.BuildRelic(relic, _contentNames!, false), entry.Precision,
-                    _uiText!.Get(UiTextKey.Precision(entry.Precision)), entry.EvidenceCode.ToString()))
+                    _uiText!.Get(UiTextKey.Precision(entry.Precision)), entry.EvidenceCode.ToString()), compact: true)
                 : WNote(Text("predictor.treasure.none"));
+            tile.SizeFlagsVertical = SizeFlags.ExpandFill;
             tile.Name = "InitialTreasureRelic" + entry.EncounterOrdinal;
             grid.AddChild(tile);
         }
@@ -590,7 +768,6 @@ internal sealed partial class AnalysisPage
         var heights = new List<Control[]>
         {
             new[] { playerBag.GetChild<Control>(0), chestBag.GetChild<Control>(0) },
-            new[] { playerBag.GetChild<Control>(1), chestBag.GetChild<Control>(1) },
             rarityGroups.Select(group => group.GetChild<Control>(0)).Append(chestBody.GetChild<Control>(0)).ToArray()
         };
         if (chestBody.GetChildren().OfType<GridContainer>().FirstOrDefault() is { } chestGrid)
@@ -598,6 +775,10 @@ internal sealed partial class AnalysisPage
                 heights.Add(rarityGroups.Select(group => group.GetChild<VBoxContainer>(1))
                     .Where(entries => entries.GetChildCount() > row).Select(entries => entries.GetChild<Control>(row))
                     .Concat(chestGrid.GetChildren().OfType<Control>().Skip(row * 3).Take(3)).ToArray());
+        var deduction = playerBag.GetChild<Label>(1);
+        var spacer = chestBag.GetChild<Control>(1);
+        spacer.Visible = deduction.Visible;
+        if (deduction.Visible) heights.Add([deduction, spacer]);
         bool pending = false;
         void QueueAlignment()
         {
@@ -614,6 +795,7 @@ internal sealed partial class AnalysisPage
                 }
             }).CallDeferred();
         }
+        chestBody.GetChild(0).GetChild<Control>(0).VisibilityChanged += QueueAlignment;
         playerBag.Resized += QueueAlignment;
         chestBag.Resized += QueueAlignment;
         foreach (var control in heights.SelectMany(group => group)) control.MinimumSizeChanged += QueueAlignment;
@@ -638,12 +820,16 @@ internal sealed partial class AnalysisPage
 
     private VBoxContainer RenderRelicPreviewRow(Node parent, string titleKey, IReadOnlyList<RelicSequenceLaneViewModel> lanes)
     {
-        var section = WCard(parent, "");
+        var section = WCard(parent, "", compact: true);
+        section.GetParent<PanelContainer>().SizeFlagsVertical = SizeFlags.ExpandFill;
+        section.AddThemeConstantOverride("separation", 4);
         var title = WLabel(Text(titleKey), true); title.AddThemeFontSizeOverride("font_size", 18);
         section.AddChild(title);
-        section.AddChild(WNote(Text(titleKey == "predictor.player_relic_bag" && _declaredCapsulePickups.Count > 0
-            ? "query.relic.capsule_deductions" : "predictor.design.relic_preview_scope")));
-        var row = new GridContainer { Columns = 3, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        var premise = WNote(titleKey == "predictor.player_relic_bag" ? RelicLanePremise() ?? "" : "");
+        premise.Visible = premise.Text.Length > 0;
+        section.AddChild(premise);
+        var row = new GridContainer { Columns = 3,
+            SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
         row.AddThemeConstantOverride("h_separation", 10);
         section.AddChild(row);
 
@@ -654,29 +840,44 @@ internal sealed partial class AnalysisPage
                      (RelicSequenceKind.Rare, "rarity.rare")
                  })
         {
-            var group = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            var group = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
             group.AddThemeConstantOverride("separation", 4);
             row.AddChild(group);
             var rarity = WLabel(Text(rarityKey)); rarity.Modulate = WRelicRarityColor(kind);
             group.AddChild(rarity);
-            var entries = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            var entries = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
             entries.AddThemeConstantOverride("separation", 4);
             group.AddChild(entries);
             var lane = lanes.FirstOrDefault(item => item.Kind == kind);
             if (lane is null) { WEmpty(entries); continue; }
             foreach (var entry in lane.FullEntries.OrderBy(item => item.Position).Take(3))
-                entries.AddChild(WRelicPreviewTile(entry));
+            {
+                var tile = WRelicPreviewTile(entry, compact: true);
+                tile.SizeFlagsVertical = SizeFlags.ExpandFill;
+                entries.AddChild(tile);
+            }
             if (entries.GetChildCount() == 0) entries.AddChild(WNote(Text(lane.Precision == PredictionPrecision.Exact
                 ? "predictor.analysis.bag_empty" : "predictor.unavailable")));
         }
         return section;
     }
-    private Control WRelicPreviewTile(RelicSequenceEntryViewModel entry, bool showPosition = true) =>
-        WRelicTile(entry.RelicDisplay.ModelKey, entry.RelicDisplay.DisplayName,
-            showPosition ? entry.Position.ToString("D2") : null);
+    private Control WRelicPreviewTile(RelicSequenceEntryViewModel entry, bool compact = false) =>
+        WInventoryTile(entry.RelicDisplay.ModelKey, GameContentKind.Relic, entry.RelicDisplay.DisplayName,
+            entry.Position.ToString("D2"), null, compact);
 
     private int? ReadMerchantCost(ModelKey key) => ObservePreview<int?>($"ShopRelicPrice/{key}", () =>
     {
+        if (UsesOrdinaryEnvironment)
+        {
+            // RelicModel.MerchantCost, normal inventory only. The third slot
+            // can consume a Common, so use the actual lane rather than its slot.
+            if (key == BaseGameModelKeys.OrdinaryRelics.Circlet) return 1;
+            return LastFacts?.Relics?.Lanes.FirstOrDefault(lane => lane.FullEntries.Any(e => e.RelicKey == key))?.Kind switch
+            {
+                RelicSequenceKind.Common => 175, RelicSequenceKind.Uncommon => 225,
+                RelicSequenceKind.Rare => 275, RelicSequenceKind.Shop => 200, _ => null
+            };
+        }
         var model = ModelDb.GetByIdOrNull<RelicModel>(new ModelId(key.Category, key.Entry));
         // Native getters depend only on the relic model. A mod override can require live state.
         if (model?.GetType().GetProperty(nameof(RelicModel.MerchantCost))?.GetMethod?.DeclaringType?.Assembly
@@ -684,19 +885,23 @@ internal sealed partial class AnalysisPage
         return model.MerchantCost;
     });
 
-    private Control WRelicTile(ModelKey key, string displayName, string? position, int? price = null, bool showPrice = false)
+    private Control WRelicTile(ModelKey key, string displayName, string? position, Control? priceTag = null) =>
+        WInventoryTile(key, GameContentKind.Relic, displayName, position, priceTag);
+
+    private Control WInventoryTile(ModelKey key, GameContentKind kind, string displayName, string? position,
+        Control? priceTag, bool compact = false)
     {
         var panel = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         var box = _palette.Box(_palette.Canvas);
-        box.ContentMarginLeft = box.ContentMarginRight = 6;
-        box.ContentMarginTop = box.ContentMarginBottom = 4;
+        box.ContentMarginLeft = box.ContentMarginRight = priceTag is null ? 6 : 4;
+        box.ContentMarginTop = box.ContentMarginBottom = compact ? 2 : 4;
         panel.AddThemeStyleboxOverride("panel", box);
-        BindWorkbenchTooltip(panel, key, GameContentKind.Relic, displayName);
-        var tile = new HBoxContainer { CustomMinimumSize = new Vector2(0, 40),
+        UiTooltip.BindItem(panel, key, kind, displayName);
+        var tile = new HBoxContainer { CustomMinimumSize = new Vector2(0, compact ? 34 : 40),
             MouseFilter = MouseFilterEnum.Ignore,
             SizeFlagsHorizontal = SizeFlags.ExpandFill };
         panel.AddChild(tile);
-        tile.AddThemeConstantOverride("separation", 6);
+        tile.AddThemeConstantOverride("separation", priceTag is null ? 6 : 4);
         if (position is not null)
         {
             var number = _palette.Label(position, 12, true);
@@ -708,27 +913,28 @@ internal sealed partial class AnalysisPage
         {
             ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
             StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
-            CustomMinimumSize = new Vector2(36, 36),
+            CustomMinimumSize = compact ? new Vector2(32, 32) : new Vector2(36, 36),
             SizeFlagsHorizontal = SizeFlags.ShrinkCenter,
             SizeFlagsVertical = SizeFlags.ShrinkCenter,
             MouseFilter = MouseFilterEnum.Ignore,
-            Texture = _icons.Resolve(key, GameContentKind.Relic, IconVariant.Small).Texture,
+            Texture = _icons.Resolve(key, kind, IconVariant.Small).Texture,
         };
         tile.AddChild(icon);
         var name = WLabel(displayName, title: true, fontSize: 15);
         name.VerticalAlignment = VerticalAlignment.Center;
         name.MouseFilter = MouseFilterEnum.Ignore;
-        if (showPrice)
+        if (priceTag is null) tile.AddChild(name);
+        else
         {
-            var details = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore };
-            tile.AddChild(details);
+            var details = WColumn();
+            details.MouseFilter = MouseFilterEnum.Ignore;
+            details.AddThemeConstantOverride("separation", 0);
             details.AddChild(name);
-            details.AddChild(WShopPrice(price, BoxContainer.AlignmentMode.Begin));
+            details.AddChild(priceTag);
+            tile.AddChild(details);
         }
-        else tile.AddChild(name);
         return panel;
     }
-    private void RenderFullRelicQueues() => RenderRelicInspector();
     private void ShowMapRail(bool visible)
     {
         // Only the Shops & Relics page changes column width; other absent maps keep their space.
@@ -741,7 +947,7 @@ internal sealed partial class AnalysisPage
         box.ContentMarginLeft = box.ContentMarginRight = 7;
         box.ContentMarginTop = box.ContentMarginBottom = 4;
         panel.AddThemeStyleboxOverride("panel", box);
-        BindWorkbenchTooltip(panel, entry.RelicDisplay.ModelKey, GameContentKind.Relic, entry.RelicDisplay.DisplayName);
+        UiTooltip.BindItem(panel, entry.RelicDisplay.ModelKey, GameContentKind.Relic, entry.RelicDisplay.DisplayName);
         var col = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
         col.AddThemeConstantOverride("separation", 2); panel.AddChild(col);
         col.AddChild(new TextureRect { Texture = _icons.Resolve(entry.RelicDisplay.ModelKey, GameContentKind.Relic, IconVariant.Small).Texture,
@@ -751,34 +957,53 @@ internal sealed partial class AnalysisPage
         number.HorizontalAlignment = HorizontalAlignment.Center; col.AddChild(number);
         return panel;
     }
-    private void BindWorkbenchTooltip(Control anchor, ModelKey key, GameContentKind kind, string name)
+    internal void OpenActOverview(int act)
     {
-        anchor.MouseFilter = MouseFilterEnum.Stop;
-        anchor.MouseEntered += () => _tooltipHost.ShowFor(anchor, key, kind, name);
-        anchor.MouseExited += () => _tooltipHost.Dismiss(anchor);
-        anchor.TreeExiting += () => _tooltipHost.Dismiss(anchor);
+        _wbPage = act - 1;
+        _routeSubview = false;
+        _reportScroll.ScrollVertical = _reportScroll.ScrollHorizontal = 0;
     }
+
     private void RenderActOverview(int act)
     {
-        bool openingPage = act == 1 && _openingSubview && !_routeSubview;
-        var modes = new HBoxContainer(); modes.AddThemeConstantOverride("separation", 10); _wbCenter.AddChild(modes);
-        if (act == 1)
+        var modes = new HBoxContainer { Name = "ActOverviewHeader" };
+        modes.AddThemeConstantOverride("separation", 10);
+        var opening = act == 1 && _customOpening is null && !_routeSubview ? ReportSection("NeowSection") : null;
+        if (opening is null) _wbCenter.AddChild(modes);
+        else
         {
-            var opening = WAction("predictor.opening_prediction"); opening.Name = "OpeningPredictionTab";
-            _palette.SetActive(opening, openingPage); modes.AddChild(opening);
-            opening.Pressed += () => { if (!openingPage) { _openingSubview = true; _routeSubview = false; OpenReport(); } };
+            var inset = new MarginContainer();
+            inset.AddThemeConstantOverride("margin_top", 3);
+            opening.AddChild(inset);
+            inset.AddChild(modes);
         }
-        var overview = WAction("predictor.overview"); overview.Name = "OverviewTab";
-        _palette.SetActive(overview, !openingPage && !_routeSubview); modes.AddChild(overview);
-        overview.Pressed += () => { if (openingPage || _routeSubview) { _openingSubview = false; _routeSubview = false; OpenReport(); } };
+        var ancient = _viewModel!.AncientDomain.Items.FirstOrDefault(a => a.Act == act);
+        if (act == 1 && _customOpening is null && !OverviewStartsWithNeow)
+            modes.AddChild(WLabel(Text("predictor.live.without_neow"), true));
+        else if (act == 1 && _customOpening is null)
+            modes.AddChild(WObject(new("EVENT", "NEOW"), GameContentKind.Ancient, Text("predictor.overview.neow"), 30));
+        else if (act == 1 && HasPartyChest || EnableDistributionFixture)
+            modes.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
+        else modes.Hide();
+        if (act == 1 && HasPartyChest)
+        {
+            var chest = WAction("query.treasure.party.title");
+            chest.Name = "PartyChestShortcut";
+            chest.Pressed += () => { OpenPartyChestOverview(); OpenReport(); };
+            modes.AddChild(chest);
+        }
         // The seed-information route entry is temporarily hidden. Retain its
         // runtime for dedicated route checks and future entry restoration.
         if (_routeSubview) { AddModelPremise(_wbRight, SeedPredictionDomainSelection.World); RenderRouteRuntime(act); return; }
         var actInfo = _viewModel!.EventPoolSequenceDomain.Items.FirstOrDefault(a => a.Act == act);
         var actKey = OverviewActKey(act);
-        bool mapSupported = LastRequest?.Authority.ProfileId == RolltheSpire2.Compatibility.RuntimeProfileId.Beta111;
-        if (openingPage) RenderOpeningOverview();
-        else if (act > 1 && SharedRoomIssue is { Length: > 0 } roomIssue &&
+        ShowMapGoals(act);
+        bool mapSupported = LastRequest?.Authority.ProfileId == RolltheSpire2.Compatibility.RuntimeProfileId.Beta111 &&
+            (SeenMap(act) is not null || !actKey.IsValid || StandardMapLayout.Supports(
+                LastRequest.Authority.WorldAuthority?.Beta109Generation, act, actKey, LastRequest.PlayersCount > 1));
+        if (opening is not null) RenderOpeningInspector(opening);
+        else if (act == 1 && _customOpening is not null) RenderCustomOpening(_customOpening);
+        if (act > 1 && SharedRoomIssue is { Length: > 0 } roomIssue &&
                  LastFacts!.World!.EventPoolSequencePrediction is null && actInfo is null &&
                  !_viewModel.BossDomain.Items.Any(b => b.Act == act) &&
                  !_viewModel.AncientDomain.Items.Any(a => a.Act == act) &&
@@ -786,28 +1011,30 @@ internal sealed partial class AnalysisPage
         {
             var section = WCard(_wbCenter, Text("predictor.world.missing_rooms"));
             section.Name = "UnavailableActRooms";
+            ShowAncientOffers(section, act);
+            ShowWorldGoals(section, act);
             section.AddChild(WNote(WorldIssueText(roomIssue, "predictor.world.rooms_unknown")));
+            if (mapSupported) BuildUnknownSequenceCard(act);
         }
         else
         {
             if (act > 1)
             {
-                var ancient = _viewModel.AncientDomain.Items.FirstOrDefault(a => a.Act == act);
                 if (ancient?.AncientDisplay.ModelKey.IsValid == true) RenderAncientInspector(ancient);
                 else
                 {
                     var section = WCard(_wbCenter, Text("predictor.ancient_options"));
+                    ShowAncientOffers(section, act);
                     var message = ancient?.OptionIssueCode == "AncientIdentityPoolEmpty" ? Text("predictor.world.ancient_empty") :
                         WorldIssueText(_viewModel.AncientDomain.IssueCode, "predictor.world.ancient_unknown");
                     section.AddChild(WNote(message));
                 }
             }
+            if (mapSupported) BuildUnknownSequenceCard(act);
             RenderEventInspector(act, actInfo);
-            _combatSurface = WCard(_wbCenter, "");
-            _combatSurface.Name = "CombatDetails";
-            if (!mapSupported || !actKey.IsValid) PopulateCombatDetails(act, null);
+            _combatSurface = ReportSection("CombatDetails");
+            PopulateCombatDetails(act);
         }
-        if (!openingPage && mapSupported) BuildUnknownSequenceCard();
         ShowMapRail(true);
         var controlsScroll = WScroll();
         controlsScroll.Name = "PredictorMapControlsScroll";
@@ -817,17 +1044,18 @@ internal sealed partial class AnalysisPage
         var controls = WColumn();
         controls.AddThemeConstantOverride("separation", 4);
         controlsScroll.AddChild(controls);
-        AddModelPremise(controls, SeedPredictionDomainSelection.World);
         var mapHeader = new HBoxContainer { Name = "PredictorMapHeader", CustomMinimumSize = new Vector2(0, WorkspaceLayout.HeaderHeight) };
         controls.AddChild(mapHeader);
+        AddModelPremise(controls, SeedPredictionDomainSelection.World);
         AddMapWitnessEntry(controls, act);
         var seen = SeenMap(act);
         bool canSwitch = mapSupported && act == 2 && actKey.Entry == "HIVE" && seen is null;
-        string mapTitle = seen is not null ? "predictor.map.played" : canSwitch && SpoilsPreview ? "predictor.map.spoils_title" :
+        string mapTitle = seen is not null ? "predictor.map.played" :
+            canSwitch && SpoilsPreview ? (UsesHunterMap ? "predictor.map.spoils_hunter" : "predictor.map.spoils_title") :
+            UsesHunterMap ? "predictor.map.hunter" :
             ShowsStandardMapReference ? "predictor.live.map_reference" : "predictor.map";
-        mapHeader.AddChild(WLabel(_uiText!.Format(mapTitle, act), true));
-        var clearRoute = WAction("ui1.map.route.clear"); clearRoute.Name = "ClearMapRoute"; clearRoute.Disabled = true;
-        mapHeader.AddChild(clearRoute);
+        var caption = WLabel(_uiText!.Format(mapTitle, act), true);
+        mapHeader.AddChild(caption);
         if (canSwitch)
         {
             var toggle = new CheckButton { Name = "SpoilsMapToggle", Text = Text("predictor.map.spoils_toggle"),
@@ -835,12 +1063,56 @@ internal sealed partial class AnalysisPage
             toggle.Toggled += SetSpoilsPreview;
             controls.AddChild(toggle);
         }
+        if (act == 3 && actKey.Entry == "THINGS_JOURNEY" &&
+            LastRequest?.Authority.WorldAuthority?.Beta109Generation?.OrderedActCatalog.Any(a => a.ThingsAct && a.ActKey == actKey) == true)
+        {
+            if (seen == null) caption.Text = Text("predictor.map.journey_title");
+            controls.AddChild(WNote(Text("predictor.map.things_journey")));
+            var graph = ObservePreview("JourneyMap", () => seen?.Map(LastFacts!.CanonicalSeed, act) ??
+                (UsesHunterMap ? null : ThingsJourneyMap.Preview(LastFacts!.CanonicalSeed, actKey,
+                    ModelDb.GetById<ActModel>(new ModelId(actKey.Category, actKey.Entry)), LastRequest.Ascension,
+                    LastRequest.PlayersCount > 1)));
+            if (graph == null) { controls.AddChild(WNote(Text("ui1.map.unavailable"))); return; }
+            var preview = new VerticalMapView { Name = "Act3OverviewMap", ReadOnly = true, PreferredRoomSize = 30,
+                SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsStretchRatio = 4 };
+            _wbRight.AddChild(preview);
+            preview.SetBackgroundColor(new Color(0.06f, 0.09f, 0.16f));
+            var portraits = _viewModel!.BossDomain.Items.Where(b => b.Act == act).OrderBy(b => b.Ordinal)
+                .Select(b => _icons.Resolve(b.BossDisplay.ModelKey, GameContentKind.Encounter, IconVariant.WorldCompendiumBossIcon).Texture).ToArray();
+            if (graph.Points.First(p => p.Type == MapPointType.Boss).Position.Column == 6) Array.Reverse(portraits);
+            var guide = _viewModel.AncientDomain.Items.FirstOrDefault(a => a.Act == act);
+            preview.Bind(graph, portraits, guide == null ? null : _icons.Resolve(guide.AncientDisplay.ModelKey,
+                GameContentKind.Ancient, IconVariant.WorldCompendiumAncientIcon).Texture, _uiText!);
+            preview.SetWalkedRoute(seen);
+            return;
+        }
         if (!mapSupported)
         { controls.AddChild(WNote(Text("ui1.map.unavailable"))); return; }
         if (!actKey.IsValid)
         { controls.AddChild(WNote(Text("predictor.map_act_unknown"))); return; }
-        var routeStatus = WNote(Text("predictor.design.map_draw")); routeStatus.Name = "MapRouteStatus";
-        routeStatus.TooltipText = Text("predictor.design.map_ordinary"); controls.AddChild(routeStatus);
+        Button MapAction(string name, string key)
+        {
+            var button = _palette.CompactButton(Text(key), 36, 15);
+            button.Name = name;
+            button.ClipText = false;
+            button.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
+            button.Disabled = true;
+            mapHeader.AddChild(button);
+            return button;
+        }
+        var undoRoute = MapAction("UndoMapRoute", "workflow.conditions.undo");
+        var clearRoute = MapAction("ClearMapRoute", "ui1.map.route.clear");
+        // Keep room counts visible above the map even with the longer English title.
+        var available = WorkspaceLayout.RightRailWidth - 2 * WorkspaceLayout.ColumnInset -
+            undoRoute.GetCombinedMinimumSize().X - clearRoute.GetCombinedMinimumSize().X -
+            2 * mapHeader.GetThemeConstant("separation") - controlsScroll.GetVScrollBar().GetCombinedMinimumSize().X - 4;
+        for (int size = 20; size > 15 && caption.GetThemeFont("font").GetStringSize(caption.Text, fontSize: size).X > available; size--)
+            caption.AddThemeFontSizeOverride("font_size", size - 1);
+        var routeStatus = WNote("");
+        routeStatus.Name = "MapRouteStatus";
+        routeStatus.Hide();
+        controls.AddChild(routeStatus);
+        if (IsCurrentObservedAct(act)) controls.MoveChild(routeStatus, 1);
         var saveNotice = WNote(""); saveNotice.Name = "MapRouteSaveNotice";
         controls.AddChild(saveNotice);
         saveNotice.Hide();
@@ -850,24 +1122,28 @@ internal sealed partial class AnalysisPage
         controls.AddChild(mapStats);
         var routeBrowser = new HBoxContainer { Name = "MapRouteBrowser", Visible = false };
         controls.AddChild(routeBrowser);
+        controls.AddChild(Teaching("hint.analysis.map"));
         var actModel = ObservePreview("MapAppearance:" + actKey.Serialized,
             () => ModelDb.GetById<ActModel>(new ModelId(actKey.Category, actKey.Entry)));
-        if (actModel is null)
+        if (actModel is null && seen is null)
         {
             controls.AddChild(WNote(Text("ui1.map.unavailable")));
-            PopulateCombatDetails(act, null);
             return;
         }
         var mapPanel = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsStretchRatio = 3 };
-        mapPanel.AddThemeStyleboxOverride("panel", new StyleBoxFlat { BgColor = actModel.MapBgColor,
+            SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsStretchRatio = 4 };
+        var background = actModel is not null && actModel.GetType().Assembly == typeof(ActModel).Assembly
+            ? actModel.MapBgColor : new Color(0.06f, 0.09f, 0.16f);
+        mapPanel.AddThemeStyleboxOverride("panel", new StyleBoxFlat { BgColor = background,
             CornerRadiusTopLeft = 6, CornerRadiusTopRight = 6, CornerRadiusBottomLeft = 6, CornerRadiusBottomRight = 6 });
         _wbRight.AddChild(mapPanel);
         var surface = new VerticalMapView { Name = $"Act{act}OverviewMap", PreferredRoomSize = 30 };
-        surface.SetBackgroundColor(actModel.MapBgColor);
-        mapPanel.AddChild(surface); LoadOverviewMap(act, actKey, surface, mapStats, clearRoute, routeStatus, saveNotice, routeBrowser);
+        surface.SetBackgroundColor(background);
+        mapPanel.AddChild(surface);
+        LoadOverviewMap(act, actKey, surface, mapStats, undoRoute, clearRoute, routeStatus, saveNotice, routeBrowser, modes);
     }
-    private async void LoadOverviewMap(int act, ModelKey actKey, VerticalMapView surface, GridContainer mapStats, Button clearRoute, Label routeStatus, Label saveNotice, HBoxContainer routeBrowser)
+    private async void LoadOverviewMap(int act, ModelKey actKey, VerticalMapView surface, GridContainer mapStats,
+        Button undoRoute, Button clearRoute, Label routeStatus, Label saveNotice, HBoxContainer routeBrowser, HBoxContainer modes)
     {
         var request = LastRequest!;
         var cancellation = (_overviewLifetime ??= new CancellationTokenSource()).Token;
@@ -880,11 +1156,10 @@ internal sealed partial class AnalysisPage
             // lifetime. A new seed/context cancels the lifetime in ShowFacts.
             if (cancellation.IsCancellationRequested || !IsInstanceValid(surface) || !surface.IsInsideTree() ||
                 !ReferenceEquals(LastRequest?.Authority, request.Authority) || _wbPage != act - 1) return;
+            using var update = surface.BeginUpdate();
             surface.Bind(map, bosses.Select(b => _icons.Resolve(b.BossDisplay.ModelKey, GameContentKind.Encounter, IconVariant.WorldCompendiumBossIcon).Texture).ToArray(),
                 ancient is null ? null : _icons.Resolve(ancient.AncientDisplay.ModelKey, GameContentKind.Ancient, IconVariant.WorldCompendiumAncientIcon).Texture, _uiText!);
-            RestoreDrawnRoute(map);
-            RenderMapStats(map, surface, mapStats, clearRoute, routeStatus, saveNotice, routeBrowser);
-            PopulateCombatDetails(act, map);
+            RenderMapStats(map, surface, mapStats, undoRoute, clearRoute, routeStatus, saveNotice, routeBrowser, modes);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex)
@@ -895,38 +1170,63 @@ internal sealed partial class AnalysisPage
             if (!cancellation.IsCancellationRequested && IsInstanceValid(surface) && surface.IsInsideTree())
             {
                 mapStats.GetParent().AddChild(WLabel(Text("ui1.map.unavailable")));
-                PopulateCombatDetails(act, null);
             }
         }
     }
-    private void RenderMapStats(MapPrediction map, VerticalMapView surface, GridContainer row, Button clearRoute, Label routeStatus, Label saveNotice, HBoxContainer routeBrowser)
+    private void RenderMapStats(MapPrediction map, VerticalMapView surface, GridContainer row, Button undoRoute,
+        Button clearRoute, Label routeStatus, Label saveNotice, HBoxContainer routeBrowser, HBoxContainer modes)
     {
         int act = map.ActIndex + 1;
+        var originalRoute = _overviewRoutes.GetValueOrDefault(act);
+        RestoreDrawnRoute(map);
         var allRoutes = new MapRouteSet(map);
+        var seen = SeenMap(act);
+        var walkedCoords = seen?.Walked ?? [];
+        bool currentMap = seen is not null && IsCurrentObservedAct(act);
+        var travel = currentMap ? _observedTravel : default;
+        string? travelHint = travel.Flight || seen is null && AppliesMapModifier("FLIGHT") ? Text("predictor.map.travel_flight") :
+            travel.WingedBootsUsesLeft > 0 || travel.WingedBootsExhausted
+                ? _uiText!.Format("predictor.map.travel_boots", travel.WingedBootsUsesLeft) : null;
         MapPointType? selected = _overviewRouteMetrics.TryGetValue(act, out var metric) ? metric : null;
         MapRouteSet? optimalRoutes = null;
         System.Numerics.BigInteger rank = 0;
         var extrema = new Dictionary<MapPointType, MapRouteSet>();
         var buttons = new List<(MapPointType Type, Button Button)>();
         var previous = WAction("ui1.map.route.previous"); previous.Name = "PreviousMapRoute";
-        previous.Text = "‹"; previous.TooltipText = Text("ui1.map.route.previous");
+        previous.Text = "‹"; UiTooltip.Set(previous, Text("ui1.map.route.previous"));
         var routeCount = WNote(""); routeCount.Name = "MapRouteCount";
         routeCount.HorizontalAlignment = HorizontalAlignment.Center;
         routeCount.AutowrapMode = TextServer.AutowrapMode.Off;
         routeCount.ClipText = true; routeCount.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         var next = WAction("ui1.map.route.next"); next.Name = "NextMapRoute";
-        next.Text = "›"; next.TooltipText = Text("ui1.map.route.next");
+        next.Text = "›"; UiTooltip.Set(next, Text("ui1.map.route.next"));
         routeBrowser.AddChild(previous); routeBrowser.AddChild(routeCount); routeBrowser.AddChild(next);
-        void PresentRoute()
+        void SetRouteStatus(string message, int? after = null)
         {
-            RefreshUnknownSequenceRows();
+            string? hint = after < travel.WingedBootsUsesLeft
+                ? _uiText!.Format(travel.Flight ? "predictor.map.travel_both_plan" : "predictor.map.travel_boots_plan",
+                    travel.WingedBootsUsesLeft, after.Value)
+                : travelHint;
+            routeStatus.Text = string.IsNullOrEmpty(message) ? hint ?? "" : hint is null ? message : message + "\n" + hint;
+            routeStatus.Visible = routeStatus.Text.Length > 0;
+        }
+        Action? endCombinationPreview = null;
+        void PresentRoute() => ShowRoute(refreshRooms: true);
+        void ShowRoute(bool refreshRooms)
+        {
+            endCombinationPreview?.Invoke();
+            if (refreshRooms) RefreshUnknownSequenceRows();
+            using var update = surface.BeginUpdate();
             var route = _overviewRoutes.GetValueOrDefault(act);
+            bool routeUnavailable = route is null && ReadSavedPlayedRoute(act) is not null;
             surface.SetPointTypeHighlight(selected);
-            surface.SetRoute(route?.Coordinates, committed: route is not null, clearStroke: true);
+            surface.SetRoute(route?.Coordinates, committed: route is not null, clearStroke: true, showFlightJumps: currentMap);
             surface.SetUnknownRooms(null);
-            surface.SetWalkedRoute(SeenMap(act));
-            routeStatus.Text = Text(SeenMap(act) is null ? "predictor.design.map_draw" : "predictor.map.walked");
-            clearRoute.Disabled = route is null;
+            surface.SetWalkedRoute(seen);
+            SetRouteStatus(routeUnavailable ? Text("predictor.map.travel_route_unavailable") :
+                seen is null ? "" : Text("predictor.map.walked"));
+            undoRoute.Disabled = !_overviewRouteUndo.ContainsKey(act);
+            clearRoute.Disabled = route is null && !routeUnavailable;
             RefreshRouteSaveNotice(act, saveNotice, clearRoute);
             routeBrowser.Visible = optimalRoutes is not null;
             previous.Disabled = next.Disabled = optimalRoutes is null || optimalRoutes.Count <= 1;
@@ -937,10 +1237,10 @@ internal sealed partial class AnalysisPage
             }
             foreach (var item in buttons) _palette.SetActive(item.Button, item.Type == selected);
             if (route is null) return;
-            int walked = MapRouteSet.WalkedPrefixLength(route.Coordinates, SeenMap(act)?.Walked ?? []);
+            int walked = MapRouteSet.WalkedPrefixLength(route.Coordinates, walkedCoords);
             if (walked < 0)
             {
-                routeStatus.Text = Text("predictor.map.diverged");
+                SetRouteStatus(Text("predictor.map.diverged"));
                 return;
             }
             int first = _liveUnknownRooms?.Act ?? 1;
@@ -950,13 +1250,13 @@ internal sealed partial class AnalysisPage
             {
                 if (!_overviewRoutes.TryGetValue(earlier, out var preceding))
                 {
-                    routeStatus.Text = _uiText!.Format("predictor.design.map_prior", earlier);
+                    SetRouteStatus(_uiText!.Format("predictor.design.map_prior", earlier));
                     return;
                 }
                 int prefix = MapRouteSet.WalkedPrefixLength(preceding.Coordinates, SeenMap(earlier)?.Walked ?? []);
                 if (prefix < 0)
                 {
-                    routeStatus.Text = Text("predictor.map.diverged");
+                    SetRouteStatus(Text("predictor.map.diverged"));
                     return;
                 }
                 draws += OrdinaryUnknownRoomPredictor.CountVisits(preceding, prefix);
@@ -964,9 +1264,10 @@ internal sealed partial class AnalysisPage
             var sequence = OrdinaryUnknownRoomPredictor.ForRoute(route, UnknownCursor(act, draws), PreviewJuzuRule,
                 walked, act == _liveUnknownRooms?.Act && _liveUnknownRooms.PreviousWasShop);
             surface.SetUnknownRooms(sequence.Steps);
-            routeStatus.Text = Text("predictor.design.map_drawn");
+            SetRouteStatus(Text("predictor.design.map_drawn"), travel.WingedBootsUsesLeft > 0
+                ? allRoutes.RemainingBoots(route.Coordinates, walkedCoords, travel.WingedBootsUsesLeft, travel.Flight) : null);
         }
-        void SelectMetric(MapPointType? type, bool save = false)
+        void SelectMetric(MapPointType? type)
         {
             selected = type;
             optimalRoutes = type is { } value ? extrema[value] : null;
@@ -974,27 +1275,44 @@ internal sealed partial class AnalysisPage
             else _overviewRouteMetrics.Remove(act);
             if (optimalRoutes is not null && (!_overviewRoutes.TryGetValue(act, out var current) || !optimalRoutes.IsLegal(current.Coordinates)))
                 _overviewRoutes[act] = new MapRouteCommitment(map, optimalRoutes.At(0));
-            if (save) StoreDrawnRoute(act);
+        }
+        void ChangeRoute(Action change)
+        {
+            ChangeOverviewRoute(act, change);
             PresentRoute();
         }
         void Browse(int delta)
         {
             if (optimalRoutes is null) return;
             rank = (rank + delta + optimalRoutes.Count) % optimalRoutes.Count;
-            _overviewRoutes[act] = new MapRouteCommitment(map, optimalRoutes.At(rank));
-            StoreDrawnRoute(act);
-            PresentRoute();
+            ChangeRoute(() => _overviewRoutes[act] = new MapRouteCommitment(map, optimalRoutes.At(rank)));
         }
         previous.Pressed += () => Browse(-1);
         next.Pressed += () => Browse(1);
         surface.StrokeFinished += stroke =>
         {
-            var walked = SeenMap(act)?.Walked ?? [];
-            _overviewRoutes[act] = new MapRouteCommitment(map, allRoutes.MatchFrom(stroke, walked), walked);
-            StoreDrawnRoute(act);
-            SelectMetric(null);
+            var route = currentMap
+                ? allRoutes.MatchFrom(stroke, walkedCoords, travel.WingedBootsUsesLeft, travel.Flight)
+                : allRoutes.MatchFrom(stroke, walkedCoords);
+            if (route.Length == 0) { PresentRoute(); return; }
+            ChangeRoute(() =>
+            {
+                _overviewRoutes[act] = currentMap
+                    ? new MapRouteCommitment(map, route, walkedCoords, travel.WingedBootsUsesLeft, travel.Flight)
+                    : new MapRouteCommitment(map, route, walkedCoords);
+                SelectMetric(null);
+            });
         };
-        clearRoute.Pressed += () => { _overviewRoutes.Remove(act); StoreDrawnRoute(act); SelectMetric(null); };
+        clearRoute.Pressed += () => ChangeRoute(() => { _overviewRoutes.Remove(act); SelectMetric(null); });
+        undoRoute.Pressed += () =>
+        {
+            if (!_overviewRouteUndo.TryGetValue(act, out var undo)) return;
+            if (undo.Route is null) _overviewRoutes.Remove(act);
+            else _overviewRoutes[act] = undo.Route;
+            SelectMetric(undo.Metric);
+            if (StoreDrawnRoute(act, undo.Unavailable)) _overviewRouteUndo.Remove(act);
+            PresentRoute();
+        };
         foreach (var (type, textKey) in new[]
                  {
                      (MapPointType.RestSite, "query.map.node.rest"),
@@ -1019,13 +1337,31 @@ internal sealed partial class AnalysisPage
             content.AddChild(valueLabel);
             button.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             button.AddThemeFontSizeOverride("font_size", 15);
-            button.TooltipText = _uiText!.Format("ui1.map.route.max", Text(textKey), maximum) + "\n" + Text("predictor.design.map_scope");
+            UiTooltip.Set(button, _uiText!.Format("ui1.map.route.max", Text(textKey), maximum));
             button.CustomMinimumSize = new Vector2(54, 34);
-            button.Pressed += () => SelectMetric(selected == type ? null : type, save: true);
+            button.Pressed += () => ChangeRoute(() => SelectMetric(selected == type ? null : type));
             row.AddChild(button);
             buttons.Add((type, button));
         }
+        if (EnableDistributionFixture)
+            endCombinationPreview = BindRouteCombinations(modes, allRoutes, surface, walkedCoords,
+                previewStatus =>
+                {
+                    routeBrowser.Hide();
+                    routeStatus.Text = previewStatus;
+                    routeStatus.Show();
+                    foreach (var item in buttons) _palette.SetActive(item.Button, false);
+                },
+                () => ShowRoute(refreshRooms: false),
+                path => ChangeRoute(() =>
+                {
+                    _overviewRoutes[act] = new MapRouteCommitment(map, path);
+                    SelectMetric(null);
+                }));
         _refreshUnknownRoute = PresentRoute;
         SelectMetric(selected);
+        // The sequence card already used this route unless a saved path or
+        // the initial maximum was just applied. Later edits always refresh.
+        ShowRoute(refreshRooms: !ReferenceEquals(originalRoute, _overviewRoutes.GetValueOrDefault(act)));
     }
 }

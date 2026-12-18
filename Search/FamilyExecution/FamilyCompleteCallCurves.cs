@@ -17,7 +17,7 @@ internal sealed class FamilyCompleteCallSnapshot
     private const string PublicRole = "PublicAbi1Canonical";
     private const double SourceSurvivalRelativeTolerance = 1e-10;
     private readonly IReadOnlyDictionary<FamilyCanonicalCostKey, FamilyCompleteCallCurve[]> _byShape;
-    private readonly IReadOnlyDictionary<(string Family, bool Compact, int Workers), double> _cpuWorkerRatios;
+    private readonly IReadOnlyDictionary<(string Family, bool Compact), (int Workers, double Ratio)[]> _cpuWorkerRatios;
     internal bool IsEmpty => _byShape.Count == 0;
     private FamilyCompleteCallSnapshot(IReadOnlyList<FamilyCompleteCallCurve> curves)
     {
@@ -28,7 +28,7 @@ internal sealed class FamilyCompleteCallSnapshot
     // Relative scaling only, never an absolute price for another shape/body.
     // Match source work, device, population and survival within each measured
     // pair, then take a same-family median. No linear core-count extrapolation.
-    private static IReadOnlyDictionary<(string Family, bool Compact, int Workers), double> CpuWorkerRatios(
+    private static IReadOnlyDictionary<(string Family, bool Compact), (int Workers, double Ratio)[]> CpuWorkerRatios(
         IEnumerable<FamilyCompleteCallCurve> curves)
     {
         static (FamilyCanonicalCostKey Key, string Survival) Group(FamilyCompleteCallCurve c) => (c.Key with {
@@ -49,21 +49,25 @@ internal sealed class FamilyCompleteCallSnapshot
                     ratios.Add((parallel.Key.FamilyId, parallel.Key.CompactInput, parallel.Key.ConfiguredWorkers, common.Ratio));
             }
         }
-        return ratios.GroupBy(r => (r.Family, r.Compact, r.Workers)).ToDictionary(g => g.Key, g => {
-            var values = g.Select(r => r.Ratio).Order().ToArray();
-            return values.Length % 2 == 1 ? values[values.Length / 2] :
+        var medians = ratios.GroupBy(r => (r.Family, r.Compact, r.Workers)).Select(group =>
+        {
+            var values = group.Select(r => r.Ratio).Order().ToArray();
+            double ratio = values.Length % 2 == 1 ? values[values.Length / 2] :
                 (values[values.Length / 2 - 1] + values[values.Length / 2]) / 2;
+            return (group.Key.Family, group.Key.Compact, group.Key.Workers, Ratio: ratio);
         });
+        return medians.GroupBy(p => (p.Family, p.Compact)).ToDictionary(g => g.Key,
+            g => g.Select(p => (p.Workers, p.Ratio)).Append((Workers: 1, Ratio: 1d)).OrderBy(p => p.Workers).ToArray());
     }
 
     internal (double Ratio, string Evidence) CpuWorkerRatio(string family, int workers, bool compact)
     {
         if (workers <= 1) return (1, "WorkerScale=P1");
-        var points = _cpuWorkerRatios.Where(p => p.Key.Family == family && p.Key.Compact == compact)
-            .Select(p => (Workers: p.Key.Workers, Ratio: p.Value)).Append((Workers: 1, Ratio: 1d)).OrderBy(p => p.Workers).ToArray();
-        if (points.Length == 1) return (1, "WorkerScale=UnmeasuredConservativeP1");
-        var left = points.Last(p => p.Workers <= workers);
-        var right = points.FirstOrDefault(p => p.Workers >= workers, points[^1]);
+        if (!_cpuWorkerRatios.TryGetValue((family, compact), out var points)) return (1, "WorkerScale=UnmeasuredConservativeP1");
+        int anchor = 0;
+        while (anchor + 1 < points.Length && points[anchor + 1].Workers <= workers) anchor++;
+        var left = points[anchor];
+        var right = left.Workers == workers || anchor + 1 == points.Length ? left : points[anchor + 1];
         double fraction = right.Workers == left.Workers ? 0 : (workers - left.Workers) / (double)(right.Workers - left.Workers);
         return (left.Ratio * (1 - fraction) + right.Ratio * fraction,
             $"WorkerScale=SameFamilyHistoricalMedian;WorkerAnchors={left.Workers}..{right.Workers};" +
@@ -100,7 +104,7 @@ internal sealed class FamilyCompleteCallSnapshot
         return null;
     }
 
-    internal static FamilyCompleteCallSnapshot Parse(JsonElement? optional)
+    internal static FamilyCompleteCallSnapshot Parse(JsonElement? optional, FamilyCanonicalCostJsonContext? reader = null)
     {
         var candidates = new List<FamilyCompleteCallCurve>();
         // Raw JSON prevents a malformed optional curve's DTO from discarding
@@ -117,7 +121,7 @@ internal sealed class FamilyCompleteCallSnapshot
         {
             try
             {
-                var curve = value.Deserialize(FamilyCanonicalCostJsonContext.Default.FamilyCompleteCallCurve);
+                var curve = value.Deserialize((reader ?? FamilyCanonicalCostJsonContext.Default).FamilyCompleteCallCurve);
                 if (curve is null || !Valid(curve)) throw new InvalidDataException("CompleteCallCurves.InvalidTrainingCurve");
                 candidates.Add(curve with { Points = curve.Points.OrderBy(p => p.N).ToArray() });
             }

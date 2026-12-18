@@ -116,7 +116,7 @@ internal sealed partial class PredictorRun
     {
         var catalog = context.Catalog ?? throw new InvalidOperationException("PredictorCatalogMissing");
         var cards = state.Deck.Select(state.Card).ToArray();
-        var definitions = catalog.CardDefinitions.ToDictionary(d => d.Prototype.Key);
+        var definitions = catalog.UniqueCardDefinitions();
         bool Enchantable(PredictorCard card) => PredictorObtainSources.CanEnchant(context, card);
         return new(
             cards.Any(c => definitions[c.Key].IsStrike && definitions[c.Key].Rarity == "Basic"),

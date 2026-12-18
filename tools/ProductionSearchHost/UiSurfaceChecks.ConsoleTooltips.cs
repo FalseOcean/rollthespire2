@@ -20,13 +20,16 @@ internal static partial class UiSurfaceChecks
         // The offscreen window's polled pointer is the Owner's desktop pointer,
         // not PushInput's injected position. Exercise real GUI enter/exit and
         // shared layout while suspending only this unchanged pointer poll.
-        bool wasProcessing = host.IsProcessing();
-        host.SetProcess(false);
+        var scope = host.GetChildren().OfType<UiTooltipScope>().Single();
         try
         {
         var viewport = root.GetViewport();
-        void Move(Vector2 position) => viewport.PushInput(new InputEventMouseMotion
-            { Position = position, GlobalPosition = position, ButtonMask = 0 }, true);
+        void Move(Vector2 position)
+        {
+            viewport.PushInput(new InputEventMouseMotion
+                { Position = position, GlobalPosition = position, ButtonMask = 0 }, true);
+            scope.SetProcess(false);
+        }
         await frames(2);
         await root.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
         check(ReferenceEquals(host.GetParent(), console.GetParent()) && host.Scale == Vector2.One && !host.ClipContents,
@@ -57,6 +60,6 @@ internal static partial class UiSurfaceChecks
         await frames(1);
         check(!panel.Visible, "showing the console again retains no stale tooltip " + label);
         }
-        finally { if (GodotObject.IsInstanceValid(host)) { host.Dismiss(); host.SetProcess(wasProcessing); } }
+        finally { if (GodotObject.IsInstanceValid(scope)) scope.Dismiss(); }
     }
 }

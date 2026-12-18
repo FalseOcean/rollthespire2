@@ -48,7 +48,7 @@ internal static partial class CompatibilityChecks
             ("nc-strong3", source.Query with { EncounterQueues = [Queue(EncounterQueueKind.Strong, 3)] }, "nc-control"),
             ("nc-elite3", source.Query with { EncounterQueues = [Queue(EncounterQueueKind.Elite, 3)] }, "nc-control"),
             ("nc-boss-control", bossQuery, "nc-control"),
-            ("nc-boss-all-queues3", bossQuery with { EncounterQueues = Enum.GetValues<EncounterQueueKind>().Select(kind => Queue(kind, 3)).ToArray() }, "nc-boss-control")
+            ("nc-boss-all-queues3", bossQuery with { EncounterQueues = new[] { EncounterQueueKind.Weak, EncounterQueueKind.Strong, EncounterQueueKind.Elite }.Select(kind => Queue(kind, 3)).ToArray() }, "nc-boss-control")
         };
         string inputs = Path.Combine(output, "inputs"); Directory.CreateDirectory(inputs);
         string contextPath = Path.Combine(inputs, "context.json");

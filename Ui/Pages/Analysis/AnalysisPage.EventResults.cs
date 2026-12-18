@@ -11,6 +11,8 @@ using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Presentation.Ui1;
 using RolltheSpire2.Ui.Icons;
 
+using RolltheSpire2.Ui.Tooltips;
+
 namespace RolltheSpire2.Ui.Pages.Analysis;
 
 internal sealed partial class AnalysisPage
@@ -18,23 +20,19 @@ internal sealed partial class AnalysisPage
     private UnlockState? _eventTransformUnlocks;
     private readonly Dictionary<string, IReadOnlyList<MorphicGroveCard>?> _eventTransformResults = [];
 
-    private void ShowEventTooltip(Control tile, EventPoolSequenceEntryViewModel entry)
+    private UiTooltip.Preview EventPreview(EventPoolSequenceEntryViewModel entry)
     {
         var key = entry.EventDisplay.ModelKey;
         string title = entry.EventDisplay.DisplayName;
         string results = ConditionalEventResultTooltipText(key);
         if (string.IsNullOrWhiteSpace(results)) results = EventPoolResultTooltipText(key);
         if (!string.IsNullOrWhiteSpace(results))
-        {
-            _tooltipHost.ShowStructuredText(tile, title, Text(Ui1TextKey.SearchEventResultTitle), results);
-            return;
-        }
+            return new(title, Text(Ui1TextKey.SearchEventResultTitle), results);
         var occurrence = EventEligibilityPresentation.Describe(_uiText!, _viewModel!.ProfileId,
             LastRequest!.Authority.VersionResolution.SemanticProfileId, key, _viewModel.PlayersCount);
-        if (occurrence is { HasAdditionalCondition: true })
-            _tooltipHost.ShowStructuredText(tile, title, Text(Ui1TextKey.SearchEventTooltipConditionsTitle), occurrence.Text);
-        else
-            _tooltipHost.ShowText(tile, title);
+        return occurrence is { HasAdditionalCondition: true }
+            ? new(title, Text(Ui1TextKey.SearchEventTooltipConditionsTitle), occurrence.Text)
+            : new(title);
     }
 
     private string EventPoolResultTooltipText(ModelKey eventKey)
@@ -141,7 +139,6 @@ internal sealed partial class AnalysisPage
             column.AddChild(WNote(_uiText!.Format("predictor.event.transform_number", i + 1)));
             var key = cards[i].CardKey;
             var card = WObject(key, GameContentKind.Card, size: 64, iconVariant: IconVariant.CardPickerLarge);
-            BindWorkbenchTooltip(card, key, GameContentKind.Card, _contentNames!.Resolve(key, GameContentKind.Card));
             column.AddChild(card);
         }
         detail.AddChild(WNote(Text("predictor.event.transform_scope")));
@@ -152,12 +149,13 @@ internal sealed partial class AnalysisPage
     {
         if (_eventTransformResults.TryGetValue(entry, out var cached)) return cached;
         IReadOnlyList<MorphicGroveCard>? result = null;
-        if (_eventTransformUnlocks is not null && LastRequest is { } request)
+        if ((OrdinaryData is not null || _eventTransformUnlocks is not null) && LastRequest is { } request)
         {
             result = ObservePreview("EventTransform:" + entry, () =>
             {
                 var count = Beta111EventTransformProjector.DrawCount(entry);
-                var scenario = Beta111MorphicGroveAuthorityCapture.ObserveAuthoredBasics(request.Authority, count, _eventTransformUnlocks);
+                var scenario = Beta111MorphicGroveAuthorityCapture.ObserveAuthoredBasics(request.Authority, count,
+                    _eventTransformUnlocks, ordinary: OrdinaryData);
                 return scenario.Targets.Count == count
                     ? Beta111EventTransformProjector.Project(root, request.PlayerSlotIndex, entry, scenario.Targets[0].OrderedSourceCandidates!)
                     : null;

@@ -15,12 +15,14 @@ internal sealed partial class AnalysisPageController
     {
         _liveRunPredictionBinding = (seed, context);
         _page.SetLiveRunPredictionPremises(premises);
+        RefreshEnvironmentLock();
     }
 
     private void ClearLiveRunPredictionBinding()
     {
         _liveRunPredictionBinding = null;
         _page.SetLiveRunPredictionPremises(null);
+        RefreshEnvironmentLock();
     }
 
     private void DetachLiveRunPredictionWhenInputsChange(AnalysisRequestDraft draft)

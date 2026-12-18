@@ -62,6 +62,7 @@ param(
     [switch]$FamilyProbabilityUi,
     [switch]$MapEditorUi,
     [switch]$MapWitnessUi,
+    [switch]$MapWitnessCombinationsUi,
     [switch]$MapLossyPersistence,
     [switch]$MapLossyGpu,
     [switch]$MapLossyPipeline,
@@ -94,7 +95,7 @@ if ($NeowCanonicalCost -and ($CpuOnly -or $Headless -or $CompatNoFp64 -or $Compa
 if (($CompatNoFp64 -or $CompatibilityChecks) -and ($CpuFamilyWorkers -or $Headless)) { throw 'Compatibility validation requires a rendering-enabled host and normal worker selection.' }
 # This editor slice uses a separate process, mock saves and its own state root;
 # it neither measures throughput nor reads the running game's RunState.
-if ($SearchGameExit -or $SearchNoticesUi -or $RuntimeIssuesUi -or $OwnerUiPolish -or $DrawingNoticesUi -or $DrawingBoundariesUi -or $DrawingOverblocksUi -or $DrawingCardOperationsUi -or $ManualFamilyOrderUi -or $FamilyProbabilityUi -or $CollectionPickerUi -or $DrawingDependenciesUi -or $MapEditorUi -or $MapWitnessUi -or $MapLossyPersistence) { $UiSurfaceChecks = $true }
+if ($SearchGameExit -or $SearchNoticesUi -or $RuntimeIssuesUi -or $OwnerUiPolish -or $DrawingNoticesUi -or $DrawingBoundariesUi -or $DrawingOverblocksUi -or $DrawingCardOperationsUi -or $ManualFamilyOrderUi -or $FamilyProbabilityUi -or $CollectionPickerUi -or $DrawingDependenciesUi -or $MapEditorUi -or $MapWitnessUi -or $MapWitnessCombinationsUi -or $MapLossyPersistence) { $UiSurfaceChecks = $true }
 if (-not $CardCollectionFlow -and -not $CardCollectionEditorUi -and -not $UiSurfaceChecks -and (Get-Process -Name SlayTheSpire2 -ErrorAction SilentlyContinue)) { throw 'Close SlayTheSpire2 before standalone measurements.' }
 $hostRoot = $PSScriptRoot
 # These native branches return before reading a replay in Main. All other
@@ -198,6 +199,7 @@ if ($FamilyProbabilityUi) {
 }
 if ($MapEditorUi) { $arguments += '--map-editor-ui-only' }
 if ($MapWitnessUi) { $arguments += '--map-witness-ui-only' }
+if ($MapWitnessCombinationsUi) { $arguments += '--map-witness-combinations-only' }
 if ($MapLossyPersistence) { $arguments += '--map-lossy-persistence-only' }
 if ($MapLossyGpu) { $arguments += '--map-lossy-gpu' }
 if ($MapLossyPipeline) { $arguments += '--map-lossy-pipeline' }

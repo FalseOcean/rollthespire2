@@ -1,72 +1,127 @@
 # RolltheSpire2
 
-English · [简体中文](README.zh-CN.md)
+English · [简体中文](https://github.com/FalseOcean/rollthespire2/blob/main/README.zh-CN.md)
 
-**Find the seed you want, then see what it has in store.**
-
-RolltheSpire2 (RT2) is an in-game seed search and analysis mod for **Slay the Spire 2**. Search for a seed that matches what you want to play, inspect predictions for an existing seed, or plan your reveals with the Crystal Sphere assistant.
+RolltheSpire2 (RT2) is an in-game mod for Slay the Spire 2 that lets you search for seeds and preview random outcomes.
 
 [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3755166888) · [Download the latest release](https://github.com/FalseOcean/rollthespire2/releases/latest)
 
-On Windows, the same RT2 installation automatically selects the rules for stable **0.111.1** and public beta **0.115.0**.
-
-**RT2 1.5.2**　Use Ordinary environment to find shareable seeds with vanilla rules and all content unlocked. Compatible environment can read a solo or multiplayer lobby and search using mods, save progress, or standard custom runs. Switch environments in Search settings.
+On Windows, the same installation supports stable **0.111.1** and public beta **0.115.0**. RT2 automatically selects the rules for your game version.
 
 ## Seed search
 
-Looking for a specific Neow start, a combination of relics and cards, or particular shops, events, or maps? Combine your conditions in-game and let RT2 search for matching seeds.
+Combine filters to find a seed for the run you want to play.
 
-RT2 supports single-player and **2–4 player** searches. Load the current multiplayer lobby in one step or set up the party manually, with personal conditions for each seat and shared conditions for the party.
+- Filter by Neow's opening gifts, Ancients, shops, combat rewards, events, bosses, maps, relics and card transformations.
+- Search solo or with 2–4 players. Set individual filters for each player or load the party from your current lobby.
+- RT2 automatically chooses CPU or GPU acceleration based on your filters and hardware.
+- See estimated odds and search times, and keep searching in the background.
+- Save and share search presets.
 
-RT2 selects CPU or GPU search based on your query and hardware. See how rare the conditions are, how fast the search is running, and, where an estimate is available, how long it may take to find one result. Save frequently used conditions as presets.
+**Simple** mode shows common filters. **Pro** mode offers additional filters and settings. Switch at any time. Your filters stay active in both modes.
 
-Choose single-player or multiplayer on the search page, set the characters and ascension, add your conditions, then start the search. Open **Search settings** at the upper right to adjust the result target, CPU/GPU mode, execution order, GPU batch limit, CPU threads, or search starting point.
+## Seed analysis
 
-To keep a search running after closing the panel, turn on **Enable persistent search** in RT2’s main Settings. Start the search from the main menu. It continues at reduced load while you play. Open RT2 during a run to check progress and results or stop the search.
+Enter a seed or open a search result to preview opening choices, maps, Ancients, events, shops, relics and combat rewards.
 
-## Seed Analysis
+You can change some of your choices to see how they affect later outcomes.
 
-Open **Seed Analysis** from a search result or enter an existing seed directly. Inspect predicted opening choices, maps, shops, events, and combat rewards. Save a seed with its configuration and notes in the Library to come back to it later.
+## In-run predictions
 
-## Crystal Sphere assistant
+RT2 uses the current state of your run to preview the results of actions that involve randomness.
 
-Enable **Show tools button** in RT2 Settings. When you reach Crystal Sphere, select the Bones icon near the upper-right run information. The assistant reads the current event state so you can pick the rewards you want, compare gold plans, and see which tiles to reveal.
+Choose one of three modes in Settings under **Operation predictions**.
 
-## Install and get started
+- **Off** hides action previews.
+- **Fair** previews only actions in the current room that you can retry by reloading a solo run.
+- **Full** shows all supported action previews.
+
+The Crystal Sphere assistant also helps you plan which tiles to reveal based on the rewards you want and the gold you can spend.
+
+## Encyclopedia
+
+RT2 includes an encyclopedia covering seeds, random number generation, card rewards, relic generation, events and other game mechanics.
+
+You can read it in English or Simplified Chinese, in the game or on GitHub. Some entries for earlier game versions are also available.
+
+[English encyclopedia](https://github.com/FalseOcean/rollthespire2/tree/main/Texts/en/Encyclopedia) · [中文百科](https://github.com/FalseOcean/rollthespire2/tree/main/Texts/zh/Encyclopedia)
+
+## Compatibility
+
+RT2 primarily supports the unmodded game. Seed search and analysis offer two environments.
+
+- **Vanilla · all unlocked** uses the unmodded rules for your game version with all content unlocked. Use this to find seeds to share.
+- **Live content** reads your current game content and accounts for save progress, custom modifiers and other mods where possible.
+
+Search and Analysis share the same environment setting. Each environment keeps its own search filters.
+
+In-run predictions always use the current state of your run.
+
+Game updates and mods that change random number generation, card pools, events or reward rules can affect search results and predictions.
+
+## Installation and use
 
 ### Steam Workshop
 
 1. Open the [RolltheSpire2 Workshop page](https://steamcommunity.com/sharedfiles/filedetails/?id=3755166888) and select **Subscribe**.
-2. Wait for Steam to finish downloading, then launch the game. If the game is already running, exit and relaunch.
-3. Open **Mods** from the game's main menu and enable **RolltheSpire2**. Restart if the game prompts you to.
-4. Select **RolltheSpire2** at the upper left of the main menu.
+2. Wait for Steam to finish downloading the mod, then start the game. If the game is already running, restart it.
+3. Open **Mods** on the main menu and enable **RolltheSpire2**. Restart the game if prompted.
+4. Return to the main menu and select **RolltheSpire2** in the upper left.
 
 ### Manual installation from GitHub (Windows)
 
-1. Exit the game. Open the [latest GitHub release](https://github.com/FalseOcean/rollthespire2/releases/latest) and download the `RolltheSpire2-<version>.zip` file under **Assets**. The `-source` ZIP and the **Source code** archives are for building the mod.
-2. In your Steam Library, right-click **Slay the Spire 2** and select **Manage → Browse local files**. Find the `mods` folder in the game directory, or create it if needed.
-3. Extract the ZIP and place its `RolltheSpire2` folder in `mods`. You should see `RolltheSpire2.dll` and `RolltheSpire2.json` directly inside `mods/RolltheSpire2`.
-4. Launch the game and enable **RolltheSpire2** under **Mods** on the main menu. Restart if prompted, then open RT2 from the upper left of the main menu.
+1. Close the game. Open the [latest release](https://github.com/FalseOcean/rollthespire2/releases/latest) and download `RolltheSpire2-<version>.zip` under **Assets**. Skip the ZIP ending in `-source` and the **Source code** archives.
+2. In your Steam library, right-click Slay the Spire 2 and select **Manage → Browse local files**.
+3. Find the `mods` folder in the game directory. Create it if necessary.
+4. Extract the ZIP and move the enclosed `RolltheSpire2` folder into `mods`.
 
-Steam updates Workshop installations. For a manual update, exit the game and replace the old RT2 folder in `mods` with the new one. Keep one copy of RT2 when switching methods. Move the manual copy out of `mods` before switching to the Workshop, or unsubscribe before switching to a manual installation.
+Check that the files are in the following locations.
 
-### Reuse presets and search history
+```text
+Slay the Spire 2/
+└── mods/
+    └── RolltheSpire2/
+        ├── RolltheSpire2.dll
+        └── RolltheSpire2.json
+```
 
-Open a preset in Library → Search presets and select **Copy share code**. To use a code someone sent you, copy it and select **Import from clipboard** to preview, use, or save the preset. The code carries the ordered roster, ascension, and active search conditions. You can search from the main menu with full unlocks for every seat.
+5. Launch the game, open **Mods** on the main menu and enable **RolltheSpire2**.
+6. Restart the game if prompted. Open RT2 from the upper left of the main menu.
 
-Select a search in **Search history** to see whether each saved seed still meets its original conditions in your current game and mod environment. Seeds that no longer match stay in their original rows. Automatic checks cover the current and preceding minor version series. For example, 0.114.x checks results from 0.113.x and 0.114.x. Earlier records remain available.
+### Updating and uninstalling
 
-Opening **Favorite seeds** checks the original conditions in your current game and mod environment for favorites saved in any version. Seeds that still qualify appear under **Current matches**. Unconfirmed results and manual favorites have their own groups. Choose **Original records** to see all your favorites and their saved verdicts.
+Steam updates Workshop installations automatically. Unsubscribe to uninstall.
+
+For a manual installation, close the game and replace the old `RolltheSpire2` folder under `mods` with the new one. To uninstall, remove that folder.
+
+**Keep only one copy of RT2 installed.** Remove the previous installation before switching between Steam Workshop and GitHub.
+
+### Getting started
+
+- Open RT2 from the upper left of the main menu. Choose a character, ascension level and filters, then select **Start**.
+- Open **Search settings** in the upper right of the Search page to change the target result count, CPU or GPU mode and background search settings.
+- Select the gear in the upper right of RT2 to adjust the language, interface and in-run predictions.
+- Enable **Show tools button** to access the Crystal Sphere assistant and current seed details from the dice icon in the upper right during a run.
+- Select the logo or title in the upper left of RT2 to read the release notes and developer notes.
 
 ## Before you use RT2
 
-- Multiplayer predictions match each player to their lobby seat. Reload the lobby after a player or seat changes. Some predictions depend on your actual choices or pickup order. See the in-game encyclopedia for the relevant rules.
-- Game updates and mods that change RNG, card pools, events, or reward rules can affect search and prediction results. Supported conditions also differ between single-player and multiplayer.
-- Search speed varies by conditions and hardware. Rarity and time estimates are approximate. Unverified candidates may fail your search conditions. The optional lossy map prefilter may miss matching seeds.
+- Multiplayer predictions use lobby seats to identify players. Reload the lobby if players or seats change.
+- Earlier actions can change later random outcomes.
+- Search speed depends on your hardware and filters. Odds and search times are estimates.
+- Available features may vary between solo and multiplayer runs and across game environments.
+- Lossy map filtering can skip seeds that would have matched your filters.
 
 ## Feedback
 
-If you encounter a crash, a failed search, an unusual slowdown, or an incorrect prediction, open **Feedback** in RT2 and export a diagnostic ZIP. Open the prefilled issue, add a description and steps to reproduce the problem, and attach the ZIP manually before submitting. Issues and attachments are public, so review the contents before uploading. You can also email the diagnostic ZIP and a description to **rollthespire2@outlook.com**. [Open a GitHub issue](https://github.com/FalseOcean/rollthespire2/issues/new)
+If the game crashes, a search fails or slows down unexpectedly, or a prediction is incorrect, please let us know.
+
+Open **Feedback** at the top of RT2 and select **Export bundle**. Include a description of the problem and steps to reproduce it if possible.
+
+- [GitHub Issues](https://github.com/FalseOcean/rollthespire2/issues/new)
+- Email [rollthespire2@outlook.com](mailto:rollthespire2@outlook.com)
+
+When filing a GitHub issue, attach the exported ZIP manually. Issues and attachments are public, so review the contents before uploading.
 
 ## Build from source
 

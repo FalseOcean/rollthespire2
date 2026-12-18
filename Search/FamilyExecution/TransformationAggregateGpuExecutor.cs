@@ -7,6 +7,7 @@ internal readonly record struct TransformationAggregateGpuMetrics(int Input, int
     double ReadbackMs, double SortMs, double CanonicalMs, double DispatchSyncMs = 0)
 {
     internal int SubmissionGroups { get; init; }
+    internal FamilyCandidateSet? SmallOutput { get; init; }
 }
 internal sealed class TransformationAggregateGpuExecutor : IDisposable
 {
@@ -32,7 +33,7 @@ internal sealed class TransformationAggregateGpuExecutor : IDisposable
     internal double SetupMs { get; }
     internal long WorkspaceBytes { get; }
     internal TransformationAggregateGpuExecutor(RenderingDevice rd, TransformationAggregateGpuPlan plan,
-        PrivateOrdinalBuffer? privateInput = null, PrivateOrdinalBuffer? privateOutput = null)
+        PrivateOrdinalBuffer? privateInput = null, PrivateOrdinalBuffer? privateOutput = null, FamilyFirstDraw? following = null)
     {
         if (plan.NumericalVariant == GpuNumericalVariant.IntegerRne && (privateInput is not null || privateOutput is not null))
             throw new InvalidOperationException("T.IntegerRne.PublicTransportOnly");
@@ -43,7 +44,8 @@ internal sealed class TransformationAggregateGpuExecutor : IDisposable
         if (_privateInput && ReferenceEquals(privateInput, privateOutput)) throw new ArgumentException("T.PrivateBuffersAlias");
         int portCapacity = Math.Max(privateInput?.ElementCapacity ?? 0, privateOutput?.ElementCapacity ?? 0);
         if (privateInput is null && privateOutput is null) portCapacity = GpuRootStorageBudget.Current?.RootCapacity ?? 0;
-        _largeWindow = portCapacity > PrivateOrdinalBuffer.Capacity;
+        _largeWindow = portCapacity > PrivateOrdinalBuffer.Capacity ||
+            _privateOutput && portCapacity > plan.Capacity;
         _prefixCapacity = _largeWindow ? GpuRootWindow.Maximum : NeowPrefixHashCache.MaxCandidateCount;
         _rd = rd;
         Capacity = _largeWindow ? (privateInput is not null && privateOutput is null ? Math.Min(portCapacity, 1 << 23) : portCapacity) : plan.Capacity;
@@ -60,11 +62,23 @@ internal sealed class TransformationAggregateGpuExecutor : IDisposable
         try
         {
             var buffers = new Rid[plan.PrefixReuse ? 7 : 6];
-            for (int i = 0; i < plan.Buffers.Length; i++) buffers[i + 1] = Data(plan.Buffers[i]);
+            for (int i = 0; i < plan.Buffers.Length; i++)
+                buffers[i + 1] = Data(i == 0 && following is not null
+                    ? following.AppendTo(plan.Buffers[0]) : plan.Buffers[i]);
             if (plan.PrefixReuse)
-                buffers[6] = _prefixHashTable = _denseTiles ? Data(NeowPrefixHashCache.SuffixProducts.Words) :
+                buffers[6] = _prefixHashTable = plan.UsesDenseTiles ? Data(NeowPrefixHashCache.SuffixProducts.Words) :
                     Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd, NeowPrefixHashCache.TableWordsFor(_prefixCapacity) * 4));
             string source = plan.ShaderSource(compactOnly: _privateInput);
+            if (following is not null)
+            {
+                if (!_privateInput || plan.RequiredDrawPrefix is null)
+                    throw new InvalidOperationException("T.EventFirstDrawNeedsCompactPrefix");
+                string helper = "#define RT2_DRAW_WORD(i) plan.v[i]\n" +
+                    FamilyGpuComputeUtility.LoadEmbeddedShader("FamilyFirstDraw.glsl") + "\n#undef RT2_DRAW_WORD\n";
+                source = GpuIntegerNumerics.ReplaceUnique(source, "void main() {", helper + "\nvoid main() {", "TE");
+                source = GpuIntegerNumerics.ReplaceUnique(source, "may_supply_prefix(root) && matches(root)",
+                    FormattableString.Invariant($"may_supply_prefix(root) && family_first_draw(root, {plan.Buffers[0].Length}u) && matches(root)"), "TE");
+            }
             if (_largeWindow)
                 source = GpuRootWindow.Shader2D(source);
             if (_privateInput)
@@ -82,14 +96,14 @@ internal sealed class TransformationAggregateGpuExecutor : IDisposable
             {
                 buffers[0]=_batch[slot]=Data(new uint[8]);
                 buffers[3]=_input[slot]=privateInput?.Buffer ?? (_privateOutput && slot>0 ? _input[0] : Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd, inputBytes)));
-                buffers[4]=_header[slot]=_privateOutput && slot>0 ? _header[0] : Data(Header());
+                buffers[4]=_header[slot]=_privateOutput && slot>0 ? _header[0] : Data(_privateOutput ? new uint[8 + SmallCandidateExactPolicy.MaximumCpuTail] : Header());
                 buffers[5]=_output[slot]=privateOutput?.Buffer ?? Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd, Capacity*4));
                 _uniforms[slot]=Add(FamilyGpuComputeUtility.CreateUniformSet(rd, shader, buffers, "T.TransformationAggregate"));
             }
-            WorkspaceBytes = _groupingK*32L + (_privateOutput ? 32 : _groupingK*32L) +
+            WorkspaceBytes = _groupingK*32L + (_privateOutput ? 32L + 4L * SmallCandidateExactPolicy.MaximumCpuTail : _groupingK*32L) +
                 (privateInput is not null ? 0 : (long)inputBytes*(_privateOutput ? 1 : _groupingK)) +
                 (privateOutput is not null ? 0 : Capacity*4L*_groupingK) + plan.Buffers.Sum(b => Math.Max(4, b.Length*4L)) +
-                (_denseTiles ? NeowPrefixHashCache.SuffixProducts.Words.Length * 4L : plan.PrefixReuse ? NeowPrefixHashCache.TableWordsFor(_prefixCapacity) * 4L : 0);
+                (plan.UsesDenseTiles ? NeowPrefixHashCache.SuffixProducts.Words.Length * 4L : plan.PrefixReuse ? NeowPrefixHashCache.TableWordsFor(_prefixCapacity) * 4L : 0);
             Device = rd.GetDeviceName(); SetupMs = watch.Elapsed.TotalMilliseconds;
         }
         catch (Exception failure)
@@ -133,6 +147,8 @@ internal sealed class TransformationAggregateGpuExecutor : IDisposable
                 NeowPrefixHashCache.BuildTable(input.Batch.BatchBase, input.Batch.BatchCandidateCount, _prefixCapacity), "T.PrefixHash");
         double submitSync = 0, widen = 0;
         int privateCount = 0;
+        int prefix = _privateOutput ? Math.Min(Math.Min(inputCount, _outputCapacity), SmallCandidateExactPolicy.MaximumCpuTail) : 0;
+        FamilyCandidateSet? smallOutput = null;
         if (_privateOutput) FamilyGpuComputeUtility.Update(_rd, _header[0], Header(), "T.PrivateHeader");
         for (int offset = 0; offset < inputCount;)
         {
@@ -171,7 +187,7 @@ internal sealed class TransformationAggregateGpuExecutor : IDisposable
                     if (_denseTiles && ancientPrefix && input.IsDense)
                     {
                         ulong first = input.Batch.BatchBase + (ulong)(offset + slot * Capacity);
-                        grid = ((uint)(first % 1156) + (uint)count + 1155u) / 1156u;
+                        grid = GpuSeedOrdinalPrefix.TileGroups(first, count);
                     }
                     if (_largeWindow) GpuRootWindow.Dispatch(_rd, list, grid);
                     else _rd.ComputeListDispatch(list, grid, 1, 1);
@@ -188,7 +204,7 @@ internal sealed class TransformationAggregateGpuExecutor : IDisposable
                 ExceptionDispatchInfo.Capture(recordingFailure).Throw();
             }
             for(int slot=0;slot<headerCount;slot++)
-                pendingHeaders[slot]=FamilyGpuReadback.Queue(_rd,_header[slot],0,32,"T.Header");
+                pendingHeaders[slot] = FamilyGpuReadback.QueueWithPrefix(_rd, _header[slot], 32, _output[slot], prefix, "T.Header");
             FamilyGpuComputeUtility.SubmitAndSync(_rd, "T.TransformationAggregate"); groups++;
             for(int slot=0;slot<headerCount;slot++) headerData[slot]=pendingHeaders[slot].GetData();
             submitSync += watch.Elapsed.TotalMilliseconds - dispatchStart;
@@ -201,10 +217,17 @@ internal sealed class TransformationAggregateGpuExecutor : IDisposable
             {
                 ReadOnlySpan<uint> h = FamilyGpuComputeUtility.UInt32Span(headerData[slot]);
                 int expected = _privateOutput ? inputCount : Math.Min(Capacity,inputCount-offset-slot*Capacity);
-                if (h.Length != 8 || h[0] != 0x5452414Eu || h[1] != 1 || h[5] != 0x5452414Eu || h[3] != 0 || h[4] != expected || h[2] > expected)
+                if (h.Length != 8 + prefix || h[0] != 0x5452414Eu || h[1] != 1 || h[5] != 0x5452414Eu || h[3] != 0 || h[4] != expected || h[2] > expected)
                     throw new InvalidDataException($"T.TransformationAggregate.HeaderFault:batch={input.Batch.BatchBase};offset={offset+slot*Capacity};header={string.Join(',', h.ToArray())}");
-                bytes+=32;
-                if (_privateOutput) { privateCount = checked((int)h[2]); read += watch.Elapsed.TotalMilliseconds-start; break; }
+                bytes += headerData[slot].Length;
+                if (_privateOutput)
+                {
+                    privateCount = checked((int)h[2]);
+                    if (privateCount > 0 && privateCount <= prefix)
+                        smallOutput = PrivateOrdinalBuffer.FromGpuOrdinals(input.Batch, h.Slice(8, privateCount));
+                    read += watch.Elapsed.TotalMilliseconds - start;
+                    break;
+                }
                 uint n = h[2]; bytes += n * 4L;
                 ReadOnlySpan<uint> output = n == 0 ? [] : FamilyGpuComputeUtility.UInt32Span(_rd.BufferGetData(_output[slot], 0, n * 4));
                 if (output.Length != n) throw new InvalidDataException("T.TransformationAggregate.PayloadMismatch");
@@ -219,7 +242,7 @@ internal sealed class TransformationAggregateGpuExecutor : IDisposable
         if (_privateOutput)
         {
             token.ThrowIfCancellationRequested();
-            metrics = new(inputCount, privateCount, dispatches, bytes, read, 0, watch.Elapsed.TotalMilliseconds, submitSync) { SubmissionGroups=groups };
+            metrics = new(inputCount, privateCount, dispatches, bytes, read, 0, watch.Elapsed.TotalMilliseconds, submitSync) { SubmissionGroups=groups, SmallOutput=smallOutput };
             return null;
         }
         token.ThrowIfCancellationRequested(); double sortStart = watch.Elapsed.TotalMilliseconds;

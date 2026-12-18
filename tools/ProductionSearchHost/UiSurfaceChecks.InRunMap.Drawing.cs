@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Reflection;
 using System.Text.Json;
 using Godot;
+using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Runs;
 using RolltheSpire2.Core.Prediction.Maps;
@@ -22,6 +23,21 @@ using RolltheSpire2.Ui.Settings;
 
 internal static partial class UiSurfaceChecks
 {
+    // These snapshots suspend the map process and advance its work explicitly.
+    private static async Task CompleteDrawingLabels(Node root, InRunMapPredictionPanel panel)
+    {
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+        var advance = typeof(InRunMapPredictionPanel).GetMethod("AdvanceOverview", members)!;
+        for (int frame = 0; !(bool)advance.Invoke(panel, null)!; frame++)
+        {
+            if (frame > 300) throw new InvalidOperationException("Drawing labels did not settle");
+            await DiagnosticFrame(root);
+        }
+        await DiagnosticFrame(root);
+        typeof(InRunMapPredictionPanel).GetMethod("PositionOverview", members)!.Invoke(panel, null);
+        await DiagnosticFrame(root);
+    }
+
     private static async Task RunDrawingForecastUi(Node root, string output, NMapScreen screen,
         InRunMapPredictionPanel panel, RunState native, string version, MapPosition first, MapPosition suffix,
         Func<string> signature, Action<bool, string> check)
@@ -37,7 +53,8 @@ internal static partial class UiSurfaceChecks
         var captured = production.Snapshot!;
         string before = signature(), productionPlans = JsonSerializer.Serialize(production.Plans);
         InRunMapPredictionSession Fixture(string entry, bool treasure = false, bool rest = false, bool extraCards = false, bool rerolls = false,
-            int goldBudget = 1000, bool tradeRelic = false, bool cook = false, bool ordinaryRest = false, bool shop = false, string treasureRelic = "POMANDER")
+            int goldBudget = 1000, bool tradeRelic = false, bool cook = false, bool ordinaryRest = false, bool shop = false, string treasureRelic = "POMANDER",
+            bool prayerWheel = false, bool vintage = false)
         {
             var source = captured.CreateRun();
             var state = source.Working;
@@ -62,11 +79,19 @@ internal static partial class UiSurfaceChecks
                 { RawEvents = [new("EVENT", entry)], EventCursor = 0,
                     NormalEncounters = [new("ENCOUNTER", "FABRICATOR_NORMAL")], NormalCursor = 0 }).ToImmutableArray()
             };
+            if (prayerWheel) configured = configured with
+                { Relics = configured.Relics.Add(new(state.NextInstanceId + 1, new("RELIC", "PRAYER_WHEEL"), 1)) };
             if (extraCards) configured = PredictorObtainSources.AddCard(source.Context, configured, new ModelKey("CARD", "THE_HUNT"));
+            var context = source.Context;
+            if (vintage)
+            {
+                var modifier = MegaCrit.Sts2.Core.Models.ModelDb.Modifier<MegaCrit.Sts2.Core.Models.Modifiers.Vintage>().Id;
+                context = context with { Modifiers = [new(new(modifier.Category, modifier.Entry))] };
+            }
             var session = new InRunMapPredictionSession();
             const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
             typeof(InRunMapPredictionSession).GetProperty(nameof(InRunMapPredictionSession.Snapshot), members)!
-                .SetValue(session, captured with { Context = source.Context, State = configured, CombatDefaults = new(), AutomaticRewardPickup = true });
+                .SetValue(session, captured with { Context = context, State = configured, CombatDefaults = new(), AutomaticRewardPickup = true });
             typeof(InRunMapPredictionSession).GetField("_drafts", members)!
                 .SetValue(session, DiagnosticField(production, "_drafts"));
             session.Recompute();
@@ -127,18 +152,17 @@ internal static partial class UiSurfaceChecks
         var details = new InRunMapNodeDetails(icons, names);
         root.AddChild(details);
         details.SetProcess(false);
-        async Task Layout()
-        {
-            await DiagnosticFrame(root);
-            typeof(InRunMapNodeDetails).GetMethod("LayoutHover", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(details, null);
-            await DiagnosticFrame(root);
-        }
+        Task Layout() => SettleFrozenMapNode(root, details);
         PredictorCard[] TopCards() => new[] { "_rewardCardDock", "_previewCardsViewport" }
             .Select(field => DiagnosticField(details, field) as Control)
             .Where(control => control?.IsVisibleInTree() == true).Cast<Control>()
             .SelectMany(control => Descendants(control).OfType<NeowOperationOverlay>())
             .SelectMany(overlay => ((System.Collections.IEnumerable)DiagnosticField(overlay, "_stacks")).Cast<object>())
             .SelectMany(stack => (ImmutableArray<PredictorCard>)stack.GetType().GetField("Cards")!.GetValue(stack)!).ToArray();
+        ModelKey[] VisibleRewardFaces() => DiagnosticField(details, "_rewardCardDock") is Control { } dock && dock.IsVisibleInTree()
+            ? Descendants(dock).OfType<NCard>().Where(face => face.IsVisibleInTree())
+                .Select(face => face.Model is { } model ? new ModelKey(model.Id.Category, model.Id.Entry) : default).ToArray()
+            : [];
         Button? VisibleChoice(string id) => Descendants(details).OfType<Button>().SingleOrDefault(button =>
             button.IsVisibleInTree() && button.HasMeta("choice_id") && button.GetMeta("choice_id").AsString() == id);
         bool HasVisibleName(Node parent, ModelKey key) => Descendants(parent).OfType<Label>().Any(label =>
@@ -261,7 +285,7 @@ internal static partial class UiSurfaceChecks
                 IGameContentNameResolver currentNames, ModelKey[] expected, string scenario)
             {
                 product.CloseHover(); product.CloseEditor(); Bind(current, currentPresenter);
-                renderMethod.Invoke(panel, null); await DiagnosticFrame(root);
+                renderMethod.Invoke(panel, null); await CompleteDrawingLabels(root, panel);
                 var overviewNode = current.Nodes[(overviewAct, first)];
                 var iconsShown = Summary(overviewNode).Distinct().Where(item => item.Kind == GameContentKind.Relic).Select(item => item.Key).ToArray();
                 Require(iconsShown.OrderBy(key => key.Serialized).SequenceEqual(expected.OrderBy(key => key.Serialized)),
@@ -1057,6 +1081,7 @@ internal static partial class UiSurfaceChecks
             var library = new CardCollectionStore(isolated);
             var picker = (OptionButton)DiagnosticField(panel, "_collectionPicker");
             var popup = picker.GetPopup();
+            var locations = (MenuButton)DiagnosticField(panel, "_cardLocations");
             var screenshots = new List<string>();
             var geometry = new List<object>();
             int focusedChecks = 0;
@@ -1151,6 +1176,8 @@ internal static partial class UiSurfaceChecks
                 await Select(empty);
                 Require(panel.OverviewCardCollection!.Cards.Count == 0 && picker.Text == PickerLabel(empty.Name),
                     "a saved empty collection remains empty and displays its name");
+                Require(!locations.IsVisibleInTree() && !locations.GetPopup().Visible && locations.GetPopup().ItemCount == 0,
+                    "selecting a saved empty collection clears and hides the floor locations control");
                 Invoke("ReloadOverviewCollectionPreference");
                 Require(Same(panel.OverviewCardCollection, empty), "empty collection survives preference reload without default substitution");
                 byte[] preferenceBeforeFailure = File.ReadAllBytes(Path.Combine(isolated, DrawingCardCollectionPreferenceStore.FileName));
@@ -1269,7 +1296,7 @@ internal static partial class UiSurfaceChecks
             try
             {
                 panel.OverviewKinds = InRunMapOverviewKind.Cards;
-                var session = Fixture("ABYSSAL_BATHS");
+                var session = Fixture("ABYSSAL_BATHS", shop: true);
                 var presenter = new InRunMapNodePresenter(session, names, JsonUiTextProvider.CreatePredictorUi13("zh"));
                 Bind(session, presenter);
                 var catalog = session.Snapshot!.Context.Catalog!;
@@ -1332,6 +1359,44 @@ internal static partial class UiSurfaceChecks
                 var bundles = offered with { Phase = PredictorPhase.ChooseBundle, Cards = [], Bundles = [[common], [rare]] };
                 Require(Summary(bare with { Ancient = ancient with { Outcome = null, BundleChoice = new(bundles, 0, null, offer) } })
                     .Select(item => item.Key).SequenceEqual([common.Key]), "controlled DTO: Ancient native candidate bundles participate");
+                var selectedBundle = bare with { Ancient = ancient with { BundleChoice = new(bundles, 0, 0, offer) } };
+                Require(InRunMapCardComparison.Offers(selectedBundle).Count(card => card.Key == common.Key) == 1 &&
+                    InRunMapCardComparison.Offers(selectedBundle).Count(card => card.Key == rare.Key) == 2,
+                    "chosen bundle receipt overlaps once, independent duplicate remains");
+                var eventReceipt = Reward(common) with { Value = Reward(common).Value! with { Status = PredictorRewardStatus.Taken } };
+                Require(InRunMapCardComparison.Offers(bare with { Rewards = [eventReceipt], Event = eventNode })
+                    .Count(card => card.Key == common.Key) == 1, "applied event receipt is not another offer");
+                Require(InRunMapCardComparison.Complete(bare with { Advanced = true, Rewards = [marginal] }) &&
+                    !InRunMapCardComparison.Complete(bare with { Advanced = true, Rewards = [marginal with { UnknownMultiplicity = true }] }),
+                    "unknown enchantment preserves comparison, unknown multiplicity does not");
+                var many = offered with { Phase = PredictorPhase.ObtainChooseManyCards, MaximumCards = 2 };
+                var multiPick = bare with { Ancient = ancient with { Outcome = null, OptionalCards = new(many, 0, [], true, offer) } };
+                Require(InRunMapCardComparison.Groups(multiPick).Single() is { PickOne: false, Limit: 2, Cards.Length: 2 } &&
+                    InRunMapCardComparison.Groups(multiPick with { Ancient = ancient with
+                        { Outcome = null, OptionalCards = new(offered, 0, [], true, offer) } }).Single().PickOne,
+                    "Ancient multi-select and single-card choices keep distinct limits");
+                Require(InRunMapCardComparison.Groups(selectedBundle).Count(g => g.Kind == InRunMapCardComparison.OfferKind.Bundle) == 2 &&
+                    InRunMapCardComparison.Groups(selectedBundle).All(g => !g.PickOne), "choose one bundle, not one member");
+                var wheel = Fixture("ABYSSAL_BATHS", rerolls: true, prayerWheel: true);
+                var wheelText = JsonUiTextProvider.CreatePredictorUi13("zh");
+                var wheelPresenter = new InRunMapNodePresenter(wheel, names, wheelText);
+                var wheelDetail = wheelPresenter.Detail((act, suffix))!;
+                InRunMapCardComparison.Offer[] WheelOffers() => InRunMapCardComparison.Groups(wheel.Nodes[(act, suffix)])
+                    .Where(group => group.Kind == InRunMapCardComparison.OfferKind.Reward).ToArray();
+                var originalOffers = WheelOffers();
+                Require(originalOffers.Length == 2 && originalOffers.All(g => g.PickOne && g.Cards.Length == 3 && !g.Rerolled),
+                    "Prayer Wheel creates two normal reward pickers");
+                var firstGroup = wheelDetail.Sections.First(section => section.LargeCardResults && section.StableId != null);
+                var reroll = firstGroup.Choices.Single(c => c.Label == wheelText.Get("predictor.runtime.alternative.REROLL"));
+                Require(wheelPresenter.ApplyChoice(wheelDetail.NodeId, reroll.Id), "apply Driftwood to the first reward");
+                var replaced = WheelOffers();
+                Require(replaced.Length == 2 && replaced[0].Rerolled && !replaced[1].Rerolled &&
+                    !originalOffers[0].Cards.SequenceEqual(replaced[0].Cards) && originalOffers[1].Cards.SequenceEqual(replaced[1].Cards) &&
+                    replaced[0].Cards.Length == 3, "Driftwood replaces only one picker without retaining its pre-reroll options");
+                var vintage = Fixture("ABYSSAL_BATHS", prayerWheel: true, vintage: true).Nodes[(act, suffix)];
+                Require(vintage.Rewards.Count(r => r.Kind == PredictorRewardKind.Relic) >= 2 &&
+                    !InRunMapCardComparison.Groups(vintage).Any(g => g.Kind == InRunMapCardComparison.OfferKind.Reward),
+                    "Vintage replaces both normal and extra rewards; no card picker remains");
                 var deckTargets = offered with { Phase = PredictorPhase.ObtainDeckCards, Cards = [], DeckCards = [new(common, [])] };
                 Require(Summary(bare with { Cards = [new(common, [])], Ancient = ancient with { Outcome = null,
                     OptionalCards = new(deckTargets, 0, [], true, offer), RequiredChoices = [deckTargets] } }).Length == 0,
@@ -1364,13 +1429,14 @@ internal static partial class UiSurfaceChecks
                     product.CloseHover(); product.CloseEditor();
                     renderMethod.Invoke(panel, null);
                     panel.UseOverviewCardCollection(Collection(runtimeCard.Key));
-                    await DiagnosticFrame(root);
+                    await CompleteDrawingLabels(root, panel);
                     var annotations = (Dictionary<MapPosition, Control>)DiagnosticField(panel, "_annotations");
                     string runtimeName = currentNames.Resolve(runtimeCard.Key, GameContentKind.Card);
                     Require(Summary(runtimeNode).Any(item => item.Key == runtimeCard.Key) && annotations.TryGetValue(suffix, out var annotation) &&
                         annotation.IsVisibleInTree() && Descendants(annotation).OfType<Label>().Any(label => label.Text.StartsWith(runtimeName, StringComparison.Ordinal)),
                         "runtime custom selection refreshes the actual resident annotation/" + language);
-                    panel.UseOverviewCardCollection(Collection());
+                    await CheckDrawingCardComparison(root, output, screen, panel, session, first, suffix, wheel.Nodes[(act, suffix)], currentNames, text, signature, Require);
+                    await CheckDrawingCardLocations(root, screen, panel, session, first, suffix, currentNames, text, signature, Require);
                     await DiagnosticFrame(root);
                     annotations = (Dictionary<MapPosition, Control>)DiagnosticField(panel, "_annotations");
                     Require(!panel.UsesDefaultOverviewCardCollection && panel.OverviewCardCollection!.Cards.Count == 0 && Summary(runtimeNode).Length == 0 &&
@@ -1389,7 +1455,7 @@ internal static partial class UiSurfaceChecks
                 Require(signature() == before && JsonSerializer.Serialize(production.Plans) == productionPlans,
                     "focused collection checks preserve original native state and production plans");
                 File.WriteAllText(Path.Combine(output, "card-collection-overview-result.json"), JsonSerializer.Serialize(new {
-                    passed = true, checks = focusedChecks, scope = "controlled-projection-source-matrix;native-detached-session-annotations-zh+en;default+custom+empty+reset+purity",
+                    passed = true, checks = focusedChecks, scope = "controlled-projection-source-matrix;native-detached-session-annotations-zh+en;default+custom+empty+reset+purity;matching-floor-menu-1680+800;native-scroll-target;pin-compare-undo-rebind;grouped-choices;prayer-wheel-reroll",
                     nativeRunUnchanged = true, ownerRuntimeAcceptance = "pending"
                 }, new JsonSerializerOptions { WriteIndented = true }));
                 GD.Print($"CARD_COLLECTION_OVERVIEW_UI_PASS checks={focusedChecks};nativeRunUnchanged=true");
@@ -2000,6 +2066,8 @@ internal static partial class UiSurfaceChecks
                 await CheckEventOverviewRelics();
                 return;
             }
+            if (!doorsOnly) await CheckDrawingFoldoutNavigation(root, product, check);
+            if (OS.GetCmdlineUserArgs().Contains("--drawing-foldouts-ui")) return;
             // Bounded native animation-pose fixtures: presentation refresh may
             // read these real nodes, but must not own their root/child scales.
             var nativeVisuals = new List<System.Collections.DictionaryEntry>();
@@ -2170,7 +2238,9 @@ internal static partial class UiSurfaceChecks
                 // they do not claim these are generated reward opportunities.
                 var cardObjects = battle.Sections.SelectMany(section => section.Objects.Concat(section.Choices
                     .Select(choice => choice.Object).OfType<InRunMapDetailObject>()))
-                    .Where(item => item.Kind == GameContentKind.Card && item.CardSnapshot != null).ToArray();
+                    .Where(item => item.Kind == GameContentKind.Card && item.CardSnapshot is { } card &&
+                        NeowOperationOverlay.MapUsesCardFace(card)).ToArray();
+                check(cardObjects.Length > 0, "card threshold fixtures use ordinary cards with native snapshots in " + language);
                 foreach (int[] counts in new[] { new[] { 1 }, new[] { 2 }, new[] { 3 }, new[] { 4 }, new[] { 2, 3 }, new[] { 3, 3 } })
                 {
                     var sections = counts.Select((count, index) => new InRunMapDetailSection("Layout fixture " + index, "",
@@ -2180,6 +2250,9 @@ internal static partial class UiSurfaceChecks
                         Subtitle = "", Information = [], Sections = sections, Premises = null, IsCurrent = null };
                     details.ShowNode(fixture, new(new(650, 500), new(56, 56)), screen.GetGlobalRect());
                     await Layout();
+                    var expected = sections.SelectMany(section => section.Objects).Select(item => item.Key).ToArray();
+                    check(TopCards().Select(card => card.Key).SequenceEqual(expected) && VisibleRewardFaces().SequenceEqual(expected),
+                        "card threshold renders every native face in the original group order for " + string.Join('+', counts) + "/" + language);
                     CheckSurfaces("card threshold/" + string.Join('+', counts) + "/" + language);
                     if (counts.Sum() == 5)
                         using (var image = root.GetViewport().GetTexture().GetImage())
@@ -2190,7 +2263,7 @@ internal static partial class UiSurfaceChecks
                 // This bounded display fixture uses the captured native catalog
                 // prototype. It does not claim SpoilsMap was generated here.
                 var spoilsCard = captured.Context.Catalog!.CardDefinitions.Single(definition =>
-                    definition.Prototype.Key.Entry == "SPOILS_MAP").Prototype;
+                    definition.IsQuest && definition.Prototype.Key.Entry == "SPOILS_MAP").Prototype;
                 var spoilsObject = new InRunMapDetailObject(spoilsCard.Key, GameContentKind.Card)
                     { CardSnapshot = spoilsCard };
                 var spoilsChoice = new InRunMapDetailChoice("display-fixture:spoils-map", text.Get("predictor.runtime.plan.take"), spoilsObject);
@@ -2201,7 +2274,9 @@ internal static partial class UiSurfaceChecks
                 details.ShowNode(spoilsFixture, new(new(650, 500), new(56, 56)), screen.GetGlobalRect());
                 await Layout();
                 var spoilsButton = VisibleChoice(spoilsChoice.Id)!;
-                check(TopCards().Length == 5 && TopCards().All(ordinary => ordinary.Key == cardObjects[0].Key) &&
+                var expectedOrdinaryCards = Enumerable.Repeat(cardObjects[0].Key, 5).ToArray();
+                check(TopCards().Select(card => card.Key).SequenceEqual(expectedOrdinaryCards) &&
+                    VisibleRewardFaces().SequenceEqual(expectedOrdinaryCards) &&
                     !spoilsButton.Disabled && HasVisibleName(spoilsButton, spoilsCard.Key),
                     "labeled SpoilsMap display fixture keeps its compact name/action and excludes Quest from the five-card flat threshold in " + language);
                 CheckSurfaces("SpoilsMap display fixture/" + language);

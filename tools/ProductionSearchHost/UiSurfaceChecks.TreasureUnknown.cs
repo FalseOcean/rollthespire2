@@ -58,6 +58,7 @@ internal static partial class UiSurfaceChecks
         host.AddChild(shell);
         var frame = Field<QueryWorkbenchFrame>(shell, "_references");
         var store = Field<SearchWorkspace>(shell, "_persistence");
+        store.SetProfessionalInterface(true);
         var relics = Field<RelicSequenceSearchEditor>(frame, "_relicEditor");
         var events = Field<EventSearchEditor>(frame, "_eventEditor");
         ModelKey first = new("RELIC", "WHETSTONE"), second = new("RELIC", "WAR_PAINT");
@@ -90,35 +91,12 @@ internal static partial class UiSurfaceChecks
                 Check(treasure.StartOrdinal == 1 && treasure.Count == 2 && treasure.Slots.SequenceEqual(new ModelKey?[] { first, second }),
                     "two-slot import/capture");
                 Check(relics.FindChild("TreasureTargetSlot3", true, false) is null, "exactly two target slots");
-                Find<Button>(relics, "TreasureWindowFirst").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
-                Find<Button>(relics, "TreasureOrderMode").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
-                treasure = frame.CaptureDraft().Query.TreasureRelics!;
-                Check(treasure.StartOrdinal == 1 && treasure.Count == 1 && treasure.OrderMode == TreasureRelicOrderMode.Unordered &&
-                    treasure.Slots.SequenceEqual(new ModelKey?[] { first, second }), "unordered preserves range and dormant target");
-                Check(relics.FindChild("TreasureChooseTarget2", true, false) is null, "out-of-window target is hidden");
-                var dormant = frame.CaptureDraft();
-                frame.RestoreDraft(dormant, render: false); frame.Refresh(locale, text); Call(frame, "SelectDomain", "relics"); await Frames();
-                Check(frame.CaptureDraft().Query.TreasureRelics!.Slots[1] == second, "dormant slot survives restore");
-                Find<Button>(relics, "TreasureWindowBoth").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
-                Check(!Find<Button>(relics, "TreasureChooseTarget2").Disabled && frame.CaptureDraft().Query.TreasureRelics!.Slots[1] == second,
-                    "restored range reactivates retained target");
-                Find<Button>(relics, "TreasureWindowSecond").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
-                treasure = frame.CaptureDraft().Query.TreasureRelics!;
-                Check(treasure.StartOrdinal == 2 && treasure.Count == 1 && treasure.Slots[1] == second,
-                    "second-chest window stays bounded and retains targets");
-                Find<Button>(relics, "TreasureOrderMode").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
-                Check(Find<Label>(relics, "TreasureChestOrdinal1").Text == text.Format("query.treasure.encounter", 2),
-                    "single second-chest window shows actual chest number");
-                Check(relics.FindChild("TreasureChestOrdinal2", true, false) is null, "second chest window has one active position");
-                Find<Button>(relics, "TreasureWindowBoth").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
-                HorizontalFit(relics, "RelicSequenceTab", "TreasureRelicTab", "TreasureWindowFirst", "TreasureWindowSecond", "TreasureWindowBoth", "TreasureOrderMode",
+                Check(Find<Button>(relics, "TreasureRelicTab").GetGlobalRect().End.X <=
+                    Find<Button>(relics, "RelicSequenceTab").GetGlobalRect().Position.X, "chests first");
+                HorizontalFit(relics, "RelicSequenceTab", "TreasureRelicTab", "TreasureOrderMode",
                     "TreasureChooseTarget1", "TreasureChooseTarget2", "TreasureClearTarget2");
-                Rect2 windowFirst = Find<Button>(relics, "TreasureWindowFirst").GetGlobalRect();
-                Rect2 windowSecond = Find<Button>(relics, "TreasureWindowSecond").GetGlobalRect();
-                Rect2 windowBoth = Find<Button>(relics, "TreasureWindowBoth").GetGlobalRect();
-                Rect2 order = Find<Button>(relics, "TreasureOrderMode").GetGlobalRect();
-                Check(windowFirst.End.X <= windowSecond.Position.X && windowSecond.End.X <= windowBoth.Position.X && windowBoth.End.X <= order.Position.X,
-                    "window and order controls do not overlap");
+                Check(Find<Button>(relics, "TreasureChooseTarget1").GetGlobalRect().End.X <=
+                    Find<Button>(relics, "TreasureChooseTarget2").GetGlobalRect().Position.X, "two independent positions");
                 Check(Find<Button>(relics, "TreasureChooseTarget1").TooltipText.Length == 0 && Find<Button>(relics, "TreasureOrderMode").TooltipText.Length == 0,
                     "new treasure controls add no tooltips;choose=" + Find<Button>(relics, "TreasureChooseTarget1").TooltipText +
                     ";mode=" + Find<Button>(relics, "TreasureOrderMode").TooltipText);
@@ -129,10 +107,15 @@ internal static partial class UiSurfaceChecks
                     "clearing an ordered position leaves its unrestricted gap");
                 Check(Find<Button>(relics, "TreasureChooseTarget1").Text == text.Get("query.treasure.add_target"), "empty position uses shop-style add target");
                 Find<Button>(relics, "TreasureOrderMode").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
-                Check(Find<Button>(relics, "TreasureChooseTarget2").GetGlobalRect().Position.X < Find<Button>(relics, "TreasureChooseTarget1").GetGlobalRect().Position.X,
-                    "unordered compacts filled targets before its add slot");
+                Check(Find<Button>(relics, "TreasureChooseTarget2").GetGlobalRect().Position.X > Find<Button>(relics, "TreasureChooseTarget1").GetGlobalRect().Position.X,
+                    "unordered leaves the second target in place");
                 treasure = frame.CaptureDraft().Query.TreasureRelics!;
-                Check(treasure.Slots[0] is null && treasure.Slots[1] == second, "unordered visual compaction preserves source slots");
+                Check(treasure.Slots[0] is null && treasure.Slots[1] == second, "unordered preserves source slots");
+                Call(frame, "UpdateDraftStatus");
+                for (int i = 0; i < 300 && Field<bool>(frame, "_probabilityPending"); i++) await Frames(1);
+                Check(Find<Button>(frame, "ChangeCondition_Treasure").Text ==
+                    text.Get("query.treasure.window.both") + " · " + text.Get("query.treasure.unordered") + " · " +
+                    Find<Button>(relics, "TreasureChooseTarget2").AccessibilityName, "estimate shows only the either-chest target");
                 await Screenshot($"treasure-unordered-{locale}-{size.X}x{size.Y}");
                 string secondName = Find<Button>(relics, "TreasureChooseTarget2").AccessibilityName;
                 Find<Button>(relics, "TreasureChooseTarget1").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
@@ -154,9 +137,6 @@ internal static partial class UiSurfaceChecks
                 Check(frame.CaptureDraft().Query.TreasureRelics!.Slots.SequenceEqual(new ModelKey?[] { second, second }) &&
                     relics.FindChild("TreasureDuplicateTargets", true, false) is not null,
                     "existing duplicate stays authored with an explicit warning");
-                Find<Button>(relics, "TreasureWindowFirst").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
-                Check(relics.FindChild("TreasureChooseTarget2", true, false) is null, "retained duplicate is hidden outside the window");
-                Find<Button>(relics, "TreasureWindowBoth").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
                 Find<Button>(relics, "TreasureClearTarget2").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
                 treasure = frame.CaptureDraft().Query.TreasureRelics!;
                 Check(treasure.Slots[0] == second && treasure.Slots[1] is null && relics.FindChild("TreasureRetainedTargets", true, false) is null,
@@ -170,6 +150,32 @@ internal static partial class UiSurfaceChecks
                 Find<Button>(relics, "RelicSequenceTab").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
                 Check(relics.FindChild("RelicConditionBuilder", true, false) is not null, "existing sequence entry remains available");
                 Check(frame.CaptureDraft().Query.TreasureRelics!.Slots[1] == second, "tab switch preserves treasure targets");
+                store.SetProfessionalInterface(false);
+                frame.RestoreDraft(empty, render: false);
+                frame.Refresh(locale, text); Call(frame, "SelectDomain", "relics"); await Frames();
+                Check(relics.TreasurePage && !relics.Professional, "empty simple editor opens on chests");
+                await Screenshot($"treasure-empty-{locale}-{size.X}x{size.Y}");
+                Find<Button>(relics, "TreasureChooseTarget2").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
+                Nodes(picker).OfType<Button>().Single(button => button.GetChildren().OfType<Label>().Any(label => label.Text == secondName))
+                    .EmitSignal(BaseButton.SignalName.Pressed); await Frames();
+                treasure = frame.CaptureDraft().Query.TreasureRelics!;
+                Check(treasure.Count == 2 && treasure.Slots[0] is null && treasure.Slots[1] == second &&
+                    treasure.OrderMode == TreasureRelicOrderMode.Ordered, "right-only requires second chest");
+                Find<Button>(relics, "TreasureOrderMode").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
+                Check(frame.CaptureDraft().Query.TreasureRelics!.OrderMode == TreasureRelicOrderMode.Unordered, "simple either chest");
+                frame.RestoreDraft(empty with { Query = SearchQuery.Empty with
+                { TreasureRelics = new(2, 1, TreasureRelicOrderMode.Unordered, [second, first]) } }, render: false);
+                frame.Refresh(locale, text); Call(frame, "SelectDomain", "relics"); await Frames();
+                Check(Find<Button>(relics, "TreasureChooseTarget2").AccessibilityName == secondName &&
+                    !Find<Button>(relics, "TreasureOrderMode").ButtonPressed &&
+                    frame.CaptureDraft().Query.TreasureRelics!.StartOrdinal == 2, "legacy second-only stays on right");
+                Find<Button>(relics, "TreasureRestore").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
+                Check(frame.CaptureDraft().Query.TreasureRelics!.Slots.SequenceEqual(new ModelKey?[] { first, second }),
+                    "explicit restore keeps active relic on right");
+                store.SetProfessionalInterface(true);
+                frame.RestoreDraft(empty with { Query = SearchQuery.Empty with
+                { TreasureRelics = new(1, 2, TreasureRelicOrderMode.Ordered, [first, second]), FirstActUnknownEventPrefixCount = 3 } }, render: false);
+                frame.Refresh(locale, text);
                 Call(frame, "SelectDomain", "events"); await Frames();
                 Check(Find<OptionButton>(events, "FirstActUnknownEventPrefix").ItemCount == 7,
                     "prefix offers disabled and three lengths for each event/monster category");
@@ -229,24 +235,34 @@ internal static partial class UiSurfaceChecks
                 frame.UndoClearConditions(); await Frames();
                 Check(JsonSerializer.Serialize(frame.CaptureDraft().Query) == authored, "undo restores treasure and prefix");
                 Check(JsonSerializer.Serialize(store.LoadWorkbench()!.Query) == authored, "restored authoring persisted");
-                var results = store.ResultBatch?.Results ?? store.Workspace.Results;
-                results.Clear();
-                results.Add(new PersistedSearchResult
+                // The synthetic receipt has no captured runtime environment.
+                var previousRange = store.GetDisplayRange(RecordDisplayPage.Results);
+                store.SetDisplayRange(RecordDisplayPage.Results, RecordDisplayRange.All);
+                var restoreRows = InstallResultFixture(store, frame.CaptureDraft(), [new PersistedSearchResult
                 {
                     Seed = "000000000001", CharacterKey = empty.Character.Serialized, Ascension = 10,
                     ValidationDisposition = SearchDisposition.Match,
                     TreasureSources = [new(first.Serialized, 1, null, true), new(second.Serialized, 2, 2, false)]
-                });
+                }]);
                 Set(frame, "_showResults", true); frame.Refresh(locale, text); Call(frame, "RenderResults"); await Frames();
-                string[] rendered = Nodes(Field<Control>(frame, "_resultRows")).OfType<Label>().Select(label => label.Text).ToArray();
+                var seedRow = Nodes(Field<Control>(frame, "_resultRows")).OfType<Label>().Single(label =>
+                    label.Name == "ResultSeed" && label.IsVisibleInTree() && label.Text.StartsWith("000000000001", StringComparison.Ordinal)).GetParent();
+                var more = seedRow.GetNode<Button>("ResultMore");
+                var details = seedRow.GetParent().GetNode<Control>("ResultDetails");
+                Check(more.IsVisibleInTree() && !more.Disabled && !details.Visible, "origins start folded under the matching seed");
+                more.ButtonPressed = true;
+                await Frames();
+                Check(details.IsVisibleInTree(), "expanding the seed reveals its own details");
+                string[] rendered = Nodes(details).OfType<Label>().Where(label => label.IsVisibleInTree()).Select(label => label.Text).ToArray();
                 Check(rendered.Any(value => value.Contains(text.Get("query.treasure.source.opening"))) &&
                     rendered.Any(value => value.Contains(text.Format("query.treasure.encounter", 2))), "truthful opening and actual chest origins rendered");
                 Check(!rendered.Any(value => value.Contains(text.Format("query.treasure.encounter", 1))), "opening acquisition is not labeled chest one");
                 await Screenshot($"treasure-sources-{locale}-{size.X}x{size.Y}");
-                Set(frame, "_showResults", false); results.Clear();
+                Set(frame, "_showResults", false); restoreRows();
+                store.SetDisplayRange(RecordDisplayPage.Results, previousRange);
             }
             File.WriteAllText(Path.Combine(output, "treasure-unknown-ui-checks.json"), JsonSerializer.Serialize(new
-            { checks, screenshots, scope = "two-slot+window+order+dormant+empty+unordered-compaction+duplicate-picker+prefix+clear+undo+persistence+sources+en+zh+1600+1280" },
+            { checks, screenshots, scope = "two-slot+legacy+order+dormant+empty+unordered+duplicate-picker+prefix+clear+undo+persistence+sources+en+zh+1600+1280" },
                 new JsonSerializerOptions { WriteIndented = true }));
             GD.Print($"TREASURE_UNKNOWN_UI_PASS checks={checks};screenshots={screenshots.Count}");
         }

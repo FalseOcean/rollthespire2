@@ -57,8 +57,11 @@ internal static class GpuInitializationChecks
             Require(state.Capture().GpuEligible && state.Capture().State == FamilyGpuInitializationState.Available &&
                 state.Capture().LastFailure is not null, "success restores eligibility and preserves previous diagnostic evidence");
 
-            long oldAttempt = state.BeginCreation();
+            var previous = state.Capture();
+            long oldAttempt = state.BeginCreation(false, out var admitted);
             state.ObserveEnvironment("Vulkan|adapter-A|device-2", true);
+            Require(admitted == previous && admitted.NumericEnvironmentKey != state.Capture().NumericEnvironmentKey,
+                "owner keeps the renderer generation and abort state captured at admission");
             state.CreationFailed(oldAttempt, new InvalidOperationException("old environment failure"));
             state.OwnerStopped();
             Require(state.Capture().State == FamilyGpuInitializationState.Unverified &&

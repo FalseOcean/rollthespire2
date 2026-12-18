@@ -132,7 +132,7 @@ internal static partial class PartyPhase1Checks
                     Check(action.Live is { } live && ReferenceEquals(live.Candidate,candidate) &&
                         live.Start.Plan.Model.CompiledSearch.SemanticFingerprint == request.Model.CompiledSearch.SemanticFingerprint,
                         "information action retains its actual search candidate and captured plan");
-                    typeof(WorkspaceShell).GetMethod("ShowPartyResult",flags)!.Invoke(shell,[action]);
+                    typeof(WorkspaceShell).GetMethod("OpenSearchResult",flags)!.Invoke(shell,[action]);
                     var controller = (AnalysisPageController)Field(shell,"_predictorController");
                     var page = (AnalysisPage)Field(shell,"_predictor");
                     foreach (int slot in new[] {0,1,0})

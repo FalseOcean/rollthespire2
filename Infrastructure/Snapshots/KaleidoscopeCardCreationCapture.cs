@@ -32,14 +32,6 @@ internal static class KaleidoscopeCardCreationCapture
         saveType.GetProperty("Rngs") ?? saveType.GetProperty("Counters")
         ?? throw new MissingMemberException(saveType.FullName, "Rngs / Counters");
 
-    private static readonly Lazy<Func<IRunState, IEnumerable<CardModel>, IEnumerable<CardModel>>> FilterForRun = new(() =>
-    {
-        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
-        var method = typeof(CardFactory).GetMethod("FilterForRun", flags) ?? typeof(CardFactory).GetMethod("FilterForPlayerCount", flags)
-            ?? throw new MissingMethodException(typeof(CardFactory).FullName, "FilterForRun / FilterForPlayerCount");
-        return method.CreateDelegate<Func<IRunState, IEnumerable<CardModel>, IEnumerable<CardModel>>>();
-    });
-
     internal static Player CreateDetachedPlayer(CharacterModel character, UnlockState unlockState, int playersCount,
         GameMode gameMode = GameMode.Standard, int ascension = 0, int playerSlotIndex = 0, string? seed = null,
         IReadOnlyList<(CharacterModel Character, UnlockState Unlocks)>? roster = null)
@@ -263,7 +255,7 @@ internal static class KaleidoscopeCardCreationCapture
 
             // The one-card factory materializes Except(empty blacklist) before it applies the run filter.
             var candidates = options.GetPossibleCards(player).Distinct().ToList();
-            var filtered = FilterForRun.Value(player.RunState, candidates).ToArray();
+            var filtered = CardFactoryPools.ForRun(player.RunState, candidates).ToArray();
             if (before is not null && !SameRngStreams(PlayerRngStreams, before, rng!.ToSerializable()) ||
                 runBefore is not null && !SameRngStreams(RunRngStreams, runBefore, runRng!.ToSerializable()))
                 throw new NotSupportedException($"KaleidoscopeCandidateFilterConsumedRng:{pool.Id}");

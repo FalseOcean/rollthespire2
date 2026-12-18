@@ -153,7 +153,7 @@ internal sealed partial class Rt2TopLevelSubmenu : NSubmenu
         {
             _backPointer.Disabled = _closeRequested;
         }
-        DefaultFocusedControl?.GrabFocus();
+        (_shell?.IntroFocus ?? DefaultFocusedControl)?.GrabFocus();
     }
 
     protected override void OnSubmenuHidden()

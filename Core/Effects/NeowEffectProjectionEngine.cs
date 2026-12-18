@@ -109,46 +109,19 @@ internal sealed partial class NeowEffectProjectionEngine
         {
             if (openingRng is not null && UsesNonCombatGeneration != (openingRng.NonCombatGeneration is not null))
                 throw new ArgumentException("Opening RNG context uses a different game version.", nameof(openingRng));
-            // A concrete-root Predictor call must not need Search to have populated
-            // the captured bag for that root. Rebuild only for bag-consuming entries;
-            // other Neow domains retain their independent authority requirements.
-            if (RuntimeProfilePolicies.IsModernCore(_profileId) &&
-                (relicKey == BaseGameModelKeys.Relics.NeowsBones ||
-                 relicKey == BaseGameModelKeys.Relics.SmallCapsule || relicKey == BaseGameModelKeys.Relics.LargeCapsule))
-            {
-                if (effectAuthority.HasExactRelicBagSourcePools && (_analysisAuthority.PlayersCount == 1 ||
-                    _analysisAuthority.WorldAuthority?.Beta109Generation is { HasExactPartyRelicBags: true }))
-                {
-                    // A party candidate may supply this same root/slot's pure
-                    // preparation. Each working state still owns a mutable copy.
-                    effectAuthority = effectAuthority with
-                    {
-                        OrderedRelicBag = preparedRelicBag?.Value ??
-                            NeowRewardGenerator.BuildOrderedRelicBag(_profile, _trustedRootHash.Value, _analysisAuthority),
-                        RelicBagExact = true
-                    };
-                }
-                else if (effectAuthority.AuthoritySource == NeowEffectAuthoritySource.RuntimeSnapshot)
-                {
-                    // A captured order without reconstructible sources has no proof
-                    // that it belongs to this requested root. Keep explicit fixture
-                    // authority available to existing seed-bound reference fixtures.
-                    effectAuthority = effectAuthority with { OrderedRelicBag = null, RelicBagExact = false };
-                }
-            }
+            bool capsule = UsesCapsuleBag(relicKey);
+            if (capsule) effectAuthority = BindBag(effectAuthority, preparedRelicBag);
             state = new NeowEffectWorkingState(
                 effectAuthority,
                 effectAuthority.OrderedDeck is null ? null : new NeowShadowDeck(effectAuthority.OrderedDeck),
-                effectAuthority.OrderedRelicBag is null
-                    ? null
-                    : effectAuthority.OrderedRelicBag.OrderBy(item => item.BagOrder).ToList(),
+                capsule ? CopyBag(effectAuthority) : null,
                 openingRng ?? NeowEffectRngContext.CreateFromRootHash(
                     _profile,
                     _trustedRootHash.Value,
                     _analysisAuthority.PlayerSlotIndex, _rngSemantics));
         }
 
-        NeowEffectProjection projection = ProjectInternal(relicKey, state, recursionDepth: 0);
+        NeowEffectProjection projection = ProjectInternal(relicKey, state, recursionDepth: 0, preparedRelicBag);
         if (state is not null && CaptureTransformationContinuation && relicKey != BaseGameModelKeys.Relics.NeowsBones)
         {
             EffectDependencyImpact impact = ResolveProjectionDependencyImpact(relicKey, projection);
@@ -171,6 +144,30 @@ internal sealed partial class NeowEffectProjectionEngine
             : AttachOpeningRewardContinuations(relicKey, state, projection);
     }
 
+    private static bool UsesCapsuleBag(ModelKey key) =>
+        key == BaseGameModelKeys.Relics.SmallCapsule || key == BaseGameModelKeys.Relics.LargeCapsule;
+
+    private static List<NeowEffectRelicSnapshot>? CopyBag(NeowEffectAuthoritySnapshot authority) =>
+        authority.OrderedRelicBag?.OrderBy(item => item.BagOrder).ToList();
+
+    private NeowEffectAuthoritySnapshot BindBag(NeowEffectAuthoritySnapshot authority,
+        Lazy<IReadOnlyList<NeowEffectRelicSnapshot>>? prepared)
+    {
+        if (!RuntimeProfilePolicies.IsModernCore(_profileId) || !_trustedRootHash.HasValue) return authority;
+        if (authority.HasExactRelicBagSourcePools && (_analysisAuthority.PlayersCount == 1 ||
+            _analysisAuthority.WorldAuthority?.Beta109Generation is { HasExactPartyRelicBags: true }))
+            return authority with
+            {
+                OrderedRelicBag = prepared?.Value ??
+                    NeowRewardGenerator.BuildOrderedRelicBag(_profile, _trustedRootHash.Value, _analysisAuthority),
+                RelicBagExact = true
+            };
+        // A captured order without reconstructible sources is not tied to this
+        // root. Only explicit seed-bound fixtures can supply an existing order.
+        return authority.AuthoritySource == NeowEffectAuthoritySource.RuntimeSnapshot
+            ? authority with { OrderedRelicBag = null, RelicBagExact = false } : authority;
+    }
+
     private OpeningTransformationContinuation ReadTransformationContinuation(NeowEffectWorkingState state,
         BonesContinuationDomainState transformations, BonesContinuationDomainState niche, BonesContinuationDomainState deck,
         bool materialChoiceUnresolved, bool transformChoiceUnresolved)
@@ -191,7 +188,8 @@ internal sealed partial class NeowEffectProjectionEngine
     private NeowEffectProjection ProjectInternal(
         ModelKey relicKey,
         NeowEffectWorkingState? state,
-        int recursionDepth)
+        int recursionDepth,
+        Lazy<IReadOnlyList<NeowEffectRelicSnapshot>>? preparedRelicBag = null)
     {
         if (recursionDepth > 4)
         {
@@ -378,7 +376,7 @@ internal sealed partial class NeowEffectProjectionEngine
 
         if (relicKey == BaseGameModelKeys.Relics.NeowsBones)
         {
-            return ProjectBones(relicKey, state, recursionDepth);
+            return ProjectBones(relicKey, state, recursionDepth, preparedRelicBag);
         }
 
         if (relicKey == BaseGameModelKeys.Relics.MassiveScroll)
@@ -442,7 +440,7 @@ internal sealed partial class NeowEffectProjectionEngine
 
     private NeowEffectProjection ProjectArcaneScroll(ModelKey relicKey, NeowEffectWorkingState? state)
     {
-        if (state?.Authority.HasExactCharacterRewardIdentityPool != true)
+        if (state?.Authority.HasExactCharacterRewardIdentityPool != true || state.Authority.RewardCardOptionsUnobserved)
         {
             return Unknown(relicKey, "character-reward-identity-pool-required");
         }
@@ -474,29 +472,37 @@ internal sealed partial class NeowEffectProjectionEngine
         });
     }
 
-    private NeowEffectProjection ProjectHeftyTablet(ModelKey relicKey, NeowEffectWorkingState? state)
+    // Preserve completed observations, never publish the RNG cursor before a
+    // missing draw as the post-pickup cursor for another relic or battle.
+    private NeowEffectProjection IncompleteReward(ModelKey relicKey, string reason, params PredictedEffectGroup[] groups)
+    {
+        var evidence = Evidence(relicKey, reason);
+        const PredictionWarningCode warning = PredictionWarningCode.EffectSnapshotIncomplete;
+        var impact = _analysisAuthority.EffectAuthority?.CharacterRewardHooksNoOpExact == true
+            ? EffectDependencyImpact.None(evidence)
+            : EffectDependencyImpact.ConservativeUnknownImmediateHook(warning, evidence);
+        return NeowEffectProjection.Partial(relicKey, groups, warning, evidence) with
+        {
+            DependencyImpact = impact with
+            {
+                RewardsRng = BonesContinuationDomainState.Unknown(warning, evidence)
+            }
+        };
+    }
+
+    private NeowEffectProjection ProjectHeftyTablet(ModelKey relicKey, NeowEffectWorkingState? state, bool rewardsStateKnown = true)
     {
         PredictedEffect fixedInjury = Item(
             PredictedEffectKind.AddCard, BaseGameModelKeys.Cards.Injury, null, 0,
             Evidence(relicKey, "add-injury"));
-        if (state?.Authority.HasExactCharacterRewardPool != true)
+        NeowEffectProjection MissingOffer()
         {
-            EvidenceCode evidence = Evidence(relicKey, "rare-offer-unknown-fixed-injury-exact");
-            return NeowEffectProjection.Partial(
-                relicKey,
-                new[]
-                {
-                    Group("hefty-tablet-fixed", 1, EffectSelectionPolicy.NoPlayerChoice,
-                        EffectPredictionScope.ImmediateOptionEffect, "HeftyTablet fixed Injury", new[] { fixedInjury })
-                },
-                PredictionWarningCode.EffectSnapshotIncomplete,
-                evidence) with
-            {
-                DependencyImpact = EffectDependencyImpact.RewardsOnlyPartial(
-                    PredictionWarningCode.EffectSnapshotIncomplete,
-                    evidence)
-            };
+            AddSyntheticCardToDeck(state?.Deck, BaseGameModelKeys.Cards.Injury, "hefty-tablet-injury");
+            return IncompleteReward(relicKey, "rare-offer-unknown-fixed-injury-exact",
+                Group("hefty-tablet-fixed", 1, EffectSelectionPolicy.NoPlayerChoice,
+                    EffectPredictionScope.ImmediateOptionEffect, "HeftyTablet fixed Injury", new[] { fixedInjury }));
         }
+        if (!rewardsStateKnown || state?.Authority.HasExactCharacterRewardPool != true) return MissingOffer();
 
         var excluded = new HashSet<string>(StringComparer.Ordinal);
         var offerEffects = new List<PredictedEffect>();
@@ -508,7 +514,7 @@ internal sealed partial class NeowEffectProjectionEngine
                 baseOddsPolicy: _baseOddsPolicy);
             if (card is null)
             {
-                return Unknown(relicKey, "rare-character-offer-incomplete");
+                return MissingOffer();
             }
             offerEffects.AddRange(EffectsForGeneratedCard(card, $"hefty-tablet.offer.{i}", offerEffects.Count, relicKey));
         }
@@ -557,10 +563,8 @@ internal sealed partial class NeowEffectProjectionEngine
 
     private NeowEffectProjection ProjectLostCoffer(ModelKey relicKey, NeowEffectWorkingState? state)
     {
-        if (state?.Authority.HasExactCharacterRewardPool != true || state.Authority.HasExactPotions != true)
-        {
-            return Unknown(relicKey, "card-and-potion-pools-required");
-        }
+        if (state?.Authority.HasExactCharacterRewardPool != true)
+            return IncompleteReward(relicKey, "lost-coffer-card-pool-required");
 
         var cardEffects = new List<PredictedEffect>();
         var excludedCards = new HashSet<string>(StringComparer.Ordinal);
@@ -572,23 +576,21 @@ internal sealed partial class NeowEffectProjectionEngine
                 baseOddsPolicy: _baseOddsPolicy);
             if (card is null)
             {
-                return Unknown(relicKey, "lost-coffer-card-offer-incomplete");
+                return IncompleteReward(relicKey, "lost-coffer-card-offer-incomplete");
             }
             cardEffects.AddRange(EffectsForGeneratedCard(card, $"lost-coffer.card.{i}", cardEffects.Count, relicKey));
         }
 
-        NeowEffectPotionSnapshot? potion = NeowRewardGenerator.CreatePotion(
-            state.Rng.Rewards, state.Authority.PotionPool!, new HashSet<ModelKey>());
-        if (potion is null)
-        {
-            return Unknown(relicKey, "lost-coffer-potion-offer-incomplete");
-        }
+        var cards = Group("lost-coffer-cards", 0, EffectSelectionPolicy.ChooseOneOrSkip,
+            EffectPredictionScope.ImmediateOptionEffect, "LostCoffer card reward", ApplySilkenTressToOpeningReward(state, cardEffects),
+            bundleId: "lost-coffer.cards", bundleOrder: 0);
+        var potion = state.Authority.HasExactPotions ? NeowRewardGenerator.CreatePotion(
+            state.Rng.Rewards, state.Authority.PotionPool!, []) : null;
+        if (potion is null) return IncompleteReward(relicKey, "lost-coffer-potion-offer-incomplete", cards);
 
         PredictedEffectGroup[] groups = new[]
         {
-            Group("lost-coffer-cards", 0, EffectSelectionPolicy.ChooseOneOrSkip,
-                EffectPredictionScope.ImmediateOptionEffect, "LostCoffer card reward", ApplySilkenTressToOpeningReward(state, cardEffects),
-                bundleId: "lost-coffer.cards", bundleOrder: 0),
+            cards,
             Group("lost-coffer-potion", 1, EffectSelectionPolicy.OptionalClaim,
                 EffectPredictionScope.ImmediateOptionEffect, "LostCoffer potion reward", new[]
                 {
@@ -664,7 +666,7 @@ internal sealed partial class NeowEffectProjectionEngine
 
     private NeowEffectProjection ProjectScrollBoxes(ModelKey relicKey, NeowEffectWorkingState? state)
     {
-        if (state?.Authority.HasExactCharacterRewardPool != true ||
+        if (state?.Authority.HasCharacterPoolForBundles != true ||
             state.Authority.CharacterRewardPool is null)
         {
             return Unknown(relicKey, "character-reward-pool-required");
@@ -770,11 +772,11 @@ internal sealed partial class NeowEffectProjectionEngine
                                   state.Authority.PotionCapacity!.Value + 1;
         bool fullInventoryApplicationExact = vanillaOpeningInvariant || snapshotCanFitBoth;
         var items = new List<PredictedEffect> { capacity };
-        var excluded = new HashSet<ModelKey>();
+        var removedPositions = new HashSet<int>();
         for (int i = 0; i < 2; i++)
         {
             NeowEffectPotionSnapshot? potion = NeowRewardGenerator.CreatePotion(
-                state.Rng.NonCombatGeneration ?? state.Rng.CombatPotionGeneration, state.Authority.PotionPool!, excluded);
+                state.Rng.NonCombatGeneration ?? state.Rng.CombatPotionGeneration, state.Authority.PotionPool!, removedPositions);
             if (potion is null)
             {
                 // A selected rarity bucket with no eligible potion has no game-source
@@ -1097,10 +1099,11 @@ internal sealed partial class NeowEffectProjectionEngine
         bool includeFixedCards,
         int recursionDepth,
         bool executeNestedAutomaticEffects = true,
-        bool nonCombatStateKnown = true)
+        bool nonCombatStateKnown = true,
+        bool rewardsStateKnown = true)
     {
         var groups = new List<PredictedEffectGroup>();
-        if (state?.Authority.HasExactRelicBag != true || state.RelicBag is null)
+        if (!rewardsStateKnown || state?.Authority.HasExactRelicBag != true || !state.HasRelicBag)
         {
             if (includeFixedCards && state?.Authority.CharacterStrikeKey is not null && state.Authority.CharacterDefendKey is not null)
             {
@@ -1130,7 +1133,7 @@ internal sealed partial class NeowEffectProjectionEngine
                     advancedViewDetailLevel: EffectPresentationDetailLevel.Detailed,
                     diagnosticViewDetailLevel: EffectPresentationDetailLevel.Detailed,
                     compactSummaryKind: EffectCompactSummaryKind.FixedStarterPair));
-                EvidenceCode evidence = Evidence(relicKey, "relic-bag-unknown");
+                EvidenceCode evidence = Evidence(relicKey, rewardsStateKnown ? "relic-bag-unknown" : "earlier-reward-continuation-unavailable");
                 return NeowEffectProjection.Partial(relicKey, groups,
                     PredictionWarningCode.EffectSnapshotIncomplete, evidence) with
                 {
@@ -1138,12 +1141,13 @@ internal sealed partial class NeowEffectProjectionEngine
                         PredictionWarningCode.EffectSnapshotIncomplete,
                         evidence) with
                     {
+                        RewardsRng = BonesContinuationDomainState.Unknown(PredictionWarningCode.EffectSnapshotIncomplete, evidence),
                         NonCombatGenerationRng = UsesNonCombatGeneration
                             ? BonesContinuationDomainState.Unknown(PredictionWarningCode.EffectSnapshotIncomplete, evidence) : null
                     }
                 };
             }
-            return Unknown(relicKey, "ordered-relic-bag-required");
+            return Unknown(relicKey, rewardsStateKnown ? "ordered-relic-bag-required" : "earlier-reward-continuation-unavailable");
         }
 
         var nestedItems = new List<PredictedEffect>();
@@ -1156,7 +1160,7 @@ internal sealed partial class NeowEffectProjectionEngine
         for (int i = 0; i < count; i++)
         {
             EffectRelicRarity rarity = NeowRewardGenerator.RollRelicRarity(state.Rng.Rewards);
-            NeowEffectRelicSnapshot? pulled = NeowRewardGenerator.PullRelicWithFallback(state.RelicBag, rarity, eligibility);
+            NeowEffectRelicSnapshot? pulled = state.PullRelic(rarity, eligibility);
             if (pulled is null)
             {
                 EvidenceCode evidence = Evidence(relicKey, "opening-relic-eligibility-unavailable");

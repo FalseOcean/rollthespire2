@@ -14,7 +14,7 @@ internal sealed partial class InRunMapNodeDetails
         var row = new HBoxContainer { Name = "CardRewardHeading", MouseFilter = MouseFilterEnum.Pass,
             SizeFlagsHorizontal = SizeFlags.ExpandFill };
         row.AddThemeConstantOverride("separation", 8); column.AddChild(row);
-        var title = Text(heading, 14, true); title.MouseFilter = MouseFilterEnum.Ignore;
+        var title = Text(heading, DetailCaptionSize, true); title.MouseFilter = MouseFilterEnum.Ignore;
         row.AddChild(title);
         var offered = section.Choices.Where(choice => choice.Object?.Kind == GameContentKind.Card)
             .Select(choice => choice.Object!).ToArray();
@@ -38,6 +38,7 @@ internal sealed partial class InRunMapNodeDetails
         var scroll = new ScrollContainer { Name = "CardRewardScroll", MouseFilter = MouseFilterEnum.Ignore,
             SizeFlagsHorizontal = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Auto,
             VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        TrackHoverViewport(scroll, section);
         // Navigating the main results retires the old secondary anchor. It may
         // otherwise cover another group's newly exposed action after scrolling.
         scroll.GetHScrollBar().ValueChanged += _ =>
@@ -61,17 +62,22 @@ internal sealed partial class InRunMapNodeDetails
         if (item.UpgradeLevel > 0) name += "+" + (item.UpgradeLevel > 1 ? item.UpgradeLevel.ToString() : "");
         // Keep the existing native portrait and atomic name together. The group
         // scrolls at its natural width instead of clipping names or candidates.
-        var row = new IconWithLabel(24, Ui1TextRole.Meta) { Name = "CardRewardItem",
+        var row = new IconWithLabel(26, Ui1TextRole.Meta) { Name = "CardRewardItem",
             SizeFlagsHorizontal = SizeFlags.ShrinkBegin, MouseFilter = MouseFilterEnum.Ignore };
         row.AddThemeConstantOverride("separation", 5);
         row.Bind(_icons.Resolve(item.Key, item.Kind, IconVariant.Small), name, string.Empty, string.Empty);
         row.TooltipText = string.Empty;
+        StyleObjectRow(row);
+        return row;
+    }
+
+    private static void StyleObjectRow(IconWithLabel row)
+    {
         foreach (Control child in row.GetChildren().OfType<Control>())
         {
             child.MouseFilter = MouseFilterEnum.Ignore;
             if (child is Label label)
-            { MainPanelTheme.ApplyFont(label); label.AddThemeFontSizeOverride("font_size", 15); }
+            { MainPanelTheme.ApplyFont(label); label.AddThemeFontSizeOverride("font_size", DetailTextSize); }
         }
-        return row;
     }
 }

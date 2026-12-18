@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -32,7 +33,7 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
         try { return action(); } finally { gate.ReleaseMutex(); }
     }
     internal void WithLock(Action action) => WithLock(() => { action(); return true; });
-    private static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
+    private static string Hash(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes));
     internal void Observe(string path, byte[] bytes) => _observed[path] =
         (PlayerDataFiles.IsAccountFile(path) ? default : File.GetLastWriteTimeUtc(path), bytes.LongLength, Hash(bytes));
     internal void Forget(string path) => _observed.Remove(path);
@@ -77,19 +78,21 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
     internal void Save(QueryHistoryEntry history, SearchRecordRun? run, int slot)
     {
         string folder = Folder(history.Id);
-        var root = JsonSerializer.SerializeToNode(new SearchHistoryFile(history.WithoutResults(), run), json)!.AsObject();
         var objects = new HashSet<string>(StringComparer.Ordinal);
         var locations = _locations.TryGetValue(history.Id, out var existing)
             ? new Dictionary<string, string>(existing, StringComparer.Ordinal) : new(StringComparer.Ordinal);
         var added = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         HashSet<string>? receiptObjects = null;
-        JsonObject Store(JsonNode node)
+        string Store(ReadOnlySpan<byte> bytes)
         {
-            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(node, json);
+            // The DateTimeOffset converter can emit a literal '+' where the
+            // original JsonNode pass escaped it. Preserve existing content keys.
+            if (bytes.Contains((byte)'+'))
+                bytes = JsonSerializer.SerializeToUtf8Bytes(JsonSerializer.Deserialize<JsonElement>(bytes), json);
             string key = Hash(bytes);
             receiptObjects?.Add(key);
-            if (objects.Add(key) && !locations.ContainsKey(key)) added.Add(key, bytes);
-            return new JsonObject { ["$searchValue"] = key };
+            if (objects.Add(key) && !locations.ContainsKey(key)) added.Add(key, bytes.ToArray());
+            return key;
         }
         void PublishValues()
         {
@@ -111,23 +114,36 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
             foreach (string key in added.Keys) locations.Add(key, pack);
             added.Clear();
         }
-        void Pack(JsonNode? node)
+        // The serializer already produced validated UTF-8. Preserve every byte
+        // outside shared fields and pack each field's children before its parent.
+        ReadOnlyMemory<byte> Pack(ReadOnlyMemory<byte> source)
         {
-            if (node is JsonArray array)
+            var reader = new Utf8JsonReader(source.Span);
+            ArrayBufferWriter<byte>? output = null;
+            int copied = 0;
+            while (reader.Read())
             {
-                foreach (var item in array) Pack(item);
+                if (reader.TokenType != JsonTokenType.PropertyName || !SharedField(reader.GetString()!)) continue;
+                if (!reader.Read()) throw new InvalidDataException("IncompleteSearchField");
+                if (reader.TokenType == JsonTokenType.Null) continue;
+                int start = checked((int)reader.TokenStartIndex);
+                reader.Skip();
+                int end = checked((int)reader.BytesConsumed);
+                string key = Store(Pack(source[start..end]).Span);
+                output ??= new ArrayBufferWriter<byte>();
+                output.Write(source.Span[copied..start]);
+                output.Write("{\"$searchValue\":\""u8);
+                output.Advance(Encoding.ASCII.GetBytes(key, output.GetSpan(key.Length)));
+                output.Write("\"}"u8);
+                copied = end;
             }
-            else if (node is JsonObject obj)
-            {
-                foreach (var (name, value) in obj.ToArray())
-                {
-                    if (value is null) continue;
-                    Pack(value);
-                    if (SharedField(name)) obj[name] = Store(value);
-                }
-            }
+            if (output is null) return source;
+            output.Write(source.Span[copied..]);
+            return output.WrittenMemory;
         }
-        Pack(root);
+
+        var document = JsonSerializer.SerializeToUtf8Bytes(new SearchHistoryFile(history.WithoutResults(), run), json);
+        var root = JsonNode.Parse(Pack(document).Span)!.AsObject();
         PublishValues();
         var rows = root["History"]!["Results"]!.AsArray();
         foreach (var result in history.Results)
@@ -139,12 +155,10 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
                 objects.UnionWith(receipt.Objects);
                 continue;
             }
-            var row = JsonSerializer.SerializeToNode(result, json)!;
             receiptObjects = new(StringComparer.Ordinal);
-            Pack(row);
-            var reference = Store(row);
-            rows.Add(reference);
-            _receipts.AddOrUpdate(result, new(history.Id, result.SourceAssociation, reference["$searchValue"]!.GetValue<string>(), [.. receiptObjects]));
+            string key = Store(Pack(JsonSerializer.SerializeToUtf8Bytes(result, json)).Span);
+            rows.Add(new JsonObject { ["$searchValue"] = key });
+            _receipts.AddOrUpdate(result, new(history.Id, result.SourceAssociation, key, [.. receiptObjects]));
             receiptObjects = null;
         }
         PublishValues();
@@ -163,57 +177,84 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
         string path = StateFile(id, slot);
         byte[] state = PlayerDataFiles.ReadAllBytes(path);
         Observe(path, state);
-        var root = JsonNode.Parse(state)!.AsObject();
+        using var document = JsonDocument.Parse(state);
+        var root = document.RootElement;
         var locations = new Dictionary<string, string>(StringComparer.Ordinal);
-        var packed = new Dictionary<string, JsonNode>(StringComparer.Ordinal);
-        foreach (var item in root["Objects"]!.AsArray())
+        var packed = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var item in root.GetProperty("Objects").EnumerateArray())
         {
-            string pack = item!.GetValue<string>();
+            string pack = item.GetString() ?? throw new InvalidDataException("InvalidSearchValueFile");
             if (pack.Length != 64 || !pack.All(char.IsAsciiHexDigit)) throw new InvalidDataException("InvalidSearchValueFile");
             byte[] bytes = PlayerDataFiles.ReadAllBytes(Path.Combine(folder, pack + ".json"));
             if (Hash(bytes) != pack) throw new InvalidDataException("DamagedSearchValue");
-            foreach (var (key, value) in JsonNode.Parse(bytes)!.AsObject())
+            foreach (var entry in JsonSerializer.Deserialize<JsonElement>(bytes).EnumerateObject())
             {
+                string key = entry.Name;
                 locations.Add(key, pack);
-                packed.Add(key, value!);
+                packed.Add(key, entry.Value);
             }
         }
-        root.Remove("Objects");
-        var cache = new Dictionary<string, JsonNode>(StringComparer.Ordinal);
+        // Expand a shared value once per file. The final deserializer still
+        // creates independent instances for each result that references it.
+        var cache = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal);
         var reading = new HashSet<string>(StringComparer.Ordinal);
-        JsonNode Expand(JsonNode node, bool referenceField = false, bool resultRows = false)
+        var names = new Stack<HashSet<string>>();
+        JsonElement history = root.GetProperty("History");
+        ReadOnlyMemory<byte> Encode(JsonElement node)
         {
-            if (node is JsonObject obj)
+            var bytes = new ArrayBufferWriter<byte>();
+            using var writer = new Utf8JsonWriter(bytes);
+            Expand(writer, node);
+            writer.Flush();
+            return bytes.WrittenMemory;
+        }
+
+        void Expand(Utf8JsonWriter writer, JsonElement node, bool referenceField = false, bool resultRows = false)
+        {
+            if (node.ValueKind == JsonValueKind.Object)
             {
-                if (referenceField && obj.Count == 1 && obj["$searchValue"] is { } reference)
+                if (referenceField && node.TryGetProperty("$searchValue"u8, out var reference) &&
+                    reference.ValueKind != JsonValueKind.Null && node.EnumerateObject().Count() == 1)
                 {
-                    string key = reference.GetValue<string>();
+                    string key = reference.GetString() ?? throw new InvalidDataException("InvalidSearchValueReference");
                     if (key.Length != 64 || !key.All(char.IsAsciiHexDigit) || !reading.Add(key))
                         throw new InvalidDataException("InvalidSearchValueReference");
                     if (!cache.TryGetValue(key, out var value))
                     {
-                        cache[key] = value = Expand(packed[key]);
+                        var source = packed[key];
+                        if (source.ValueKind == JsonValueKind.Null) throw new InvalidDataException("InvalidSearchValueReference");
+                        cache[key] = value = Encode(source);
                     }
                     reading.Remove(key);
-                    return value.DeepClone();
+                    writer.WriteRawValue(value.Span, skipInputValidation: true);
+                    return;
                 }
-                foreach (var (name, child) in obj.ToArray())
+                // Preserve the previous JsonObject reader's duplicate-name rejection.
+                if (!names.TryPop(out var seen)) seen = new(StringComparer.Ordinal);
+                writer.WriteStartObject();
+                foreach (var property in node.EnumerateObject())
                 {
-                    if (child is null) continue;
-                    var expanded = Expand(child, SharedField(name), name == "Results" && ReferenceEquals(obj, root["History"]));
-                    if (!ReferenceEquals(child, expanded)) obj[name] = expanded;
+                    string name = property.Name;
+                    if (!seen.Add(name)) throw new InvalidDataException("DuplicateSearchProperty");
+                    if (name == "Objects" && node.Equals(root)) continue;
+                    writer.WritePropertyName(name);
+                    Expand(writer, property.Value, SharedField(name), name == "Results" && node.Equals(history));
                 }
+                writer.WriteEndObject();
+                seen.Clear();
+                names.Push(seen);
             }
-            else if (node is JsonArray array)
-                for (int i = 0; i < array.Count; i++)
-                {
-                    if (array[i] is not { } child) continue;
-                    var expanded = Expand(child, resultRows);
-                    if (!ReferenceEquals(child, expanded)) array[i] = expanded;
-                }
-            return node;
+            else if (node.ValueKind == JsonValueKind.Array)
+            {
+                writer.WriteStartArray();
+                foreach (var child in node.EnumerateArray()) Expand(writer, child, resultRows);
+                writer.WriteEndArray();
+            }
+            else node.WriteTo(writer);
         }
-        var file = Expand(root).Deserialize<SearchHistoryFile>(json) ?? throw new InvalidDataException("UnreadableSearchRecord");
+
+        var file = JsonSerializer.Deserialize<SearchHistoryFile>(Encode(root).Span, json) ??
+            throw new InvalidDataException("UnreadableSearchRecord");
         if (file.History?.Id != id) throw new InvalidDataException("SearchRecordIdentityMismatch");
         _locations[id] = locations;
         return file;

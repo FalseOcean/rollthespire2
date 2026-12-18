@@ -30,6 +30,8 @@ REQUIRED_FILES = {
     'tools/ProductionSearchHost/Main.cs',
     'Search/Selectivity/MapEvidence/provenance.json',
     'Search/Selectivity/MapEvidence/manifest.json',
+    'Search/Selectivity/MapEvidence/paired.json',
+    'tests/functional/Rt2FunctionalChecks/PairedMapEvidenceChecks.cs',
     'Search/Selectivity/MapEvidence/README.md',
     'LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md', 'README.zh-CN.md',
 }
@@ -161,6 +163,47 @@ if (evidence / 'provenance.json').is_file() and (evidence / 'manifest.json').is_
             failures.append(f'MapEvidence hash mismatch: {name}')
         elif expected_bytes is not None and path.stat().st_size != expected_bytes:
             failures.append(f'MapEvidence size mismatch: {name}')
+
+# The packed 3-Act tables are additional inputs. Keep the 12 original files
+# and their provenance checks above as the independent historical reference.
+if (evidence / 'paired.json').is_file():
+    tables = read_json(evidence / 'paired.json')
+    exporter = 'tests/functional/Rt2FunctionalChecks/PairedMapEvidenceChecks.cs'
+    if (tables.get('schema') != 'RT2.Maps.1' or tables.get('exporter') != exporter or
+            not all(tables.get(key) for key in ('scope', 'sampling', 'encoding')) or
+            tables.get('dimensions') != ['GuaranteedMonster', 'GuaranteedElite', 'GuaranteedRest', 'GuaranteedShop',
+                                         'GuaranteedUnknown', 'ForcedMonsterPrefix', 'ReachableMaxMonster',
+                                         'ReachableMaxElite', 'ReachableMaxRest', 'ReachableMaxShop', 'ReachableMaxUnknown']):
+        failures.append('MapEvidence paired schema or provenance mismatch')
+    expected_tables = {}
+    for rules, mode in [(110, 'mp'), (113, 'sp'), (113, 'mp')]:
+        for swarm in (False, True):
+            name = f"{rules}-{mode}-{'swarming' if swarm else 'a0'}.paired.br"
+            begin, count = (1146000000000, 65536) if rules == 110 else (0, 49152)
+            expected_tables[name] = {
+                'rules': f'Modern{rules}', 'players': [1] if mode == 'sp' else [2, 3, 4], 'swarming': swarm,
+                'begin': begin, 'endExclusive': begin + count, 'seeds': count,
+                'versions': (['0.111.0', '0.111.1', '0.112.0'] if rules == 110
+                             else ['0.113.0', '0.113.1', '0.114.0', '0.115.0']),
+                'source': 'manifest.json' if rules == 110 else 'Core/Prediction/Maps/BoundedActMap.cs',
+            }
+    entries = tables.get('files', [])
+    if (len(entries) != len(expected_tables) or {e.get('file') for e in entries} != set(expected_tables) or
+            {p.name for p in evidence.glob('*.paired.br')} != set(expected_tables)):
+        failures.append('MapEvidence paired manifest must cover exactly the six expected tables')
+    for entry in entries:
+        name = entry.get('file')
+        if name not in expected_tables:
+            continue
+        if not entry.get('sourceMethod') or any(entry.get(k) != v for k, v in expected_tables[name].items()):
+            failures.append(f'MapEvidence paired source or coverage mismatch: {name}')
+        path = evidence / name
+        if not path.is_file():
+            failures.append(f'MapEvidence paired resource missing: {name}')
+        elif path.stat().st_size != entry.get('bytes'):
+            failures.append(f'MapEvidence paired size mismatch: {name}')
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != entry.get('sha256', '').lower():
+            failures.append(f'MapEvidence paired hash mismatch: {name}')
 
 corpus = ROOT / 'tools/ProductionSearchHost/Corpus'
 corpus_manifest = corpus / 'v1/manifest.json'

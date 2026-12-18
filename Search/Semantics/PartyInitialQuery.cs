@@ -4,6 +4,7 @@ using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Prediction;
+using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Search.Contracts;
 
 namespace RolltheSpire2.Search.Semantics;
@@ -45,6 +46,11 @@ internal static class PartyInitialQuery
     internal static bool HasWorld(SearchQuery q) => q.EncounterQueues.Count > 0 || q.VariantBossBranches.Count > 0 || q.LegacyWorld.BossFilters.Count > 0 || q.LegacyWorld.BossOrdinalFilters.Count > 0;
     internal static CompiledSearch Compile(SearchQuery query, SearchContext context)
     {
+        if (query.TreasureRelics is { } chest)
+        {
+            if (!chest.IsPartyFirstChest) throw new ArgumentException("PartyTreasure.FirstChestOnly");
+            query = query with { TreasureRelics = chest with { Slots = chest.Slots.ToArray() } };
+        }
         var authored = query;
         var party = context.Party ?? throw new ArgumentException("Party.AuthorityMissing");
         if (query.Players.Count != party.Players.Count || context.Authority.PlayerSlotIndex != 0 ||
@@ -54,34 +60,32 @@ internal static class PartyInitialQuery
             context.Authority.WorldSnapshotFingerprint != party.World.SnapshotFingerprint ||
             context.Ascension != party.Players[0].Ascension || context.Detection.NormalizedVersion != party.Players[0].GameVersion)
             throw new ArgumentException("Party.ContextMismatch");
-        if (query.TransformationAggregate is not null || query.Players.Any(p => p.Conditions.TransformationAggregate is not null))
+        if (query.TransformationAggregate is not null || query.Players.Any(p => p.Conditions.TransformationAggregate is { IsAncientOnly: false }))
             throw new ArgumentException("Party.TransformationAggregateNotInScope");
-        if (query.MerchantRelicConditions.Count > 0 || query.Players.Any(p => p.Conditions.MerchantRelicConditions.Count > 0))
-            throw new ArgumentException(MerchantRelicCondition.UnsupportedCode);
         if (query.FishingRodDrawResearch || query.Players.Any(p => p.Conditions.FishingRodDrawResearch))
             throw new ArgumentException(FishingRodDrawResearch.UnsupportedCode);
         if (query.Players.Where((p, index) => p.Slot != index || p.Conditions.Players.Count > 0).Any())
             throw new ArgumentException("Party.InvalidOrderedSlotPredicate");
         bool elitePrefixConflict = ConjoinEliteResearch(query).Conflict;
         query = BindSharedConditions(query);
-        string empty = JsonSerializer.Serialize(SearchQuery.Empty);
         if (query.Players.Any(p => p.Conditions.CustomRun is not null))
             throw new ArgumentException("CustomRun.SharedConfigurationRequired");
         var personalAtSharedLevel = query with { CustomRun = null, Players = [], VariantBossBranches = [], EncounterQueues = [], StandardMaps = [], StandardMapRoutes = [], ElitePrefixResearch = null, EventSequenceConstraints = [],
+            TreasureRelics = null,
             FirstActUnknownEventPrefixCount = 0,
             FirstActUnknownMonsterPrefixCount = 0,
             LegacyWorld = query.LegacyWorld with { BossFilters = [], BossOrdinalFilters = [], AncientIdentityFilters = [] } };
-        if (JsonSerializer.Serialize(personalAtSharedLevel) != empty)
+        if (!personalAtSharedLevel.HasEmptyShape())
             throw new ArgumentException("Party.PersonalConditionsRequirePlayerSlot");
-        bool familyProjection = query.Players.Any(p => JsonSerializer.Serialize(p.Conditions) != empty) ||
-            JsonSerializer.Serialize(query with { Players = [], VariantBossBranches = [],
-                LegacyWorld = query.LegacyWorld with { BossFilters = [], BossOrdinalFilters = [] } }) != empty;
+        bool familyProjection = query.Players.Any(p => !p.Conditions.HasEmptyShape()) ||
+            !(query with { Players = [], VariantBossBranches = [],
+                LegacyWorld = query.LegacyWorld with { BossFilters = [], BossOrdinalFilters = [] } }).HasEmptyShape();
         if (familyProjection && query.Players.Any(p => p.SelectedOption is not null))
             throw new ArgumentException("Party.LegacySelectedOptionMustBeMigratedToPlayerConditions");
         var personal = query.Players.Select(p => SearchCompiler.CompilePlayer(p.Conditions,
             context with { Party = null, Authority = party.Players[p.Slot], CharacterKey = party.Players[p.Slot].Character.CharacterKey,
                 EvaluationAssumptions = new(CustomWorldRules.EffectiveAncientPremises(p.AncientPremises, context.AppliedCustomRun)) })).ToArray();
-        var shared = SearchCompiler.CompilePlayer(query with { Players = [] }, context with { Party = null });
+        var shared = SearchCompiler.CompilePlayer(query with { Players = [], TreasureRelics = null }, context with { Party = null });
         for (int slot = 0; slot < query.Players.Count; slot++)
         {
             var p = query.Players[slot];
@@ -99,12 +103,18 @@ internal static class PartyInitialQuery
             keys.Ban.Distinct().OrderBy(k => k.Serialized).ToArray());
         var normalized = query with
         {
+            TreasureRelics = query.TreasureRelics is { OrderMode: TreasureRelicOrderMode.PartyAll } row
+                ? row with { Slots = row.Slots.OrderBy(k => k!.Value.Serialized, StringComparer.Ordinal).ToArray() }
+                : query.TreasureRelics,
             EncounterQueues = shared.NormalizedQuery.EncounterQueues,
             StandardMapRoutes = shared.NormalizedQuery.StandardMapRoutes,
             ElitePrefixResearch = shared.NormalizedQuery.ElitePrefixResearch,
             Players = query.Players.Select(p => p with { Offers = Canonical(p.Offers),
                 Conditions = p.Conditions with { CombatCardExclusion = personal[p.Slot].NormalizedQuery.CombatCardExclusion,
-                    NeowOfferWhitelist = personal[p.Slot].NormalizedQuery.NeowOfferWhitelist },
+                    MerchantRelicConditions = personal[p.Slot].NormalizedQuery.MerchantRelicConditions,
+                    MerchantPotionConditions = personal[p.Slot].NormalizedQuery.MerchantPotionConditions,
+                    NeowOfferWhitelist = personal[p.Slot].NormalizedQuery.NeowOfferWhitelist,
+                    TransformationAggregate = personal[p.Slot].NormalizedQuery.TransformationAggregate },
                 SelectedOption = p.SelectedOption is { } plan ? plan with { Choices = plan.Choices.OrderBy(c => c.GroupId, StringComparer.Ordinal).ToArray() } : null,
                 Results = p.Results.DistinctBy(c => JsonSerializer.Serialize(c)).OrderBy(c => JsonSerializer.Serialize(c), StringComparer.Ordinal).ToArray() }).ToArray(),
             VariantBossBranches = query.VariantBossBranches.Select(b => b with { FirstBoss = Canonical(b.FirstBoss), SecondBoss = Canonical(b.SecondBoss) })
@@ -126,7 +136,8 @@ internal static class PartyInitialQuery
             var branches = normalized.VariantBossBranches.Where(b => b.Act == number).ToArray();
             var variant = branches.Where(b => b.VariantKey == act.ActKey).ToArray();
             if (branches.Length > 0 && variant.Length == 0) return false;
-            IEnumerable<ModelKey> first = party.World.Beta109Generation.PartyBossDiscoveryOverrides.TryGetValue(act.ActKey.Serialized, out var replacement)
+            if (!generation.CanResolveBoss(act)) return true;
+            IEnumerable<ModelKey> first = generation.ReplacementBoss(act) is { } replacement
                 ? new[] { replacement } : act.Bosses;
             return first.Any(boss =>
             {
@@ -143,14 +154,20 @@ internal static class PartyInitialQuery
             });
         }));
         bool unknownPrefixConflict = UnknownRoomPrefixRequirements.HasConflict(normalized);
-        impossible |= unknownPrefixConflict || elitePrefixConflict ||
+        bool tooManyChestGoals = normalized.TreasureRelics?.Count > party.Players.Count;
+        impossible |= tooManyChestGoals || unknownPrefixConflict || elitePrefixConflict ||
             personal.Any(p => p.Status == QueryNormalizationStatus.Impossible) || shared.Status == QueryNormalizationStatus.Impossible;
         return new CompiledSearch(authored, context, new(normalized, impossible ? QueryNormalizationStatus.Impossible : QueryNormalizationStatus.Legal, [], [], [],
                 (unknownPrefixConflict ? new[] { "UnknownRoomPrefix:EventMonsterConflict" } : [])
+                    .Concat(tooManyChestGoals ? ["PartyTreasure.MoreGoalsThanOffers"] : [])
                     .Concat(elitePrefixConflict ? ["ElitePrefixResearch:SharedCountsConflict"] : []).ToArray()),
             new(new(ResolvedCombatRewardRouteKind.NotApplicable, null, false, OrderedPartyAuthority.ObservationVersion)), false,
             OrderedPartyAuthority.Hash(party.Fingerprint + "|" + OpeningPremiseId + "|" + (PartyNeowQuery.HasTransactions(normalized) ? Core.Effects.PartyNeowAdmission.ObservationVersion : "") + "|" + JsonSerializer.Serialize(normalized, FingerprintJsonOptions) +
                 (query.CustomRun == null ? "" : "|CustomSeats=" + string.Join("|", personal.Select(p => p.SemanticFingerprint))) +
+                string.Concat(personal.Where(p => p.NormalizedQuery.MerchantRelicConditions.Count > 0)
+                    .Select(p => "|MerchantRelic:P" + p.Context.Authority.PlayerSlotIndex + ":" + p.SemanticFingerprint)) +
+                string.Concat(personal.Where(p => p.NormalizedQuery.MerchantPotionConditions is not null)
+                    .Select(p => "|MerchantPotion:P" + p.Context.Authority.PlayerSlotIndex + ":" + p.SemanticFingerprint)) +
                 string.Concat(personal.Where(p => p.NormalizedQuery.CombatCardExclusion is { IsEmpty: false })
                     .Select(p => "|CardIdentity:P" + p.Context.Authority.PlayerSlotIndex + ":" + p.Context.Authority.CardIdentityFingerprint))))
             { PlayerSearches = personal.Append(shared).ToArray(), UsesPartyFamilyProjection = familyProjection };
@@ -188,11 +205,6 @@ internal static class PartyInitialQuery
                 variants.AddRange(alternatives);
             }
         }
-        var identities = sources.SelectMany(q => q.LegacyWorld.AncientIdentityFilters).ToList();
-        // Options remain attached to their player and their exact Ancient branch.
-        foreach (var p in query.Players)
-            foreach (var group in p.Conditions.AncientBranches.GroupBy(b => b.Act))
-                identities.Add(new(group.Key, new(group.Select(b => b.AncientKey).Distinct().ToArray(), [], [])));
         return query with
         {
             VariantBossBranches = Unique(variants),
@@ -206,7 +218,7 @@ internal static class PartyInitialQuery
             {
                 BossFilters = Unique(sources.SelectMany(q => q.LegacyWorld.BossFilters)),
                 BossOrdinalFilters = Unique(sources.SelectMany(q => q.LegacyWorld.BossOrdinalFilters)),
-                AncientIdentityFilters = Unique(identities)
+                AncientIdentityFilters = SharedAncientIdentities(query)
             },
             Players = query.Players.Select(p => p with { Conditions = p.Conditions with
             {
@@ -219,6 +231,18 @@ internal static class PartyInitialQuery
                 LegacyWorld = p.Conditions.LegacyWorld with { BossFilters = [], BossOrdinalFilters = [], AncientIdentityFilters = [] }
             } }).ToArray()
         };
+    }
+
+    // Every seat sees the same Ancient. The options and any Sea Glass target
+    // remain attached to the seat and the branch that requested them.
+    internal static ActModelKeySetFilter[] SharedAncientIdentities(SearchQuery query)
+    {
+        var identities = query.LegacyWorld.AncientIdentityFilters
+            .Concat(query.Players.SelectMany(p => p.Conditions.LegacyWorld.AncientIdentityFilters)).ToList();
+        foreach (var p in query.Players)
+            foreach (var group in p.Conditions.AncientBranches.GroupBy(b => b.Act))
+                identities.Add(new(group.Key, new(group.Select(b => b.AncientKey).Distinct().ToArray(), [], [])));
+        return identities.DistinctBy(v => JsonSerializer.Serialize(v)).ToArray();
     }
 
     private static (ElitePrefixResearchCondition? Condition, bool Conflict) ConjoinEliteResearch(SearchQuery query)
@@ -267,7 +291,7 @@ internal static class PartyInitialQuery
         }
         SearchQueryEvaluation Slot(int act, int ordinal, ModelKeySetFilter keys)
         {
-            if (ordinal == 2 && (act != 3 || observation.Ascension < 10))
+            if (ordinal == 2 && (act != 3 || observation.Ascension < 10) && !observation.Bosses.Any(b => b.Act == act && b.Ordinal == ordinal))
                 return SearchQueryEvaluation.NoMatch("Party.SecondBossAbsent");
             var boss = observation.Bosses.FirstOrDefault(b => b.Act == act && b.Ordinal == ordinal);
             if (boss is null || (!boss.SearchIdentityReplayable && boss.IdentityPrecision != PredictionPrecision.Exact)) return MissingBoss(act, ordinal);

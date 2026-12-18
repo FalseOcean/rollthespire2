@@ -93,6 +93,11 @@ public sealed class Xoshiro256StarStar
         shuffleRng.UnstableShuffle(values);
     }
 
+    // A bucket belonging to another player or to the shared bag contributes
+    // only its parent-stream consumption when reconstructing this player's bag.
+    internal void ConsumeUnstableShuffle(int count, RngSemanticProfileId semanticProfile) =>
+        Advance(RuntimeProfilePolicies.UsesChildStreamShuffle(semanticProfile) ? 1 : Math.Max(0, count - 1));
+
     public void UnstableShuffle<T>(IList<T> values)
     {
         ArgumentNullException.ThrowIfNull(values);

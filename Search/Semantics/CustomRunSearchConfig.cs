@@ -11,7 +11,8 @@ public sealed record CustomRunSearchConfig(string BaseMode, CustomRunModifier[] 
     internal bool ChangesRules => Modifiers.Length > 0 || !string.Equals(BaseMode, "Standard", StringComparison.OrdinalIgnoreCase);
     public bool Has(string id) => Modifiers.Any(modifier => modifier.Id == id);
     internal bool PausesCombatRewardFilters => Has("BIG_GAME_HUNTER");
-    internal bool ClearsStarterDeck => Modifiers.Any(m => m.Id is "DRAFT" or "SEALED_DECK" or "INSANITY");
+    internal static bool ClearsDeck(string id) => id is "DRAFT" or "SEALED_DECK" or "INSANITY";
+    internal bool ClearsStarterDeck => Modifiers.Any(m => ClearsDeck(m.Id));
     internal bool AllowsBagRelic(ModelKey key) => key.Entry switch
     {
         "JUZU_BRACELET" => !Has("DEADLY_EVENTS"),

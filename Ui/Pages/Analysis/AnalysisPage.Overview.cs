@@ -3,6 +3,8 @@ using RolltheSpire2.Ui.Tooltips;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.Relics;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Seed;
+using RolltheSpire2.Core.World.Beta109;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Presentation.Ui1;
 using RolltheSpire2.Presentation.Localization;
@@ -47,7 +49,18 @@ internal sealed partial class AnalysisPage
         SeenMap(act) is { } observed && ModelKey.TryParseExact(observed.Act, out var liveAct) ? liveAct :
         LastFacts?.World?.SelectedActs.ElementAtOrDefault(act - 1) is { IsValid: true } selected ? selected :
         _viewModel?.EncounterSequences.FirstOrDefault(a => a.Act == act)?.ActKey ??
-        _viewModel?.EventPoolSequenceDomain.Items.FirstOrDefault(a => a.Act == act)?.ActKey ?? default;
+        _viewModel?.EventPoolSequenceDomain.Items.FirstOrDefault(a => a.Act == act)?.ActKey ?? ProjectActKey(act);
+
+    // The act_selection stream precedes room generation. Missing later
+    // room inputs need not erase a known earlier map.
+    private ModelKey ProjectActKey(int act)
+    {
+        if (LastRequest?.Authority.WorldAuthority?.Beta109Generation is not { } generation ||
+            LastFacts?.CanonicalSeed is not { Length: > 0 } seed) return default;
+        ulong root = LastRequest.TrustedRootHashInput?.RootHash ?? XxHash64.HashUtf8(seed, 0UL);
+        return Beta109WorldSnapshotProjector.TryGetSelectedAct(generation, root, seed, act, out var key)
+            ? key : default;
+    }
 
     private void RenderActTab(int index)
     {
@@ -77,7 +90,7 @@ internal sealed partial class AnalysisPage
             float previewWidth = (row.GetChildCount() - 1) * 25;
             float available = Math.Max(0, row.Size.X - previewWidth);
             caption.CustomMinimumSize = new Vector2(Math.Min(textWidth, available), 0);
-            SearchTooltip.Set(button, textWidth > available ? title : string.Empty);
+            UiTooltip.Set(button, textWidth > available ? title : string.Empty);
         }
         row.Resized += FitCaption;
         caption.ThemeChanged += FitCaption;
@@ -97,7 +110,7 @@ internal sealed partial class AnalysisPage
                 Icon(entry.RelicDisplay.ModelKey, GameContentKind.Relic, IconVariant.Small);
             return;
         }
-        if (index == 0 && !HasCustomOpeningCards)
+        if (index == 0 && !HasCustomCombatRewards)
             foreach (var choice in _viewModel.NeowChoices.OrderBy(c => c.SlotIndex)) Icon(choice.RelicKey, GameContentKind.Relic, IconVariant.Small);
         else if (index > 0)
         {
@@ -108,28 +121,45 @@ internal sealed partial class AnalysisPage
             Icon(boss.BossDisplay.ModelKey, GameContentKind.Encounter, IconVariant.WorldCompendiumBossIcon);
     }
 
-    private const int EncounterTileWidth = 136, EncounterTileHeight = 116, EncounterGap = 8;
     private readonly HashSet<(int Act, bool Elite)> _expandedEncounters = [];
+
+    private Button QueueTile(Control art, int ordinal, string name)
+    {
+        var tile = _palette.Button("");
+        tile.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        tile.CustomMinimumSize = new Vector2(0, 53);
+        tile.AccessibilityName = $"{ordinal}. {name}";
+        var row = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        row.AddThemeConstantOverride("separation", 7);
+        tile.AddChild(row);
+        row.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        row.OffsetLeft = 6; row.OffsetRight = -6;
+        art.MouseFilter = MouseFilterEnum.Ignore;
+        art.SizeFlagsVertical = SizeFlags.ShrinkCenter;
+        row.AddChild(art);
+        var column = WColumn();
+        column.MouseFilter = MouseFilterEnum.Ignore;
+        column.SizeFlagsVertical = SizeFlags.ShrinkCenter;
+        column.AddThemeConstantOverride("separation", 0);
+        row.AddChild(column);
+        foreach (var label in new[] { _palette.Label(ordinal.ToString("D2"), 12, secondary: true), _palette.Label(name, 15) })
+        {
+            label.MouseFilter = MouseFilterEnum.Ignore;
+            label.ClipText = true;
+            label.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+            column.AddChild(label);
+        }
+        return tile;
+    }
 
     private Control WQueueTile(ModelKey encounter, bool elite, int ordinal, string name)
     {
-        var tile = _palette.Button("");
-        tile.Name = "Encounter" + ordinal;
-        tile.CustomMinimumSize = new Vector2(EncounterTileWidth, EncounterTileHeight);
-        tile.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
         var artwork = new TextureRect { Texture = VerticalMapView.ResolveRoomIcon(elite ? MapPointType.Elite : MapPointType.Monster),
-            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
-            MouseFilter = MouseFilterEnum.Ignore };
-        tile.AddChild(artwork); artwork.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        artwork.OffsetLeft = 5; artwork.OffsetRight = -5; artwork.OffsetTop = 21; artwork.OffsetBottom = -4;
-        var number = new Label { Text = ordinal.ToString(), Position = new Vector2(6, 1),
-            Size = new Vector2(28, 20), MouseFilter = MouseFilterEnum.Ignore };
-        number.AddThemeFontSizeOverride("font_size", 15);
-        tile.AddChild(number);
-        tile.AccessibilityName = $"{ordinal}. {name}";
-        tile.MouseEntered += () => _tooltipHost.ShowText(tile, tile.AccessibilityName);
-        tile.MouseExited += () => _tooltipHost.Dismiss(tile);
-        tile.TreeExiting += () => _tooltipHost.Dismiss(tile);
+            CustomMinimumSize = new Vector2(52, 42), ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered };
+        var tile = QueueTile(artwork, ordinal, name);
+        tile.Name = "Encounter" + ordinal;
+        UiTooltip.BindPreview(tile, tile.AccessibilityName);
         tile.Ready += async () =>
         {
             var texture = await _encounterPortraits.Get(encounter);
@@ -140,25 +170,10 @@ internal sealed partial class AnalysisPage
 
     private Button WEventTile(EventPoolSequenceEntryViewModel entry)
     {
-        var tile = _palette.Button("");
-        tile.CustomMinimumSize = new Vector2(88, 110);
-        tile.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        var column = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
-        column.AddThemeConstantOverride("separation", 2);
-        var margin = new MarginContainer { MouseFilter = MouseFilterEnum.Ignore };
-        margin.AddThemeConstantOverride("margin_left", 4); margin.AddThemeConstantOverride("margin_right", 4);
-        margin.AddThemeConstantOverride("margin_top", 4); margin.AddThemeConstantOverride("margin_bottom", 4);
-        tile.AddChild(margin); margin.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); margin.AddChild(column);
         var artwork = new EventThumbnailView(_eventThumbnails.Resolve(entry.EventDisplay.ModelKey),
-            new Vector2(80, 80), EventThumbnailPresentation.PickerSquareCrop)
-        { MouseFilter = MouseFilterEnum.Ignore, SizeFlagsHorizontal = SizeFlags.ShrinkCenter };
-        column.AddChild(artwork);
-        var ordinal = new Label { Text = entry.Ordinal.ToString("D2"), HorizontalAlignment = HorizontalAlignment.Center,
-            MouseFilter = MouseFilterEnum.Ignore };
-        ordinal.AddThemeFontSizeOverride("font_size", 16); column.AddChild(ordinal);
-        tile.MouseEntered += () => ShowEventTooltip(tile, entry);
-        tile.MouseExited += () => _tooltipHost.Dismiss(tile);
-        tile.TreeExiting += () => _tooltipHost.Dismiss(tile);
+            new Vector2(41, 41), EventThumbnailPresentation.PickerSquareCrop);
+        var tile = QueueTile(artwork, entry.Ordinal, entry.EventDisplay.DisplayName);
+        UiTooltip.BindPreview(tile, entry.EventDisplay.DisplayName, () => EventPreview(entry));
         return tile;
     }
 
@@ -173,21 +188,32 @@ internal sealed partial class AnalysisPage
         if (IsInstanceValid(_normalQueueSurface)) _normalQueueSurface!.Visible = visible;
     }
 
-    private void PopulateCombatDetails(int act, MapPrediction? map)
+    private void PopulateCombatDetails(int act)
     {
         if (_combatSurface is null || !IsInstanceValid(_combatSurface) || !_combatSurface.IsInsideTree()) return;
         var body = _combatSurface; WClear(body);
-        var bosses = new HBoxContainer(); bosses.AddThemeConstantOverride("separation", 16); body.AddChild(bosses);
+        ShowWorldGoals(body, act);
+        var overview = new HBoxContainer { Name = "CombatOverview" };
+        overview.AddThemeConstantOverride("separation", 12);
+        body.AddChild(overview);
+        var bosses = new VBoxContainer { CustomMinimumSize = new(act == 3 ? 315 : 230, 0) };
+        bosses.AddThemeConstantOverride("separation", 5);
+        overview.AddChild(bosses);
         var actBosses = _viewModel!.BossDomain.Items.Where(b => b.Act == act).OrderBy(b => b.Ordinal).ToArray();
         var bossTitle = WLabel(Text("predictor.boss"), true);
         bossTitle.AutowrapMode = TextServer.AutowrapMode.Off;
         bossTitle.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
+        bossTitle.CustomMinimumSize = new(0, 38);
         bosses.AddChild(bossTitle);
         if (actBosses.Length == 0 || LastRequest?.Ascension >= 10 && LastFacts?.World?.SelectedActs.Count == act && actBosses.Length == 1)
             bosses.AddChild(WNote(WorldIssueText(_viewModel.BossDomain.IssueCode, actBosses.Length == 0
                 ? "predictor.world.boss_unknown" : "predictor.world.second_boss_unknown")));
-        var bossIdentities = new HBoxContainer { Name = "BossIdentities", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        bossIdentities.AddThemeConstantOverride("separation", 16); bosses.AddChild(bossIdentities);
+        // Journey has two separate destinations with long encounter names.
+        BoxContainer bossIdentities = OverviewActKey(act).Entry == "THINGS_JOURNEY"
+            ? new VBoxContainer() : new HBoxContainer();
+        bossIdentities.Name = "BossIdentities";
+        bossIdentities.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        bossIdentities.AddThemeConstantOverride("separation", 6); bosses.AddChild(bossIdentities);
         for (int index = 0; index < actBosses.Length; index++)
         {
             var boss = actBosses[index];
@@ -200,13 +226,37 @@ internal sealed partial class AnalysisPage
                 number.SizeFlagsHorizontal = SizeFlags.Fill;
                 row.AddChild(number);
             }
-            row.AddChild(WObject(boss.BossDisplay.ModelKey, GameContentKind.Encounter,
-                boss.BossDisplay.DisplayName, 38));
+            bool dominion = HasDreadWorld && boss.Ordinal == (act == 3 ? 2 : 1) &&
+                boss.IdentityPrecision == Core.Prediction.PredictionPrecision.Exact;
+            string title = dominion ? _uiText!.Format("predictor.dread.dominion", boss.BossDisplay.DisplayName)
+                : boss.BossDisplay.DisplayName;
+            row.AddChild(WObject(boss.BossDisplay.ModelKey, GameContentKind.Encounter, title, 38));
         }
-        var eliteColumn = WColumn(); eliteColumn.Name = "EliteQueueSection"; body.AddChild(eliteColumn);
+        var eliteColumn = WColumn(); eliteColumn.Name = "EliteQueueSection";
+        overview.AddChild(new VSeparator());
+        overview.AddChild(eliteColumn);
         var normalColumn = WColumn(); normalColumn.Name = "NormalQueueSection"; body.AddChild(normalColumn);
         _eliteQueueSurface = eliteColumn; _normalQueueSurface = normalColumn;
         UpdateCombatQueueVisibility(act);
+        if (act == 3 && OverviewActKey(act).Entry == "THINGS_JOURNEY" &&
+            LastFacts?.World?.TrainSeed is { } root &&
+            LastRequest?.Authority.WorldAuthority?.Beta109Generation?.OrderedActCatalog
+                .FirstOrDefault(a => a.ActKey.Entry == "THINGS_JOURNEY")?.Train is { } train)
+        {
+            var rail = WColumn();
+            rail.Name = "JourneyTrainQueues";
+            body.AddChild(rail);
+            WTitle(rail, "predictor.train.title");
+            rail.AddChild(WNote(Text("query.encounter.train_hint")));
+            void Line(string key, IEnumerable<ModelKey> keys, GameContentKind kind)
+            {
+                var names = keys.Select((k,i) => $"{i + 1}. {_contentNames!.Resolve(k, kind)}").ToArray();
+                if (names.Length > 0) rail.AddChild(WLabel(Text("query.encounter.kind." + key) + "  " + string.Join("   ", names)));
+            }
+            Line("TrainEvent", train.EventOrder(root), GameContentKind.Event);
+            Line("TrainNormal", train.Encounters(root, false).Take(Math.Max(5, train.Normal.Length)), GameContentKind.Encounter);
+            Line("TrainElite", train.Encounters(root, true).Take(Math.Max(5, train.Elite.Length)), GameContentKind.Encounter);
+        }
         var sequence = _viewModel.EncounterSequences.FirstOrDefault(a => a.Act == act);
         if (sequence is null || sequence.Normal.Count == 0 && sequence.Elite.Count == 0 &&
             !string.IsNullOrEmpty(sequence.IssueCode))
@@ -217,20 +267,20 @@ internal sealed partial class AnalysisPage
         }
         if (sequence.Precision != RolltheSpire2.Core.Prediction.PredictionPrecision.Exact)
             normalColumn.AddChild(WLabel(Text("predictor.encounter_partial")));
-        int elites = map is null ? sequence.Elite.Count : new MapRouteSet(map, MapPointType.Elite).Value + 1;
-        int monsters = map is null ? sequence.Normal.Count : new MapRouteSet(map, MapPointType.Monster).Value;
-        AddEncounterQueue(eliteColumn, sequence.Elite, act, true, Math.Min(5, elites));
-        AddEncounterQueue(normalColumn, sequence.Normal, act, false, monsters);
+        var header = new HBoxContainer();
+        eliteColumn.AddChild(header);
+        WTitle(header, "predictor.elite_sequence");
+        AddEncounterQueue(eliteColumn, sequence.Elite, act, true, header);
+        AddEncounterQueue(normalColumn, sequence.Normal, act, false, header);
     }
 
     private void AddEncounterQueue(VBoxContainer column, IReadOnlyList<EncounterSequenceEntryViewModel> entries,
-        int act, bool elite, int previewLimit)
+        int act, bool elite, HBoxContainer header)
     {
-        var header = new HBoxContainer();
-        column.AddChild(header);
-        WTitle(header, elite ? "predictor.elite_sequence" : "predictor.combat_sequence");
+        column.AddThemeConstantOverride("separation", 5);
         if (entries.Count == 0)
         {
+            if (!elite) WTitle(column, "predictor.combat_sequence");
             column.AddChild(WNote(Text("predictor.world.queue_empty")));
             return;
         }
@@ -238,19 +288,28 @@ internal sealed partial class AnalysisPage
         var expand = WAction("predictor.encounters.show_all");
         expand.Name = prefix + "QueueExpand";
         header.AddChild(expand);
-        var tiles = new HFlowContainer { Name = prefix + "Preview", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        tiles.AddThemeConstantOverride("h_separation", EncounterGap);
-        tiles.AddThemeConstantOverride("v_separation", EncounterGap);
+        HSeparator? divider = null;
+        if (!elite)
+        {
+            divider = new HSeparator { Name = "NormalQueueDivider", MouseFilter = MouseFilterEnum.Ignore };
+            RolltheSpire2.Ui.Theme.MainPanelTheme.ApplySeparator(divider);
+            column.AddChild(divider);
+        }
+        var tiles = new GridContainer { Name = prefix + "Preview", Columns = 3, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        tiles.AddThemeConstantOverride("h_separation", 6);
+        tiles.AddThemeConstantOverride("v_separation", 5);
         column.AddChild(tiles);
         var key = (act, elite);
         void Layout()
         {
-            int fits = Math.Max(1, (int)((tiles.Size.X + EncounterGap) / (EncounterTileWidth + EncounterGap)));
-            int preview = Math.Min(fits, previewLimit);
+            int preview = elite ? 3 : 0;
             bool expanded = _expandedEncounters.Contains(key);
+            if (divider is not null) divider.Visible = expanded;
             expand.Visible = entries.Count > preview;
-            expand.Text = Text(expanded ? "predictor.collapse" : "predictor.encounters.show_all");
+            expand.Text = elite ? Text(expanded ? "predictor.collapse" : "predictor.encounters.show_all")
+                : Text("predictor.combat_sequence") + (expanded ? " ▴" : " ▾");
             int shown = expanded ? entries.Count : Math.Min(entries.Count, preview);
+            tiles.Visible = shown > 0;
             for (int i = tiles.GetChildCount(); i < shown; i++)
             {
                 var entry = entries[i];
@@ -259,7 +318,6 @@ internal sealed partial class AnalysisPage
             for (int i = 0; i < tiles.GetChildCount(); i++) tiles.GetChild<Control>(i).Visible = i < shown;
         }
         expand.Pressed += () => { if (!_expandedEncounters.Remove(key)) _expandedEncounters.Add(key); Layout(); };
-        tiles.Resized += Layout;
         Layout();
     }
 }

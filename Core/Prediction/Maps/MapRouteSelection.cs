@@ -13,9 +13,19 @@ internal sealed class MapRouteCommitment
         : this(map, coordinates, []) { }
 
     internal MapRouteCommitment(MapPrediction map, IEnumerable<MapPosition> coordinates, IReadOnlyList<MapPosition> walked)
+        : this(map, coordinates, walked, null, false) { }
+
+    internal MapRouteCommitment(MapPrediction map, IEnumerable<MapPosition> coordinates, IReadOnlyList<MapPosition> walked,
+        int wingedBootsUses, bool freeTravel)
+        : this(map, coordinates, walked, (int?)wingedBootsUses, freeTravel) { }
+
+    private MapRouteCommitment(MapPrediction map, IEnumerable<MapPosition> coordinates, IReadOnlyList<MapPosition> walked,
+        int? wingedBootsUses, bool freeTravel)
     {
         var copy = coordinates.ToArray();
-        if (!new MapRouteSet(map).AllowsObservedPrefix(copy, walked)) throw new ArgumentException("Not a complete map route.");
+        var routes = new MapRouteSet(map);
+        if (!(wingedBootsUses is { } uses ? routes.AllowsObservedPrefix(copy, walked, uses, freeTravel)
+            : routes.AllowsObservedPrefix(copy, walked))) throw new ArgumentException("Not a complete map route.");
         Map = map;
         Coordinates = Array.AsReadOnly(copy);
     }
@@ -27,7 +37,7 @@ internal sealed class MapRouteCommitment
 /// Counts and ranks optimal paths instead of materializing an exponential route list.
 /// Start is the unique lowest-row node; destination is the terminal Boss (including second Boss).
 /// </summary>
-internal sealed class MapRouteSet
+internal sealed partial class MapRouteSet
 {
     private readonly MapPredictionPoint[] _nodes;
     private readonly Dictionary<MapPosition, int> _indices;
@@ -102,6 +112,32 @@ internal sealed class MapRouteSet
         return true;
     }
 
+    internal bool AllowsObservedPrefix(IReadOnlyList<MapPosition> path, IReadOnlyList<MapPosition> walked,
+        int wingedBootsUses, bool freeTravel) => RemainingBoots(path, walked, wingedBootsUses, freeTravel) is not null;
+
+    internal int? RemainingBoots(IReadOnlyList<MapPosition> path, IReadOnlyList<MapPosition> walked,
+        int wingedBootsUses, bool freeTravel)
+    {
+        ValidateWingedBootsUses(wingedBootsUses);
+        if (path.Count < 2 || path[0] != _nodes[0].Position || path[^1] != _nodes[_end].Position) return null;
+        int prefix = WalkedPrefixLength(path, walked);
+        if (prefix < 0) return null;
+        int previous = 0;
+        for (int p = 1; p < path.Count; p++)
+        {
+            if (!_indices.TryGetValue(path[p], out int next) || next <= previous || path[p].Row <= path[p - 1].Row)
+                return null;
+            if (p >= prefix)
+            {
+                int spent = TravelCost(previous, next, wingedBootsUses, freeTravel);
+                if (spent < 0) return null;
+                wingedBootsUses -= spent;
+            }
+            previous = next;
+        }
+        return wingedBootsUses;
+    }
+
     internal static int WalkedPrefixLength(IReadOnlyList<MapPosition> path, IReadOnlyList<MapPosition> walked)
     {
         if (walked.Count == 0) return 0;
@@ -124,9 +160,7 @@ internal sealed class MapRouteSet
 
     public MapPosition[] MatchFrom(IReadOnlyList<MapStrokePoint> stroke, IReadOnlyList<MapPosition> walked)
     {
-        if (stroke.Count < 2 || stroke.Any(p => !double.IsFinite(p.Column) || !double.IsFinite(p.Row)))
-            throw new ArgumentException("A finite stroke with at least two points is required.");
-        var desired = _nodes.Select(p => p.Position.Row).Distinct().ToDictionary(r => r, r => DesiredColumn(stroke, r));
+        var desired = DesiredColumns(stroke);
         var cost = Enumerable.Repeat(double.PositiveInfinity, _nodes.Length).ToArray();
         var chosen = new int[_nodes.Length];
         for (int i = _nodes.Length - 1; i >= 0; i--)
@@ -149,6 +183,92 @@ internal sealed class MapRouteSet
         }
         while (cursor != _end) { cursor = chosen[cursor]; path.Add(_nodes[cursor].Position); }
         return path.ToArray();
+    }
+
+    internal MapPosition[] MatchFrom(IReadOnlyList<MapStrokePoint> stroke, IReadOnlyList<MapPosition> walked,
+        int wingedBootsUses, bool freeTravel)
+    {
+        ValidateWingedBootsUses(wingedBootsUses);
+        var desired = DesiredColumns(stroke);
+        var path = new List<MapPosition> { _nodes[0].Position };
+        int cursor = 0;
+        for (int i = 0; i < walked.Count; i++)
+        {
+            var position = walked[i];
+            if (i == 0 && position == path[0]) continue;
+            if (!_indices.TryGetValue(position, out int next) || position.Row <= path[^1].Row) return [];
+            cursor = next;
+            path.Add(position);
+        }
+
+        // The same node can have different suffixes depending on how many
+        // charges remain. The fixed historical prefix costs no charges here.
+        var byRow = _nodes.Select((point, index) => (point, index)).ToLookup(pair => pair.point.Position.Row, pair => pair.index);
+        // A short stroke asks us to complete the rest of the route. Never
+        // spend a charge merely to stay near the last column beyond the pen.
+        double low = stroke.Min(p => p.Row) - .5, high = stroke.Max(p => p.Row) + .5;
+        var suffixes = new (double Cost, int Uses, double Extension, int Next)[_nodes.Length, wingedBootsUses + 1];
+        for (int i = _nodes.Length - 1; i >= cursor; i--)
+        {
+            var position = _nodes[i].Position;
+            double own = Math.Pow(position.Column - desired[position.Row], 2);
+            bool outside = wingedBootsUses > 0 && !freeTravel && (position.Row < low || position.Row > high);
+            double drawn = outside ? 0 : own;
+            double extension = outside ? own : 0;
+            var children = _nodes[i].Children.Select(point => _indices[point]);
+            var nextRow = byRow[position.Row + 1];
+            var next = (freeTravel ? nextRow : wingedBootsUses == 0 ? children : children.Union(nextRow)).Order().ToArray();
+            for (int uses = 0; uses <= wingedBootsUses; uses++)
+            {
+                var best = (Cost: double.PositiveInfinity, Uses: int.MaxValue, Extension: double.PositiveInfinity, Next: -1);
+                if (i == _end) best = (drawn, 0, extension, -1);
+                else foreach (int child in next)
+                {
+                    int spent = TravelCost(i, child, uses, freeTravel);
+                    if (spent < 0) continue;
+                    var suffix = suffixes[child, uses - spent];
+                    if (double.IsPositiveInfinity(suffix.Cost)) continue;
+                    double cost = drawn + suffix.Cost;
+                    double extra = extension + suffix.Extension;
+                    int totalUses = spent + suffix.Uses;
+                    if (cost < best.Cost - 1e-9 || Math.Abs(cost - best.Cost) <= 1e-9 &&
+                        (totalUses < best.Uses || totalUses == best.Uses && extra < best.Extension - 1e-9))
+                        best = (cost, totalUses, extra, child);
+                }
+                suffixes[i, uses] = best;
+            }
+        }
+        if (double.IsPositiveInfinity(suffixes[cursor, wingedBootsUses].Cost)) return [];
+        while (cursor != _end)
+        {
+            int next = suffixes[cursor, wingedBootsUses].Next;
+            wingedBootsUses -= TravelCost(cursor, next, wingedBootsUses, freeTravel);
+            path.Add(_nodes[next].Position);
+            cursor = next;
+        }
+        return path.ToArray();
+    }
+
+    private static void ValidateWingedBootsUses(int uses)
+    {
+        if (uses is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(uses));
+    }
+
+    private int TravelCost(int previous, int next, int uses, bool freeTravel)
+    {
+        var target = _nodes[next].Position;
+        bool line = _nodes[previous].Children.Contains(target);
+        if (!freeTravel && line) return 0;
+        if (target.Row != _nodes[previous].Position.Row + 1) return -1;
+        if (line) return 0;
+        return uses > 0 ? 1 : freeTravel ? 0 : -1;
+    }
+
+    private Dictionary<int, double> DesiredColumns(IReadOnlyList<MapStrokePoint> stroke)
+    {
+        if (stroke.Count < 2 || stroke.Any(p => !double.IsFinite(p.Column) || !double.IsFinite(p.Row)))
+            throw new ArgumentException("A finite stroke with at least two points is required.");
+        return _nodes.Select(p => p.Position.Row).Distinct().ToDictionary(r => r, r => DesiredColumn(stroke, r));
     }
 
     // Row intersections, averaged for loops. Reversing the stroke has the same samples.

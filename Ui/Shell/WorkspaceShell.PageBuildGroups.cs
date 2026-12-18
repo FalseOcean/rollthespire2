@@ -55,9 +55,7 @@ internal sealed partial class WorkspaceShell
             foreach (var run in PageGroupText(_feedbackPage)) yield return run;
             yield break;
         }
-        foreach (var run in PageGroupText(_settingsPage, _settingsPages)) yield return run;
-        if (_settingsCategories[page].Page is { } category)
-            foreach (var run in PageGroupText(category)) yield return run;
+        foreach (var run in PageGroupText(_settingsPage)) yield return run;
     }
 
     private void BindPageBuildText(int page)

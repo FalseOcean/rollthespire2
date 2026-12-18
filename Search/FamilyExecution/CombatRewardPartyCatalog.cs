@@ -1,3 +1,4 @@
+using RolltheSpire2.Core.Rewards;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
@@ -12,10 +13,7 @@ internal static class CombatRewardPartyCatalog
     internal static Beta110FastEffectCatalog Project(SearchModel request, Beta110FastEffectCatalog catalog)
     {
         var authority = request.Authority.EffectAuthority ?? throw new InvalidOperationException("C.PartyEffectAuthorityMissing");
-        var cards = (authority.CharacterRewardPool ?? [])
-            .Where(c => c.EligibleForPostCombatRewardByPoolMembership && c.IsUnlockedInCapturedPool &&
-                c.Rarity is EffectCardRarity.Common or EffectCardRarity.Uncommon or EffectCardRarity.Rare)
-            .OrderBy(c => c.PoolOrder).ToArray();
+        var cards = CombatRewardPoolRules.Cards(authority.CharacterRewardPool ?? [], multiplayer: true).ToArray();
         ushort Id(ModelKey key) => catalog.TryGetDenseId(key, out ushort id) ? id :
             throw new InvalidOperationException("C.PartyPoolIdentityMissing:" + key);
         Beta110FastCardPool Pool(IEnumerable<NeowEffectCardSnapshot> source)
@@ -27,9 +25,7 @@ internal static class CombatRewardPartyCatalog
         }
         var cardPool = Pool(cards);
         var powerPool = Pool(cards.Where(c => c.CardType == EffectCardType.Power));
-        var potions = (authority.PotionPool ?? []).Where(p =>
-            p.Rarity is EffectPotionRarity.Common or EffectPotionRarity.Uncommon or EffectPotionRarity.Rare)
-            .OrderBy(p => p.PoolOrder).ToArray();
+        var potions = CombatRewardPoolRules.Potions(authority.PotionPool ?? [], multiplayer: true).ToArray();
         var potionPool = new Beta110FastPotionPool(
             potions.Where(p => p.Rarity == EffectPotionRarity.Common).Select(p => Id(p.PotionKey)).ToArray(),
             potions.Where(p => p.Rarity == EffectPotionRarity.Uncommon).Select(p => Id(p.PotionKey)).ToArray(),
@@ -41,7 +37,7 @@ internal static class CombatRewardPartyCatalog
             CombatRewardPowerPool = powerPool,
             CombatRewardPotionPool = potionPool,
             CombatRewardCardAuthorityExact = authority.HasExactCharacterRewardPool && cardPool.TotalCount > 0 &&
-                powerPool.TotalCount > 0 && cards.All(c => c.CatalogProfileId == authority.CapturedProfileId &&
+                cards.All(c => c.CatalogProfileId == authority.CapturedProfileId &&
                     RuntimeProfilePolicies.UsesBeta110SharedAlgorithms(c.CatalogProfileId) && !string.IsNullOrWhiteSpace(c.EligibilityAuthority)),
             CombatRewardPotionAuthorityExact = catalog.PotionAuthorityExact,
             // Query-literal C does not observe latent relic bags.

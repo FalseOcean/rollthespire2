@@ -484,6 +484,7 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
         if (_privateOutput is not null && _rootCapacity > Capacity) GpuRootWindow.Dispatch(_rd, list, groups);
         else _rd.ComputeListDispatch(list, groups, 1u, 1u);
         _rd.ComputeListEnd();
+        var pendingHeaderRead = FamilyGpuReadback.Queue(_rd, _outputHeader, 0u, HeaderUIntCount * sizeof(uint), "S.AtomicHeader");
         timer.Stop();
         double commandMs = timer.Elapsed.TotalMilliseconds;
 
@@ -491,7 +492,7 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
 
         timer.Restart();
-        byte[] rawHeader = _rd.BufferGetData(_outputHeader, 0u, HeaderUIntCount * sizeof(uint));
+        byte[] rawHeader = pendingHeaderRead.GetData();
         ReadOnlySpan<uint> header = FamilyGpuComputeUtility.UInt32Span(rawHeader);
         int processedCount = ValidateHeader(header, inputCount);
         int survivorCount = checked((int)header[2]);
@@ -583,6 +584,8 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
         _rd.ComputeListBindUniformSet(phase1List, _stablePhase1UniformSet, 0);
         _rd.ComputeListDispatch(phase1List, groups, 1u, 1u);
         _rd.ComputeListEnd();
+        var phase1HeaderRead = FamilyGpuReadback.Queue(_rd, _outputHeader, 0u, HeaderUIntCount * sizeof(uint), "S.phase1Header");
+        var countsRead = FamilyGpuReadback.Queue(_rd, _stableBlockCounts, 0u, checked(groups * sizeof(uint)), "S.StableCounts");
         timer.Stop();
         double phase1CommandMs = timer.Elapsed.TotalMilliseconds;
 
@@ -590,7 +593,7 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
 
         timer.Restart();
-        byte[] phase1RawHeader = _rd.BufferGetData(_outputHeader, 0u, HeaderUIntCount * sizeof(uint));
+        byte[] phase1RawHeader = phase1HeaderRead.GetData();
         ReadOnlySpan<uint> phase1Header = FamilyGpuComputeUtility.UInt32Span(phase1RawHeader);
         int processedCount = ValidateHeader(phase1Header, input.Count);
         int survivorCount = checked((int)phase1Header[2]);
@@ -598,7 +601,7 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
         double phase1HeaderReadbackMs = timer.Elapsed.TotalMilliseconds;
 
         timer.Restart();
-        byte[] rawCounts = _rd.BufferGetData(_stableBlockCounts, 0u, checked(groups * sizeof(uint)));
+        byte[] rawCounts = countsRead.GetData();
         if (rawCounts.Length != checked((int)groups * sizeof(uint)))
             throw new InvalidDataException("SFamilyStableBlockCountLengthMismatch");
         ReadOnlySpan<uint> counts = FamilyGpuComputeUtility.UInt32Span(rawCounts);
@@ -636,6 +639,7 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
         _rd.ComputeListBindUniformSet(scatterList, _stableScatterUniformSet, 0);
         _rd.ComputeListDispatch(scatterList, groups, 1u, 1u);
         _rd.ComputeListEnd();
+        var scatterHeaderRead = FamilyGpuReadback.Queue(_rd, _outputHeader, 0u, HeaderUIntCount * sizeof(uint), "S.scatterHeader");
         timer.Stop();
         double scatterCommandMs = timer.Elapsed.TotalMilliseconds;
 
@@ -643,7 +647,7 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
         cancellationToken.ThrowIfCancellationRequested();
 
         timer.Restart();
-        byte[] finalRawHeader = _rd.BufferGetData(_outputHeader, 0u, HeaderUIntCount * sizeof(uint));
+        byte[] finalRawHeader = scatterHeaderRead.GetData();
         ReadOnlySpan<uint> finalHeader = FamilyGpuComputeUtility.UInt32Span(finalRawHeader);
         ValidateHeader(finalHeader, input.Count);
         if (checked((int)finalHeader[2]) != survivorCount)

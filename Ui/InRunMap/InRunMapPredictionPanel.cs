@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Godot;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Players;
@@ -21,7 +22,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
     internal const string NodeName = "RolltheSpire2_MapPrediction";
     private NMapScreen _screen = null!;
     private IRunState _run = null!;
-    private Control _map = null!;
+    private Control _map = null!, _pointLayer = null!;
     private IUiTextProvider _text = null!;
     private InRunMapRouteInk _ink = null!;
     private readonly Dictionary<int, PredictorMapRouteDraft> _drafts = [];
@@ -32,6 +33,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
     private NMapDrawings? _nativeDrawing;
     private PredictorMapStrokeMode _strokeMode;
     private string? _message;
+    private PredictorMapTravelAllowance _actualTravel;
     private bool _featureEnabled;
     private int _featureRevision;
     private Player? _potionOwner;
@@ -65,7 +67,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
         CancelStroke(); _visuals.Clear();
         _drafts.Clear(); ResetInformation();
         _run = run; _actIndex = run.CurrentActIndex;
-        _message = null; _routeSaveNotice = null; _ink.Hide();
+        _message = null; _routeSaveNotice = null; _hasAnalysisDrawing = false; _ink.Hide();
         OnMapChanged(); UpdateStatus();
     }
 
@@ -81,7 +83,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
         ConsoleActions.RunInputsChanged += OnConsoleInputsChanged;
         InitializeCollectionPicker();
         _forecastStatus.AddThemeColorOverride("font_outline_color", Colors.Black);
-        _forecastStatus.AddThemeConstantOverride("outline_size", 4);
+        _forecastStatus.AddThemeConstantOverride("outline_size", 5);
         UpdateStatus(); AlignStatus();
         InRunFeaturePreferences.MapChanged += ApplyFeaturePreference;
         ApplyFeaturePreference(_featureEnabled);
@@ -108,7 +110,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
     {
         if (!_featureEnabled) return;
         RefreshLocalization();
-        UpdateCollectionPicker();
+        FollowCollectionPicker();
         AlignStatus();
         if (!_screen.IsOpen || !IsVisibleInTree()) return;
         if (!ActiveScreenContext.Instance.IsCurrent(_screen))
@@ -131,17 +133,30 @@ internal sealed partial class InRunMapPredictionPanel : Control
         if (_forecastStatus == null || !_forecastStatus.Visible) return;
         // Routine mode/counter/provenance chrome is gone. Only an actual
         // failure, missing entry boundary or incompatible drawing needs an explanation.
-        float width = Math.Min(480, Math.Max(1, _screen.Size.X - 32));
+        var bounds = _pickerLayout?.Bounds ?? new Rect2(Vector2.Zero, _screen.Size);
+        float width = Math.Min(500, Math.Max(1, bounds.Size.X - 32));
         _forecastStatus.CustomMinimumSize = new(width, 0);
         _forecastStatus.Size = new(width, _forecastStatus.GetMinimumSize().Y);
-        float bottom = _screen.Size.Y - 16;
-        if (_screen.GetNodeOrNull<Control>("%DrawingTools") is { } tools && tools.IsVisibleInTree())
+        float left = bounds.Position.X + 16;
+        float bottom = bounds.End.Y - 16;
+        void Avoid(Rect2 region)
         {
-            var region = GetGlobalTransform().AffineInverse() * tools.GetGlobalRect();
-            if (region.End.X > 16 && region.Position.X < 16 + width)
+            if (region.End.X > left && region.Position.X < left + width)
                 bottom = Math.Min(bottom, region.Position.Y - 12);
         }
-        _forecastStatus.Position = new(16, Math.Max(16, bottom - _forecastStatus.Size.Y));
+        if (_pickerLayout is { } layout) Avoid(layout.Tools);
+        void AvoidButton(Control? control)
+        {
+            if (control != null && control.Visible) Avoid(control.GetRect());
+        }
+        AvoidButton(_collectionPicker);
+        AvoidButton(_collectionPickerIssue);
+        AvoidButton(_cardLocations);
+        AvoidButton(_pinCards);
+        AvoidButton(_comparisonMenu);
+        AvoidButton(_returnToSource);
+        AvoidButton(_analysisRouteMenu);
+        _forecastStatus.Position = new(left, Math.Max(bounds.Position.Y + 16, bottom - _forecastStatus.Size.Y));
     }
     private Rect2? VisibleTopBarRegion()
     {
@@ -158,6 +173,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
         if (!_featureEnabled || _map == null) return;
         try
         {
+            _message = null;
             ObservePotionInventory(LocalContext.GetMe(_run));
             CancelStroke();
             if (_run.Map is MegaCrit.Sts2.Core.Map.NullActMap) return;
@@ -165,11 +181,13 @@ internal sealed partial class InRunMapPredictionPanel : Control
             // A new actual Act owns a new live map and boundary. Old drafts
             // do not provide a route into an Act that has not been entered.
             foreach (int old in _drafts.Keys.Where(index => index != actual).ToArray()) _drafts.Remove(old);
-            if (_actIndex != actual) _routeSaveNotice = null;
+            if (_actIndex != actual) { _routeSaveNotice = null; ResetComparison(); }
             _actIndex = actual;
             var map = InRunMapSnapshot.Actual(_run);
             var previous = _run.CurrentMapCoord is { } coord ? InRunMapSnapshot.Position(coord) : (MapPosition?)null;
             BindDraft(actual, map, previous, InRunMapSnapshot.Travel(_run));
+            CloseAnalysisRouteMenu();
+            RefreshAnalysisRouteAvailability();
             ShowActual();
             UpdateStatus();
         }
@@ -214,6 +232,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
     {
         if (!ReferenceEquals(_run, run)) return;
         _prediction.InvalidateLiveCapture();
+        ResetComparison();
         ClearAnnotations();
         CloseInformation();
         if (_screen.IsOpen) OnMapChanged();
@@ -221,15 +240,18 @@ internal sealed partial class InRunMapPredictionPanel : Control
 
     private void BindDraft(int act, MapPrediction map, MapPosition? previous, PredictorMapTravelAllowance travel)
     {
+        _actualTravel = travel;
         if (!_drafts.TryGetValue(act, out var draft))
         {
             draft = new(map, previous, travel);
             _drafts.Add(act, draft);
-            var saved = Persistence.MapRouteNotebook.Local().Read(Persistence.RouteBookKey.ForRun(_run)).NativeDrawn.GetValueOrDefault(act);
-            if (saved is { Length: > 0 }) draft.RestoreDrawnPoints(saved);
+            var book = Persistence.MapRouteNotebook.Local().Read(Persistence.RouteBookKey.ForRun(_run));
+            var saved = book.NativeDrawn.GetValueOrDefault(act);
+            if (saved is { Length: > 0 }) draft.RestoreDrawnPoints(saved, book.ReadNativeDrawingFragments(act));
         }
-        else if (!InRunMapSnapshot.SameMap(draft.Map, map) || draft.Previous != previous || draft.Travel != travel)
+        else if (!InRunMapSnapshot.SameMap(draft.Map, map) || draft.Previous != previous)
             draft.Rebase(map, previous, travel);
+        else draft.UpdateTravel(travel);
     }
 
     private void RememberEnteredRoute()
@@ -246,35 +268,60 @@ internal sealed partial class InRunMapPredictionPanel : Control
 
     private void ShowActual()
     {
-        CaptureVisuals(_screen.GetNode<Control>("TheMap/Points").GetChildren().OfType<NMapPoint>()
+        _pointLayer = _map.GetNode<Control>("Points");
+        CaptureVisuals(_pointLayer.GetChildren().OfType<NMapPoint>()
             .Where(n => !n.IsQueuedForDeletion())
             .ToDictionary(n => InRunMapSnapshot.Position(n.Point.coord), n => (Control)n));
         _ink.Visible = _featureEnabled && PredictionEnabled && _screen.IsOpen;
     }
     private void CaptureVisuals(IReadOnlyDictionary<MapPosition, Control> nodes)
     {
-        _visuals.Clear();
+        _visuals.Clear(); _ink.Regions.Clear();
         foreach (var (position, node) in nodes)
             _visuals.Add(position, new(node, node.Scale));
     }
-    private Rect2 Region(PointVisual visual)
+    private Rect2 Region(PointVisual visual) => PointRegion(visual, _pointLayer.GetTransform());
+
+    private static Rect2 PointRegion(PointVisual visual, Transform2D toMap)
     {
         // Follow map layout/scroll, but keep native focus and Ancient pulse
         // animation out of drawing hit regions and the information anchor.
         var node = visual.Node;
         var local = new Transform2D(node.Rotation, visual.Scale, 0, Vector2.Zero);
-        local.Origin = node.Position + node.PivotOffset - local * node.PivotOffset;
-        var toMap = _map.GetGlobalTransform().AffineInverse() * node.GetParent<CanvasItem>().GetGlobalTransform() * local;
-        return toMap * new Rect2(Vector2.Zero, node.Size);
+        var pivot = node.PivotOffset;
+        local.Origin = node.Position + pivot - local * pivot;
+        return toMap * local * new Rect2(Vector2.Zero, node.Size);
     }
+    private ImmutableArray<MapPosition> _inkSelection;
     private void RefreshVisuals()
     {
-        var draft = DisplayedDraft; var selected = PredictionEnabled ? draft?.Selected.ToHashSet() ?? [] : [];
-        // Route ink owns route emphasis. Native points retain their own visuals.
-        _ink.Regions = _visuals.ToDictionary(pair => pair.Key, pair => Region(pair.Value));
-        _ink.Selected = selected; _ink.Pending = _hits; _ink.Stroke = [];
+        var draft = DisplayedDraft;
+        var selected = draft?.Selected ?? [];
+        int ready = draft is { ReadyPrefix.Length: > 0 } ? draft.ReadyPrefix[^1].Row : -1;
+        bool compatible = draft?.IsCompatible != false;
+        bool dirty = _nativeDrawing != null || _ink.ReadyThrough != ready || _ink.Compatible != compatible;
+        if (_inkSelection != selected)
+        {
+            _inkSelection = selected;
+            _ink.Selected = selected.ToHashSet();
+            dirty = true;
+        }
+        // The ink is a child of the map. Scrolling moves both without
+        // rebuilding point sets or redrawing every circle on every frame.
+        var toMap = _pointLayer?.GetTransform() ?? Transform2D.Identity;
+        foreach (var (point, visual) in _visuals)
+        {
+            var region = PointRegion(visual, toMap);
+            if (_ink.Regions.TryGetValue(point, out var cached) && cached == region) continue;
+            _ink.Regions[point] = region;
+            dirty = true;
+        }
+        if (!dirty) return;
+        _ink.ReadyThrough = ready;
+        _ink.Pending = _hits;
         _ink.Erasing = _strokeMode == PredictorMapStrokeMode.Erase;
-        _ink.Compatible = draft?.IsCompatible != false; _ink.QueueRedraw();
+        _ink.Compatible = compatible;
+        _ink.QueueRedraw();
     }
 
     private void UpdateStatus()
@@ -287,14 +334,25 @@ internal sealed partial class InRunMapPredictionPanel : Control
         if (_forecastStatus == null) return;
         var draft = DisplayedDraft;
         _forecastStatus.Text = _predictionFault != null ? _text.Get(_predictionFault) :
-            _message != null ? _text.Get(_message) : draft?.IsCompatible == false ? _text.Get("predictor.map.incompatible") :
+            _message != null ? _text.Get(_message) :
             _prediction.RoomChoiceInterrupted ? _text.Get("predictor.map.room_choice_interrupted") :
             _prediction.WaitingForBoundary && _prediction.Snapshot == null ? _text.Get(_prediction.WaitingForRoomChoice
-                ? "predictor.map.waiting_room_choice" : "predictor.map.waiting_boundary") : "";
+                ? "predictor.map.waiting_room_choice" : "predictor.map.waiting_boundary") : RouteIssue(draft);
         if (_routeSaveNotice is not null)
             _forecastStatus.Text = string.Join("\n", new[] { _forecastStatus.Text, _text.Get(_routeSaveNotice) }.Where(line => line.Length != 0));
         _forecastStatus.Visible = _forecastStatus.Text.Length > 0 && _featureEnabled && _screen.IsOpen;
         AlignStatus();
+    }
+    private string RouteIssue(PredictorMapRouteDraft? draft)
+    {
+        if (draft == null || draft.ReadyPrefix.Length == draft.Selected.Length) return "";
+        var cause = _prediction.Forecast?.TerminalBoundary?.PendingCauses
+            .FirstOrDefault(c => c.Code is "WingedBootsTravelUnavailable" or "WingedBootsTravelPending");
+        if (cause != null) return InRunMapPrerequisiteProjection.Action(cause, _text);
+        int next = draft.ReadyPrefix.Length;
+        if (draft.Selected[next].Row > (draft.Previous?.Row ?? -1) + next + 1)
+            return _text.Format("predictor.map.missing_floor", _run.TotalFloor + next + 1);
+        return _text.Get("predictor.map.incompatible");
     }
     private void PreviewFailure(Exception ex)
     {
@@ -305,7 +363,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
 
     private bool IsMapArea(Vector2 global)
     {
-        if (CollectionPickerBlocksMap(global)) return false;
+        if (CollectionPickerBlocksMap(global) || RouteNavigationBlocksMap(global)) return false;
         if (!_screen.GetGlobalRect().HasPoint(global) || _details?.BlocksMapInput(global) == true) return false;
         foreach (string path in new[] { "%DrawingTools", "%MapLegend", "Back", "%ShareButton" })
             if (_screen.GetNodeOrNull<Control>(path) is { } control && control.IsVisibleInTree() && control.GetGlobalRect().HasPoint(global)) return false;

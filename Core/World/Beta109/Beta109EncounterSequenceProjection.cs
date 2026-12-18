@@ -35,18 +35,17 @@ internal static class Beta109EncounterSequenceProjection
         Beta109WorldGenerationSnapshot snapshot, WorldAuthoritySnapshot world)
     {
         ModelKey[] normalKeys = normal.Select(e => e.EncounterKey).ToArray(), eliteKeys = elite.Select(e => e.EncounterKey).ToArray();
-        bool overgrowth = act.ActKey.Entry == "OVERGROWTH";
-        bool needsDiscoveryFact = !snapshot.CustomRunSkipsDiscovery && overgrowth && (!snapshot.TestModeFactExact || snapshot.TestModeIsOff);
+        bool needsDiscoveryFact = snapshot.IsDiscoveryQueue(act);
         if (needsDiscoveryFact && world.EncounterNumberOfRuns is null)
             return new(act.Act, act.ActKey, [], [], PredictionPrecision.Unknown, "EncounterDiscoveryContextMissing");
         if (needsDiscoveryFact && world.EncounterNumberOfRuns == 0)
         {
-            if (snapshot.Profile != Compatibility.RuntimeProfileId.Beta111 || !snapshot.TestModeFactExact || !snapshot.ModeFactsExact || snapshot.GameMode != WorldGameMode.Singleplayer)
+            if (!snapshot.UsesFirstRunQueue(act, world.EncounterNumberOfRuns))
                 return new(act.Act, act.ActKey, [], [], PredictionPrecision.Unknown, "EncounterDiscoveryContextMissing");
             normalKeys = ApplyFirstRunOrder(normalKeys, false);
             eliteKeys = ApplyFirstRunOrder(eliteKeys, true);
         }
-        var precision = snapshot.HasExactReplayInputs && act.HasExactEncounterInputs && snapshot.UpFrontPrefix.PriorInputsExact &&
+        var precision = snapshot.HasRoomReplayInputs && act.HasExactEncounterInputs && snapshot.UpFrontPrefix.PriorInputsExact &&
             SourceAuthorityRules.SupportsExactIdentity(world.SourceAuthority) && world.Completeness == SnapshotCompleteness.Complete
             ? PredictionPrecision.Exact : PredictionPrecision.Partial;
         return new(act.Act, act.ActKey,

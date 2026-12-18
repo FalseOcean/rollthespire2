@@ -1,3 +1,4 @@
+using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Workspace;
 using RolltheSpire2.Core.Relics;
@@ -23,6 +24,7 @@ internal sealed partial class QueryWorkbenchFrame
     private FamilySearchEtaProjectionV1? _previewEta;
     private readonly WorkbenchProbabilityPreviewQueue _probabilityPreview = new();
     private bool _probabilityPending;
+    private string? _displayedEstimateBatch;
     private (string Batch, double? Total, double? Known)? _runProbability;
     private void InvalidateProbabilityPreview()
     {
@@ -43,6 +45,7 @@ internal sealed partial class QueryWorkbenchFrame
 
     private void PresentPendingProbabilityPreview(bool awaitingRefresh = false)
     {
+        _displayedEstimateBatch = _showResults ? _persistence.ResultBatch?.Start?.BatchId : null;
         if (_showResults) _runProbability = null;
         _previewEta = null;
         // Pending includes waiting for the normal refresh tick to submit work.
@@ -51,16 +54,9 @@ internal sealed partial class QueryWorkbenchFrame
         _familyEntries.Clear(); RenderFamilyDashboard();
         _executionOrderPending = true; _executionOrderIssue = ""; RenderExecutionOrder();
         _expectationContext = awaitingRefresh
-            ? (_language == "zh" ? "等待更新条件估算…" : "Awaiting updated estimates…")
-            : (_language == "zh" ? "正在计算当前条件…" : "Calculating current conditions…");
+            ? _text.Get("workbench.awaiting_updated_estimates")
+            : _text.Get("workbench.calculating_current_conditions");
         PresentExpectations(null, null, null);
-        if (_expectationValues[0] is { } rarity)
-        {
-            rarity.Text = awaitingRefresh
-                ? (_language == "zh" ? "等待更新…" : "Awaiting update…")
-                : (_language == "zh" ? "计算中…" : "Calculating…");
-            SearchTooltip.Set(rarity, rarity.Text);
-        }
     }
 
     // Hiding must cancel in-flight work and reject late publication. Completed
@@ -72,27 +68,47 @@ internal sealed partial class QueryWorkbenchFrame
         _probabilityPending = false;
     }
 
-    internal static string CompactNumber(double value)
+    internal static string CompactNumber(double value, string language = "en", bool odds = false)
     {
         if(!double.IsFinite(value) || value<0) return "—";
-        if (value >= 1e15) return value.ToString("0.##E+0", CultureInfo.InvariantCulture);
-        string[] units=["","K","M","B","T"];
-        int unit=0;while(value>=999.5 && unit<units.Length-1){value/=1000;unit++;}
-        return value.ToString(value>=100?"0":value>=10?"0.#":"0.##",CultureInfo.InvariantCulture)+units[unit];
+        if (value >= 1e15) return value.ToString("0.##E+0", UiLanguages.Culture(language));
+        int unit=0;while(value>=999.5 && unit<4){value/=1000;unit++;}
+        return value.ToString(value >= 100 && !(odds && unit > 0) ? "0" : value >= 10 ? "0.#" : "0.##", UiLanguages.Culture(language)) +
+            (unit == 0 ? "" : JsonUiTextProvider.CreateUi13(language).Get("number.suffix." + unit));
     }
-    internal static string Rarity(double? probability) => probability is not { } p || !double.IsFinite(p) || p<0 || p>1
+    internal static string Rarity(double? probability, string language = "en") => probability is not { } p || !double.IsFinite(p) || p<0 || p>1
         ? "—" : p==0 ? "1 / ∞" : double.IsPositiveInfinity(1/p)
-            ? "1 / 10^" + (-Math.Log10(p)).ToString("0.##", CultureInfo.InvariantCulture)
-            : "1 / "+CompactNumber(1/p);
-    private string Rate(double? rate) => rate is >0 && double.IsFinite(rate.Value) ? _text.Format("workflow.rate",CompactNumber(rate.Value)) : "—";
+            ? "1 / 10^" + (-Math.Log10(p)).ToString("0.##", UiLanguages.Culture(language))
+            : "1 / "+CompactNumber(1/p, language, odds: true);
+    private string Rate(double? rate) => rate is >0 && double.IsFinite(rate.Value) ? _text.Format("workflow.rate",CompactNumber(rate.Value, _language)) : "—";
+    // A mean per result is independent of the remaining target and the P99
+    // horizon. Keep it in floating point even beyond the ordinal range.
+    internal static double? AverageMilliseconds(double? probability, double? rate)
+    {
+        if (probability is not (> 0 and <= 1) || rate is not > 0 || !double.IsFinite(rate.Value)) return null;
+        double ms = 1000d / rate.Value / probability.Value;
+        return double.IsFinite(ms) ? ms : null;
+    }
+
+    private string AverageText(double? quote, double? probability, double? rate, bool candidates, bool unverified)
+    {
+        if (candidates || unverified) return _text.Get("workflow.eta_unverified");
+        if (probability == 0) return _text.Get("workflow.eta_zero");
+        if (probability is not (> 0 and <= 1)) return _text.Get("workflow.eta_unknown");
+        if (quote is >= 0 && double.IsFinite(quote.Value)) return Duration(quote);
+        if (rate is not > 0 || !double.IsFinite(rate.Value)) return _text.Get("workflow.eta_no_rate");
+        return AverageMilliseconds(probability, rate) is { } ms ? Duration(ms) : _text.Get("workflow.eta_large");
+    }
+
     private string Duration(double? milliseconds)
     {
         if(milliseconds is not { } ms || !double.IsFinite(ms) || ms<0) return "—";
         double seconds=ms/1000;
-        return seconds<60 ? _text.Format("workflow.seconds",seconds.ToString("0.#",CultureInfo.InvariantCulture)) :
-            seconds<3600 ? _text.Format("workflow.minutes",(seconds/60).ToString("0.#",CultureInfo.InvariantCulture)) :
-            seconds<86400 ? _text.Format("workflow.hours",(seconds/3600).ToString("0.#",CultureInfo.InvariantCulture)) :
-            _text.Format("workflow.days",CompactNumber(seconds/86400));
+        return seconds<60 ? _text.Format("workflow.seconds",seconds.ToString("0.#",UiLanguages.Culture(_language))) :
+            seconds<3600 ? _text.Format("workflow.minutes",(seconds/60).ToString("0.#",UiLanguages.Culture(_language))) :
+            seconds<86400 ? _text.Format("workflow.hours",(seconds/3600).ToString("0.#",UiLanguages.Culture(_language))) :
+            seconds<365.25*86400 ? _text.Format("workflow.days",CompactNumber(seconds/86400, _language)) :
+            _text.Format("workflow.years",CompactNumber(seconds/(365.25*86400), _language));
     }
     private string AnalysisKey(string query) => query+_editorInputs.Freshness+_language+":"+_target+":"+_persistence.Preferences.SearchMode+":"+_persistence.SearchWorkers+
         ":gpu="+FamilyDeviceProfileFoundation.Initialization.Capture().Revision+":gpuNumerics="+FamilyGpuNumerics.PreviewRevision+
@@ -103,6 +119,7 @@ internal sealed partial class QueryWorkbenchFrame
         // The first restore can publish editor changes before the estimate surface exists.
         if (_showResults || !IsVisibleInTree() || _familyRows is null) return true;
         if(_analysisKey==AnalysisKey(serialized)) return _draftCompileIssue.Length==0;
+        _displayedEstimateBatch = null;
         _analysisKey=AnalysisKey(serialized);_draftCompileIssue="";_expectationContext="";
         _probabilityPreview.Invalidate();
         _probabilityPending = false;
@@ -116,12 +133,17 @@ internal sealed partial class QueryWorkbenchFrame
             void Pending(string id,bool present) {if(present)_familyEntries.Add(new(id,FamilyTitle(id),null,"—",""));}
             Pending("N",q.OpeningRoute is not null || q.StructuredOpeningEffects.Count>0 ||
                 q.NeowOfferWhitelist is not null || !q.LegacyNeow.NeowRelics.IsEmpty);
-            Pending("T",q.TransformationAggregate is not null);Pending("C",q.HasCombatRewardConstraints);
+            Pending("T",q.TransformationAggregate is not null || q.Players.Any(p => p.Conditions.TransformationAggregate is not null));
+            Pending("C",q.HasCombatRewardConstraints);
             Pending("A",q.AncientBranches.Any(b=>b.OptionAny.Count>0||b.SeaGlassTargetAny.Count>0)||q.LegacyWorld.AncientOptionFilters.Count>0);
             Pending("V",q.VariantBossBranches.Count>0 || UnknownRoomPrefixRequirements.HasConditions(q));
             Pending("W",HasWorldObservations(q));
-            Pending("R",q.TreasureRelics is { IsEmpty: false }||q.RelicSequenceConstraints.Count>0||q.RelicShopSequenceConditions.Count>0||q.StructuredOpeningEffects.Any(NeowReplayPlan.IsCapsule));
-            Pending(MerchantRelicCondition.Domain, q.MerchantRelicConditions.Count > 0);
+            Pending("Treasure", q.TreasureRelics is { IsEmpty: false });
+            Pending("R",q.RelicSequenceConstraints.Count>0||q.RelicShopSequenceConditions.Count>0||q.StructuredOpeningEffects.Any(NeowReplayPlan.IsCapsule));
+            Pending(MerchantRelicCondition.Domain, q.MerchantRelicConditions is { Count: > 0 } ||
+                q.Players.Any(p => p.Conditions.MerchantRelicConditions is { Count: > 0 }));
+            Pending(MerchantPotionCondition.Domain, q.MerchantPotionConditions is not null ||
+                q.Players.Any(p => p.Conditions.MerchantPotionConditions is not null));
             Pending(FishingRodDrawResearch.Id, q.FishingRodDrawResearch);
             Pending("E",q.EventResultConditions.Count>0);
             Pending("M",q.StandardMaps.Count>0 || q.StandardMapRoutes.Count>0 || q.ElitePrefixResearch is not null);Pending("S",q.MerchantColorlessSequenceConditions.Count>0);
@@ -163,7 +185,7 @@ internal sealed partial class QueryWorkbenchFrame
             PresentExecutionOrderFailure(completed.Error.Message);
             // The worker records the complete failure even when this page is gone.
             _familyEntries.Clear(); RenderFamilyDashboard();
-            _expectationContext = _language == "zh" ? "当前条件的估算不可用。" : "Estimate unavailable for these conditions.";
+            _expectationContext = _text.Get("workbench.estimate_unavailable_for_these_conditions");
             PresentExpectations(null, null, null);
             return;
         }
@@ -191,6 +213,8 @@ internal sealed partial class QueryWorkbenchFrame
 
     internal string DescribeProbability(CompiledSearch compiled, WorkbenchProbabilityPreview preview)
     {
+        if (_mapThresholdState is { } thresholds && thresholds.Fingerprint != compiled.SemanticFingerprint)
+            _mapThresholdState = null;
         if (_showResults && _persistence.ResultBatch?.Start is { } start)
             _runProbability = (start.BatchId, preview.Joint.Probability, preview.KnownConditionProbability);
         if (!_showResults) ApplyExecutionOrderPreview(preview);
@@ -210,11 +234,14 @@ internal sealed partial class QueryWorkbenchFrame
             if (players.Any(p => p.Conditions.CustomOpeningCardGoals is { Length: > 0 }))
                 _familyEntries.Add(new(CustomOpeningProbability.Id, FamilyTitle(CustomOpeningProbability.Id),
                     PartyTerm(CustomOpeningProbability.Id), PartyCost(CustomOpeningProbability.Id), ""));
-            bool sharedOptions = players.Any(p => p.Conditions.AncientBranches.Count > 0 ||
+            bool sharedOptions = players.Any(p => p.Conditions.AncientBranches.Count > 0 || p.Conditions.TransformationAggregate is { UsesAncient: true } ||
                 p.Conditions.LegacyWorld.AncientOptionFilters.Any(f => f.Act > 1) ||
                 p.Conditions.LegacyWorld.AncientSeaGlassTargetFilters.Any(f => f.Act > 1));
             bool sharedMerchant = players.Any(p => p.Conditions.EventResultConditions.Any(c => c.Kind == EventResultConditionKind.FakeMerchantOfferedFakeRelic));
             bool world = HasWorldObservations(compiled.NormalizedQuery) || PartyInitialQuery.HasWorld(compiled.NormalizedQuery);
+            if (compiled.NormalizedQuery.TreasureRelics is { IsEmpty: false })
+                _familyEntries.Add(new("Treasure", _text.Get("query.treasure.party.title"),
+                    PartyTerm(TreasureRelicProbability.ComponentId), "—", _text.Get("workflow.shared")));
             if (world)
                 _familyEntries.Add(new("W", FamilyTitle("W"), sharedOptions || sharedMerchant ? null : shared, PartyCost("W"),
                     _text.Get("workflow.shared"), JointlyAttributed: shared.HasValue && (sharedOptions || sharedMerchant)));
@@ -228,7 +255,7 @@ internal sealed partial class QueryWorkbenchFrame
                 double? value = terms.Length == 1 ? terms[0].P : null;
                 bool grouped = terms.All(t => t.P.HasValue);
                 string note = terms.Length > 1 && terms.Any(t => t.P.HasValue)
-                    ? string.Join("\n", terms.Select(t => $"P{t.Slot + 1} · " + (t.P.HasValue ? Rarity(t.P) : _text.Get("coverage.unknown"))))
+                    ? string.Join("\n", terms.Select(t => $"P{t.Slot + 1} · " + (t.P.HasValue ? Rarity(t.P, _language) : _text.Get("coverage.unknown"))))
                     : "";
                 if (family == "A") grouped = shared.HasValue;
                 if (family == "E" && owners.SelectMany(p => p.Conditions.EventResultConditions).Any(c =>
@@ -244,9 +271,19 @@ internal sealed partial class QueryWorkbenchFrame
                     string.Join(" / ", owners.Select(p => $"P{p.Slot + 1}")), grouped && value is null, note));
             }
             var openingOwners = players.Where(p => !p.Offers.IsEmpty || p.SelectedOption is not null || p.Conditions.OpeningRoute is not null).ToArray();
+            var shelfOwners = players.Where(p => p.Conditions.MerchantRelicConditions.Count > 0).ToArray();
+            var potionOwners = players.Where(p => p.Conditions.MerchantPotionConditions is not null).ToArray();
+            if (shelfOwners.Length > 0 || potionOwners.Length > 0)
+            {
+                var resolver = RolltheSpire2.Infrastructure.ContentNames.RuntimeGameContentNameResolver.Create(_language);
+                AddPersonal(MerchantRelicCondition.Domain, shelfOwners, string.Join("\n", shelfOwners.SelectMany(p =>
+                    p.Conditions.MerchantRelicConditions.Select(c => $"P{p.Slot + 1} · " + Editors.ShopSearchEditor.DescribeOrdinaryRelic(c, _text, resolver)))));
+                AddPersonal(MerchantPotionCondition.Domain, potionOwners, string.Join("\n", potionOwners.SelectMany(p =>
+                    p.Conditions.MerchantPotionConditions!.Select(c => $"P{p.Slot + 1} · " + Editors.ShopSearchEditor.DescribePotion(c, _text, resolver)))));
+            }
             AddPersonal("N", openingOwners, string.Join("\n", openingOwners
-                    .Select(p => $"P{p.Slot + 1} · " + (p.SelectedOption is null ? (_language == "zh" ? "初始选项" : "Initial offers") :
-                        p.SelectedOption.Intent == Core.Effects.PartyNeowIntent.PremiseOnly ? (_language == "zh" ? "仅领取前提" : "Premise only") : (_language == "zh" ? "领取结果" : "Selected result")) + ": " +
+                    .Select(p => $"P{p.Slot + 1} · " + (p.SelectedOption is null ? _text.Get("workbench.initial_offers") :
+                        p.SelectedOption.Intent == Core.Effects.PartyNeowIntent.PremiseOnly ? _text.Get("workbench.premise_only") : _text.Get("workbench.selected_result")) + ": " +
                         string.Join(",", p.Offers.All.Concat(p.SelectedOption is null ? p.Conditions.OpeningRoute is { } n ? [n.RouteRelicKey] : [] : new[] { p.SelectedOption.Option }).Select(k =>
                             RolltheSpire2.Infrastructure.ContentNames.RuntimeGameContentNameResolver.Create(_language).Resolve(k, GameContentKind.Relic))))));
             foreach (var family in new[] { "R", "S", "E", "A", "C" })
@@ -258,31 +295,36 @@ internal sealed partial class QueryWorkbenchFrame
                         !p.Conditions.LegacyNeow.CapsuleContainedRelics.IsEmpty || p.Conditions.LegacyNeow.RequireWhetstone || p.Conditions.LegacyNeow.RequireWarPaint,
                     "S" => p.Conditions.MerchantColorlessSequenceConditions.Count > 0 || p.Conditions.MerchantColorlessConditions.Count > 0,
                     "E" => p.Conditions.EventResultConditions.Count > 0,
-                    "A" => p.Conditions.AncientBranches.Any(b => b.OptionAny.Count > 0 || b.SeaGlassTargetAny.Count > 0) ||
+                    "A" => p.Conditions.TransformationAggregate is { UsesAncient: true } ||
+                        p.Conditions.AncientBranches.Any(b => b.OptionAny.Count > 0 || b.SeaGlassTargetAny.Count > 0) ||
                         p.Conditions.LegacyWorld.AncientOptionFilters.Count > 0 || p.Conditions.LegacyWorld.AncientSeaGlassTargetFilters.Count > 0,
                     "C" => p.Conditions.HasCombatRewardConstraints,
                     _ => false
                 }).ToArray();
                 AddPersonal(family, owners, family == "C"
-                    ? (_language == "zh" ? "给定各自开局条件" : "Conditional on each player's opening")
+                    ? _text.Get("workbench.probability.player_openings")
                     : string.Join(" · ", owners.Select(p => $"P{p.Slot + 1}")));
             }
-            if (compiled.NormalizedQuery.StandardMaps.Count > 0 || compiled.NormalizedQuery.StandardMapRoutes.Count > 0 || compiled.NormalizedQuery.ElitePrefixResearch is not null)
-                _familyEntries.Add(new("M", FamilyTitle("M"), partyProbability.KnownComponents.FirstOrDefault(c => c.Id == "party:map")?.Probability,
-                    PartyCost("M"), compiled.NormalizedQuery.ElitePrefixResearch is not null
-                        ? _text.Get("query.map.elite_research.probability") : compiled.NormalizedQuery.StandardMapRoutes.Count > 0
-                        ? (_language == "zh" ? "共用地图；绘画路线概率未知" : "Shared maps; drawn route probability unknown")
-                        : (_language == "zh" ? "共用开局地图" : "Shared initial maps")));
-            string premise = _language == "zh" ? "共享事实只计一次；个人条件采用独立近似。" : "Shared facts counted once; personal conditions use an independence approximation.";
+            var transforms = players.Where(p => p.Conditions.TransformationAggregate is not null).ToArray();
+            if (transforms.Length > 0)
+            {
+                var resolver = Infrastructure.ContentNames.RuntimeGameContentNameResolver.Create(_language);
+                AddPersonal("T", transforms, string.Join("\n", transforms.SelectMany(p =>
+                    SearchConditionSummary.DescribeTransformation(p.Conditions, _text, resolver)
+                        .Select(line => $"P{p.Slot + 1} · {line}"))));
+            }
+            if (preview.Map is { } sharedMap)
+                _familyEntries.Add(MapEntry(compiled, sharedMap, FamilyTitle("M"), PartyCost("M")));
+            string premise = _text.Get("workbench.probability.independence");
             double? partyRate = EtaRate(_previewEta);
             _expectationText = ExpectationText(_previewEta?.FirstResultSearchMeanMs, partyProbability.Probability, partyRate, preview.KnownConditionProbability) + "\n" + premise;
             if (partyProbability.Probability is null)
-                _expectationText += "\n" + (_language == "zh" ? "概率未知：部分条件尚无多人模型。" : "Probability unknown: some conditions lack a multiplayer model.");
+                _expectationText += "\n" + _text.Get("workbench.probability.party_unknown");
             ApplyVariantOpeningPreview(preview);
             ApplyFamilySources(compiled.NormalizedQuery, partyProbability.JointlyPriced);
             _expectationContext = partyProbability.Probability is null ? UnpricedFamilyContext(premise) : premise;
             PresentExpectations(_previewEta?.FirstResultSearchMeanMs, partyProbability.Probability, partyRate, preview.KnownConditionProbability);
-            _conditionText = premise + "\n" + string.Join("\n", partyProbability.KnownComponents.Select(c => c.Condition + " · " + Rarity(c.Probability))) +
+            _conditionText = premise + "\n" + string.Join("\n", partyProbability.KnownComponents.Select(c => c.Condition + " · " + Rarity(c.Probability, _language))) +
                 "\n" + string.Join("\n", partyProbability.UnknownComponents);
             return _expectationText + "\n" + _conditionText;
         }
@@ -295,9 +337,8 @@ internal sealed partial class QueryWorkbenchFrame
             "ACT"=>GameContentKind.Act,_=>GameContentKind.Relic });
         string Keys(IEnumerable<ModelKey> keys) => string.Join(" · ",keys.Select(Name));
         var relicKeys=q.RelicSequenceConstraints.SelectMany(c=>c.Keys.Any.Concat(c.Keys.All).Concat(c.Keys.Ban))
-            .Concat(q.RelicShopSequenceConditions.SelectMany(c=>c.Slots).Where(k=>k.HasValue).Select(k=>k!.Value))
-            .Concat(q.TreasureRelics is { } treasure ? treasure.Slots.Take(treasure.Count).Where(k=>k.HasValue).Select(k=>k!.Value) : []);
-        string Probability(double? p) => Rarity(p);
+            .Concat(q.RelicShopSequenceConditions.SelectMany(c=>c.Slots).Where(k=>k.HasValue).Select(k=>k!.Value));
+        string Probability(double? p) => Rarity(p, _language);
         var output=new List<string>();
         _familyEntries.Clear();
         _previewEta=preview.Eta;
@@ -322,7 +363,7 @@ internal sealed partial class QueryWorkbenchFrame
             var (title,detail,cost)=row.Kind switch {
                 SearchProbabilityRowKind.Neow => (_text.Get("query.domain.neow"),Keys((q.OpeningRoute is { } n?new[]{n.RouteRelicKey}:q.LegacyNeow.NeowRelics.Any.Concat(q.LegacyNeow.NeowRelics.All))
                     .Concat(q.LegacyNeow.NeowRelics.Ban).Concat(q.NeowOfferWhitelist?.AllowedKeys??[])
-                    .Concat(q.OpeningRouteRelicRequirement?.RequiredRelicKeys??[]).Concat(q.StructuredOpeningEffects.SelectMany(c=>c.OutputKeys))),
+                    .Concat(q.OpeningRouteRelicRequirement?.RequiredRelicKeys??[]).Concat(q.StructuredOpeningEffects.Where(c => !NeowReplayPlan.IsCapsule(c) || !view.Rows.Any(r => r.Kind == SearchProbabilityRowKind.Relic)).SelectMany(c=>c.OutputKeys))),
                     q.StructuredOpeningEffects.Any(c=>c.OutputKind==NeowStructuredOutputKind.Relic)?Cost("N.Neow","R.Relic"):Cost("N.Neow")),
                 SearchProbabilityRowKind.Relic => (_text.Get("query.domain.relics"),Keys(relicKeys),Cost("R.Relic")),
                 SearchProbabilityRowKind.CapsuleRelicJoint => (_text.Get("coverage.capsule.joint"),Keys(q.StructuredOpeningEffects.SelectMany(c=>c.OutputKeys).Concat(relicKeys).Distinct()),Cost("R.Relic","N.Neow")),
@@ -333,9 +374,18 @@ internal sealed partial class QueryWorkbenchFrame
                     .Concat(q.CombatPotionRewards?.Slots.Where(p=>p.PotionKey.HasValue).Select(p=>p.PotionKey!.Value)??[])
                     .Concat(q.CombatCardExclusion?.CardKeys??[])),Cost("C.CombatReward")),
                 SearchProbabilityRowKind.TransformationAggregate => (_text.Get("query.summary.transform_aggregate"),
-                    string.Join("\n", SearchConditionSummary.DescribeTransformation(q.TransformationAggregate!, _text, names)), Cost("T.TransformationAggregate")),
+                    string.Join("\n", SearchConditionSummary.DescribeTransformation(q, _text, names)), Cost("T.TransformationAggregate")),
                 _ => (_text.Get("coverage.shop"),Keys(q.MerchantColorlessSequenceConditions.SelectMany(c=>c.Slots).Where(k=>k.HasValue).Select(k=>k!.Value)),Cost("S.MerchantShopColorless"))
             };
+            if (row.Kind == SearchProbabilityRowKind.Neow && q.OpeningRoute is { } route &&
+                q.StructuredOpeningEffects.Count == 1 && q.StructuredOpeningEffects[0].OutputKeys.Count == 1 &&
+                detail == Name(route.RouteRelicKey) + " · " + Name(q.StructuredOpeningEffects[0].OutputKeys[0]))
+                detail = Name(route.RouteRelicKey) + " → " + Name(q.StructuredOpeningEffects[0].OutputKeys[0]);
+            if (row.Kind == SearchProbabilityRowKind.CombatReward && q.CombatCardRewards is { } cr &&
+                cr.OrderMode == CombatRewardSequenceOrderMode.Ordered && q.CombatPotionRewards is null &&
+                q.CombatCardExclusion is null && q.CombatRelicRewards is null)
+                detail = string.Join(" · ", cr.Slots.Select((card, i) => card is { } found
+                    ? _text.Format("workflow.battle_card", i + 1, Name(found)) : "").Where(s => s.Length > 0));
             if(row.Kind==SearchProbabilityRowKind.TransformationAggregate && row.Probability is null)
                 detail += (detail.Length>0 ? "\n" : "") + _text.Get("issues.transform_probability_unconfirmed");
             string id=row.Kind switch {
@@ -348,15 +398,19 @@ internal sealed partial class QueryWorkbenchFrame
                     ProbabilityNote: id == "T" && row.Probability is null ? _text.Get("issues.transform_probability_unconfirmed") : ""));
             output.Add(title+(detail.Length>0?"\n"+detail:"")+"\n"+_text.Get("workflow.rarity")+" "+Probability(row.Probability)+"\n"+cost);
         }
-        if(q.StandardMaps.Count>0 || q.StandardMapRoutes.Count>0 || q.ElitePrefixResearch is not null)
+        // Chest draws have their own estimate. The R execution stage also
+        // checks them, but its queue probability only prices sequence filters.
+        if (q.TreasureRelics is { IsEmpty: false })
         {
-            var mapEstimate = preview.Map!;
-            string detail = q.ElitePrefixResearch is not null ? _text.Get("query.map.elite_research.probability") :
-                MapProbabilityExplanation(mapEstimate.EvidenceCode, mapEstimate.Probability.HasValue, _language=="zh");
-            string rarity = mapEstimate.Probability.HasValue ? Probability(mapEstimate.Probability) : (_language=="zh" ? "未知" : "Unknown");
-            output.Add(_text.Get("coverage.map")+"\n"+_text.Get("workflow.rarity")+" "+rarity+"\n"+detail+"\n"+Cost("M.StandardMap"));
-            _familyEntries.Add(new("M",_text.Get("coverage.map"),mapEstimate.Probability,Cost("M.StandardMap"),detail,
-                ProbabilityNote: mapEstimate.Probability is null ? detail : ""));
+            var chest = preview.Joint.KnownComponents.FirstOrDefault(c => c.Id == TreasureRelicProbability.ComponentId);
+            _familyEntries.Add(new("Treasure", FamilyTitle("Treasure"), chest?.Probability, "—", ""));
+        }
+        if (preview.Map is { } mapEstimate)
+        {
+            var entry = MapEntry(compiled, mapEstimate, _text.Get("coverage.map"), Cost("M.StandardMap"));
+            string rarity = mapEstimate.Probability.HasValue ? Probability(mapEstimate.Probability) : _text.Get("workbench.unknown");
+            output.Add(entry.Title+"\n"+_text.Get("workflow.rarity")+" "+rarity+"\n"+entry.Detail+"\n"+entry.Speed);
+            _familyEntries.Add(entry);
         }
         var eventDetails=new List<string>();
         var eventReadings=new List<string>();
@@ -365,7 +419,7 @@ internal sealed partial class QueryWorkbenchFrame
         {
             bool crystal = estimate.EvidenceCode == CrystalSphereProbability.Estimated;
             string reading = estimate.Probability is { } p
-                ? crystal ? _text.Format("workflow.probability.crystal_model", Rarity(p)) : Rarity(p)
+                ? crystal ? _text.Format("workflow.probability.crystal_model", Rarity(p, _language)) : Rarity(p, _language)
                 : _text.Get(estimate.EvidenceCode == "Probability.EventResult.CrystalGeometryUnpriced"
                     ? "workflow.probability.crystal" : "workflow.probability.event_unpriced");
             string line = label + " · " + reading;
@@ -378,7 +432,7 @@ internal sealed partial class QueryWorkbenchFrame
                 var opportunityPreview = preview.Events[c];
                 string opportunitySpeed = BestQuotedSpeed(opportunityPreview.Cpu, opportunityPreview.Gpu);
                 string opportunityProbability = Probability(opportunityPreview.Estimate.Probability);
-                eventDetails.Add(opportunityDetail + "\n" + opportunityProbability + "\n" + opportunitySpeed);
+                eventDetails.Add(opportunityDetail);
                 AddEventReading(opportunityDetail, opportunityPreview.Estimate);
                 output.Add(opportunityDetail + "\n" + _text.Get("workflow.rarity") + " " + opportunityProbability + "\n" + opportunitySpeed);
                 continue;
@@ -398,7 +452,7 @@ internal sealed partial class QueryWorkbenchFrame
             var estimate=eventPreview.Estimate;
             AddEventReading(Name(new("EVENT",entry)) + " · " + detail, estimate);
             string eventSpeed=BestQuotedSpeed(eventPreview.Cpu,eventPreview.Gpu);
-            eventDetails.Add(Name(new("EVENT",entry))+"\n"+detail+"\n"+Probability(estimate.Probability)+"\n"+eventSpeed);
+            eventDetails.Add(Name(new("EVENT",entry)) + " · " + detail);
             output.Add(Name(new("EVENT",entry))+"\n"+detail+"\n"+_text.Get("workflow.rarity")+" "+Probability(estimate.Probability)+"\n"+eventSpeed);
         }
         if (q.FirstActUnknownEventPrefixCount > 0 || q.FirstActUnknownMonsterPrefixCount > 0)
@@ -410,6 +464,11 @@ internal sealed partial class QueryWorkbenchFrame
                 Probability(view.Rows.FirstOrDefault(row => row.Kind == SearchProbabilityRowKind.FirstActUnknownEventPrefix)?.Probability) +
                 "\n" + _text.Get("query.event.unknown.probability_assumption");
             output.Add(detail);
+            _familyEntries.Add(new("U", _text.Get("query.event.unknown.title"),
+                view.Rows.FirstOrDefault(row => row.Kind == SearchProbabilityRowKind.FirstActUnknownEventPrefix)?.Probability,
+                "", _text.Get(monster ? "query.unknown.monster.option_" + q.FirstActUnknownMonsterPrefixCount :
+                    "query.event.unknown.option_" + q.FirstActUnknownEventPrefixCount),
+                ProbabilityNote: _text.Get("query.event.unknown.probability_assumption")));
         }
         if(eventDetails.Count>0)
         {
@@ -435,6 +494,13 @@ internal sealed partial class QueryWorkbenchFrame
             _familyEntries.Add(new(MerchantRelicCondition.Domain, FamilyTitle(MerchantRelicCondition.Domain), shelf, Cost(MerchantRelicCondition.Domain), detail));
             output.Add(FamilyTitle(MerchantRelicCondition.Domain) + "\n" + detail);
         }
+        if (q.MerchantPotionConditions is { } potions)
+        {
+            string detail = string.Join("\n", potions.Select(c => Editors.ShopSearchEditor.DescribePotion(c, _text, names)));
+            double? shelf = preview.Joint.KnownComponents.FirstOrDefault(c => c.Id == MerchantPotionCondition.Domain)?.Probability;
+            _familyEntries.Add(new(MerchantPotionCondition.Domain, FamilyTitle(MerchantPotionCondition.Domain), shelf, Cost(MerchantPotionCondition.Domain), detail));
+            output.Add(FamilyTitle(MerchantPotionCondition.Domain) + "\n" + detail);
+        }
         if (q.FishingRodDrawResearch)
             _familyEntries.Add(new(FishingRodDrawResearch.Id, FamilyTitle(FishingRodDrawResearch.Id),
                 preview.Joint.KnownComponents.FirstOrDefault(c => c.Id == FishingRodDrawResearch.Id)?.Probability,
@@ -444,15 +510,15 @@ internal sealed partial class QueryWorkbenchFrame
         {
             string id = familyId.Split('.')[0];
             if (!_familyEntries.Any(entry => entry.Id.Split('/').Contains(id)))
-                _familyEntries.Add(new(id, FamilyTitle(id), null, speed, _text.Get("workflow.shared")));
+                _familyEntries.Add(new(id, FamilyTitle(id), null, speed, _text.Get("workflow.shared"), ExecutionOnly: true));
         }
         double? rate=EtaRate(_previewEta);
         var total = view.Status == SearchProbabilityQuickViewStatus.Impossible ? 0 : view.TotalProbability;
         _expectationText = ExpectationText(_previewEta?.FirstResultSearchMeanMs, total, rate, preview.KnownConditionProbability);
         _expectationContext = compiled.Context.Authority.UsesBestEffortModel
             ? (view.TotalProbability == 0 || view.Status == SearchProbabilityQuickViewStatus.Impossible
-                ? (_language == "zh" ? "按当前模型无匹配；模组规则仍未验证。" : "No match under the current model; Mod rules remain unverified.")
-                : (_language == "zh" ? "按当前模型估算；模组规则可能影响结果。" : "Current-model estimate; Mod rules may affect the result.")) : "";
+                ? _text.Get("workbench.probability.mod_impossible")
+                : _text.Get("workbench.probability.mod_estimate")) : "";
         ApplyFamilySources(q);
         if (view.TotalProbability is null && view.Status != SearchProbabilityQuickViewStatus.Impossible)
             _expectationContext = UnpricedFamilyContext(_expectationContext);
@@ -463,15 +529,15 @@ internal sealed partial class QueryWorkbenchFrame
 
     private string UnpricedFamilyContext(string context)
     {
-        var missing = _familyEntries.Where(entry => entry.Probability is null && !entry.JointlyAttributed)
+        var missing = _familyEntries.Where(entry => entry.Probability is null && !entry.JointlyAttributed && !entry.ExecutionOnly)
             .Select(entry => entry.Title).Distinct().ToArray();
         string note = missing.Length == 0 ? _text.Get("workflow.probability.joint") :
-            _text.Format("workflow.probability.missing", string.Join(_language == "zh" ? "、" : ", ", missing));
+            _text.Format("workflow.probability.missing", string.Join(_text.Get("common.list_separator"), missing));
         return context.Length == 0 ? note : note + "\n" + context;
     }
 
     private static bool HasWorldObservations(SearchQuery query) =>
-        query.VariantBossBranches.Any(branch => !branch.FirstBoss.IsEmpty || branch.IncludesSecondBoss && !branch.SecondBoss.IsEmpty) ||
+        query.VariantBossBranches.Count > 0 ||
         query.LegacyWorld.BossFilters.Any(filter => !filter.IsEmpty) || query.LegacyWorld.BossOrdinalFilters.Any(filter => !filter.IsEmpty) ||
         query.AncientBranches.Count > 0 || query.LegacyWorld.AncientIdentityFilters.Any(filter => !filter.IsEmpty) ||
         query.EventSequenceConstraints.Any(condition => !condition.IsEmpty) || query.EncounterQueues.Count > 0;
@@ -493,12 +559,12 @@ internal sealed partial class QueryWorkbenchFrame
         // V is an execution split of existing conditions. Its conditional sieve
         // survival is displayed separately and never becomes a query-q factor.
         _familyEntries.RemoveAll(entry => entry.Id == "V");
-        _familyEntries.Add(new("V", FamilyTitle("V"), null, speed, "", string.Join(" / ", sources), true));
+        _familyEntries.Add(new("V", FamilyTitle("V"), null, speed, "", string.Join(" / ", sources), true, ExecutionOnly: true));
     }
 
-    private static string PassPercentage(double value) => value is > 0 and < .0001
-        ? (value * 100).ToString("0.###E+0", CultureInfo.InvariantCulture) + "%"
-        : value.ToString("0.##%", CultureInfo.InvariantCulture);
+    private string PassPercentage(double value) => value is > 0 and < .0001
+        ? (value * 100).ToString("0.###E+0", UiLanguages.Culture(_language)) + "%"
+        : value.ToString("0.##%", UiLanguages.Culture(_language));
 
     // Labels connect an existing probability projection to its authored sources.
     // They do not price, split or combine any terms, nor select execution Families.
@@ -507,6 +573,9 @@ internal sealed partial class QueryWorkbenchFrame
         SearchQuery[] sources = [query, ..query.Players.Select(p => p.Conditions)];
         IReadOnlyList<FamilyExecutionPlanStage> stages = _previewEta is { } eta
             ? FamilySearchEtaProjectorV1.EstimationStages(eta.Plan) : [];
+        var names = Infrastructure.ContentNames.RuntimeGameContentNameResolver.Create(_language);
+        var format = new SearchConditionSummary.ConditionText(
+            Presentation.Localization.JsonUiTextProvider.CreatePredictorUi13(_language), _text, names, compact: true, plainSingleTarget: true);
         string Source(string key) => _text.Get("workflow.source." + key);
         string RelicSources()
         {
@@ -517,7 +586,6 @@ internal sealed partial class QueryWorkbenchFrame
                 labels.Add(Source("neow_capsule"));
             if (sources.Any(q => q.RelicSequenceConstraints.Any(c => c.Lane != RelicSequenceKind.Shop)))
                 labels.Add(Source("relics"));
-            if (sources.Any(q => q.TreasureRelics is { IsEmpty: false })) labels.Add(Source("treasure"));
             if (sources.Any(q => q.RelicShopSequenceConditions.Count > 0 || q.RelicSequenceConstraints.Any(c => c.Lane == RelicSequenceKind.Shop)))
                 labels.Add(Source("shop"));
             return labels.Count == 0 ? Source("relics") : string.Join(" / ", labels);
@@ -525,7 +593,7 @@ internal sealed partial class QueryWorkbenchFrame
         string WorldSources()
         {
             var labels = new List<string>();
-            if (sources.Any(q => q.VariantBossBranches.Any(branch => !branch.FirstBoss.IsEmpty || branch.IncludesSecondBoss && !branch.SecondBoss.IsEmpty) ||
+            if (sources.Any(q => q.VariantBossBranches.Count > 0 ||
                 q.LegacyWorld.BossFilters.Count > 0 || q.LegacyWorld.BossOrdinalFilters.Count > 0))
                 labels.Add(Source("acts"));
             if (sources.Any(q => q.AncientBranches.Count > 0 || q.LegacyWorld.AncientIdentityFilters.Count > 0))
@@ -544,7 +612,7 @@ internal sealed partial class QueryWorkbenchFrame
         for (int i = 0; i < _familyEntries.Count; i++)
         {
             var entry = _familyEntries[i];
-            string note = entry.ProbabilityNote;
+            string stageNote = "";
             if (entry.Probability is null && entry.Id != "V")
             {
                 // Conditional pass rates are quoted per selected stage, including
@@ -552,8 +620,7 @@ internal sealed partial class QueryWorkbenchFrame
                 var stage = stages.FirstOrDefault(s => s.Coverage.Count == 1 && s.Family.FamilyId.Split('.')[0] == entry.Id);
                 if (stage?.Survival is >= 0 and <= 1)
                 {
-                    string pass = _text.Format("workflow.probability.stage_pass", PassPercentage(stage.Survival.Value));
-                    note = note.Length == 0 ? pass : note + "\n" + pass;
+                    stageNote = _text.Format("workflow.probability.stage_pass", PassPercentage(stage.Survival.Value));
                 }
             }
             string source = entry.Id switch
@@ -563,11 +630,36 @@ internal sealed partial class QueryWorkbenchFrame
                 "C" => Source("combat"), "S" => Source("shop"), "M" => Source("map"),
                 "T" => TransformationSources(), _ => ""
             };
+            // Reuse the same authored positions, polarity and targets as history.
+            // Keep every estimate attached to the batch of predicates it prices.
+            string detail = entry.Detail;
+            if (!entry.ExecutionOnly)
+            {
+                switch (entry.Id)
+                {
+                    case "M":
+                        detail = string.Join("\n", query.StandardMaps.Select(format.FormatMapCondition)
+                            .Concat(query.StandardMapRoutes.Select(route =>
+                                _text.Get($"query.map.scope.act{route.Act}") + " · " + format.FormatMapRoute(route))));
+                        break;
+                    case "Treasure" when query.TreasureRelics is not null:
+                        detail = string.Join("\n", format.TreasureLines(query));
+                        break;
+                    case "C" when query.Players.Count == 0 && (query.CombatCardRewards?.OrderMode != CombatRewardSequenceOrderMode.Ordered ||
+                        query.CombatPotionRewards != null || query.CombatCardExclusion != null || query.CombatRelicRewards != null):
+                        detail = string.Join("\n", format.CombatLines(query));
+                        break;
+                }
+            }
+            var lines = entry.ExecutionOnly ? [] : ConditionLines(entry.Id, query, format, names, detail);
             _familyEntries[i] = entry with
             {
-                Title = FamilyTitle(entry.Id),
+                Lines = lines,
+                Detail = detail,
+                Title = entry.Id == "R" && lines.Length > 0 && lines.All(line => line.Domain == "shop")
+                    ? _text.Get("query.shop.row.relic") : FamilyTitle(entry.Id),
                 Source = string.Join(" · ", new[] { source, entry.Source }.Where(value => value.Length > 0)),
-                ProbabilityNote = note,
+                StageNote = stageNote,
                 JointlyAttributed = entry.JointlyAttributed || jointlyAttributed && entry.Probability is null
             };
         }
@@ -583,19 +675,60 @@ internal sealed partial class QueryWorkbenchFrame
         bool gpu=PreferGpuQuote(cpuNs,gpuNs);
         double? ns=gpu?gpuNs:cpuNs;
         return ns is >0 && double.IsFinite(ns.Value)
-            ? _text.Format(gpu?"workflow.quote.gpu":"workflow.quote.cpu",CompactNumber(1e9/ns.Value)) : "—";
+            ? _text.Format(gpu?"workflow.quote.gpu":"workflow.quote.cpu",CompactNumber(1e9/ns.Value, _language)) : "—";
     }
-    internal static string MapProbabilityExplanation(string evidence, bool known, bool zh) =>
-        evidence == "Probability.StandardMap.CountBounds" ? (zh ? "由固定房间和路线房间数的上下限确定。" :
-            "Determined by fixed rooms and route count bounds.") : known
-        ? (zh ? "依据已有地图样本估计。" : "Estimated from the existing map sample corpus.")
-        : evidence.Contains("RouteSequence", StringComparison.Ordinal)
-            ? (zh ? "概率未知：现有样本未记录绘画路线的序列与组合。" : "Probability unknown: the existing samples do not record drawn route sequences and combinations.")
-        : evidence.Contains("NoObserved",StringComparison.Ordinal)
-            ? (zh ? "概率未知：已有样本中没有命中，不能据此认定条件不可能。" : "Probability unknown: no hits in the existing samples; this does not prove impossibility.")
-            : evidence.Contains("ContextMismatch",StringComparison.Ordinal)
-                ? (zh ? "概率未知：现有样本不适用于当前游戏上下文。" : "Probability unknown: the existing samples do not cover this game context.")
-                : (zh ? "概率未知：现有样本未覆盖这组地图条件的联合分布。" : "Probability unknown: the existing samples do not cover this combination of map conditions.");
+    private FamilyEntry MapEntry(CompiledSearch compiled, JointSelectivityResult estimate, string title, string speed)
+    {
+        var query = compiled.NormalizedQuery;
+        bool projected = MapSampleBound.TryProjectDrawings(compiled.Context, query.StandardMapRoutes, out var drawings);
+        string detail = query.ElitePrefixResearch is not null && !estimate.ExactlyImpossible
+            ? _text.Get("query.map.elite_research.probability")
+            : MapProbabilityDetail(query.StandardMaps, estimate, _language, drawings);
+        bool canCompare = estimate.MapSample.HasValue && StandardMapProbabilityEstimator.CanCompareThresholds(compiled, projected);
+        return new("M", title, estimate.Probability, speed, detail,
+            ProbabilityNote: estimate.MapSample.HasValue || !estimate.Probability.HasValue || estimate.ExactlyImpossible ||
+                drawings.Length != 0 ? detail : "",
+            MapThresholdSource: canCompare ? compiled : null);
+    }
+
+    internal static string MapProbabilityDetail(IReadOnlyList<StandardMapSearchCondition> conditions,
+        JointSelectivityResult estimate, string language, MapSampleBound[]? drawings = null)
+    {
+        var labels = JsonUiTextProvider.CreateUi13(language);
+        drawings ??= [];
+        if (estimate is { ExactlyImpossible: true, EvidenceCode: "Probability.StandardMap.CountBounds" })
+            return labels.Get("workbench.map.impossible");
+        string text;
+        // The summary already gives the rarity. Raw counts belong to an explicit threshold comparison.
+        if (estimate.MapSample is { } sample)
+            text = sample.Hits == 0 ? labels.Get("workbench.map.no_observation") : "";
+        else if (drawings.Length > 0 && estimate.EvidenceCode == "Probability.StandardMap.Empirical")
+            text = labels.Get("workbench.map.legacy_estimate");
+        else return MapProbabilityExplanation(estimate.EvidenceCode, estimate.Probability.HasValue, language);
+
+        if (drawings.Any(d => d.FixedOccurrences > 0))
+            text += labels.Get("workbench.map.excluded_nodes");
+        var bounds = conditions.Select(MapSampleBound.From).Concat(drawings);
+        bool separatePaths = Enumerable.Range(1, 3).Any(act => bounds
+            .Where(c => (c.Scope == 0 || c.Scope == act) && c.Comparison == StandardMapComparison.AtLeast && c.MaximumDimension >= 0)
+            .Select(c => c.Dimension).Distinct().Skip(1).Any());
+        if (separatePaths) text += labels.Get("workbench.map.independent_maxima");
+        return text.TrimStart();
+    }
+
+    internal static string MapProbabilityExplanation(string evidence, bool known, string language)
+    {
+        var labels = JsonUiTextProvider.CreateUi13(language);
+        return labels.Get(evidence switch
+        {
+            "Probability.StandardMap.CountBounds" => "workbench.map.count_bounds",
+            _ when known => "workbench.map.sample_estimate",
+            _ when evidence.Contains("RouteSequence", StringComparison.Ordinal) => "workbench.map.unknown_drawn_routes",
+            _ when evidence.Contains("NoObserved", StringComparison.Ordinal) => "workbench.map.no_observation",
+            _ when evidence.Contains("ContextMismatch", StringComparison.Ordinal) => "workbench.map.unknown_context",
+            _ => "workbench.map.unknown_joint_distribution"
+        });
+    }
 
     private string ExpectationText(double? time,double? probability,double? rate, double? known = null) =>
         _text.Get("workflow.total_rarity")+"   "+OverallRarity(probability, known)+"\n"+

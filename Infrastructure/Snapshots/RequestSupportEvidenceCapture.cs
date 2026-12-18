@@ -12,13 +12,17 @@ namespace RolltheSpire2.Infrastructure.Snapshots;
 /// <summary>Main-thread copies only. Missing observational evidence is descriptive, never an execution fault.</summary>
 internal static class RequestSupportEvidenceCapture
 {
+    internal sealed record RecordedAccountUnlocks(UnlockState State, RequestUnlockEvidence Original);
+
     internal sealed record RequestInputs(object? UnlockState, IReadOnlyList<ModelKey>? DiscoveredActs,
-        RequestFactSource UnlockSource, RequestFactSource DiscoverySource, string UnlockIssue, string DiscoveryIssue);
+        RequestFactSource UnlockSource, RequestFactSource DiscoverySource, string UnlockIssue, string DiscoveryIssue,
+        RequestUnlockEvidence? RecordedUnlocks = null);
 
     internal static RequestInputs FreezeInputs(object? explicitUnlockState, IReadOnlyList<ModelKey>? explicitDiscoveredActs)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
-        object? unlock = explicitUnlockState;
+        var saved = explicitUnlockState as RecordedAccountUnlocks;
+        object? unlock = saved?.State ?? explicitUnlockState;
         IReadOnlyList<ModelKey>? acts = explicitDiscoveredActs?.ToImmutableArray();
         var unlockSource = unlock is null ? RequestFactSource.Unknown : RequestFactSource.ExplicitRequest;
         var discoverySource = acts is null ? RequestFactSource.Unknown : RequestFactSource.ExplicitRequest;
@@ -51,7 +55,7 @@ internal static class RequestSupportEvidenceCapture
             }
             catch (Exception ex) { discoveryIssue = "RequestDiscoveryCaptureUnavailable:" + ex; }
         }
-        return new(unlock, acts, unlockSource, discoverySource, unlockIssue, discoveryIssue);
+        return new(unlock, acts, unlockSource, discoverySource, unlockIssue, discoveryIssue, saved?.Original);
     }
 
     internal static RequestSupportEvidence Capture(RequestInputs inputs)
@@ -73,6 +77,17 @@ internal static class RequestSupportEvidenceCapture
         catch (Exception ex) { modEvidence = "LoadedModInspectionUnavailable:" + ex; }
 
         RequestUnlockEvidence unlock = CaptureUnlock(inputs);
+        if (inputs.RecordedUnlocks is { } recorded)
+        {
+            // Preserve where the player originally obtained these facts, including
+            // in the request signature. The capture note distinguishes a replay.
+            if (recorded is not { Source: RequestFactSource.CurrentAccount, Complete: true } ||
+                !unlock.Complete || unlock.NumberOfRuns != recorded.NumberOfRuns ||
+                !unlock.RevealedEpochs.SequenceEqual(recorded.RevealedEpochs) ||
+                !unlock.SeenEncounters.SequenceEqual(recorded.SeenEncounters))
+                throw new InvalidOperationException("ManualValidationOriginalUnlockMismatch");
+            unlock = recorded with { CaptureEvidence = "SavedSearch.CapturedLocalProfile" };
+        }
         var acts = inputs.DiscoveredActs?.ToImmutableArray() ?? [];
         bool discoveryComplete = false;
         string discoveryEvidence = inputs.DiscoveredActs is null ? inputs.DiscoveryIssue : "RequestDiscoveredActs:" + inputs.DiscoverySource;

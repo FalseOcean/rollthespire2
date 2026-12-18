@@ -37,7 +37,7 @@ internal static class SeedLibraryContextCapture
         };
     }
 
-    internal static SeedLibraryContext WithWitness(SeedLibraryContext context, SearchCandidate candidate)
+    internal static SeedLibraryContext WithWitness(SeedLibraryContext context, SearchCandidate candidate, string? selectedRoute = null)
     {
         if (candidate.IsUnverified) return context;
         if (context.Mode == WorldGameMode.Multiplayer)
@@ -57,7 +57,12 @@ internal static class SeedLibraryContextCapture
                     p.OpeningPremise.OpeningRoute is not null) };
             }).ToArray() };
         }
-        string route = candidate.Witnesses.FirstOrDefault(w => !string.IsNullOrWhiteSpace(w.OpeningRouteId))?.OpeningRouteId ?? "";
+        return context with { Players = [context.Players[0] with { Selection =
+            SoloSelection(selectedRoute ?? SearchResultProjection.SelectedOpening(candidate)?.OpeningRouteId ?? "") }] };
+    }
+
+    internal static SeedLibraryOpeningSelection? SoloSelection(string route)
+    {
         int? choice = null;
         const string prefix = "choice.";
         if (route.StartsWith(prefix, StringComparison.Ordinal))
@@ -66,7 +71,6 @@ internal static class SeedLibraryContextCapture
             if (end > prefix.Length && int.TryParse(route[prefix.Length..end], out int parsed))
             { choice = parsed; route = route[(end + 1)..]; }
         }
-        return context with { Players = [context.Players[0] with { Selection =
-            choice.HasValue || route.Length > 0 ? new(choice, route, true) : null }] };
+        return choice.HasValue || route.Length > 0 ? new(choice, route, true) : null;
     }
 }

@@ -131,14 +131,17 @@ internal sealed class PredictorKnowledgeTrace
         ImmutableArray<PredictorKnowledgeFactId> allReadFactIds, params PredictorKnowledgeWrite[] outputs)
     {
         RequireText(operation); RequireText(nodeId); RequireText(boundary);
-        if (outputs == null || outputs.Length == 0 || outputs.Any(o => o == null) ||
-            outputs.Select(o => o.PropertyKey).Distinct(StringComparer.Ordinal).Count() != outputs.Length)
-            throw new ArgumentException("PredictorKnowledgeOutputsInvalid");
-        var reads = Normalize(allReadFactIds);
-        foreach (var id in reads) RequireFact(id);
-        var operationId = new PredictorKnowledgeOperationId(ForecastId, _operations.Count + 1);
-        var facts = ImmutableArray.CreateBuilder<PredictorKnowledgeFact>(outputs.Length);
+        if (outputs == null || outputs.Length == 0) throw new ArgumentException("PredictorKnowledgeOutputsInvalid");
+        var keys = outputs.Length == 1 ? null : new HashSet<string>(StringComparer.Ordinal);
         foreach (var output in outputs)
+            if (output == null || keys != null && !keys.Add(output.PropertyKey))
+                throw new ArgumentException("PredictorKnowledgeOutputsInvalid");
+        var reads = Normalize(allReadFactIds);
+        bool readsUnknown = false;
+        foreach (var id in reads) readsUnknown |= RequireFact(id).Status != PredictorKnowledgeStatus.Known;
+        var operationId = new PredictorKnowledgeOperationId(ForecastId, _operations.Count + 1);
+
+        PredictorKnowledgeFact Validate(PredictorKnowledgeWrite output, int index)
         {
             RequireText(output.PropertyKey);
             if (!Enum.IsDefined(output.Status) || !Enum.IsDefined(output.Origin))
@@ -153,14 +156,14 @@ internal sealed class PredictorKnowledgeTrace
             }
             foreach (var id in roots) RequireRoot(id);
             var details = output.ProvenDetails.IsDefault ? [] : output.ProvenDetails;
-            if (details.Any(d => d == null || string.IsNullOrWhiteSpace(d.Key) || d.Text == null))
-                throw new ArgumentException("PredictorKnowledgeDisplayInvalid");
+            foreach (var detail in details)
+                if (detail == null || string.IsNullOrWhiteSpace(detail.Key) || detail.Text == null)
+                    throw new ArgumentException("PredictorKnowledgeDisplayInvalid");
             bool hasCause = !unresolved.IsEmpty || !roots.IsEmpty;
             if (output.Status == PredictorKnowledgeStatus.Known)
             {
                 if (hasCause || output.DisplayValue == null && details.IsEmpty ||
-                    reads.Any(id => RequireFact(id).Status != PredictorKnowledgeStatus.Known) &&
-                        string.IsNullOrWhiteSpace(output.Derivation))
+                    readsUnknown && string.IsNullOrWhiteSpace(output.Derivation))
                     throw new ArgumentException("PredictorKnowledgeKnownProofInvalid");
             }
             else
@@ -174,14 +177,31 @@ internal sealed class PredictorKnowledgeTrace
                 else if (output.DisplayValue != null || !details.IsEmpty)
                     throw new ArgumentException("PredictorKnowledgeUnknownDisplayInvalid");
             }
-            facts.Add(new(new(ForecastId, _facts.Count + facts.Count + 1), output.PropertyKey, nodeId,
+            return new(new(ForecastId, _facts.Count + index + 1), output.PropertyKey, nodeId,
                 boundary, operationId, output.Status, output.Origin, output.DisplayValue, details,
-                output.Derivation, reads, unresolved, roots));
+                output.Derivation, reads, unresolved, roots);
         }
         // Validate every output before changing the ledger; a rejected operation
         // consumes no IDs and cannot leave a partially published write behind.
-        var produced = facts.Select(f => f.Id).ToImmutableArray();
-        _facts.AddRange(facts);
+        ImmutableArray<PredictorKnowledgeFactId> produced;
+        if (outputs.Length == 1)
+        {
+            var fact = Validate(outputs[0], 0);
+            produced = [fact.Id];
+            _facts.Add(fact);
+        }
+        else
+        {
+            var facts = new PredictorKnowledgeFact[outputs.Length];
+            var ids = ImmutableArray.CreateBuilder<PredictorKnowledgeFactId>(outputs.Length);
+            for (int i = 0; i < outputs.Length; i++)
+            {
+                facts[i] = Validate(outputs[i], i);
+                ids.Add(facts[i].Id);
+            }
+            produced = ids.MoveToImmutable();
+            _facts.AddRange(facts);
+        }
         _operations.Add(new(operationId, operation, nodeId, boundary, reads, produced));
         return produced;
     }
@@ -200,7 +220,7 @@ internal sealed class PredictorKnowledgeTrace
             throw new ArgumentException("PredictorKnowledgeRootMissing");
     }
     private static ImmutableArray<T> Normalize<T>(ImmutableArray<T> values) =>
-        values.IsDefault ? [] : values.Distinct().ToImmutableArray();
+        values.IsDefault ? [] : values.Length < 2 ? values : values.Distinct().ToImmutableArray();
     private static void RequireText(string value)
     { if (string.IsNullOrWhiteSpace(value)) throw new ArgumentException("PredictorKnowledgeTextMissing"); }
 }

@@ -5,10 +5,9 @@ namespace RolltheSpire2.Ui.Pages.Search.Editors;
 
 internal sealed partial class TransformationSearchEditor
 {
-    internal IReadOnlyList<ModelKey> RemoveUnavailableNeowTargetsAfterCharacterChange(IReadOnlyList<ModelKey> candidates)
+    internal IReadOnlyList<ModelKey> RemoveUnavailableNeowTargetsAfterCharacterChange(
+        IReadOnlyList<ModelKey> candidates, Func<ModelKey, bool> known)
     {
-        var known = MegaCrit.Sts2.Core.Models.ModelDb.AllCards.Select(model => new ModelKey(model.Id.Category, model.Id.Entry))
-            .ToHashSet(ModelKeyComparer.Instance);
         var removed = new List<ModelKey>();
         foreach (var group in new[] { _draft })
         {
@@ -17,7 +16,7 @@ internal sealed partial class TransformationSearchEditor
             if (active.Length == 0 || active.Any(id => !id.StartsWith("N.", StringComparison.Ordinal))) continue;
             group.Cards.RemoveAll(key =>
             {
-                if (!known.Contains(key) || candidates.Contains(key, ModelKeyComparer.Instance)) return false;
+                if (!known(key) || candidates.Contains(key, ModelKeyComparer.Instance)) return false;
                 removed.Add(key);
                 return true;
             });
@@ -54,46 +53,54 @@ internal sealed partial class TransformationSearchEditor
         }, (previous, current) => { if (ReferenceEquals(_draft, previous)) _draft = current; });
     }
 
-    internal bool HasConditions() => _drafts.Values.Any(draft => draft.TakenOver.Count > 0 || draft.Cards.Count > 0 ||
-        draft.CardsRareCount > 0 || draft.AdditionalGroups.Count > 0 || draft.PandoraCountOverride.HasValue);
+    internal bool HasConditions() => _drafts.Values.Any(HasTargets);
+    internal bool HasPageConditions => HasTargets(_draft);
+    private static bool HasTargets(SeatDraft draft) =>
+        draft.Objective != 0 || draft.TakenOver.Count > 0 || draft.Cards.Count > 0 ||
+        draft.CardsRareCount > 0 || draft.AdditionalGroups.Count > 0 || draft.PandoraCountOverride.HasValue;
 
-    internal Action ClearConditions() => WorkbenchConditionReset.Swap(_drafts, _ => new SeatDraft(),
+    internal Action ClearConditions(int? slot = null) => WorkbenchConditionReset.Swap(_drafts, _ => new SeatDraft(),
+        onlySlot: slot,
         replaceActive: (previous, current) => { if (ReferenceEquals(_draft, previous)) _draft = current; });
 
     internal int AuthoredConditionCount() => Groups.Count(group => ActiveTakeovers(group).Any() && HasResultTarget(group));
 
     internal bool GuideOpen { get => _guideExpanded; set => _guideExpanded = value; }
 
-    internal TransformationEditorStateSnapshot ExportEditorState() => new(_draft.TakenOver.Order(StringComparer.Ordinal).ToArray(),
-        _draft.Objective, _draft.RareCount, _draft.Cards.ToArray(), _draft.KnownSources.Values.Select(source =>
+    internal TransformationEditorStateSnapshot ExportEditorState() => ExportEditorState(_draft);
+
+    private static TransformationEditorStateSnapshot ExportEditorState(SeatDraft draft) => new(draft.TakenOver.Order(StringComparer.Ordinal).ToArray(),
+        draft.Objective, draft.RareCount, draft.Cards.ToArray(), draft.KnownSources.Values.Select(source =>
             new TransformationSourceSnapshot(source.Id, source.Identity, source.ResultCount, source.OtherRelic) { AncientAct = source.AncientAct }).ToArray())
     {
-        CardsRareCount = _draft.CardsRareCount,
-        PandoraCountOverride = _draft.PandoraCountOverride,
-        ExplicitRequirements = _draft.ExplicitRequirements,
-        SingleCombination = _draft.SingleCombination,
-        AdditionalGroups = _draft.AdditionalGroups.Count == 0 ? null : _draft.AdditionalGroups.Select(group =>
+        CardsRareCount = draft.CardsRareCount,
+        PandoraCountOverride = draft.PandoraCountOverride,
+        ExplicitRequirements = draft.ExplicitRequirements,
+        SingleCombination = draft.SingleCombination,
+        AdditionalGroups = draft.AdditionalGroups.Count == 0 ? null : draft.AdditionalGroups.Select(group =>
             new TransformationResultGroupSnapshot(group.TakenOver.Order(StringComparer.Ordinal).ToArray(),
                 group.Objective, group.RareCount, group.Cards.ToArray()) { CardsRareCount = group.CardsRareCount }).ToArray()
     };
 
-    internal void ImportEditorState(TransformationEditorStateSnapshot saved)
+    internal void ImportEditorState(TransformationEditorStateSnapshot saved) => ImportEditorState(_draft, saved);
+
+    private static void ImportEditorState(SeatDraft draft, TransformationEditorStateSnapshot saved)
     {
-        LoadGroup(_draft, saved.TakenOver, saved.Objective, saved.RareCount, saved.CardsRareCount, saved.Cards);
-        _draft.AdditionalGroups.Clear();
+        LoadGroup(draft, saved.TakenOver, saved.Objective, saved.RareCount, saved.CardsRareCount, saved.Cards);
+        draft.AdditionalGroups.Clear();
         foreach (var group in saved.AdditionalGroups ?? [])
         {
             var restored = new GroupDraft();
             LoadGroup(restored, group.TakenOver, group.Objective, group.RareCount, group.CardsRareCount, group.Cards);
-            _draft.AdditionalGroups.Add(restored);
+            draft.AdditionalGroups.Add(restored);
         }
         if (saved.PandoraCountOverride is < 0) throw new InvalidOperationException("integration.load_shape");
-        _draft.PandoraCountOverride = saved.PandoraCountOverride;
-        _draft.ExplicitRequirements = saved.ExplicitRequirements;
-        _draft.SingleCombination = saved.SingleCombination;
-        _draft.KnownSources.Clear();
+        draft.PandoraCountOverride = saved.PandoraCountOverride;
+        draft.ExplicitRequirements = saved.ExplicitRequirements;
+        draft.SingleCombination = saved.SingleCombination;
+        draft.KnownSources.Clear();
         foreach (var source in saved.KnownSources ?? [])
-            _draft.KnownSources[source.Id] = new(source.Id, source.Identity, source.ResultCount, source.OtherRelic) { AncientAct = source.AncientAct };
+            draft.KnownSources[source.Id] = new(source.Id, source.Identity, source.ResultCount, source.OtherRelic) { AncientAct = source.AncientAct };
     }
 
     internal void MigrateLegacyRequirements(int ancientAct, Func<int, int, bool> movePandoraCount,

@@ -11,6 +11,8 @@ using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Predictability;
 
+using RolltheSpire2.Ui.Tooltips;
+
 namespace RolltheSpire2.Ui.Shell;
 
 /// <summary>Workspace host for tools, runtime status and bundled developer notes.</summary>
@@ -79,12 +81,16 @@ internal sealed partial class WorkspaceShell : Control
             VisibilityChanged += UpdateFrameRateVisibility;
             TreeEntered += UpdateFrameRateVisibility;
         }
-        if (IsInsideTree()) _persistence.SearchEnvironmentChanged += UpdateSettingsSearchEnvironment;
         _persistenceDirectory = persistenceDirectory;
         MainPanelTheme.SelectFont(_persistence.Preferences.FontChoice);
         _appliedFontChoice = MainPanelTheme.FontChoice;
         if (_liveRun is null && !_persistence.Runtime.HasSearchInFlight)
             _persistence.EnsureEnvironment(SearchEnvironmentSignatureBuilder.Capture(snapshot, _persistence.SearchEnvironment, prepared?.Environment));
+        // Common hints outside a page (navigation, settings and dialogs) use
+        // the same binding lifecycle as the picker and prediction canvases.
+        var hints = AnchoredTooltipHost.CreateDefault();
+        AddChild(hints);
+        UiTooltip.AttachScope(this, hints);
         BuildWorkspaceLayout();
         InitializeIssues();
         if (_liveRun is not null)
@@ -119,7 +125,7 @@ internal sealed partial class WorkspaceShell : Control
         InitializeResultsEntry();
         _references.ModalChanged += open =>
         {
-            _search.Disabled = _analysis.Disabled = _seeds.Disabled = _encyclopedia.Disabled = _status.Disabled = _notes.Disabled = _feedback.Disabled = _settings.Disabled = _close.Disabled = open;
+            _search.Disabled = _analysis.Disabled = _seeds.Disabled = _encyclopedia.Disabled = _status.Disabled = _notes.Disabled = _feedback.Disabled = _settings.Disabled = _close.Disabled = _simpleMode.Disabled = _professionalMode.Disabled = open;
 
 
         };
@@ -144,11 +150,7 @@ internal sealed partial class WorkspaceShell : Control
     internal static void InitializeSearchEvidenceOnMainThread()
     {
         try {
-            string backend=RenderingServer.GetCurrentRenderingDriverName()?.Trim()??"";
-            string gpu=RenderingServer.GetVideoAdapterName()?.Trim()??"";
-            SearchPerformanceProfileFoundation.ObserveRenderingBackend(backend);
             FamilyDeviceProfileFoundation.CaptureAvailabilityOnMainThread();
-            SearchPerformanceProfileFoundation.ObserveGpuIdentity(gpu,backend);
             RuntimeLog.Info($"workbenchHardwareIdentity=true;{SearchPerformanceProfileFoundation.CaptureKnownDeviceIdentity().Summary};computeCreated=false");
         } catch(Exception ex) {RuntimeLog.Warn("workbenchHardwareIdentityUnavailable="+ex.GetType().Name);}
         SearchPredictabilityVerificationStore.InitializeOnMainThread();
@@ -163,12 +165,10 @@ internal sealed partial class WorkspaceShell : Control
     }
     public override void _EnterTree()
     {
-        if (_persistence is not null) _persistence.SearchEnvironmentChanged += UpdateSettingsSearchEnvironment;
     }
     public override void _ExitTree()
     {
         if (_liveRun is null) _persistence?.Runtime.SetFrameRatePanelVisible(this, false);
-        if (_persistence is not null) _persistence.SearchEnvironmentChanged -= UpdateSettingsSearchEnvironment;
         if (_workspace == Workspace.Analysis) _predictor?.RecordViewedAnalysis();
         StopPagePreparation(retire: true);
         if (_liveRun is null) FlushSearchEvidenceOnMainThread();
@@ -180,12 +180,7 @@ internal sealed partial class WorkspaceShell : Control
     private void NavigateSearch(string page)
     {
         _references?.CloseModal();
-        if (page == "settings:search")
-        {
-            _settingsCategory = 2;
-            OpenSettings();
-        }
-        else if (page == "encyclopedia" || page.StartsWith("encyclopedia:", StringComparison.Ordinal))
+        if (page == "encyclopedia" || page.StartsWith("encyclopedia:", StringComparison.Ordinal))
             SelectTask(Workspace.Encyclopedia, page == "encyclopedia" ? null : page["encyclopedia:".Length..]);
         else SelectTask(Workspace.Search);
     }
@@ -222,13 +217,13 @@ internal sealed partial class WorkspaceShell : Control
         {
             if (_encyclopediaCanvas is null)
             {
-                _encyclopediaCanvas = new EncyclopediaCanvas();
+                _encyclopediaCanvas = new EncyclopediaCanvas(_languageCode, _runtime.Detection);
                 _encyclopediaCanvas.ReturnToSearchRequested += () => SelectTask(Workspace.Search);
                 _encyclopediaCanvas.OpenSeedRequested += OpenEncyclopediaSeed;
                 _content.AddChild(_encyclopediaCanvas);
                 _encyclopediaCanvas.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-                _encyclopediaCanvas.Refresh(_languageCode, _runtime.Detection);
             }
+            // Measure the navigation labels with the inherited font on the first render.
             _encyclopediaCanvas.Open(encyclopediaTopic);
         }
         if (_encyclopediaCanvas is not null) _encyclopediaCanvas.Visible = workspace == Workspace.Encyclopedia;
@@ -289,13 +284,11 @@ internal sealed partial class WorkspaceShell : Control
         _analysis.Text = text.Get("shell.analysis");
         _currentPrediction.Text=JsonUiTextProvider.CreatePredictorUi13(language).Get("predictor.crystal.current_page");
         _crystalScene?.ApplyLanguage(language);
-        _seeds.Text = language == "zh" ? "资料库" : "Library";
+        _seeds.Text = text.Get("shell.library.library");
         _seedLibrary?.Refresh(language);
         _encyclopedia.Text = text.Get("shell.encyclopedia");
         _status.Text = text.Get("shell.status");
-        _notes.Text = text.Get("shell.about");
-        _notes.TooltipText = text.Get("shell.about_hint");
-        _settings.Text = text.Get("shell.settings");
+        _settings.AccessibilityName = text.Get("shell.settings");
         _feedback.Text = text.Get("feedback.title");
 
         LocalizeSettings(text);
@@ -310,12 +303,13 @@ internal sealed partial class WorkspaceShell : Control
         foreach (var button in HeaderButtons())
         {
             _palette.ApplyButton(button);
-            button.CustomMinimumSize = new Vector2(button == _close ? 48 : 0, 48);
+            if (button != _notes) button.CustomMinimumSize = new Vector2(button == _close || button == _settings ? 48 : 0, 48);
             button.AddThemeFontSizeOverride("font_size", 18);
             _palette.SetActive(button, false, horizontalPadding: 10);
             ApplyNavigationIconColor(button);
         }
         SetWorkspaceActive();
+        RefreshModeButtons();
         _references?.CloseModal();
         _references?.Refresh(_languageCode, JsonUiTextProvider.CreateUi13(_languageCode));
         _encyclopediaCanvas?.Refresh(_languageCode, _runtime.Detection);
@@ -323,6 +317,11 @@ internal sealed partial class WorkspaceShell : Control
             RolltheSpire2.Infrastructure.ContentNames.RuntimeGameContentNameResolver.Create(_languageCode));
         RefreshStatus();
         RefreshNotes();
+        if (_modeIntro is not null)
+        {
+            RemoveModeIntro();
+            ShowModeIntro();
+        }
     }
 
     public override void _Ready() => FitCanvas();
@@ -339,7 +338,11 @@ internal sealed partial class WorkspaceShell : Control
         if (_localePoll <= 0)
         {
             _localePoll = 0.25; RefreshLanguage();
-            if (_workspace == Workspace.Analysis && IsVisibleInTree()) ReadPredictionLobby();
+            if (_workspace == Workspace.Analysis && IsVisibleInTree())
+            {
+                _predictorController?.RefreshEnvironmentLock();
+                ReadPredictionLobby(retry: true);
+            }
             if (_workspace == Workspace.Settings) RefreshSettings();
             if (_liveRun is not null && _workspace == Workspace.Search && IsVisibleInTree()) RefreshRunSearch();
             if (_liveRun is not null && _workspace == Workspace.Analysis && IsVisibleInTree())
@@ -365,7 +368,6 @@ internal sealed partial class WorkspaceShell : Control
         WorkspacePalette.SetKeyboardFocusVisible(false);
         if (_workspace == Workspace.Status) RefreshStatus();
         Show(); FitCanvas();
-        PresentFirstSearchEnvironmentChoice();
         _notesPage?.SetPresentationActive(_workspace == Workspace.Notes);
         DeferIdlePagePreparation();
         BeginNotesReminder();
@@ -381,6 +383,7 @@ internal sealed partial class WorkspaceShell : Control
                 _persistence.Runtime.MarkBackgroundResultsViewed();
             }
             else if (_workspace == Workspace.Seeds) _seedLibrary?.OpenLibraryView();
+            if (_workspace == Workspace.Search) ShowModeIntro();
             return;
         }
         _search.Visible = _persistence!.Preferences.PersistentSearch;
@@ -410,7 +413,7 @@ internal sealed partial class WorkspaceShell : Control
         ReadPredictionLobby();
     }
 
-    private void ReadPredictionLobby()
+    private void ReadPredictionLobby(bool retry = false)
     {
         if (!_readPredictionLobby || _liveRun != null || _workspace != Workspace.Analysis || _predictorController == null) return;
         var lobby = _predictionLobbyScreen is null ? _predictionLobby : LobbyUnlockReadout.SearchEntryLobby(_predictionLobbyScreen);
@@ -419,7 +422,7 @@ internal sealed partial class WorkspaceShell : Control
             _predictorController.ReadCustomOpeningLobby(null);
             return;
         }
-        _readPredictionLobby = !_predictorController.ReadCustomOpeningLobby(lobby);
+        _readPredictionLobby = !_predictorController.ReadCustomOpeningLobby(lobby, retry);
     }
 
     internal void ApplyPreparedEntry(MenuWorkspaceEntryInputs? prepared)
@@ -478,6 +481,7 @@ internal sealed partial class WorkspaceShell : Control
         }
     }
     public void CleanupForTopLevelClose() {
+        RemoveModeIntro();
         StopPagePreparation();
         CloseIssues();
         while (_seedLibrary?.CloseModal() == true) { }
@@ -507,8 +511,8 @@ internal sealed partial class WorkspaceShell : Control
     }
     internal void HandleBack()
     {
-        if (_firstSearchEnvironmentChoice is not null) return;
-        if (CloseIssues()) { }
+        if (_modeIntro is not null) FinishModeIntro(Professional);
+        else if (CloseIssues()) { }
         else if (_workspace == Workspace.Settings) CloseSettings();
         else if (_seedLibrary?.CloseModal() == true) { }
         else if (_references?.CloseModal() == true) { }

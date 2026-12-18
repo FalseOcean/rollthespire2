@@ -51,11 +51,11 @@ internal static partial class CompatibilityChecks
         }
         var normal = captured.Context with { Authority = captured.Context.Authority.WithWorldAuthority(world with { EncounterNumberOfRuns = 1 }) };
         cases.Add(("OldBossBaseline", normal, WithBoss(normal, SearchQuery.Empty, 3)));
-        foreach (var kind in Enum.GetValues<EncounterQueueKind>())
+        foreach (var kind in new[] { EncounterQueueKind.Weak, EncounterQueueKind.Strong, EncounterQueueKind.Elite })
         foreach (int n in new[] { 1, 3 }) cases.Add(($"Act1{kind}{n}", normal, QueueQuery(normal, 1, kind, n)));
         cases.Add(("Act2Strong1", normal, QueueQuery(normal, 2, EncounterQueueKind.Strong, 1)));
         cases.Add(("Act3Elite3WithBoss", normal, WithBoss(normal, QueueQuery(normal, 3, EncounterQueueKind.Elite, 3), 3)));
-        cases.Add(("WeakStrongEliteConjunction", normal, SearchQuery.Empty with { EncounterQueues = Enum.GetValues<EncounterQueueKind>()
+        cases.Add(("WeakStrongEliteConjunction", normal, SearchQuery.Empty with { EncounterQueues = new[] { EncounterQueueKind.Weak, EncounterQueueKind.Strong, EncounterQueueKind.Elite }
             .SelectMany(kind => QueueQuery(normal, 1, kind, 1).EncounterQueues).ToArray() }));
         var firstRun = captured.Context with { Authority = captured.Context.Authority.WithWorldAuthority(world with { EncounterNumberOfRuns = 0 }) };
         var firstRunWorld = firstRun.Authority.WorldAuthority!;

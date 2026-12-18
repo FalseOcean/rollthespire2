@@ -26,6 +26,8 @@ public static partial class FamilyExecutionCoordinator
         if (rootPopulation <= SmallCandidateExactPolicy.MaximumCandidates) return null;
         var costs = GpuCostCalibration.Capture();
         var evidence = new List<string>();
+        bool earlyExact = incumbent.AllowSmallCandidateExact && !request.RunOptions.SkipExactValidation;
+        bool allowCpuTail = earlyExact && count == order.Length && request.Model.Authority.PlayersCount == 1;
         double bestSavings = 0;
         NeowEventFirstDrawGate.OrderedFusion? best = null;
         FilterBodyDescription[]? bestOrder = null;
@@ -34,7 +36,7 @@ public static partial class FamilyExecutionCoordinator
         var pair = prepared ?? NeowEventFirstDrawGate.TryFusePrefix(request.Model, pairOrder);
         if (pair is null) return null;
         var triple = NeowEventFirstDrawGate.TryPrepareVariant(request.Model, tripleOrder,
-            compareStandalone: false, preparedPair: pair);
+            compareStandalone: false);
         int neowIndex = Array.IndexOf(prefix, n);
         var originalFusion = NeowEventFirstDrawGate.TryFuseOrdered(request.Model, prefix[neowIndex..], pair, neowIndex != 0, triple);
         FilterBodyDescription[] original = originalFusion is null ? prefix :
@@ -104,18 +106,33 @@ public static partial class FamilyExecutionCoordinator
         (double Nanoseconds, double EarlyCandidates)? Price(FilterBodyDescription[] physical, int through, bool incumbentLowerBound)
         {
             double reach = 1, total = 0;
+            bool cpuTail = false;
             var passed = new HashSet<string>(StringComparer.Ordinal);
             for (int i = 0; i < through; i++)
             {
                 var body = physical[i];
                 double population = rootPopulation * reach;
-                if (!request.RunOptions.SkipExactValidation && population <= SmallCandidateExactPolicy.MaximumCandidates)
+                if (!cpuTail && earlyExact && population <= SmallCandidateExactPolicy.MaximumCandidates)
                     return (total, population);
                 var geometry = new FamilyPhysicalQuoteRequest(i > 0, i < physical.Length - 1,
                     quoteTile * reach, PrivateInput: i > 0);
-                var quote = FamilyPhysicalQuote.Computation(body, geometry, costs, passed);
-                if (quote is null || !double.IsFinite(quote.NanosecondsPerInput)) return null;
-                double ns = quote.NanosecondsPerInput;
+                // Once the remaining obligations move to a CPU loop, it finishes
+                // all of them, including those below the eight-candidate cutoff.
+                if (allowCpuTail && !cpuTail)
+                    cpuTail = SmallCandidateExactPolicy.EstimateCpuTail(prefix, physical, i, population);
+                double ns;
+                if (cpuTail)
+                {
+                    if (SmallCandidateExactPolicy.CpuNanoseconds(prefix, body.Coverage, population)
+                        is not double cpuNs) return null;
+                    ns = cpuNs;
+                }
+                else
+                {
+                    var quote = FamilyPhysicalQuote.Computation(body, geometry, costs, passed);
+                    if (quote is null || !double.IsFinite(quote.NanosecondsPerInput)) return null;
+                    ns = quote.NanosecondsPerInput;
+                }
                 if (i == 0 && geometry.PrivateOutput && e.FirstDraw!.AcceptedRanks.Intervals.Count == 1)
                 {
                     // Published E transform-interval body, 34.36B roots on 4060:
@@ -129,7 +146,9 @@ public static partial class FamilyExecutionCoordinator
                     const double trackedNs = .43;
                     if (ReferenceEquals(body, n) && pair.TracksPositive)
                         ns = Math.Min(ns, trackedNs * costs.GlobalRatio);
-                    if (ReferenceEquals(body, pair.Body) || ReferenceEquals(body, triple?.Body))
+                    // Staged Bones already quotes its actual checkpoint and retained pair work.
+                    if (body.DenseGpuCheckpointBytesAtBaseWindow == 0 &&
+                        (ReferenceEquals(body, pair.Body) || ReferenceEquals(body, triple?.Body)))
                     {
                         if (FamilyPhysicalQuote.Computation(n, geometry, costs, passed) is not { } nQuote ||
                             n.Survival.SurvivalProbability is not double nPass) return null;

@@ -26,6 +26,11 @@ internal static class OperationPreviewEligibility
             ("THE_LANTERN_KEY", "KEEP_THE_KEY" or "FIGHT") or
             ("FAKE_MERCHANT", "THROW_FOUL_POTION");
 
+    // Rest can grant Dream Catcher cards before the fight. The other
+    // battle choices only start combat or lead to its confirmation page.
+    internal static bool OnlyCombatPreview(string eventEntry, string optionKey) =>
+        RoyaltiesBattleOption(eventEntry, optionKey) && (eventEntry, optionKey) != ("DENSE_VEGETATION", "REST");
+
     private static bool PublicOnly(string ev, string option) => (ev, option) is
         ("MUSEUM_OF_TORTURE", "CONTINUE" or "BREAK_OUT") or
         ("WATERFALL_OF_OBVIOUS_SECRETS", "ENTER" or "BE_NICE") or

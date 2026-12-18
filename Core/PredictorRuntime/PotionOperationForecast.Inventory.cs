@@ -13,11 +13,19 @@ internal static partial class PotionOperationForecast
         token.ThrowIfCancellationRequested();
         demand ??= OperationPotionForecastScope.All;
         var source = observation.Source;
-        if (source.HeldSlot is int held && (held < 0 || held >= observation.Inventory.Length ||
-            observation.Inventory[held] != source.Potion))
-            throw new ArgumentException("PotionPreviewInstanceMismatch", nameof(observation));
         if (source.HeldSlot.HasValue == source.RewardId.HasValue)
             throw new ArgumentException("PotionPreviewSourceAmbiguous", nameof(observation));
+        if (source.Aim is { } aim)
+        {
+            if (!observation.InCombat || source.HeldSlot is null || observation.Context.Operation?.PlayerId != aim.Recipient)
+                throw new ArgumentException("PotionPreviewTargetMismatch", nameof(observation));
+            // The selected throw has one immediate outcome. Belt permutations
+            // and future drinks belong to the normal bottle hover.
+            demand = new(demand.IncludeBasicResult, false, false);
+        }
+        if (source.HeldSlot is int held && (held < 0 || !ThrownToOther(source) &&
+            (held >= observation.Inventory.Length || observation.Inventory[held] != source.Potion)))
+            throw new ArgumentException("PotionPreviewInstanceMismatch", nameof(observation));
         var potion = source.Potion.Key;
         if (potion.Entry != "ENTROPIC_BREW" && !PredictorOperationPotionQueries.Supports(potion)) return EmptyPotion(potion);
         bool inventorySupplement = demand.IncludeInventory && (source.RewardId.HasValue || potion.Entry == "ENTROPIC_BREW");
@@ -57,6 +65,9 @@ internal static partial class PotionOperationForecast
         return CardGeneration(observation.Context, potion, inventories.ToImmutable(), notices.ToImmutable(), token, demand,
             inventorySupplement);
     }
+
+    private static bool ThrownToOther(PredictorOperationPotionSource source) =>
+        source.Aim is { } aim && aim.Holder != aim.Recipient;
 
     private sealed record PotionCardOutcome(PredictorOperationPotionQueryResult Result,
         List<ImmutableArray<ModelKey>> Orders);
@@ -186,7 +197,8 @@ internal static partial class PotionOperationForecast
         // Each legal reward replacement leaves the same number of open slots.
         // Only the availability of another original Brew can differ.
         int capacity = observation.Inventory.Length;
-        int immediate = inventories[0].Slots.Count(p => p == null) + 1;
+        int immediate = inventories[0].Slots.Count(p => p == null) + (ThrownToOther(observation.Source) ? 0 : 1);
+        if (immediate == 0) return EmptyPotion(potion) with { Notices = ["UiText:operation.potionSlotsFull"] };
         var cursor = observation.PotionGenerationRng.Restore();
         var pool = observation.Context.PotionPool;
         Xoshiro256StarStar? otherHeldCursor = null;

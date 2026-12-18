@@ -33,7 +33,7 @@ internal sealed partial class QueryWorkbenchFrame
             Name = "SearchResearchIdeas", Visible = false, FollowFocus = true,
             HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled
         };
-        PositionDomainEditor(_researchIdeasPanel, research: false);
+        PositionDomainEditor(_researchIdeasPanel, research: false, ownHeader: true);
         AddChild(_researchIdeasPanel);
         var content = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         content.AddThemeConstantOverride("separation", 12);

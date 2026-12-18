@@ -120,8 +120,13 @@ public partial class Runner : Node
                 using var headerFile = File.OpenRead(Prefix("header"));
                 data = new OrdinarySearchData(OrdinarySearchData.Read<OrdinarySearchData.Header>(headerFile), name => File.OpenRead(Prefix(name)));
             }
+            if (data.GameAssemblySha256 != header.GameAssemblySha256 || data.RuntimeAuthority.GameVersion != version)
+                throw new InvalidDataException($"Ordinary source differs from reviewed assembly for {version}");
+            string orderedCards = VerifyOrderedPools(data, header);
             VerifyHeader(data, header);
             Verify(data, version);
+            if (OS.GetCmdlineUserArgs().Contains("--ordered-cards"))
+                File.WriteAllText(Arg("--ordered-cards"), orderedCards);
             Console.WriteLine("OrdinarySearchPassed");
             GetTree().Quit();
         }
@@ -137,7 +142,7 @@ public partial class Runner : Node
     static void Write<T>(string file, T value)
     {
         using var output = File.Create(file);
-        using var brotli = new BrotliStream(output, CompressionLevel.Optimal);
+        using var brotli = new BrotliStream(output, CompressionLevel.SmallestSize);
         JsonSerializer.Serialize(brotli, value, new JsonSerializerOptions(ProductionSearchReplay.JsonOptions) { WriteIndented = false });
     }
 

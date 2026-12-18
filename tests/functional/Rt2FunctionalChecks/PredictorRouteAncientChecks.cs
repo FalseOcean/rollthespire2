@@ -22,6 +22,7 @@ internal static class PredictorRouteAncientChecks
     internal static void Run(PredictorRun captured)
     {
         OpeningAndBundles(captured);
+        LiveWingedBootsTravel(captured);
         AncientAcquisitionOutcomes(captured);
         LiveBundleContinuation(captured);
         CardTransformAndHealthChildren(captured);
@@ -114,6 +115,96 @@ internal static class PredictorRouteAncientChecks
         var knowledge = Pure(run, [], 1).Nodes[0].Ancient!;
         var offer = knowledge.Offers.Single(o => o.Value?.Relic.Entry == relic).Value!;
         return new(run.Working.Position.NodeId) { Ancient = new(knowledge.Ancient, offer) };
+    }
+
+    private static void LiveWingedBootsTravel(PredictorRun captured)
+    {
+        MapPosition start = new(3, 0), boss = new(3, 7);
+        MapPosition Left(int row) => new(2, row);
+        MapPosition Right(int row) => new(4, row);
+        var points = new[] { new MapPredictionPoint(start, MapPointType.Ancient, true, [Left(1)]) }
+            .Concat(Enumerable.Range(1, 6).SelectMany(row => new[]
+            {
+                new MapPredictionPoint(Left(row), MapPointType.RestSite, true, [row == 6 ? boss : Left(row + 1)]),
+                new MapPredictionPoint(Right(row), MapPointType.RestSite, true, [row == 6 ? boss : Right(row + 1)])
+            })).Append(new(boss, MapPointType.Boss, false, [])).ToArray();
+        ImmutableArray<MapPosition> path = [start, Left(1), Right(2), Right(3), Left(4), Right(5), Left(6), boss];
+        var neow = Opening(captured, "WINGED_BOOTS");
+        var plans = new[] { Plan(neow, "WINGED_BOOTS"), Plan(neow, "GOLDEN_PEARL") };
+        var entry = neow.Checkpoints[0].State;
+        var map = neow.RouteMap(1) with { Points = points };
+        var boundary = entry with { Maps = [new(1, map, [])] };
+        var run = new PredictorRun(neow.Context, boundary);
+        foreach (var strict in new Action[] { () => run.SetRoute(1, path), () => run.SetRoutePreviewPrefix(1, path) })
+        {
+            bool rejected = false;
+            try { strict(); }
+            catch (ArgumentException) { rejected = true; }
+            Check(rejected, "strict route installation retains departure-inventory validation");
+        }
+
+        PredictorRouteContinuation Forecast(PredictorRun source, PredictorPlannedNode plan) =>
+            source.PreviewRouteContinuation([plan], maximumNodes: 7, scope: PredictorRoutePreviewScope.AllModeledNodes,
+                policy: PredictorRoutePreviewPolicy.LiveMapDefaults, allowSelectedPrefixes: true);
+        string DescribeTravel(PredictorRouteContinuation forecast)
+        {
+            var nodes = string.Join("; ", forecast.Nodes.Select(node =>
+                $"{node.Position.NodeId} phase={node.Phase} advanced={node.Advanced} " +
+                $"crossing={node.WingedBootsUsesAfterCrossing?.ToString() ?? "none"} " +
+                $"departure={node.WingedBootsUsesAtDeparture?.ToString() ?? "unknown"} " +
+                $"causes=[{string.Join(",", node.PendingCauses.Select(cause => cause.Code))}]"));
+            string terminal = forecast.TerminalBoundary is { } blocked
+                ? $"{blocked.TargetPosition.NodeId} [{string.Join(",", blocked.PendingCauses.Select(cause => cause.Code))}]"
+                : "none";
+            return $"nodes=[{nodes}] terminal={terminal} fault={forecast.Fault?.Error.Message ?? "none"}";
+        }
+        string original = JsonSerializer.Serialize(run.Working);
+        run.SetLiveMapPreviewRoute(1, path);
+        var chosen = Forecast(run, plans[0]);
+        Check(chosen.Nodes.Select(node => node.WingedBootsUsesAtDeparture).SequenceEqual(new int?[] { 3, 3, 2, 2, 1, 0 }) &&
+            chosen.Nodes.Select(node => node.WingedBootsUsesAfterCrossing).SequenceEqual(new int?[] { null, null, 2, null, 1, 0 }) &&
+            chosen.TerminalBoundary?.TargetPosition.NodeId == "map:1:6:2:7" &&
+            chosen.TerminalBoundary.PendingCauses.Any(cause => cause.Code == "WingedBootsTravelUnavailable"),
+            "after selecting Boots ordinary edges preserve uses, and the fourth jump stops after the valid prefix. " + DescribeTravel(chosen));
+        var alternative = Forecast(run, plans[1]);
+        Check(alternative.Nodes.Select(node => node.WingedBootsUsesAtDeparture).SequenceEqual(new int?[] { 0, 0 }) &&
+            alternative.Nodes.All(node => node.WingedBootsUsesAfterCrossing == null) &&
+            alternative.TerminalBoundary?.TargetPosition.NodeId == "map:1:2:4:3" && original == JsonSerializer.Serialize(run.Working),
+            "changing Neow's choice immediately removes travel permission while preserving ordinary rooms and source state. " + DescribeTravel(alternative));
+
+        // Flight changes Neow's opening options. Use settled inventory in this
+        // controlled fixture to isolate the behavior when both effects coexist.
+        var held = Opening(captured, "WINGED_BOOTS");
+        Select(held, new ChooseOpeningRelic(K("WINGED_BOOTS")));
+        var flight = new PredictorRun(held.Context with { Modifiers = [new(new("MODIFIER", "FLIGHT"))] },
+            held.Working with { Maps = [new(1, map, [start])] });
+        flight.SetLiveMapPreviewRoute(1, path);
+        var withFlight = flight.PreviewRouteContinuation([], maximumNodes: 6, scope: PredictorRoutePreviewScope.AllModeledNodes,
+            policy: PredictorRoutePreviewPolicy.LiveMapDefaults, allowSelectedPrefixes: true);
+        Check(withFlight.TerminalBoundary == null && withFlight.Nodes.Select(node => node.WingedBootsUsesAtDeparture)
+                .SequenceEqual(new int?[] { 3, 2, 2, 1, 0, 0 }) && withFlight.Nodes.Select(node => node.WingedBootsUsesAfterCrossing)
+                .SequenceEqual(new int?[] { null, 2, null, 1, 0, null }),
+            "Flight permits the final jump without recording a charge after Boots are exhausted. " + DescribeTravel(withFlight));
+
+        var bonesNeow = Opening(new PredictorRun(captured.Context with
+            { OpeningEligibleRelics = [K("WINGED_BOOTS"), K("ANCHOR"), K("NEOWS_BONES")] }, captured.Working), "NEOWS_BONES");
+        var bonesPlan = Plan(bonesNeow, "NEOWS_BONES");
+        var bones = new PredictorRun(bonesNeow.Context, bonesNeow.Checkpoints[0].State with { Maps = [new(1, map, [])] });
+        bones.SetLiveMapPreviewRoute(1, path);
+        foreach (var relic in new[] { "WINGED_BOOTS", "ANCHOR" })
+        {
+            var node = Forecast(bones, bonesPlan).Nodes.Single();
+            Check(!node.Advanced && node.WingedBootsUsesAtDeparture == null && node.WingedBootsUsesAfterCrossing == null,
+                "partway through Bones, a shown or already claimed relic does not establish a departure");
+            var reward = node.Ancient!.RequiredChoices.Single().Rewards.Single(observation => observation.IsKnown &&
+                observation.Value is { Kind: PredictorRewardKind.Relic, Status: PredictorRewardStatus.Open } value && value.Key == K(relic));
+            bonesPlan = bonesPlan with { Ancient = bonesPlan.Ancient! with { Children = bonesPlan.Ancient.Children.Add(
+                new(PredictorObtainChildAction.Reward, K("NEOWS_BONES")) { Reward = new(reward.Value!, reward.Occurrence) }) } };
+        }
+        var afterBones = Forecast(bones, bonesPlan);
+        Check(afterBones.Nodes.Take(3).Select(node => node.WingedBootsUsesAtDeparture).SequenceEqual(new int?[] { 3, 3, 2 }) &&
+            afterBones.Nodes.Take(3).Select(node => node.WingedBootsUsesAfterCrossing).SequenceEqual(new int?[] { null, null, 2 }),
+            "after completing both Bones claims, ordinary and crossed arrivals use the settled Boots budget. " + DescribeTravel(afterBones));
     }
 
     private static void OpeningAndBundles(PredictorRun captured)
@@ -841,14 +932,18 @@ internal static class PredictorRouteAncientChecks
             return run;
         }
         var tez = Prior("TEZCATARA");
+        Check(tez.Working.Deck.Select(tez.Working.Card).Any(card =>
+            PredictorCardChanges.Definition(tez.Context, card.Key) is { Rarity: "Basic", IsStrike: true }),
+            "Tezcatara fixture must start with a guaranteed Basic Strike");
         var incompleteDeck = Pure(tez, []);
-        var offered = incompleteDeck.Nodes[1].Ancient!;
-        Check(incompleteDeck.Nodes.Length == 2 && offered.Offers[0].Value == null && offered.Offers.Skip(1).All(o => o.IsKnown) &&
-            offered.Offers[0].IdentityPendingCauses.Any(c => c.Code == "PendingCardChoice"),
-            "Unpicked prior card masks Tezcatara's dynamic first pool while fixed later pools remain known");
         var corrected = Pure(tez, [new(tez.Working.Position.NodeId) { LeaveRewards = true }]);
-        Check(corrected.Nodes[1].Ancient!.Offers.All(o => o.IsKnown),
-            "Explicit previous reward closure redraws the Ancient with exact deck conditions");
+        var unsettledTez = incompleteDeck.Nodes.ElementAtOrDefault(1);
+        var settledTez = corrected.Nodes.ElementAtOrDefault(1);
+        Check(unsettledTez is { Ancient.Offers.Length: 3 } && settledTez is { Ancient.Offers.Length: 3 } &&
+            unsettledTez.DeckPendingCauses.Any(c => c.Code == "PendingCardChoice") &&
+            unsettledTez.Ancient.Offers.All(offer => offer.IsKnown) && settledTez.Ancient.Offers.All(offer => offer.IsKnown) &&
+            unsettledTez.Ancient.Offers.Select(offer => offer.Value!.Relic).SequenceEqual(settledTez.Ancient.Offers.Select(offer => offer.Value!.Relic)),
+            "An unpicked combat reward leaves the deck uncertain but retains all three Tezcatara offers when a Basic Strike is guaranteed");
 
         foreach (string encounter in new[] { "FABRICATOR_NORMAL", "GREMLIN_MERC_NORMAL" })
         {

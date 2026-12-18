@@ -1037,16 +1037,43 @@ internal static class PredictorEventChecks
         Check(ember.Submit(ember.Request!, new ChooseEventOption("EMBER_TEA")) == PredictorInputResult.Accepted &&
             ember.Phase == PredictorPhase.Complete && ember.Working.GoldBudget == 0 &&
             ember.Working.Relics.Single().Key.Entry == "EMBER_TEA", "Tea exact-boundary payment produces its chosen native relic");
-        var breathing = new PredictorRun(context, seed with { GoldBudget = 0 });
-        breathing.BeginEvent(new(1, 2, "event:zen:poor"), new("EVENT", "ZEN_WEAVER"));
-        breathing.RefreshEventOptionsAfterBudgetCorrection();
-        Check(breathing.EventOptions.Single(o => o.Key == "BREATHING_TECHNIQUES").Enabled &&
-            !breathing.EventOptions.Single(o => o.Key == "EMOTIONAL_AWARENESS").Enabled &&
-            breathing.Submit(breathing.Request!, new ChooseEventOption("BREATHING_TECHNIQUES")) == PredictorInputResult.Accepted &&
-            breathing.Phase == PredictorPhase.Complete && breathing.Working.GoldBudget == 0 &&
-            breathing.Working.Deck.TakeLast(2).All(id => breathing.Working.Card(id).Key.Entry == "ENLIGHTENMENT") &&
-            breathing.Working.Deck.Length == seed.Deck.Length + 2,
-            "Zen native always-offered Breathing preserves clamped payment and two actual card products");
+        foreach (var (version, cost, copies) in new[] { ("0.111.1", 50, 2), ("0.113.0", 25, 1),
+            ("0.114.0", 25, 1), ("0.115.0", 25, 1) })
+        foreach (int gold in new[] { 0, 24, 55, 98, 99, 119, 120, 124, 125, 249, 250 })
+        {
+            // Local event replay also covers 0.113, which is outside the
+            // maintained full-seed initialization set.
+            var profile = context with { GameVersion = version, Live = new(1, true, []) };
+            var start = PredictorSeedState.Create(profile, seed.Deck.Select(seed.Card).ToImmutableArray(), [], gold, 2, new(-.05f, .4f));
+            var breathing = new PredictorRun(profile, start);
+            breathing.BeginEvent(new(1, 2, "event:zen"), new("EVENT", "ZEN_WEAVER"));
+            breathing.RefreshEventOptionsAfterBudgetCorrection();
+            var options = breathing.EventOptions;
+            Check(options.Single(o => o.Key == "BREATHING_TECHNIQUES") is { Enabled: true } offer && offer.GoldCost == cost &&
+                options.Single(o => o.Key == "EMOTIONAL_AWARENESS").Enabled == (gold >= 125) &&
+                options.Single(o => o.Key == "ARACHNID_ACUPUNCTURE").Enabled == (gold >= 250) &&
+                breathing.Submit(breathing.Request!, new ChooseEventOption("BREATHING_TECHNIQUES")) == PredictorInputResult.Accepted &&
+                breathing.Phase == PredictorPhase.Complete && breathing.Working.GoldBudget == Math.Max(0, gold - cost) &&
+                breathing.Working.Deck.TakeLast(copies).All(id => breathing.Working.Card(id).Key.Entry == "ENLIGHTENMENT") &&
+                breathing.Working.Deck.Length == start.Deck.Length + copies,
+                $"Zen Breathing offer, clamped charge and exact deck receipts on {version} with {gold} gold");
+            int spongePrice = version == "0.111.1" ? 99 : 120;
+            var sponge = new PredictorRun(profile, start);
+            sponge.BeginEvent(new(1, 2, "event:sponge"), new("EVENT", "WATERLOGGED_SCRIPTORIUM"));
+            sponge.RefreshEventOptionsAfterBudgetCorrection();
+            var quoted = sponge.EventOptions.Single(o => o.Key == "PRICKLY_SPONGE");
+            Check(quoted.GoldCost == spongePrice && quoted.Enabled == (gold >= spongePrice) &&
+                sponge.EventOptions.Single(o => o.Key == "TENTACLE_QUILL").Enabled == (gold >= 55),
+                $"Scriptorium offer and availability on {version} with {gold} gold");
+            var accepted = sponge.Submit(sponge.Request!, new ChooseEventOption("PRICKLY_SPONGE"));
+            Check(gold < spongePrice
+                ? accepted == PredictorInputResult.Invalid && sponge.Working.GoldBudget == gold &&
+                    start.Deck.All(id => sponge.Working.Card(id).Enchantment == null)
+                : accepted == PredictorInputResult.Accepted && sponge.Phase == PredictorPhase.Complete &&
+                    sponge.Working.GoldBudget == gold - spongePrice && start.Deck.Length == 2 &&
+                    start.Deck.All(id => sponge.Working.Card(id) is { Enchantment.Entry: "STEADY", EnchantmentAmount: 1 }),
+                $"Scriptorium charges once and enchants two targets only on a valid purchase on {version} with {gold} gold");
+        }
         var quill = new PredictorRun(context, seed with { GoldBudget = 55 });
         quill.BeginEvent(new(1, 2, "event:scriptorium:quill"), new("EVENT", "WATERLOGGED_SCRIPTORIUM"));
         Check(quill.EventOptions.Single(o => o.Key == "TENTACLE_QUILL").Enabled &&

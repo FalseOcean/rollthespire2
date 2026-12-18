@@ -103,12 +103,16 @@ internal static class FirstActUnknownEventProbability
         if (prefix > 0 && other > 0 && other * prefix == 0)
             return JointSelectivityResult.Partial("Probability.Underflow", "The product is below the representable range.",
                 "Both factors are positive.", components, ["Probability.Underflow"], assumptions: assumptions);
+        // Assuming independence caps confidence at Medium. It adds no evidence
+        // for a weaker remainder, such as a sampled map frequency.
+        var confidence = baseline.Confidence < SearchSelectivityConfidence.Medium
+            ? baseline.Confidence : SearchSelectivityConfidence.Medium;
         return JointSelectivityResult.Exact(other * prefix, JointSelectivityCombinationMethod.ConditionalChain,
             "Probability." + name + ".ModeledJoint",
             "The component and remaining authored predicates use the approved independence model.",
             "P(remainder) × P(component)",
             baseline.DependencyGraph, components, baseline.Branches, assumptions, "ModeledConditionalPrefixAndExistingRemainder")
-            with { Confidence = SearchSelectivityConfidence.Medium };
+            with { Confidence = confidence };
     }
 
 }

@@ -1,3 +1,6 @@
+using System.Buffers;
+using System.Buffers.Text;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using RolltheSpire2.Compatibility;
@@ -117,14 +120,13 @@ public static class RelicSequencePredictor
         WorldAuthoritySnapshot world,
         int previewCount)
     {
-        Beta109WorldGenerationSnapshot? source = world.Beta109Generation;
-        if (source is null || source.Profile != profile.ProfileId ||
-            !RuntimeProfilePolicies.IsModernCore(source.Profile))
+        Beta109WorldGenerationSnapshot? modern = world.Beta109Generation;
+        if (modern is null || modern.Profile != profile.ProfileId ||
+            !RuntimeProfilePolicies.IsModernCore(modern.Profile))
             return Unknown(world, profile.ProfileId, "MissingModernRelicSequenceGenerationAuthority");
-        Beta109WorldGenerationSnapshot modern = Beta109WorldSnapshotProjector.ProjectForRootHash(
-            source,
-            rootHash,
-            seedIdentity);
+        // ProjectForRootHash binds both modern streams to the supplied root.
+        // The bag sources and their eligibility flags come from the unchanged capture.
+        string fingerprint = Beta109WorldSnapshotProjector.FingerprintForRootHash(modern, rootHash, seedIdentity);
         if (!modern.AppliedReplayAssumptions && modern.InitialRelicReplayAssumption.Length != 0)
             return Unknown(world, profile.ProfileId, modern.InitialRelicReplayAssumption);
         bool bestEffort = profile.ProfileId == RuntimeProfileId.Beta111 &&
@@ -132,30 +134,27 @@ public static class RelicSequencePredictor
         // The enclosing world catalog may be partial solely because encounter
         // or event data is unavailable. Relics have their own captured sources.
         bool scopedRuntime = modern.RngSemantics == RngSemanticProfileId.Modern113 && modern.DirectSourceAudited &&
-            world.SourceAuthority == SourceAuthority.Incomplete && modern.NoUnknownHooksOrModifiers;
+            world.SourceAuthority == SourceAuthority.Incomplete && modern.HasOrdinaryRelicRun();
         if (!bestEffort && !scopedRuntime && (!SourceAuthorityRules.SupportsExactIdentity(world.SourceAuthority) ||
             world.Completeness != SnapshotCompleteness.Complete))
             return Unknown(world, profile.ProfileId, "MissingModernRelicSequenceSourceAuthority");
         if (!(modern.GameMode == WorldGameMode.Singleplayer && !modern.IsMultiplayer && modern.PlayerCount == 1) &&
-            !(modern.HasExactPartyRelicBags && modern.PersonalPlayerSlot >= 0 && modern.PersonalPlayerSlot < modern.PlayerCount))
+            !modern.HasPersonalRelicShuffleInputs(allowCountedPrefix: true))
             return Unknown(world, profile.ProfileId, "ModernRelicSequencePartyAuthorityMissing");
-        if (modern.RunSeedHashKind != Beta109RunSeedHashKind.ModernXxHash64 ||
-            modern.OldSeedBranchStatus != Beta109OldSeedBranchStatus.NewSeedHashed)
-            return Unknown(world, profile.ProfileId, "ModernRelicSequenceSeedBranchUnsupported");
-        if (!modern.RunSeedRootExact || modern.RunSeedRoot != rootHash)
-            return Unknown(world, profile.ProfileId, "ModernRelicSequenceSeedRootMismatch");
-        if (!modern.RelicInitializationExact ||
-            !modern.SharedRelicPoolOrderExact ||
-            !modern.CharacterRelicPoolOrderExact ||
-            !modern.RelicRarityAuthorityExact ||
-            !modern.PlayerRelicPoolCompositionExact)
+        // Shared bags are populated first. A missing personal pool cannot
+        // change those shuffles. An unexplained initialization failure can.
+        bool personalMissing = !modern.CharacterRelicPoolOrderExact || !modern.PlayerRelicPoolCompositionExact ||
+            modern.PlayerRelicBuckets.Any(b => !b.OrderExact);
+        if (!modern.SharedRelicPoolOrderExact || !modern.RelicRarityAuthorityExact ||
+            !modern.RelicInitializationExact && !personalMissing)
             return Unknown(world, profile.ProfileId, "MissingModernRelicInitializationAuthority");
         if (!modern.NoUnknownHooksOrModifiers && !bestEffort)
             return Unknown(world, profile.ProfileId, "UnknownModernRelicSequenceHooksOrModifiers");
         IReadOnlyList<RelicBucket>? shared = ConvertModernBuckets(modern.SharedRelicBuckets, out string sharedIssue);
         if (shared is null) return Unknown(world, profile.ProfileId, sharedIssue);
         IReadOnlyList<RelicBucket>? player = ConvertModernBuckets(modern.PlayerRelicBuckets, out string playerIssue);
-        if (player is null) return Unknown(world, profile.ProfileId, playerIssue);
+        if (personalMissing) playerIssue = "MissingModernPersonalRelicPool";
+        if (playerIssue.Length != 0) player = [];
 
         bool validationAccepted = profile.ProfileId switch
         {
@@ -172,10 +171,11 @@ public static class RelicSequencePredictor
             _ => "beta109.relic-grab-bag.direct-source-delta-audit"
         };
         return Replay(profile, seedIdentity, scopedRuntime ? world with { SourceAuthority = SourceAuthority.OfficialRuntimeExact } : world,
-            shared, player, previewCount,
+            shared, player ?? [], previewCount,
             evidenceCode,
-            rootOverride: modern.RunSeedRoot,
-            authorityFingerprintOverride: modern.SnapshotFingerprint,
+            personalIssue: playerIssue,
+            rootOverride: rootHash,
+            authorityFingerprintOverride: fingerprint,
             productionValidated: validationAccepted);
     }
 
@@ -189,7 +189,8 @@ public static class RelicSequencePredictor
         string evidenceCode,
         ulong? rootOverride = null,
         string? authorityFingerprintOverride = null,
-        bool productionValidated = true)
+        bool productionValidated = true,
+        string personalIssue = "")
     {
         ulong root = rootOverride ?? profile.ComputeRootSeed(canonicalSeed);
         var rng = new Xoshiro256StarStar(profile.DeriveNamedStreamSeed(root, UpFrontStream));
@@ -202,12 +203,11 @@ public static class RelicSequencePredictor
         {
             // RunState populates every personal bag in slot order with the same UpFront stream.
             // These are initial snapshots; later pickups never mutate the displayed sequences.
-            for (int slot = 0; slot < party.PersonalPlayerSlot; slot++)
-                foreach (var bucket in party.PartyRelicBuckets[slot])
-                {
-                    if (RuntimeProfilePolicies.UsesChildStreamShuffle(semantics)) _ = rng.NextUInt64();
-                    else for (int count = bucket.OrderedRelics.Count; count > 1; count--) _ = rng.NextInt(count);
-                }
+            if (party.PersonalRelicProof?.PrecedingChildShuffles is int calls) rng.Advance(calls);
+            else
+                for (int slot = 0; slot < party.PersonalPlayerSlot; slot++)
+                    foreach (var bucket in party.PartyRelicBuckets[slot])
+                        rng.ConsumeUnstableShuffle(bucket.OrderedRelics.Count, semantics);
         }
         foreach (RelicBucket bucket in playerBuckets)
         {
@@ -231,7 +231,7 @@ public static class RelicSequencePredictor
 
         (int Certain, int Possible)? shopStockCount = null;
         var lanes = new List<RelicSequenceLaneResult>(LaneRarities.Length);
-        foreach (string rarity in LaneRarities)
+        foreach (string rarity in personalIssue.Length == 0 ? LaneRarities : Array.Empty<string>())
         {
             RelicBucket? bucket = playerBuckets.FirstOrDefault(item => RarityEquals(item.RarityCode, rarity));
             bool isShop = RarityEquals(rarity, "Shop");
@@ -250,13 +250,15 @@ public static class RelicSequencePredictor
                     .Where(entry => entry.IsAllowedInShops).ToArray()
                 : physical.ToArray();
             var primaryPullOrder = effectiveEntries;
+            string entryEvidence = evidenceCode + "." + rarity.ToLowerInvariant();
+            string tailEvidence = entryEvidence + ".tail";
             RelicSequenceEntryResult[] entries = primaryPullOrder
                 .Take(previewCount)
                 .Select((entry, index) => new RelicSequenceEntryResult(
                     index + 1,
                     entry.RelicKey,
                     precision,
-                    evidenceCode + "." + rarity.ToLowerInvariant()))
+                    entryEvidence))
                 .ToArray();
 
             // Analysis may present Common/Uncommon/Rare from both physical ends.
@@ -276,7 +278,7 @@ public static class RelicSequencePredictor
                         index + 1,
                         entry.RelicKey,
                         precision,
-                        evidenceCode + "." + rarity.ToLowerInvariant() + ".tail"))
+                        tailEvidence))
                     .ToArray();
 
             lanes.Add(new RelicSequenceLaneResult(
@@ -287,13 +289,14 @@ public static class RelicSequencePredictor
                 incomplete ? (entries.Length > 0 ? PredictionPrecision.Partial : PredictionPrecision.Unknown) : precision,
                 resultAuthority,
                 incomplete ? SnapshotCompleteness.Partial : resultCompleteness,
-                evidenceCode + "." + rarity.ToLowerInvariant())
+                entryEvidence)
             {
                 TotalCount = effectiveEntries.Length,
                 IssueCode = incomplete ? "MissingModernRelicShopEligibilityAuthority" : string.Empty,
                 FullEntries = primaryPullOrder.Select((entry, index) => new RelicSequenceEntryResult(
-                    index + 1, entry.RelicKey, precision, evidenceCode + "." + rarity.ToLowerInvariant())
-                    { ShopEligible = entry.ShopEligibilityExact && !entry.IsAllowedInShops ? false :
+                    index + 1, entry.RelicKey, precision, entryEvidence)
+                    { UnmodeledRunEligibility = entry.UnmodeledRunEligibility,
+                      ShopEligible = entry.ShopEligibilityExact && !entry.IsAllowedInShops ? false :
                         entry.ShopEligibilityExact && !entry.UnmodeledRunEligibility ? true : null }).ToArray(),
                 TailEntries = tailEntries
             });
@@ -303,14 +306,15 @@ public static class RelicSequencePredictor
         foreach (string rarity in LaneRarities.Take(3))
         {
             RelicBucket? bucket = sharedBuckets.FirstOrDefault(item => RarityEquals(item.RarityCode, rarity));
+            string treasureEvidence = evidenceCode + ".treasure." + rarity.ToLowerInvariant();
             RelicSequenceEntryResult[] fullEntries = (bucket?.Entries ?? [])
                 .Select((entry, index) => new RelicSequenceEntryResult(index + 1, entry.RelicKey,
-                    precision, evidenceCode + ".treasure." + rarity.ToLowerInvariant()))
+                    precision, treasureEvidence) { UnmodeledRunEligibility = entry.UnmodeledRunEligibility })
                 .ToArray();
             treasureRoomLanes.Add(new RelicSequenceLaneResult(
                 ParseKind(rarity), rarity, RelicSequencePullDirection.Front,
                 fullEntries.Take(previewCount).ToArray(), precision, resultAuthority,
-                resultCompleteness, evidenceCode + ".treasure." + rarity.ToLowerInvariant())
+                resultCompleteness, treasureEvidence)
             {
                 TotalCount = fullEntries.Length,
                 FullEntries = fullEntries
@@ -322,16 +326,15 @@ public static class RelicSequencePredictor
             : authorityFingerprintOverride;
         string catalogFingerprint = Fingerprint(
             RuntimeProfilePolicies.CatalogFingerprintPrefix(profile.ProfileId) + "-relic-sequence-v2",
-            sharedBuckets.SelectMany(DescribeBucket).Select(item => "shared:" + item)
-                .Concat(playerBuckets.SelectMany(DescribeBucket).Select(item => "player:" + item)));
+            sharedBuckets, playerBuckets);
         return new RelicSequencePredictionResult(
             profile.ProfileId,
             SeedDomainEvaluationStatus.Evaluated,
             lanes,
-            lanes.All(lane => lane.IssueCode.Length == 0) ? precision : PredictionPrecision.Partial,
+            personalIssue.Length == 0 && lanes.All(lane => lane.IssueCode.Length == 0) ? precision : PredictionPrecision.Partial,
             resultAuthority,
-            resultCompleteness,
-            string.Empty,
+            personalIssue.Length == 0 ? resultCompleteness : SnapshotCompleteness.Partial,
+            personalIssue,
             authorityFingerprint,
             catalogFingerprint,
             UpFrontStream,
@@ -388,7 +391,25 @@ public static class RelicSequencePredictor
         return output.ToArray();
     }
 
+    // The world projector keeps the captured bucket lists when changing roots. Cache
+    // only those immutable inputs, never the order after shuffling or removing relics.
+    private sealed record Catalog(IReadOnlyList<RelicBucket>? Buckets, string Issue);
+    private static readonly ConditionalWeakTable<IReadOnlyList<Beta109RelicBucketSnapshot>, Catalog> Catalogs = new();
+
     private static IReadOnlyList<RelicBucket>? ConvertModernBuckets(
+        IReadOnlyList<Beta109RelicBucketSnapshot> source,
+        out string issue)
+    {
+        var catalog = Catalogs.GetValue(source, static list => new Catalog(ReadBuckets(list, out var error), error));
+        issue = catalog.Issue;
+        if (catalog.Buckets is not { } original) return null;
+        var copy = new RelicBucket[original.Count];
+        for (int i = 0; i < copy.Length; ++i)
+            copy[i] = original[i] with { Entries = new List<RelicCatalogEntry>(original[i].Entries) };
+        return copy;
+    }
+
+    private static IReadOnlyList<RelicBucket>? ReadBuckets(
         IReadOnlyList<Beta109RelicBucketSnapshot> source,
         out string issue)
     {
@@ -441,20 +462,49 @@ public static class RelicSequencePredictor
         return order.Select(rarity => new RelicBucket(rarity, groups[rarity])).ToArray();
     }
 
-    private static IEnumerable<string> DescribeBucket(RelicBucket bucket)
+    // Keep the exact v2 payload, including the shuffled positions. The immutable
+    // UTF-8 fragments are copied once per entry in its final physical order.
+    private static string Fingerprint(string prefix, IReadOnlyList<RelicBucket> shared,
+        IReadOnlyList<RelicBucket> player)
     {
-        yield return "bucket:" + bucket.RarityCode;
-        for (int index = 0; index < bucket.Entries.Count; index++)
+        int capacity = Encoding.UTF8.GetByteCount(prefix) + 1;
+        foreach (var bucket in shared) capacity = checked(capacity + bucket.MaximumBytes);
+        foreach (var bucket in player) capacity = checked(capacity + bucket.MaximumBytes);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(capacity);
+        try
         {
-            RelicCatalogEntry entry = bucket.Entries[index];
-            yield return $"{index}:{entry.RelicKey.Serialized}:{entry.IsAllowedInShops}:{entry.ShopEligibilityExact}:{entry.UnmodeledRunEligibility}";
+            int offset = Encoding.UTF8.GetBytes(prefix, buffer);
+            offset += WriteBuckets(buffer.AsSpan(offset), shared, "\nshared:"u8);
+            offset += WriteBuckets(buffer.AsSpan(offset), player, "\nplayer:"u8);
+            if (shared.Count == 0 && player.Count == 0) buffer[offset++] = (byte)'\n';
+            return Convert.ToHexString(SHA256.HashData(buffer.AsSpan(0, offset)));
         }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
     }
 
-    private static string Fingerprint(string prefix, IEnumerable<string> values)
+    private static int WriteBuckets(Span<byte> output, IReadOnlyList<RelicBucket> buckets, ReadOnlySpan<byte> side)
     {
-        string payload = prefix + "\n" + string.Join("\n", values);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(payload)));
+        int written = 0;
+        for (int i = 0; i < buckets.Count; ++i)
+        {
+            var bucket = buckets[i];
+            side.CopyTo(output[written..]);
+            written += side.Length;
+            bucket.Header.CopyTo(output[written..]);
+            written += bucket.Header.Length;
+            for (int index = 0; index < bucket.Entries.Count; ++index)
+            {
+                side.CopyTo(output[written..]);
+                written += side.Length;
+                if (!Utf8Formatter.TryFormat(index, output[written..], out int digits))
+                    throw new InvalidOperationException("RelicSequencePositionEncodingFailed");
+                written += digits;
+                var entry = bucket.Entries[index].Description;
+                entry.CopyTo(output[written..]);
+                written += entry.Length;
+            }
+        }
+        return written;
     }
 
     private static RelicSequencePredictionResult Unknown(
@@ -487,6 +537,17 @@ public static class RelicSequencePredictor
     }
 
     private sealed record RelicCatalogEntry(ModelKey RelicKey, string RarityCode, bool IsAllowedInShops,
-        bool ShopEligibilityExact = true, bool UnmodeledRunEligibility = false);
-    private sealed record RelicBucket(string RarityCode, List<RelicCatalogEntry> Entries);
+        bool ShopEligibilityExact = true, bool UnmodeledRunEligibility = false)
+    {
+        internal readonly byte[] Description = Encoding.UTF8.GetBytes(
+            $":{RelicKey.Serialized}:{IsAllowedInShops}:{ShopEligibilityExact}:{UnmodeledRunEligibility}");
+    }
+
+    private sealed record RelicBucket(string RarityCode, List<RelicCatalogEntry> Entries)
+    {
+        internal readonly byte[] Header = Encoding.UTF8.GetBytes("bucket:" + RarityCode);
+        // 8 bytes for newline + shared:/player: and at most 10 decimal digits per position.
+        internal int MaximumBytes => checked(8 + Header.Length + EntryBytes);
+        private readonly int EntryBytes = Entries.Sum(entry => checked(18 + entry.Description.Length));
+    }
 }

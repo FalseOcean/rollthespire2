@@ -34,7 +34,9 @@ internal sealed partial class InRunMapDisplay : Control
                 CustomMinimumSize = new(0, 1080), Texture = texture });
         MatchBackground();
 
-        var shader = NormalMaterial(act.MapBgColor); _materials.Add(shader);
+        var shader = NativeMapRoomIcons.CreateMaterial(
+            PreloadManager.Cache.GetScene("res://scenes/ui/normal_map_point.tscn"), act.MapBgColor);
+        _materials.Add(shader);
         var pointTypes = map.Points.ToDictionary(point => point.Position, point => point.Type);
         var bosses = map.Points.Where(p => p.Type == MapType.Boss).OrderBy(p => p.Position.Row).ToArray();
         int gridRows = bosses[0].Position.Row;
@@ -164,19 +166,6 @@ internal sealed partial class InRunMapDisplay : Control
         }
         return node;
     }
-    private static ShaderMaterial NormalMaterial(Color paper)
-    {
-        using var state = PreloadManager.Cache.GetScene("res://scenes/ui/normal_map_point.tscn").GetState();
-        for (int n = 0; n < state.GetNodeCount(); n++)
-            if (state.GetNodeName(n).ToString() == "Icon")
-                for (int p = 0; p < state.GetNodePropertyCount(n); p++)
-                    if (state.GetNodePropertyName(n, p).ToString() == "material" && state.GetNodePropertyValue(n, p).AsGodotObject() is ShaderMaterial donor)
-                    {
-                        var local = (ShaderMaterial)donor.Duplicate();
-                        local.SetShaderParameter("map_color", paper.Lerp(Colors.Gray, .5f)); return local;
-                    }
-        throw new InvalidOperationException("Native map icon material unavailable");
-    }
     public override void _ExitTree()
     {
         foreach (var material in _materials) material.Dispose();
@@ -189,10 +178,10 @@ internal sealed partial class InRunMapRouteInk : Node2D
     // Control gives its layout rectangle to the canvas renderer as the culling
     // rectangle. Map-local coordinates extend above zero when browsing upward;
     // Node2D instead derives its bounds from these actual drawing commands.
-    internal IReadOnlyDictionary<MapPosition, Rect2> Regions { get; set; } = new Dictionary<MapPosition, Rect2>();
+    internal Dictionary<MapPosition, Rect2> Regions { get; } = [];
     internal IReadOnlySet<MapPosition> Selected { get; set; } = new HashSet<MapPosition>();
     internal IReadOnlySet<MapPosition> Pending { get; set; } = new HashSet<MapPosition>();
-    internal IReadOnlyList<Vector2> Stroke { get; set; } = [];
+    internal int ReadyThrough { get; set; } = -1;
     internal bool Erasing { get; set; }
     internal bool Compatible { get; set; } = true;
     public override void _Draw()
@@ -201,10 +190,18 @@ internal sealed partial class InRunMapRouteInk : Node2D
         {
             bool pending = Pending.Contains(point), selected = Selected.Contains(point);
             if (!pending && !selected) continue;
-            var color = pending ? new Color(Erasing ? "ef796f" : "f1c55e") : new Color(Compatible ? "86aaa1" : "ef796f");
-            if (!pending) color.A = .75f;
-            DrawArc(region.GetCenter(), Math.Min(region.Size.X, region.Size.Y) * .55f, 0, Mathf.Tau, 40, color, pending ? 3 : 1.4f, true);
+            float radius = Math.Min(region.Size.X, region.Size.Y) * .56f;
+            if (!pending && point.Row > ReadyThrough)
+            {
+                // A dashed ring distinguishes retained points beyond a gap even
+                // without color, and never implies a forecast for that point.
+                var waiting = new Color(Compatible ? "ffce71" : "ff8f7d");
+                for (int arc = 0; arc < 10; arc++)
+                    DrawArc(region.GetCenter(), radius, arc * Mathf.Tau / 10, (arc + .61f) * Mathf.Tau / 10, 5, waiting, 3, true);
+                continue;
+            }
+            var color = pending ? new Color(Erasing ? "ef796f" : "f1c55e") : new Color("93dfcf");
+            DrawArc(region.GetCenter(), radius, 0, Mathf.Tau, 48, color, pending ? 3.4f : 2.6f, true);
         }
-        if (Stroke.Count > 1) DrawPolyline(Stroke.ToArray(), new Color(.95f, .78f, .37f, .7f), 3, true);
     }
 }

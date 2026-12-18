@@ -45,6 +45,8 @@ internal sealed partial class NeowOperationHoverController
         var request = _request!;
         var player = LocalContext.GetMe(_run!)!;
         var preferences = InRunFeaturePreferences.CaptureOperationModes();
+        if (preferences.FairOnly && !CanRetryInRoom(request))
+            return new(preferences, OperationPredictionPolicy.SourceFeature(request.Source), false, new(), rf.Signature);
         var visible = ImmutableHashSet.CreateBuilder<string>(StringComparer.Ordinal);
         bool Enabled(string id) => preferences.Get(id) != OperationPredictionMode.Off;
         bool Basic(string id)
@@ -96,6 +98,8 @@ internal sealed partial class NeowOperationHoverController
             }
             case Kind.Event:
             {
+                if (!eventCombat && OperationPreviewEligibility.OnlyCombatPreview(request.Source.Entry, request.Option))
+                    break;
                 bool transformRoot = TransformSelectionForecast.IsRandomEventTransform(request.Source.Entry, request.Option);
                 transformSource = transformRoot;
                 bool transformExtra = transformRoot && transformEffects && HasTransformExtras(player);
@@ -185,6 +189,13 @@ internal sealed partial class NeowOperationHoverController
             case Kind.Potion:
             {
                 if (!sourceEnabled) break;
+                if (request.PotionSource?.Aim != null)
+                {
+                    may = showPrimary = Basic(primary);
+                    potionDemand = new(may, false, false);
+                    Show(primary, may);
+                    break;
+                }
                 bool offered = request.PotionSource?.RewardId != null;
                 bool entropic = request.Source.Entry == "ENTROPIC_BREW";
                 int familyCount = player.PotionSlots.Count(p => p != null && (entropic
@@ -211,7 +222,8 @@ internal sealed partial class NeowOperationHoverController
             {
                 var obtain = PredictorOperationCapture.ObservedObtainOrigin(player, NGame.Instance);
                 ModelKey source = obtain != null ? PredictorLiveRunCapture.Key(obtain.Relic) :
-                    _run!.CurrentRoom is EventRoom room ? PredictorLiveRunCapture.Key(room.LocalMutableEvent) : default;
+                    _run!.CurrentRoom is EventRoom room ? PredictorLiveRunCapture.Key(room.LocalMutableEvent) :
+                    PredictorOperationCapture.ActiveBlitzTransform(player) != null ? TransformSelectionForecast.BlitzMerchant : default;
                 primary = OperationPredictionPolicy.SourceFeature(source);
                 bool selector = NOverlayStack.Instance?.Peek() is NDeckTransformSelectScreen;
                 transformSource = selector;
@@ -239,6 +251,25 @@ internal sealed partial class NeowOperationHoverController
             IncludeChain = chain, IncludeTransformEffects = transformEffects,
             IncludeEventContinuation = eventContinuation, IncludeEventCombat = eventCombat,
             TransformSource = transformSource, HasParentChain = parentChain, PublicSacrificeProgress = publicProgress
+        };
+    }
+
+    private bool CanRetryInRoom(Request request)
+    {
+        // Replaying the same inputs in this room is allowed. Forecasting a
+        // future room, or guessing a mod's checkpoint behavior, is not.
+        if (request.Kind == Kind.Ancient)
+            return OperationPredictionPolicy.HasAncientCheckpointPreview(request.Source.Entry);
+        if (_run!.CurrentRoom is EventRoom { LocalMutableEvent: AncientEventModel } &&
+            request.Kind == Kind.CardTarget) return false;
+        return request.Kind switch
+        {
+            Kind.Event or Kind.Reward or Kind.RewardAlternative or Kind.Rest or Kind.CardTarget => true,
+            Kind.Potion => request.Source.Entry == "ENTROPIC_BREW" ||
+                request.PotionSource?.RewardId == null && CombatManager.Instance.IsInProgress,
+            Kind.Shop => _owner is NMerchantSlot { Entry.EnoughGold: true } &&
+                (_owner is not NMerchantPotion || request.Source.Entry == "ENTROPIC_BREW"),
+            _ => false
         };
     }
 

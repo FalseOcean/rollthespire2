@@ -212,14 +212,14 @@ internal static class CrystalSearchIntegrationChecks
                 namedPlan.RunOptions with { StartSeed = store.CurrentNextCursorSeed }).Plan!;
             var reopened = store.ResolveSearchStart(draft, atCursor);
             check(atCursor.CanonicalStartSeed == Beta110SeedCodec.FormatOrdinal(next) &&
-                reopened.Plan.CanonicalStartSeed == start.CanonicalStartSeed && reopened.Continuation is null &&
-                reopened.InitialContinuation is { NextOrdinal: first } fresh && SearchContinuationIdentity.UsesPreviousScanRules(old, reopened.Plan) &&
+                reopened.Plan.CanonicalStartSeed == atCursor.CanonicalStartSeed && reopened.Continuation is null &&
+                reopened.InitialContinuation is { NextOrdinal: next } fresh && SearchContinuationIdentity.UsesPreviousScanRules(old, reopened.Plan) &&
                 SearchContinuationIdentity.Matches(fresh, reopened.Plan, SearchContinuationIdentity.For(reopened.Plan)),
-                "Saved Crystal window reopens from its first covered ordinal under the corrected route rules");
+                "Updated Crystal rules leave the global position unchanged");
             store.BindPreparedResultWorkspace(store.PrepareSearchStart(draft, atCursor, null));
             store.FlushAll();
             store = new(folder.FullName, false);
-            check(store.ResolveSearchStart(draft, atCursor).Continuation is { NextOrdinal: first },
+            check(store.ResolveSearchStart(draft, atCursor).InitialContinuation is { NextOrdinal: next },
                 "Reopening the corrected checkpoint resumes it without scheduling another restart");
         }
         finally { folder.Delete(recursive: true); }

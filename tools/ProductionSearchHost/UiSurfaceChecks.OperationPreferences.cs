@@ -127,7 +127,6 @@ internal static partial class UiSurfaceChecks
         const BindingFlags flags = BindingFlags.NonPublic | BindingFlags.Instance;
         object Field(object value, string name) => value.GetType().GetField(name, flags)!.GetValue(value)!;
         void Call(object value, string name, params object?[] args) => value.GetType().GetMethod(name, flags)!.Invoke(value, args);
-        string Token(string id) => id.Replace(':', '_').Replace('-', '_');
         var host = new Control { Size = new(1600, 900) };
         root.AddChild(host);
         var shell = new WorkspaceShell();
@@ -139,133 +138,33 @@ internal static partial class UiSurfaceChecks
             shell.Open(); Call(shell, "OpenSettings");
             await AwaitPageReady(root, shell);
             var store = (SearchWorkspace)Field(shell, "_persistence");
-            var configure = (Button)shell.FindChild("SettingsOperationConfigure", true, false);
-            check(shell.FindChild("SettingsOperationConfiguration", true, false) == null,
-                "operation source configuration is absent until its configure button is used");
-            string? previousSourceName = null;
+            check(shell.FindChild("SettingsOperationConfigure", true, false) is null &&
+                shell.FindChild("SettingsOperationConfiguration", true, false) is null, "no per-source editor");
             foreach (string language in new[] { "zh", "en" })
             {
-                // Content names follow the live game locale; the RT2 override
-                // localizes the surrounding settings controls independently.
                 LocManager.Instance.SetLanguage(language == "zh" ? "zhs" : "eng");
                 store.SetLanguageOverride(language); Call(shell, "RefreshLanguage");
                 var text = JsonUiTextProvider.CreateUi13(language);
-                configure.EmitSignal(BaseButton.SignalName.Pressed);
-                await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
-                var panel = (Control)shell.FindChild("SettingsOperationConfiguration", true, false);
-                var search = (LineEdit)shell.FindChild("SettingsOperationSearch", true, false);
-                var rows = entries.ToDictionary(entry => entry.Id,
-                    entry => (Control)shell.FindChild("SettingsOperationEntry_" + Token(entry.Id), true, false));
-                var controls = entries.ToDictionary(entry => entry.Id,
-                    entry => (OptionButton)shell.FindChild("SettingsOperationMode_" + Token(entry.Id), true, false));
-                check(panel.Visible && configure.Text == text.Get("settings.operation.configure") &&
-                    search.PlaceholderText == text.Get("settings.operation.search"),
-                    language + " opens the separate source configuration panel with localized search");
-                check(controls.Count == entries.Length && controls.Values.All(control => control.ItemCount == 3 &&
-                    control.Selected == (int)OperationPredictionMode.Auto && string.IsNullOrEmpty(control.TooltipText)),
-                    language + " every concrete source and supplement has three default-Auto choices without tooltips");
-                check(controls.Values.All(control => Enum.GetValues<OperationPredictionMode>().All(mode =>
-                    control.GetItemText((int)mode) == text.Get("settings.operation.mode." + mode))),
-                    language + " localizes all concrete tri-state selectors");
-                var allStatus = (Label)shell.FindChild("SettingsOperationAllStatus", true, false);
-                check(allStatus.Text == text.Get("settings.operation.mode.Auto") &&
-                    Descendants(panel).OfType<Label>().Any(label => label.Text == text.Get("settings.operation.all")) &&
-                    Enum.GetValues<OperationPredictionMode>().All(mode =>
-                        ((Button)shell.FindChild("SettingsOperationAll" + mode, true, false)).Text == text.Get("settings.operation.mode." + mode)),
-                    language + " global batch controls and aggregate mode are localized");
-                foreach (var category in categories)
+                await AwaitPageReady(root, shell);
+                Button ButtonFor(OperationTier tier) => (Button)shell.FindChild("SettingsOperation" + tier, true, false);
+                foreach (var tier in new[] { OperationTier.Fair, OperationTier.Off, OperationTier.Full })
                 {
-                    var group = (Control)shell.FindChild("SettingsOperationGroup" + category, true, false);
-                    check(Descendants(group).OfType<Label>().Any(label => label.Text == text.Get("settings.operation.category." + category)),
-                        language + " localizes source group " + category);
-                    foreach (var mode in Enum.GetValues<OperationPredictionMode>())
-                        check(((Button)shell.FindChild("SettingsOperationBatch" + category + mode, true, false)).Text ==
-                            text.Get("settings.operation.mode." + mode), language + " localizes group batch " + category + mode);
+                    ButtonFor(tier).EmitSignal(BaseButton.SignalName.Pressed);
+                    second.SyncFeaturePreferences();
+                    var saved = SearchWorkspace.ReadFeaturePreferences(state);
+                    check(Enum.GetValues<OperationTier>().All(t => ButtonFor(t).ButtonPressed == (t == tier) &&
+                        ButtonFor(t).Text == text.Get("settings.tier." + t)), language + " exactly one active localized tier");
+                    check(store.Preferences.OperationTier == tier && second.Preferences.OperationTier == tier &&
+                        saved.OperationTier == tier, "synchronize and persist the selected tier");
+                    var modes = saved.OperationPredictionModes;
+                    check(modes.Get("reward:reroll") == OperationPredictionMode.Auto &&
+                        modes.Get("shop:restock") == OperationPredictionMode.Auto, "preserve in-room previews and automatic deduplication");
+                    foreach (string id in new[] { "extra:next-rooms", "extra:combat-potion-drop", "extra:event-combat" })
+                        check(modes.Get(id) == (tier == OperationTier.Fair ? OperationPredictionMode.Off : OperationPredictionMode.Auto),
+                            tier + " controls " + id);
                 }
-                foreach (var entry in entries.Where(entry => entry.NameKey != null))
-                {
-                    string expected = text.Get(entry.NameKey!);
-                    if (entry.IsSupplement) expected = text.Format("settings.operation.supplement", expected);
-                    check(Descendants(rows[entry.Id]).OfType<Label>().Any(label => label.Text == expected),
-                        language + " localizes the named source or supplement " + entry.Id);
-                }
-                string SourceName(string id) => rows[id].GetChildren().OfType<Label>().Single().Text;
-                string sourceName = SourceName("event:POTION_COURIER");
-                check(!string.IsNullOrWhiteSpace(sourceName) && sourceName != "event:POTION_COURIER" &&
-                    sourceName == ModelDb.Event<PotionCourier>().Title.GetFormattedText() &&
-                    (previousSourceName == null || previousSourceName != sourceName),
-                    language + " resolves Potion Courier to its localized game name");
-                previousSourceName = sourceName;
-                void Search(string query)
-                {
-                    search.Text = query;
-                    search.EmitSignal(LineEdit.SignalName.TextChanged, query);
-                }
-                Search("event:POTION_COURIER");
-                check(rows["event:POTION_COURIER"].Visible && rows.Count(pair => pair.Value.Visible) == 1 &&
-                    categories.All(category => ((Control)shell.FindChild("SettingsOperationGroup" + category, true, false)).Visible ==
-                        (category == OperationPredictionCategory.EventOption)),
-                    language + " stable-ID search shows the matching source and hides empty groups");
-                ((Button)shell.FindChild("SettingsOperationBatchEventOptionOff", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
-                check(entries.All(entry => store.Preferences.OperationPredictionModes.Get(entry.Id) ==
-                    (entry.Category == OperationPredictionCategory.EventOption ? OperationPredictionMode.Off : OperationPredictionMode.Auto)),
-                    language + " a filtered group batch updates hidden members and leaves other groups unchanged");
-                var courier = controls["event:POTION_COURIER"];
-                courier.Select((int)OperationPredictionMode.On);
-                courier.EmitSignal(OptionButton.SignalName.ItemSelected, (long)OperationPredictionMode.On);
-                check(entries.All(entry => store.Preferences.OperationPredictionModes.Get(entry.Id) ==
-                    (entry.Id == "event:POTION_COURIER" ? OperationPredictionMode.On :
-                        entry.Category == OperationPredictionCategory.EventOption ? OperationPredictionMode.Off : OperationPredictionMode.Auto)) &&
-                    new SearchWorkspace(state, false).Preferences.OperationPredictionModes.Get("event:POTION_COURIER") == OperationPredictionMode.On,
-                    language + " a real source selector overrides and persists its filtered group batch");
-                check(allStatus.Text == text.Get("settings.operation.mode.Mixed"),
-                    language + " an individual override makes the global aggregate visibly mixed");
-                ((Button)shell.FindChild("SettingsOperationBatchEventOptionAuto", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
-                store.SetOperationPredictionEnabled(false); Call(shell, "RefreshSettings");
-                foreach (var mode in new[] { OperationPredictionMode.Off, OperationPredictionMode.On, OperationPredictionMode.Auto })
-                {
-                    var global = (Button)shell.FindChild("SettingsOperationAll" + mode, true, false);
-                    global.EmitSignal(BaseButton.SignalName.Pressed);
-                    check(!global.Disabled && !store.Preferences.OperationPredictionEnabled &&
-                        entries.All(entry => store.Preferences.OperationPredictionModes.Get(entry.Id) == mode &&
-                            controls[entry.Id].Selected == (int)mode) && allStatus.Text == text.Get("settings.operation.mode." + mode) &&
-                        search.Text == "event:POTION_COURIER" && rows.Count(pair => pair.Value.Visible) == 1,
-                        language + " filtered global " + mode + " updates all categories while the master stays disabled");
-                }
-                courier.Select((int)OperationPredictionMode.On);
-                courier.EmitSignal(OptionButton.SignalName.ItemSelected, (long)OperationPredictionMode.On);
-                check(allStatus.Text == text.Get("settings.operation.mode.Mixed"),
-                    language + " leaves remain independently editable after a global batch");
-                ((Button)shell.FindChild("SettingsOperationAllAuto", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
-                store.SetOperationPredictionEnabled(true); Call(shell, "RefreshSettings");
-                Search(sourceName);
-                check(rows["event:POTION_COURIER"].Visible,
-                    language + " search finds a source by its localized game name");
-                string supplementName = SourceName("extra:obtain-chain");
-                Search(supplementName);
-                check(rows["extra:obtain-chain"].Visible,
-                    language + " search finds the localized standalone obtain-chain supplement");
-                Search(text.Get("settings.operation.category.EventOption"));
-                check(entries.Where(entry => entry.Category == OperationPredictionCategory.EventOption).All(entry => rows[entry.Id].Visible),
-                    language + " localized group search includes all its concrete sources and supplements");
-                Search("no-such-operation-" + Guid.NewGuid().ToString("N"));
-                check(rows.Values.All(row => !row.Visible) && ((Control)shell.FindChild("SettingsOperationNoMatches", true, false)).Visible,
-                    language + " an unmatched search displays an explicit empty result");
-                Search("");
-                check(rows.Values.All(row => row.Visible) && !((Control)shell.FindChild("SettingsOperationNoMatches", true, false)).Visible,
-                    language + " clearing search restores all source and supplement rows");
-                check(((Label)shell.FindChild("SettingsOperationRfStatus", true, false)).Text ==
-                    text.Get("settings.operation.rf." + (RandomForeseerCompatibility.CaptureStatus() switch
-                    {
-                        RandomForeseerStatus.NotLoaded => "not_loaded",
-                        RandomForeseerStatus.Known => "known",
-                        _ => "unknown"
-                    })), language + " aggregate RF status reports loading without reading RF settings");
-                Search("event:POTION_COURIER");
                 await root.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
                 root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, "operation-preferences-" + language + ".png"));
-                ((Button)shell.FindChild("SettingsOperationConfigurationBack", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
-                check(!panel.Visible, language + " closes configuration through its real back button");
             }
         }
         finally

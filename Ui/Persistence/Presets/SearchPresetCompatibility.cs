@@ -25,6 +25,7 @@ internal sealed record SearchPresetWorkbenchLoadResolution(
     string Issue)
 {
     public bool CanLoad => Draft is not null;
+    public ModelKey? MissingRequiredOutput { get; init; }
 }
 
 /// <summary>
@@ -66,7 +67,10 @@ internal static class SearchPresetCompatibilityResolver
                 "Workbench", deferActVariants: true, encounterCatalog: encounterCatalog, forSeedRecheck: forSeedRecheck);
             if (unresolved.Count != 0)
                 return new(null, unresolved, HasAuthorityIncomplete(unresolved)
-                    ? "CurrentSemanticAuthorityIncomplete" : "PresetWorkbenchReferencesUnavailable");
+                    ? "CurrentSemanticAuthorityIncomplete" : "PresetWorkbenchReferencesUnavailable")
+                {
+                    MissingRequiredOutput = forSeedRecheck ? MissingRequiredOutput(candidate.Query, unresolved) : null
+                };
             return new(candidate, [], string.Empty);
         }
         catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException or ArgumentException)
@@ -75,15 +79,76 @@ internal static class SearchPresetCompatibilityResolver
         }
     }
 
+    // A missing alternative, ban or inactive editor slot says nothing about a seed.
+    // A mandatory output missing from its complete domain rules out every seed,
+    // even when another domain is still unknown. Never rewrite the saved query.
+    private static ModelKey? MissingRequiredOutput(SearchQuery query, IReadOnlyList<SearchPresetUnresolvedReference> unresolved)
+    {
+        var missing = unresolved.Where(r => r.Reason is "StableIdentityMissingFromCurrentSemanticUniverse"
+                or "StableIdentityMissingFromCurrentSemanticUniverse:Cards")
+            .Select(r => r.StableIdentity).ToHashSet(StringComparer.Ordinal);
+        if (missing.Count == 0) return null;
+        var requests = query.Players.Select(p => p.Conditions).Prepend(query).ToArray();
+        foreach (var request in requests)
+        {
+            SearchCompiler.ValidateAuthoredShape(request);
+            CustomRunPredicates.Validate(request);
+        }
+        foreach (var key in requests.SelectMany(RequiredOutputs))
+            if (key is { } output && missing.Contains(output.Serialized)) return output;
+        return null;
+    }
+
+    private static IEnumerable<ModelKey?> RequiredOutputs(SearchQuery query)
+    {
+        foreach (var effect in query.StructuredOpeningEffects)
+            if (!effect.IsEmpty && effect.Scope == NeowStructuredEffectScope.TransformResults &&
+                effect.OutputKind == NeowStructuredOutputKind.Card &&
+                (effect.Kind, effect.OutputKeys.Count) is (NeowStructuredConditionKind.ExactSingle, 1) or
+                    (NeowStructuredConditionKind.ExactUnorderedPair, 1 or 2))
+                foreach (var card in effect.OutputKeys) yield return card;
+        if (query.TransformationAggregate is { } transform)
+        {
+            var requirements = transform.NormalizeRequirements(PandoraRewardOpening.ForDraft(query));
+            var cardsRequired = requirements.Length > 0
+                ? requirements.SelectMany(r => r.TargetMultiset) : transform.TargetMultiset;
+            foreach (var card in cardsRequired) yield return card;
+        }
+        if (query.CombatCardRewards is { } cards)
+            foreach (var card in cards.Slots.Take(cards.Count)) yield return card;
+        if (query.CombatPotionRewards is { } potions)
+            foreach (var slot in potions.Slots.Take(potions.Count))
+                if (slot.Requirement == CombatPotionSlotRequirement.DropSpecific) yield return slot.PotionKey;
+        if (query.CombatRelicRewards is { } relics)
+            foreach (var relic in relics.Slots) yield return relic;
+        if (query.TreasureRelics is { IsValid: true } chest &&
+            (query.Players.Count == 0 || chest.IsPartyFirstChest))
+            foreach (var relic in chest.Slots.Take(chest.Count)) yield return relic;
+        foreach (var goal in query.CustomOpeningCardGoals ?? [])
+            foreach (var minimum in goal.Cards) yield return minimum.Card;
+        foreach (var condition in query.MerchantRelicConditions) yield return condition.TargetRelicKey;
+        foreach (var condition in query.MerchantPotionConditions ?? []) yield return condition.TargetPotionKey;
+        foreach (var condition in query.MerchantColorlessConditions) yield return condition.TargetCardKey;
+        foreach (var sequence in query.MerchantColorlessSequenceConditions)
+            foreach (var card in sequence.Slots.Take(sequence.Count)) yield return card;
+        foreach (var sequence in query.RelicShopSequenceConditions)
+            foreach (var relic in sequence.Slots.Take(sequence.Count)) yield return relic;
+    }
+
     // Runtime authority DTOs are immutable captures. A new capture owns a new
     // index; weak ownership cannot keep an obsolete game environment alive.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<RuntimeAuthoritySnapshot, SemanticUniverseIndex> UniverseIndexes = new();
+
+    // A positive catalog hit identifies an authored item even when the rest of
+    // its domain is partial. Only each editor's own pool can prove ineligibility.
+    internal static Func<ModelKey, bool> KnownContent(RuntimeAuthoritySnapshot authority) =>
+        UniverseIndexes.GetValue(authority, static value => new(value)).Contains;
 
     internal static IReadOnlyList<SearchPresetUnresolvedReference> FindUnresolvedIntentReferences(
         object intent, RuntimeAuthoritySnapshot authority, string rootPath, bool deferActVariants = false,
         RuntimeEncounterCatalogSnapshot? encounterCatalog = null, bool forSeedRecheck = false)
     {
-        var universe = UniverseIndexes.GetValue(authority, value => new(value));
+        var universe = UniverseIndexes.GetValue(authority, static value => new(value));
         var encounters = encounterCatalog is null ? null : new HashSet<ModelKey>(encounterCatalog.EncounterKeys, ModelKeyComparer.Instance);
         var unresolved = new List<SearchPresetUnresolvedReference>();
         VisitWorkbenchIntent(intent, rootPath, (key, path) =>
@@ -118,7 +183,7 @@ internal static class SearchPresetCompatibilityResolver
         // Inspect only authored/init properties, never computed getters (which may
         // assume complete DTOs), runtime authority, or serializable unlock internals.
         VisitWorkbenchIntent(draft, "Workbench", (_, _) => { });
-        if (!draft.Character.IsValid || draft.Ascension is < SeedPredictionInputLimits.MinimumAscension or > SeedPredictionInputLimits.MaximumAscension)
+        if (!CharacterIdentity.FromKey(draft.Character).IsValid || draft.Ascension is < SeedPredictionInputLimits.MinimumAscension or > SeedPredictionInputLimits.MaximumAscension)
             throw new InvalidDataException("PresetWorkbenchContextInvalid");
         bool party = draft.Mode == WorldGameMode.Multiplayer;
         if (draft.Mode is not (WorldGameMode.Singleplayer or WorldGameMode.Multiplayer) ||
@@ -134,12 +199,12 @@ internal static class SearchPresetCompatibilityResolver
         if (!party) return;
         if (draft.Version < 2 || draft.Players.Count is < 2 or > SeedPredictionInputLimits.MaximumPlayers || draft.Character != draft.Players[0].Character ||
             draft.Players.Where((p, i) => p.Slot != i || draft.Query.Players[i].Slot != i ||
-                !p.Character.IsValid || (draft.Version < 5 && p.Unlocks is null) ||
+                !CharacterIdentity.FromKey(p.Character).IsValid || (draft.Version < 5 && p.Unlocks is null) ||
                 (draft.Version == 5 && (p.Unlocks is not null || p.UnlockSource is not ("CurrentContext" or "AssumedFullyUnlocked"))) ||
                 string.IsNullOrWhiteSpace(p.UnlockSource)).Any())
             throw new InvalidDataException("PresetWorkbenchRosterInvalid");
         if (draft.Query.TransformationAggregate is not null || draft.Query.Players.Any(p =>
-            p.Conditions.Players.Count != 0 || p.Conditions.TransformationAggregate is not null))
+            p.Conditions.Players.Count != 0 || p.Conditions.TransformationAggregate is { IsAncientOnly: false }))
             throw new InvalidDataException("PresetWorkbenchPartyConditionsUnsupported");
     }
 
@@ -208,6 +273,15 @@ internal static class SearchPresetCompatibilityResolver
             if (forSeedRecheck && value is ModelKeySetFilter &&
                 property.Name == nameof(ModelKeySetFilter.Any)) continue;
             object? child = property.GetValue(value);
+            if (forSeedRecheck && property.Name == nameof(CombatCardRewardSequenceSearchCondition.Slots))
+                child = value switch
+                {
+                    CombatCardRewardSequenceSearchCondition c => c.Slots.Take(c.Count).ToArray(),
+                    CombatPotionRewardSequenceSearchCondition c => c.Slots.Take(c.Count).ToArray(),
+                    MerchantColorlessSequenceSearchCondition c => c.Slots.Take(c.Count).ToArray(),
+                    RelicShopSequenceSearchCondition c => c.Slots.Take(c.Count).ToArray(),
+                    _ => child
+                };
             if (child is not null) VisitWorkbenchIntent(child, path + "." + property.Name, visitKey, forSeedRecheck);
             else if (nullability.Create(property).WriteState == NullabilityState.NotNull)
                 throw new InvalidDataException("PresetRequiredValueMissing:" + path + "." + property.Name);
@@ -236,26 +310,7 @@ internal static class SearchPresetCompatibilityResolver
             }
         }
 
-        public bool TryResolve(
-            string domain,
-            ModelKey key,
-            string path,
-            List<SearchPresetUnresolvedReference> unresolved)
-        {
-            if (!key.IsValid)
-            {
-                unresolved.Add(new SearchPresetUnresolvedReference(path, key.Serialized, "StableIdentityInvalid"));
-                return false;
-            }
-            if (!_complete.Contains(domain) || !_domains.TryGetValue(domain, out HashSet<string>? values))
-            {
-                unresolved.Add(new SearchPresetUnresolvedReference(path, key.Serialized, "CurrentSemanticDomainAuthorityIncomplete:" + domain));
-                return false;
-            }
-            if (values.Contains(key.Serialized)) return true;
-            unresolved.Add(new SearchPresetUnresolvedReference(path, key.Serialized, "StableIdentityMissingFromCurrentSemanticUniverse:" + domain));
-            return false;
-        }
+        public bool Contains(ModelKey key) => key.IsValid && _all.Contains(key.Serialized);
 
         public bool TryResolveAny(
             ModelKey key,

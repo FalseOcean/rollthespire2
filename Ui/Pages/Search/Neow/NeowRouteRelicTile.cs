@@ -19,8 +19,7 @@ internal sealed partial class NeowRouteRelicTile : Button
     public NeowRouteRelicTile(
         ModelKey key,
         IGameIconResolver icons,
-        IGameContentNameResolver names,
-        AnchoredTooltipHost tooltipHost)
+        IGameContentNameResolver names)
     {
         Key = key;
         CustomMinimumSize = new Vector2(50, 50);
@@ -30,10 +29,7 @@ internal sealed partial class NeowRouteRelicTile : Button
         ClipContents = true;
 
         string displayName = names.Resolve(key, GameContentKind.Relic);
-        TooltipText = string.Empty;
-        MouseEntered += () => tooltipHost.ShowFor(this, key, displayName);
-        MouseExited += () => tooltipHost.Dismiss(this);
-        TreeExiting += () => tooltipHost.Dismiss(this);
+        UiTooltip.BindItem(this, key, GameContentKind.Relic, displayName);
 
         var margin = new MarginContainer
         {

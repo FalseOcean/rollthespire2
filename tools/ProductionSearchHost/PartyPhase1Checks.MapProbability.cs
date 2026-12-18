@@ -11,7 +11,7 @@ internal static partial class PartyPhase1Checks
         for (int act = 0; act < 3; act++)
         {
             string law = new[] { "Overgrowth", "Hive", "Glory" }[act] + (context.Ascension > 0 ? "-swarming" : "-a0");
-            using var stream = typeof(StandardMapProbabilityEstimator).Assembly.GetManifestResourceStream(
+            using var stream = typeof(PartyPhase1Checks).Assembly.GetManifestResourceStream(
                 "RolltheSpire2.MapEvidence.MP-" + law + ".signatures.gz")!;
             using var gzip = new GZipStream(stream, CompressionMode.Decompress);
             using var reader = new BinaryReader(gzip);

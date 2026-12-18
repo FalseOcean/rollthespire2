@@ -406,7 +406,8 @@ internal static partial class CombinationRegressionChecks
             Expect(context, Table(4, (1, observer), (3, last)), seed, false, "unselected predecessor must not obtain the displayed opening");
             Expect(context, Table(4, (0, first), (1, observer), (3, last with { StructuredOpeningEffects = [LeafTarget(neutralLater)] })),
                 seed, false, "intermediate empty slots must not reset the accumulated shared cursor");
-            var advancedObserver = TransformedCard(Choices(context, seed, 1, SearchQuery.Empty, arrival).Single(c => c.RelicKey == Leaf));
+            var secondChoice = Choices(context, seed, 1, SearchQuery.Empty, arrival).Single(c => c.RelicKey == Leaf);
+            var advancedObserver = TransformedCard(secondChoice);
             Check(advancedObserver != observation, "observation-only and selected arrivals are distinguishable");
             Expect(context, Table(4, (0, first), (1, observer with { StructuredOpeningEffects = [LeafTarget(advancedObserver)] }), (3, last)),
                 seed, false, "observation-only N must not inherit a selected predecessor's cursor");
@@ -420,6 +421,21 @@ internal static partial class CombinationRegressionChecks
                 picks[0].Order.SequenceEqual(order.Select(k => k.Serialized)) && picks[1].Relic == lastChoice.RelicKey.Serialized,
                 "the table reward result lists the actual P1 Bones order and P4 opening in the same joint solution");
             CheckCpuFamilies(context, table, seed, ["N.Neow", "C.CombatReward"]);
+            // Committing P2 changes both its own arrival and the state seen by
+            // P4. An observation-only P2 must never spend this shared draw.
+            var second = observer with { OpeningRoute = new(Leaf), StructuredOpeningEffects = [LeafTarget(advancedObserver)] };
+            var afterSecond = After(seed, secondChoice.OpeningRewardContinuations!.Routes.Single());
+            var final = TransformedCard(Choices(context, seed, 3, SearchQuery.Empty, afterSecond).Single(c => c.RelicKey == Leaf));
+            var updatedLast = last with { StructuredOpeningEffects = [LeafTarget(final)] };
+            var selected = Table(4, (0, first), (1, second), (3, updatedLast));
+            var actual = Exact(context, selected, seed);
+            Check(advancedObserver == new ModelKey("CARD", "IMPERVIOUS") && final == new ModelKey("CARD", "PERFECTED_STRIKE") &&
+                actual.IsMatch && actual.Facts!.Party!.Transactions.Select(t => t.Slot).SequenceEqual([0, 1, 3]),
+                "Selecting P2 must recompute the subsequent P4 choice");
+            Expect(context, Table(4, (0, first), (1, second), (3, last)), seed, false, "P4 cannot retain its preview-only predecessor");
+            Expect(context, Table(4, (0, first), (1, observer with { OpeningRoute = new(Leaf) }), (3, updatedLast)),
+                seed, false, "P2 cannot commit the initial preview result after P1");
+            Console.WriteLine($"COMBINATION_PARTY_PICK seed={seed};P2={advancedObserver};P4={final}");
             Console.WriteLine($"COMBINATION_PARTY_GAP seed={seed};order={string.Join(',', order)};observer={observation};P4={target};C={reward.Battles[0].Cards[0].CardKey}");
         }
     }

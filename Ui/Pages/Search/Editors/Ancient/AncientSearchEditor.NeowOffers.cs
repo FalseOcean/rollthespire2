@@ -5,12 +5,29 @@ using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Workspace;
+using RolltheSpire2.Ui.Tooltips;
 
 namespace RolltheSpire2.Ui.Pages.Search.Editors;
 
 internal sealed partial class AncientSearchEditor
 {
     internal static IReadOnlyList<string> NeowRelationKeys { get; } = ["any", "all", "only", "ban"];
+
+    // A legacy party offer and the equivalent personal menu use different
+    // query fields. Keep the authored field while editing the one visible menu.
+    internal PlayerOfferQuery PlayerConditions(int slot, SearchQuery local)
+    {
+        var offers = ModelKeySetFilter.Empty;
+        if (_partyDrafts.TryGetValue(slot, out var draft) && draft.NeowUsesPlayerOffers)
+        {
+            offers = local.LegacyNeow.NeowRelics;
+            local = local with { LegacyNeow = local.LegacyNeow with { NeowRelics = ModelKeySetFilter.Empty } };
+        }
+        return new(slot, offers) { Conditions = local, AncientPremises = PartyOptionConditions(slot) };
+    }
+
+    internal SearchQuery NeowOfferConditions(int seat) =>
+        ExportNeowOffers(SearchQuery.Empty, _multiplayer ? PartyDraftOrDefault(seat) : _draft);
 
     private static SearchQuery ExportNeowOffers(SearchQuery query, SeatDraft draft)
     {
@@ -157,6 +174,7 @@ internal sealed partial class AncientSearchEditor
             label.VerticalAlignment = VerticalAlignment.Center;
             label.MouseFilter = MouseFilterEnum.Ignore;
             choice.Name = "NeowOffer_" + key.Entry;
+            UiTooltip.BindItem(choice, key, GameContentKind.Relic, label.Text);
         }
         y += Math.Max(1, (candidates.Length + columns - 1) / columns) * (tileHeight + gap) + 12;
         if (_draft.NeowAdvanced && _draft.NeowBasic.Count > 0)

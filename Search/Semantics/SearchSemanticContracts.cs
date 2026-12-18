@@ -1,3 +1,4 @@
+using System.Text.Json;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
@@ -194,6 +195,16 @@ public sealed record SearchQuery(
     LegacyNeowSemanticConstraints LegacyNeow,
     LegacyWorldSemanticConstraints LegacyWorld)
 {
+    private static readonly Lazy<string> EmptyShapeJson = new(static () => JsonSerializer.Serialize(Empty));
+
+    internal bool HasEmptyShape()
+    {
+        // Either condition can contain a whole captured authority. Its presence
+        // already distinguishes the query from the serialized empty shape.
+        if (TransformationAggregate is not null || EventResultConditions is { Count: > 0 }) return false;
+        return ReferenceEquals(this, Empty) || JsonSerializer.Serialize(this) == EmptyShapeJson.Value;
+    }
+
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CustomRunSearchConfig? CustomRun { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
@@ -238,6 +249,13 @@ public sealed record SearchQuery(
     public IReadOnlyList<EventResultSearchCondition> EventResultConditions { get; init; } =
         Array.Empty<EventResultSearchCondition>();
     public IReadOnlyList<MerchantRelicCondition> MerchantRelicConditions { get; init; } = [];
+    private readonly IReadOnlyList<MerchantPotionCondition>? _merchantPotionConditions;
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<MerchantPotionCondition>? MerchantPotionConditions
+    {
+        get => _merchantPotionConditions;
+        init => _merchantPotionConditions = value is { Count: > 0 } ? value : null;
+    }
     public IReadOnlyList<MerchantColorlessSlotCondition> MerchantColorlessConditions { get; init; } =
         Array.Empty<MerchantColorlessSlotCondition>();
     public IReadOnlyList<MerchantColorlessSequenceSearchCondition> MerchantColorlessSequenceConditions { get; init; } =

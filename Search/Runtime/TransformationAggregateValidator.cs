@@ -20,7 +20,7 @@ internal static class TransformationAggregateValidator
     internal readonly record struct Output(ModelKey? Card, bool? Rare, string Source = "");
 
     private sealed record RelicPoolCapture(TransformationRelicProjector? Projector);
-    private static readonly ConditionalWeakTable<NeowEffectAuthoritySnapshot, RelicPoolCapture> RelicPoolCaptures = new();
+    private static readonly ConditionalWeakTable<RuntimeContextAuthoritySnapshot, RelicPoolCapture> RelicPoolCaptures = new();
     private readonly record struct AncientProjectionStatus(string? FailureCode = null, bool OutputCountUnknown = false);
     internal static Func<ulong, List<Output>?>? PrepareIndependentEventCheck(SearchModel request)
     {
@@ -68,7 +68,8 @@ internal static class TransformationAggregateValidator
     }
 
     internal static SearchQueryEvaluation Evaluate(SearchModel request, ulong root, RuntimeContextAuthoritySnapshot authority,
-        List<Output>? knownEvents = null)
+        List<Output>? knownEvents = null, IReadOnlyList<SearchMatchWitness>? rewardOpenings = null, bool inspectRewardMenu = false,
+        IReadOnlyList<NeowChoiceResult>? openingChoices = null)
     {
         if (request.Evaluation.TransformationAggregate is not { } condition) return SearchQueryEvaluation.Match();
         if (CustomWorldRules.ClearsDeck(request.CompiledSearch.Context.AppliedCustomRun))
@@ -77,7 +78,7 @@ internal static class TransformationAggregateValidator
             if (condition.AncientSource == TransformationAncientSource.PandorasBox)
                 return SearchQueryEvaluation.NoMatch("CustomRun.DarvPandoraUnavailable");
         }
-        if (authority.ProfileId != RuntimeProfileId.Beta111 || authority.PlayersCount != 1)
+        if (authority.ProfileId != RuntimeProfileId.Beta111 || authority.PlayersCount != 1 && !condition.IsAncientOnly)
             return SearchQueryEvaluation.Unsupported("TransformationAggregate.SinglePlayerBeta111Required");
 
         var events = knownEvents ?? ProjectEvents(request, condition, root, authority);
@@ -86,7 +87,7 @@ internal static class TransformationAggregateValidator
         var profile = RuntimeProfileRegistry.Select(request.Detection);
         // Per-root reprojection replaces relic bag authority only. The request's
         // captured card inputs are immutable and can be reused across candidates.
-        var relicPoolAuthority = request.Authority.EffectAuthority ?? authority.EffectAuthority;
+        var relicPoolOwner = request.Authority.EffectAuthority is not null ? request.Authority : authority;
         string? openingSource = condition.UsesNeow
             ? condition.SourceCounts().Keys.Single(source => source.StartsWith("N.", StringComparison.Ordinal))
             : null;
@@ -98,13 +99,24 @@ internal static class TransformationAggregateValidator
         };
         ModelKey? boundOpening = request.Evaluation.NeowRoute?.RouteRelicKey;
         ModelKey? opening = condition.UsesNeow ? condition.RequiredOpeningKey : condition.UsesAncient ? boundOpening : null;
+        bool usesRewardOpening = TransformationAggregateCondition.UsesRewardOpening(request);
+        var observed = openingChoices?.FirstOrDefault(c => c.RelicKey == opening && c.IdentityPrecision == PredictionPrecision.Exact);
 
         SearchQueryEvaluation Witness(OpeningTransformationContinuation? continuation, string route,
-            IReadOnlyList<ModelKey>? pickup, string? pendingOpening = null, IReadOnlyList<ModelKey>? selectedPickups = null)
+            IReadOnlyList<ModelKey>? pickup, string? pendingOpening = null, IReadOnlyList<ModelKey>? selectedPickups = null,
+            int? possibleAncientCount = null)
         {
             var outputs = new List<Output>();
+            int ancientCount = possibleAncientCount ?? condition.AncientOpportunityCount;
             if (selectedPickups is not null)
             {
+                var choice = observed;
+                if (usesRewardOpening)
+                {
+                    var key = selectedPickups.Count == 2 ? BaseGameModelKeys.Relics.NeowsBones : selectedPickups[0];
+                    choice = openingChoices?.FirstOrDefault(c => c.RelicKey == key && c.IdentityPrecision == PredictionPrecision.Exact);
+                }
+                var routeFacts = FindRoute(choice, selectedPickups);
                 int transformOffset = 0;
                 foreach (var relic in selectedPickups)
                 {
@@ -118,8 +130,10 @@ internal static class TransformationAggregateValidator
                     {
                         bool observe = condition.ResultRequirements.Count == 0 ||
                             condition.ResultRequirements.Any(requirement => requirement.Sources.Contains(openingSource));
-                        var pools = observe ? SearchOpeningTransformations.CapturePools(relicPoolAuthority, relic) : null;
-                        if (pools is null) AddUnknownOutputs(outputs, count, openingSource);
+                        if (observe && ReadObserved(openingSource, relic, count, choice, routeFacts, relicPoolOwner.EffectAuthority) is { } actual)
+                            outputs.AddRange(actual);
+                        else if (!observe || SearchOpeningTransformations.CapturePools(relicPoolOwner.EffectAuthority, relic) is not { } pools)
+                            AddUnknownOutputs(outputs, count, openingSource);
                         else
                         {
                             var rng = new Xoshiro256StarStar(profile.DeriveNamedStreamSeed(niche ? root :
@@ -134,7 +148,14 @@ internal static class TransformationAggregateValidator
                     }
                     if (!niche) transformOffset += count;
                 }
-                continuation = new(transformOffset, null, null);
+                // A reward witness chooses the full opening. A pinned query
+                // instead counts only authored pickups (including the
+                // single-relic Bones premise). Never add an unseen partner.
+                var inherited = routeFacts?.TransformationContinuation ?? choice?.TransformationContinuation;
+                continuation = usesRewardOpening && inherited?.StreamOffset is not null ? inherited : new(transformOffset, null, null);
+                if (usesRewardOpening)
+                    ancientCount = PandoraRewardOpening.DrawCount(condition, continuation.StreamOffset!.Value,
+                        selectedPickups.Contains(BaseGameModelKeys.Relics.LargeCapsule));
             }
             else if (openingSource is not null)
             {
@@ -156,8 +177,8 @@ internal static class TransformationAggregateValidator
                     AddUnknownOutputs(outputs, condition.AncientOpportunityCount, source);
                     pendingOpening ??= "CustomRun.AstrolabeBasicTargetsUnobserved";
                 }
-                else ancient = AddAncientOutputs(outputs, profile, root, authority, relicPoolAuthority,
-                    condition, continuation, source);
+                else ancient = AddAncientOutputs(outputs, profile, root, relicPoolOwner,
+                    condition, continuation, source, ancientCount);
                 if (ancient.OutputCountUnknown) unboundedSource = source;
             }
 
@@ -170,15 +191,47 @@ internal static class TransformationAggregateValidator
             return Result(outputs, route, pickup);
         }
 
+        if (usesRewardOpening)
+        {
+            SearchQueryEvaluation UnresolvedOrder()
+            {
+                // Before the opening is observed, only a contradiction at every
+                // possible combination of stream position and material count can reject.
+                var windows = inspectRewardMenu ? KnownRewardWindows(request, root, authority, profile, condition, openingChoices) : null;
+                foreach (var (offset, count) in windows ?? PandoraRewardOpening.PossibleWindows(request))
+                    if (Witness(new(offset, null, null), "", null, possibleAncientCount: count).Disposition != SearchDisposition.NoMatch)
+                        return SearchQueryEvaluation.Unknown("TransformationAggregate.SharedOpeningRouteOutputUnknown");
+                return SearchQueryEvaluation.NoMatch("TransformationAggregate.AllRoutesRejected");
+            }
+
+            if (rewardOpenings is not { Count: > 0 }) return UnresolvedOrder();
+            var matching = new List<SearchMatchEvidence>();
+            var pending = new List<SearchRouteRejection>();
+            foreach (var witness in rewardOpenings)
+            {
+                var order = witness.AcquisitionOrder;
+                // Without a Bones continuation the identity-only fallback
+                // carries the parent relic, not the two real pickups.
+                var verdict = order.Count == 0 || order.Contains(BaseGameModelKeys.Relics.NeowsBones)
+                    ? UnresolvedOrder()
+                    : Witness(null, witness.OpeningRouteId, order, selectedPickups: order);
+                if (verdict.Disposition == SearchDisposition.Match) matching.AddRange(verdict.Evidence);
+                if (verdict.Disposition == SearchDisposition.Unknown)
+                    pending.Add(new(witness.OpeningRouteId, order, verdict.Disposition, verdict.FailureCode));
+            }
+            if (matching.Count > 0) return SearchQueryEvaluation.Match(matching) with { RouteRejections = pending };
+            if (pending.Count > 0) return SearchQueryEvaluation.Unknown(pending[0].Reason) with { RouteRejections = pending };
+            return SearchQueryEvaluation.NoMatch("TransformationAggregate.AllRoutesRejected");
+        }
         if (opening is not { } selectedOpening)
             return Witness(new(0, null, null), "events", null);
 
         string? pendingOffer = null;
         if (authority.EffectAuthority is null)
             return Witness(null, selectedOpening.Serialized, null, "TransformationAggregate.NeowAuthorityUnavailable");
-        if (!authority.HasExactModernNeowIdentityInputs)
+        if (observed is null && !authority.HasExactModernNeowIdentityInputs)
             pendingOffer = "TransformationAggregate.NeowAuthorityUnavailable";
-        else
+        else if (observed is null)
         {
             var identity = ModernNeowIdentityPredictor.PredictModernCore(root, authority, profile, true);
             if (identity.UnknownEligibilityAffectedPool)
@@ -198,10 +251,7 @@ internal static class TransformationAggregateValidator
             return Witness(null, selectedOpening.Serialized, committed ? [selectedOpening] : null,
                 pendingOffer, [selectedOpening]);
         }
-        if (authority.EffectAuthority is not { HasExactBonesOffer: true, BonesEligibleRelics: { } eligible } ||
-            NeowEffectProjectionEngine.RollBonesOffer(eligible, new Xoshiro256StarStar(profile.DeriveNamedStreamSeed(
-                unchecked(root + (ulong)authority.PlayerSlotIndex), authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113
-                    ? "non_combat_generation" : "rewards")), authority.VersionResolution.SemanticProfileId) is not { } offered)
+        if ((observed?.BonesOutcome?.OfferedRelics ?? BonesPair(root, authority, profile)) is not { Count: 2 } offered)
             return Witness(null, selectedOpening.Serialized, null, "TransformationAggregate.BonesOutcomeUnknown");
         if (condition.IsBones && (!offered.Contains(BaseGameModelKeys.Relics.LeafyPoultice) || !condition.AnyBonesCompanion && !offered.Contains(condition.BonesCompanion)) ||
             request.Evaluation.RequiredBonesCombination.Any(key => !offered.Contains(key)))
@@ -213,6 +263,8 @@ internal static class TransformationAggregateValidator
         for (int i = 0; i < 2; i++)
         {
             ModelKey[] order = [offered[i], offered[1 - i]];
+            if (request.PartyOpeningChoices is [{ BonesOutcome.OriginalRoutes: [var concrete] }] &&
+                !concrete.AcquisitionOrder.SequenceEqual(order)) continue;
             if (demandedOrder.Count > 0 && !demandedOrder.SequenceEqual(order)) continue;
             if (condition.IsBones && condition.PickupOrder != TransformationPickupOrder.Any && order[0] !=
                 (condition.LeafyFirst ? BaseGameModelKeys.Relics.LeafyPoultice : condition.BonesCompanion)) continue;
@@ -226,6 +278,89 @@ internal static class TransformationAggregateValidator
         if (matched.Count > 0) return SearchQueryEvaluation.Match(matched) with { RouteRejections = unresolved };
         if (unresolved.Count > 0) return SearchQueryEvaluation.Unknown(unresolved[0].Reason) with { RouteRejections = unresolved };
         return SearchQueryEvaluation.NoMatch("TransformationAggregate.AllRoutesRejected");
+    }
+
+    // An optional card pick can create several branches for one order. Never
+    // borrow an output from a sibling branch or from a different acquisition.
+    private static BonesAcquisitionRouteResult? FindRoute(NeowChoiceResult? choice, IReadOnlyList<ModelKey> pickups)
+    {
+        if (choice?.BonesOutcome is not { } bones || pickups.Count != 2) return null;
+        BonesAcquisitionRouteResult? found = null;
+        foreach (var route in bones.OriginalRoutes)
+        {
+            if (!route.AcquisitionOrder.SequenceEqual(pickups)) continue;
+            if (found is not null) return null;
+            found = route;
+        }
+        return found;
+    }
+
+    private static Output[]? ReadObserved(string source, ModelKey relic, int count,
+        NeowChoiceResult? choice, BonesAcquisitionRouteResult? route, NeowEffectAuthoritySnapshot? effects)
+    {
+        var groups = choice?.RelicKey == relic ? choice.EffectGroups :
+            route?.RelicScopedResults.FirstOrDefault(r => r.SourceRelicKey == relic)?.EffectGroups;
+        if (groups is null) return null;
+        var outputs = new Output[count];
+        int index = 0;
+        foreach (var group in groups)
+        foreach (var card in group.OrderedItems)
+        {
+            if (card.Kind != PredictedEffectKind.TransformCard) continue;
+            if (index == count || card.Precision != PredictionPrecision.Exact || card.TargetKey is not { } key ||
+                card.IsPlayerChoiceEffect) return null;
+            var model = effects?.HasExactTransformPool == true ? effects.TransformPool?.FirstOrDefault(c => c.CardKey == key) : null;
+            outputs[index++] = new(key, model is null ? null : model.Rarity == EffectCardRarity.Rare, source);
+        }
+        return index == count ? outputs : null;
+    }
+
+    private static ModelKey[]? BonesPair(ulong root, RuntimeContextAuthoritySnapshot authority, IRuntimeProfile profile)
+    {
+        if (authority.EffectAuthority is not { HasExactBonesOffer: true, BonesEligibleRelics: { } eligible }) return null;
+        var semantics = authority.VersionResolution.SemanticProfileId;
+        var stream = semantics == RngSemanticProfileId.Modern113 ? "non_combat_generation" : "rewards";
+        return NeowEffectProjectionEngine.RollBonesOffer(eligible, new Xoshiro256StarStar(
+            profile.DeriveNamedStreamSeed(unchecked(root + (ulong)authority.PlayerSlotIndex), stream)), semantics);
+    }
+
+    // A missing reward continuation cannot establish a hit. It need not hide
+    // a contradiction either: the Modern113 menu, Bones pair and transform
+    // cursor use this seat's own streams, independent of earlier players.
+    private static IEnumerable<(int Offset, int Count)>? KnownRewardWindows(SearchModel request, ulong root,
+        RuntimeContextAuthoritySnapshot authority, IRuntimeProfile profile, TransformationAggregateCondition condition,
+        IReadOnlyList<NeowChoiceResult>? choices)
+    {
+        if (request.CompiledSearch.Context.AppliedCustomRun?.ChangesRules == true ||
+            !authority.IsBeta111NeowIdentityAuthorityExact || !authority.VersionResolution.IsAuditedCompatible ||
+            authority.CapturedNeowOffers is not null || authority.UsesStandardOpeningAssumption ||
+            authority.UsesBestEffortModel) return null;
+        IReadOnlyList<ModelKey> options;
+        if (choices is { Count: > 0 } && choices.All(c => c.IdentityPrecision == PredictionPrecision.Exact) &&
+            (choices.Count == 3 || request.PartyOpeningChoices is [_]))
+            options = choices.Select(c => c.RelicKey).ToArray();
+        else
+        {
+            var menu = ModernNeowIdentityPredictor.PredictModernCore(root, authority, profile, true);
+            if (menu.UnknownEligibilityAffectedPool || menu.RelicKeys.Count != 3) return null;
+            options = menu.RelicKeys;
+        }
+        var windows = new HashSet<(int, int)>();
+        foreach (var option in options)
+        {
+            if (request.PartyOpeningChoices is [var choice] && choice.IdentityPrecision == PredictionPrecision.Exact &&
+                choice.RelicKey != option) continue;
+            var pickups = option == BaseGameModelKeys.Relics.NeowsBones
+                ? choices?.FirstOrDefault(c => c.RelicKey == option && c.IdentityPrecision == PredictionPrecision.Exact)
+                    ?.BonesOutcome?.OfferedRelics ?? BonesPair(root, authority, profile) : [option];
+            if (pickups is null) return null;
+            bool capsule = pickups.Contains(BaseGameModelKeys.Relics.LargeCapsule);
+            if (capsule && request.CompiledSearch.ResolvedRouteSemantics.CombatReward.Kind !=
+                ResolvedCombatRewardRouteKind.AnyRealOpeningRoute) continue;
+            int offset = pickups.Sum(SearchOpeningTransformations.DrawCount);
+            windows.Add((offset, PandoraRewardOpening.DrawCount(condition, offset, capsule)));
+        }
+        return windows.Count > 0 ? windows : null;
     }
 
     internal static IReadOnlyList<MorphicGroveCard?>? ProjectEvent(ulong root, EventResultConditionKind kind,
@@ -252,19 +387,19 @@ internal static class TransformationAggregateValidator
     }
 
     private static AncientProjectionStatus AddAncientOutputs(List<Output> outputs, IRuntimeProfile profile, ulong root,
-        RuntimeContextAuthoritySnapshot authority, NeowEffectAuthoritySnapshot? relicPoolAuthority, TransformationAggregateCondition condition,
-        OpeningTransformationContinuation? continuation, string source)
+        RuntimeContextAuthoritySnapshot authority, TransformationAggregateCondition condition,
+        OpeningTransformationContinuation? continuation, string source, int count)
     {
         bool upgrade = condition.AncientSource == TransformationAncientSource.Astrolabe;
-        int count = condition.AncientOpportunityCount;
         if (count > TransformationRelicProjector.ProjectionDrawBudget) return new("TransformationAggregate.AncientDrawBudgetExceeded", true);
         if (count == 0) return default;
 
         string? pending = authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113
             ? "TransformationAggregate.AncientStreamContinuationUnavailableForVersion" :
             continuation?.StreamOffset is null ? "TransformationAggregate.AncientStreamOffsetUnknown" : null;
-        var projector = pending is null && relicPoolAuthority is not null
-            ? RelicPoolCaptures.GetValue(relicPoolAuthority, snapshot => new(TransformationRelicProjector.Capture(snapshot, assumeAuthoredBasics: true))).Projector
+        var projector = pending is null && authority.EffectAuthority is not null
+            ? RelicPoolCaptures.GetValue(authority, owner => new(TransformationRelicProjector.Capture(
+                owner.EffectAuthority, assumeAuthoredBasics: true, multiplayer: owner.PlayersCount > 1))).Projector
             : null;
         if (projector is null)
         {

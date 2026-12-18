@@ -42,12 +42,7 @@ internal static partial class UiSurfaceChecks
                      new(OperationPreviewAction.GeneratePotion, potions, [], false)], []))
             })
         };
-        async Task Layout()
-        {
-            await DiagnosticFrame(root);
-            typeof(InRunMapNodeDetails).GetMethod("LayoutHover", members)!.Invoke(details, null);
-            await DiagnosticFrame(root);
-        }
+        Task Layout() => SettleFrozenMapNode(root, details);
         bool PreviewContains(Vector2 point) => (bool)typeof(InRunMapNodeDetails)
             .GetMethod("PreviewContains", members)!.Invoke(details, [point])!;
         IEnumerable<ScrollContainer> ScrollParents(Control control)
@@ -569,14 +564,7 @@ internal static partial class UiSurfaceChecks
         var previousSize = root.GetWindow().Size;
         string before = signature();
         var receipts = new List<object>();
-        async Task Layout()
-        {
-            for (int frame = 0; frame < 8; frame++)
-            {
-                typeof(InRunMapNodeDetails).GetMethod("LayoutHover", members)!.Invoke(details, null);
-                await DiagnosticFrame(root);
-            }
-        }
+        Task Layout() => SettleFrozenMapNode(root, details);
         try
         {
             root.GetWindow().Size = new(904, 916); await DiagnosticFrame(root);
@@ -644,19 +632,13 @@ internal static partial class UiSurfaceChecks
         InRunMapNodeDetails details, InRunMapNodeDetailData rewards, InRunMapNodeDetailData cardFree,
         string language, Func<string> signature, Action<bool, string> check)
     {
-        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
         var previousSize = root.GetWindow().Size;
         string before = signature();
         var receipts = new List<object>();
         var reachabilityFailures = new List<object>();
         object lastReachability = new { };
         Control? Surface(string field) => DiagnosticField(details, field) as Control;
-        async Task Layout()
-        {
-            await DiagnosticFrame(root);
-            typeof(InRunMapNodeDetails).GetMethod("LayoutHover", members)!.Invoke(details, null);
-            await DiagnosticFrame(root);
-        }
+        Task Layout() => SettleFrozenMapNode(root, details);
         IEnumerable<ScrollContainer> ScrollParents(Control control)
         {
             for (Node? node = control.GetParent(); node != null && node != details; node = node.GetParent())
@@ -711,6 +693,10 @@ internal static partial class UiSurfaceChecks
             .Where(control => control.IsVisibleInTree() && control.HasMeta("reward_group_has_stable_identity") &&
                 control.GetMeta("reward_group_has_stable_identity").AsBool())
             .Select(control => control.GetMeta("reward_group").AsString()).Order().ToArray();
+        bool MainFitsCanvas(Rect2 canvas) => canvas.Grow(-11).Encloses(details.HoverGlobalRegion) &&
+            canvas.Grow(-11).Encloses(((Control)DiagnosticField(details, "_surface")).GetGlobalRect());
+        static float SourceGap(Rect2 main, Rect2 anchor, bool left) => left
+            ? anchor.Position.X - main.End.X : main.Position.X - anchor.End.X;
         var expectedGroups = rewards.Sections.Where(section => section.LargeCardResults && section.StableId != null)
             .Select(section => section.StableId!).Order().ToArray();
         var actualChoices = rewards.Sections.SelectMany(section => section.Choices).Where(choice => choice.Enabled).ToArray();
@@ -752,8 +738,8 @@ internal static partial class UiSurfaceChecks
                     DockDesired = details.RewardCardDockDesiredSize.ToString(), Choices = choiceReceipts });
                 using (var image = root.GetViewport().GetTexture().GetImage())
                     image.SavePng(Path.Combine(output, $"drawing-complex-{sample.Name}-{language}.png"));
-                check(main.Position.Y >= visible.Position.Y + 11 && main.End.Y <= visible.End.Y - 11 && RewardGroups().SequenceEqual(expectedGroups),
-                    $"complex geometry fixture {sample.Name}/{language} keeps the main vertically readable and one host per real reward at an edge; main={main}; canvas={visible}");
+                check(MainFitsCanvas(visible) && RewardGroups().SequenceEqual(expectedGroups),
+                    $"complex geometry fixture {sample.Name}/{language} keeps the main inside the canvas and one host per real reward at an edge; main={main}; canvas={visible}");
                 var offset = main.Position - anchor.Position;
                 // Move the same generation to the top before checking each
                 // scroll owner, retaining its horizontal source relationship.
@@ -789,33 +775,53 @@ internal static partial class UiSurfaceChecks
 
             // Keep the same data/control generation open across the whole
             // resize cycle. Reopening a node would mask stale width/anchor state.
-            root.GetWindow().Size = new(1680, 1080);
-            await DiagnosticFrame(root);
-            var movingAnchor = new Rect2(new(700, 480), new(56, 56));
-            details.CloseHover(); details.ShowNode(longRewards, movingAnchor, screen.GetGlobalRect());
-            await Layout();
-            long generation = (long)DiagnosticField(details, "_hoverGeneration");
-            var resizeOffset = details.HoverGlobalRegion.Position - movingAnchor.Position;
-            foreach (var size in new[] { new Vector2I(1024, 640), new Vector2I(800, 720), new Vector2I(1680, 1080) })
+            var movingAnchor = default(Rect2);
+            foreach (bool left in new[] { false, true })
             {
-                root.GetWindow().Size = size;
+                root.GetWindow().Size = new(1680, 1080);
                 await DiagnosticFrame(root);
-                movingAnchor = new(new(size.X * .61f, 12), new(56, 56));
+                movingAnchor = new(new(left ? 924 : 700, 480), new(56, 56));
+                details.CloseHover(); details.ShowNode(longRewards, movingAnchor, screen.GetGlobalRect());
+                await Layout();
+                long generation = (long)DiagnosticField(details, "_hoverGeneration");
+                float resizeOffset = details.HoverGlobalRegion.Position.X - movingAnchor.Position.X;
+                foreach (var size in new[] { new Vector2I(1024, 640), new Vector2I(800, 720), new Vector2I(1680, 1080) })
+                {
+                    root.GetWindow().Size = size;
+                    await DiagnosticFrame(root);
+                    float rightAnchorX = size.X * .61f;
+                    movingAnchor = new(new(left ? size.X - rightAnchorX - 56 : rightAnchorX, 12), new(56, 56));
+                    details.UpdateAnchor(movingAnchor, screen.GetGlobalRect());
+                    await Layout();
+                    var visible = details.GetCanvasTransform().AffineInverse() * details.GetViewportRect();
+                    var main = details.HoverGlobalRegion;
+                    check(details.HoverOpen && details.HoverNodeId == rewards.NodeId &&
+                        (long)DiagnosticField(details, "_hoverGeneration") == generation && MainFitsCanvas(visible) &&
+                        Math.Abs(SourceGap(main, movingAnchor, left) - 10) < 1 &&
+                        (left || Math.Abs(main.Position.X - movingAnchor.Position.X - resizeOffset) < 1) &&
+                        RewardGroups().SequenceEqual(expectedGroups),
+                        $"open-node resize {size}/{language}/left={left} preserves the source-facing offset, live controls, canvas bounds and real reward ownership; main={main}; canvas={visible}");
+                    var expansion = (Button)details.FindChild("PremisesExpansion", true, false)!;
+                    bool expansionReachable = await Reachable(expansion);
+                    receipts.Add(new { Name = "open-node-resize", Window = size.ToString(), Anchor = movingAnchor.ToString(),
+                        Left = left, Main = main.ToString(), ExpansionReachable = expansionReachable, Geometry = lastReachability });
+                    check(expansionReachable, $"open-node resize {size}/{language}/left={left} retains a reachable premise expansion action; geometry=" +
+                        JsonSerializer.Serialize(lastReachability));
+                }
+
+                root.GetWindow().Size = new(800, 720);
+                await DiagnosticFrame(root);
+                movingAnchor = new(new(left ? 12 : 732, 12), new(56, 56));
                 details.UpdateAnchor(movingAnchor, screen.GetGlobalRect());
                 await Layout();
-                var visible = details.GetCanvasTransform().AffineInverse() * details.GetViewportRect();
-                check(details.HoverOpen && details.HoverNodeId == rewards.NodeId &&
-                    (long)DiagnosticField(details, "_hoverGeneration") == generation &&
-                    Math.Abs(details.HoverGlobalRegion.Position.X - movingAnchor.Position.X - resizeOffset.X) < 1 &&
-                    details.HoverGlobalRegion.Position.Y >= visible.Position.Y + 11 && details.HoverGlobalRegion.End.Y <= visible.End.Y - 11 &&
-                    RewardGroups().SequenceEqual(expectedGroups),
-                    $"open-node resize {size}/{language} preserves the live generation, horizontal source side, vertical bounds and real reward ownership");
-                var expansion = (Button)details.FindChild("PremisesExpansion", true, false)!;
-                bool expansionReachable = await Reachable(expansion);
-                receipts.Add(new { Name = "open-node-resize", Window = size.ToString(), Anchor = movingAnchor.ToString(),
-                    ExpansionReachable = expansionReachable, Geometry = lastReachability });
-                check(expansionReachable, $"open-node resize {size}/{language} retains a reachable premise expansion action; geometry=" +
-                    JsonSerializer.Serialize(lastReachability));
+                var edgeCanvas = details.GetCanvasTransform().AffineInverse() * details.GetViewportRect();
+                var edgeMain = details.HoverGlobalRegion;
+                check(details.HoverOpen && (long)DiagnosticField(details, "_hoverGeneration") == generation && MainFitsCanvas(edgeCanvas) &&
+                    Math.Abs(SourceGap(edgeMain, movingAnchor, !left) - 10) < 1 && RewardGroups().SequenceEqual(expectedGroups),
+                    $"open-node edge fallback/{language}/left={left} changes side only when the original side cannot fit the controls; main={edgeMain}; canvas={edgeCanvas}");
+                var finalChoice = DiagnosticButton(details, actualChoices[^1].Id);
+                check(!finalChoice.Disabled && await Reachable(finalChoice),
+                    $"open-node edge fallback/{language}/left={left} retains the final real reward action");
             }
             details.CloseHover(); await Layout();
             check(!details.HoverOpen && !details.ContainsPointer(movingAnchor.GetCenter()) &&

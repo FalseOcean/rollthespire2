@@ -1,18 +1,22 @@
 using System.Collections.Immutable;
 using RolltheSpire2.Infrastructure.Persistence;
 using System.Reflection;
+using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Ascension;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Entities.RestSite;
 using MegaCrit.Sts2.Core.Hooks;
+using MegaCrit.Sts2.Core.Helpers;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Characters;
 using MegaCrit.Sts2.Core.Models.Cards;
 using MegaCrit.Sts2.Core.Models.Modifiers;
 using MegaCrit.Sts2.Core.Models.RelicPools;
 using MegaCrit.Sts2.Core.Models.Relics;
+using MegaCrit.Sts2.Core.Multiplayer;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Rooms;
@@ -20,6 +24,8 @@ using MegaCrit.Sts2.Core.TestSupport;
 using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Merchant;
+using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Search.FamilyExecution;
@@ -29,8 +35,400 @@ internal static class PredictorShopChecks
     private static void Check(bool ok, string why) { if (!ok) throw new InvalidOperationException("SHOP_NATIVE " + why); }
     private static ModelKey Key(ModelId id) => new(id.Category, id.Entry);
 
+    // Use the loaded assembly and the matching ordinary search package.
+    internal static int RunVersioned()
+    {
+        var runtime = RolltheSpire2.Tests.FastSearch.NativeWorkbenchCheckEnvironment.InitializeFromGamePack("VersionedMerchant", "");
+        string version = runtime.Detection.NormalizedVersion;
+        Check(OrdinarySearchData.TryGet(version, out var data), "Missing ordinary data for the loaded game " + version);
+        var manager = RunManager.Instance;
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        var state = typeof(RunManager).GetProperty("State", flags)!;
+        var ascension = typeof(RunManager).GetProperty("AscensionManager", flags)!;
+        var saved = state.GetValue(manager);
+        var savedAscension = ascension.GetValue(manager);
+        var interactive = NonInteractiveMode.AutoSlayerCheck;
+        int shelves = 0;
+        try
+        {
+            // Suppress sound in the isolated host without skipping native potion prices.
+            NonInteractiveMode.AutoSlayerCheck = () => true;
+            foreach (var character in data.Characters)
+            foreach (int level in new[] { 0, 10 })
+            foreach (string seed in new[] { "000000000001", "P7QQ83J42QLZ" })
+            {
+                var authority = data.Solo(character, level);
+                var captured = PredictorSeedCapture.CreateFromSeedContext(seed, authority, data.FullUnlocks());
+                var player = Player.CreateForNewRun(ModelDb.GetById<CharacterModel>(new ModelId(character.Category, character.Entry)),
+                    UnlockState.all, 1);
+                var native = CreateNativeRun(captured, player);
+                state.SetValue(manager, native);
+                ascension.SetValue(manager, NativeGameFixture.StandardAscension(level));
+                native.SharedRelicGrabBag.Populate(ModelDb.RelicPool<SharedRelicPool>().GetUnlockedRelics(UnlockState.all), native.Rng.UpFront);
+                player.PopulateRelicGrabBagIfNecessary(native.Rng.UpFront);
+                var sequence = Beta111NormalMerchantColorlessSequenceProjector.Project(captured.Context.RuntimeProfile.ComputeRootSeed(seed),
+                    Beta111MerchantColorlessAuthority.From(authority), 6);
+                Check(sequence.Merchants.Count == 6, "Missing merchant overview " + sequence.EvidenceCode);
+                var potions = NormalMerchantPotionProjector.Project(captured.Context.RuntimeProfile.ComputeRootSeed(seed), authority, 6);
+                Check(potions.Merchants.Count == 6, "Missing merchant potions " + potions.IssueCode);
+                Check(NormalMerchantPotionProjector.Stock(authority)!.Select(p => p.PotionKey)
+                    .SequenceEqual(MegaCrit.Sts2.Core.Factories.PotionFactory.GetPotionOptions(player).Select(p => Key(p.Id))),
+                    "Merchant potion stock order " + character);
+                bool example = character.Entry == "IRONCLAD" && level == 0;
+                if (example && seed == "P7QQ83J42QLZ")
+                {
+                    PredictorShopReadRecordingChecks.CheckStockInputs(captured);
+                    PredictorShopReadRecordingChecks.Run(captured);
+                    PredictorRouteShopChecks.Run(captured);
+                }
+                bool drawRoute = example && version == "0.115.0";
+                var run = drawRoute ? captured : new PredictorRun(captured.Context, captured.Working with { OpeningCompleted = true });
+                var projected = drawRoute ? MerchantRoute(run, native, player) : null;
+                for (int i = 0; i < sequence.Merchants.Count; i++)
+                {
+                    string label = $"{version} {character.Entry} A{level} {seed} visit {i + 1}";
+                    if (i == 0 && drawRoute) run.AdvanceRoute();
+                    else run.EnterShop(new(1, run.Working.Position.Floor + 1, "shop:" + i));
+                    // Native test mode omits three price rolls. This fixture
+                    // runs the production generator with in-memory saves.
+                    var stock = MerchantInventory.CreateForNormalMerchant(player);
+                    CompareStock(run, native, stock, label);
+                    ComparePotions(potions.Merchants[i], stock, label);
+                    var overview = sequence.Merchants[i];
+                    Check(run.ShopEntries[5].Key == overview.UncommonColorless && run.ShopEntries[6].Key == overview.RareColorless &&
+                        run.Working.Streams.Single(s => s.Stream == PredictorStream.Shops).Calls == overview.OutgoingShopsState.CallCount,
+                        label + " overview colorless / cursor");
+                    if (example && i == 0)
+                        Console.WriteLine($"MERCHANT_FIRST {label} " + string.Join(" ", run.ShopOffers.Select(o =>
+                            $"{o.Key?.Entry ?? "removal"}={o.Cost}{(o.IsOnSale ? "*" : "")}")));
+                    if (i == 0 && projected != null)
+                    {
+                        var drawn = projected.Nodes[^2].Shop!;
+                        Check(drawn.Advanced && drawn.AppliedActions == 0 && drawn.Offers.Length == run.ShopEntries.Length &&
+                            drawn.Offers.All(o => o.IsKnown && o.Value!.Key == run.ShopEntries[o.Slot].Key &&
+                                o.Value.Cost == run.ShopOffers[o.Slot].Cost && o.Value.IsOnSale == run.ShopEntries[o.Slot].IsOnSale),
+                            label + " drawn stock and no-buy default");
+                    }
+                    Send(run, new LeaveShop());
+                    if (i == 0 && projected != null) CompareBattle(run, native, player, projected.Nodes[^1]);
+                    shelves++;
+                }
+                if (example && seed == "P7QQ83J42QLZ")
+                {
+                    // The legacy wrappers also notify the single-player synchronizer.
+                    var network = new NetSingleplayerGameService();
+                    using var sync = new RewardSynchronizer(new RunLocationTargetedMessageBuffer(network), network, native, player.NetId);
+                    var serviceProperty = typeof(RunManager).GetProperty("NetService")!;
+                    var syncProperty = typeof(RunManager).GetProperty("RewardSynchronizer")!;
+                    var previousService = serviceProperty.GetValue(manager);
+                    var previousSync = syncProperty.GetValue(manager);
+                    var previousLocal = LocalContext.NetId;
+                    try
+                    {
+                        LocalContext.NetId = player.NetId; // Legacy Membership Card checks IsMe.
+                        serviceProperty.SetValue(manager, network);
+                        syncProperty.SetValue(manager, sync);
+                        ComparePurchases(run, native, player, authority);
+                    }
+                    finally
+                    {
+                        LocalContext.NetId = previousLocal;
+                        serviceProperty.SetValue(manager, previousService);
+                        syncProperty.SetValue(manager, previousSync);
+                    }
+                }
+                else if (example) CompareLateRelics(run, native, player);
+            }
+            if (Enum.TryParse<GameMode>("Blitz", out var blitz))
+            {
+                ascension.SetValue(manager, Activator.CreateInstance(typeof(AscensionManager), blitz, 0));
+                BlitzMerchantPreviewChecks.Run(blitz, native => state.SetValue(manager, native));
+            }
+            ascension.SetValue(manager, NativeGameFixture.StandardAscension(0));
+            MerchantPotionSearchChecks.Run(runtime, data, native => state.SetValue(manager, native));
+            MerchantPartyShelfChecks.Run(runtime, data, native => state.SetValue(manager, native));
+        }
+        finally
+        {
+            NonInteractiveMode.AutoSlayerCheck = interactive;
+            state.SetValue(manager, saved);
+            ascension.SetValue(manager, savedAscension);
+        }
+        Console.WriteLine($"MERCHANT_VERSIONED_PASS {version} shelves={shelves} stock, prices, sales, bags, RNG and overview");
+        return 0;
+    }
+
+    private static void Send(PredictorRun run, PredictorInput input) =>
+        Check(run.Submit(run.Request!, input) == PredictorInputResult.Accepted, input.GetType().Name);
+
+    private static RunState CreateNativeRun(PredictorRun run, Player player, params ModifierModel[] modifiers)
+    {
+        var acts = run.Working.Acts.Select(a =>
+            ModelDb.GetById<ActModel>(new ModelId(a.Key.Category, a.Key.Entry))).ToArray();
+        return CreateNativeRun(run.Context.Seed, [player], run.Context.Ascension, acts, modifiers);
+    }
+
+    internal static RunState CreateNativeRun(string seed, Player[] players, int level = 0, ActModel[]? acts = null,
+        ModifierModel[]? modifiers = null, GameMode mode = GameMode.Standard)
+    {
+        var create = typeof(RunState).GetMethod(nameof(RunState.CreateForTest))!;
+        object?[] args = create.GetParameters().Any(p => p.ParameterType == typeof(bool))
+            ? [players, acts, modifiers, mode, false, level, seed]
+            : [players, acts, modifiers, mode, level, seed];
+        return (RunState)create.Invoke(null, BindingFlags.DoNotWrapExceptions, null, args, null)!;
+    }
+
+    private static void CompareStock(PredictorRun run, RunState native, MerchantInventory inventory, string label)
+    {
+        var stock = NativeEntries(inventory);
+        var offers = run.ShopOffers;
+        Check(stock.Length == 14 && offers.Length == stock.Length, label + " slot count");
+        for (int slot = 0; slot < stock.Length; slot++)
+        {
+            ModelKey? key = !stock[slot].IsStocked ? null : stock[slot] switch
+            {
+                MerchantCardEntry c => Key(c.CreationResult!.Card.Id),
+                MerchantRelicEntry r => Key(r.Model!.Id),
+                MerchantPotionEntry p => Key(p.Model!.Id),
+                MerchantCardRemovalEntry => null,
+                _ => throw new InvalidDataException(label)
+            };
+            var offer = offers[slot];
+            Check(offer.Key == key && offer.Cost == stock[slot].Cost && offer.Stocked == stock[slot].IsStocked &&
+                offer.IsOnSale == (stock[slot] is MerchantCardEntry { IsOnSale: true }),
+                $"{label} slot {slot} native {key} {stock[slot].Cost}, predicted {offer.Key} {offer.Cost}");
+            if (stock[slot] is MerchantCardEntry { IsStocked: true } card)
+                Check(offer.Card?.UpgradeLevel == card.CreationResult!.Card.CurrentUpgradeLevel, $"{label} upgrade {slot}");
+        }
+        CompareStreams(run, inventory.Player, label);
+        CompareBag(run.Working.PersonalBag, inventory.Player.RelicGrabBag, "personal");
+        CompareBag(run.Working.SharedBag, native.SharedRelicGrabBag, "shared");
+
+        void CompareBag(PredictorRelicBag predicted, RelicGrabBag actual, string source)
+        {
+            var buckets = actual.ToSerializable().RelicIdLists;
+            Check(predicted.Buckets.Length == buckets.Count, $"{label} {source} bag bucket count");
+            foreach (var (rarity, models) in buckets)
+                Check(predicted.Buckets.Single(b => b.Rarity == rarity.ToString()).Entries.SequenceEqual(models.Select(Key)),
+                    $"{label} {source} {rarity} remaining bag");
+        }
+    }
+
+    // AllEntries changed its declared return type between game versions.
+    private static MerchantEntry[] NativeEntries(MerchantInventory inventory) =>
+        inventory.CardEntries.Cast<MerchantEntry>().Concat(inventory.RelicEntries)
+            .Concat(inventory.PotionEntries).Append(inventory.CardRemovalEntry!).ToArray();
+
+    private static void CompareLateRelics(PredictorRun run, RunState native, Player player)
+    {
+        // Model only the vanilla floor gate, with no intervening reward draws.
+        foreach (int floor in new[] { 40, 41 })
+        {
+            while (native.TotalFloor < floor)
+                native.AppendToMapPointHistory(MegaCrit.Sts2.Core.Map.MapPointType.Shop, RoomType.Shop, null);
+            run.EnterShop(new(3, floor, "shop:late:" + floor));
+            CompareStock(run, native, MerchantInventory.CreateForNormalMerchant(player), "late floor " + floor);
+            Check(player.RelicGrabBag.Contains(ModelDb.Relic<TheCourier>()) &&
+                player.RelicGrabBag.Contains(ModelDb.Relic<OldCoin>()) == (floor < 41), "Unsellable vs late relic removal");
+            Send(run, new LeaveShop());
+        }
+        Console.WriteLine("MERCHANT_LATE_PASS Old Coin pruned at solo floor 41, The Courier retained");
+    }
+
+    internal static void ComparePotions(NormalMerchantPotions shop, MerchantInventory inventory, string label)
+    {
+        Check(shop.SaleSlot is { } sale && inventory.CharacterCardEntries[(int)sale].IsOnSale &&
+            inventory.CharacterCardEntries.Count(e => e.IsOnSale) == 1, label + " half-price character slot");
+        Check(shop.Slots.Count == 3 && shop.Slots.Select(s => (s.Key, s.Cost)).SequenceEqual(
+            inventory.PotionEntries.Select(p => (Key(p.Model!.Id), p.Cost))), label + " potion identities / prices");
+    }
+
+    private static void ComparePurchases(PredictorRun run, RunState native, Player player, RuntimeContextAuthoritySnapshot authority)
+    {
+        player.Gold = 5000;
+        run = new PredictorRun(run.Context, run.Working with { GoldBudget = player.Gold });
+        var purchase = typeof(MerchantEntry).GetMethod("OnTryPurchaseUnsynchronized") ??
+            typeof(MerchantEntry).GetMethod("OnTryPurchaseWrapper")!;
+        native.PushRoom(new MerchantRoom());
+        foreach (bool courier in new[] { false, true })
+        {
+            if (courier)
+            {
+                Check(player.RelicGrabBag.Contains(ModelDb.Relic<TheCourier>()), "The Courier must survive prior visits as a non-shop relic");
+                foreach (var relic in new RelicModel[] { ModelDb.Relic<TheCourier>(), ModelDb.Relic<MembershipCard>() })
+                {
+                    if (player.Relics.Any(r => r.Id == relic.Id)) continue;
+                    MegaCrit.Sts2.Core.Commands.RelicCmd.Obtain(relic.ToMutable(), player).GetAwaiter().GetResult();
+                    run = new PredictorRun(run.Context, PredictorSettlementEffects.ObtainRelic(run.Working, Key(relic.Id)));
+                }
+            }
+            run.EnterShop(new(1, run.Working.Position.Floor + 1, "shop:purchase:" + courier));
+            Send(run, new OpenShopInventory());
+            var inventory = MerchantInventory.CreateForNormalMerchant(player);
+            var entries = NativeEntries(inventory);
+            CompareStock(run, native, inventory, "before purchases");
+            int sale = Array.FindIndex(entries, e => e is MerchantCardEntry { IsOnSale: true });
+            int relicSlot = Array.FindIndex(entries, e => e is MerchantRelicEntry { Model.HasUponPickupEffect: false });
+            Check(relicSlot >= 0, "Expected a relic without a nested obtain");
+            foreach (int slot in new[] { sale, 5, 10, relicSlot })
+            {
+                var offer = run.ShopOffers[slot];
+                int before = player.Gold;
+                // Disable card VFX, but keep potion price draws in normal mode.
+                TestMode.IsOn = entries[slot] is MerchantCardEntry;
+                try
+                {
+                    var bought = (Task<bool>)purchase.Invoke(entries[slot], BindingFlags.DoNotWrapExceptions, null,
+                        [inventory, false], null)!;
+                    Check(bought.GetAwaiter().GetResult(), "Native merchant rejected purchase of " + offer.Key);
+                }
+                finally { TestMode.IsOn = false; }
+                Send(run, new BuyShopEntry(offer.EntryId, run.ShopInventoryRevision));
+                Check(run.Working.GoldBudget == player.Gold && before - player.Gold == offer.Cost &&
+                    run.ShopEntries[slot].Stocked == courier, $"Purchase {offer.Key}, Courier={courier}");
+                CompareStock(run, native, inventory, $"after {offer.Key}, Courier={courier}");
+            }
+            Send(run, new CloseShopInventory());
+            Send(run, new LeaveShop());
+        }
+        run.EnterShop(new(1, run.Working.Position.Floor + 1, "shop:after-restocks"));
+        var upcoming = LiveMerchantStock.ProjectPotions(native, authority);
+        var next = MerchantInventory.CreateForNormalMerchant(player);
+        CompareStock(run, native, next, "next visit after purchases");
+        Check(upcoming.Merchants[0].SaleSlot is { } nextSale && next.CharacterCardEntries[(int)nextSale].IsOnSale,
+            "live half-price slot after Courier refills and Membership Card");
+        var undiscounted = typeof(MerchantEntry).GetField("_cost", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        Check(upcoming.Merchants.Count == 5 && upcoming.Merchants[0].Slots.Select(s => (s.Key, s.Cost))
+            .SequenceEqual(next.PotionEntries.Select(p => (Key(p.Model!.Id), (int)undiscounted.GetValue(p)!))),
+            "live upcoming potions and pre-discount prices after refills");
+        Send(run, new LeaveShop());
+        native.PopCurrentRoom();
+        var encounter = run.Working.Acts[0].EliteEncounters[0];
+        run.EnterCombatRewards(PredictorCombatKind.Elite, 1, run.Working.Position.Floor + 1);
+        CompareDrops(run, native, player, encounter);
+        Console.WriteLine("MERCHANT_PURCHASE_PASS sale, colorless, potion, relic before and after Courier + Membership, next visit and elite");
+    }
+
+    private static void CompareStreams(PredictorRun run, Player player, string label)
+    {
+        foreach (var (stream, rng) in new[] { (PredictorStream.Shops, player.PlayerRng.Shops),
+                     (PredictorStream.Rewards, player.PlayerRng.Rewards) })
+        {
+            var p = run.Working.Streams.Single(s => s.Stream == stream);
+            var n = rng.ToSerializable();
+            Check((p.S0, p.S1, p.S2, p.S3, p.Calls) == (n.state0, n.state1, n.state2, n.state3, n.counter),
+                $"{label} {stream} native {n.counter}, predicted {p.Calls}");
+        }
+        Check(run.Working.Odds.CardRarityOffset == player.PlayerOdds.CardRarity.CurrentValue &&
+            run.Working.Odds.PotionDropChance == player.PlayerOdds.PotionReward.CurrentValue, label + " odds");
+    }
+
+    private static PredictorRouteContinuation MerchantRoute(PredictorRun run, RunState native, Player player)
+    {
+        bool pearl = run.Context.Seed == "000000000001";
+        ImmutableArray<MapPosition> path = pearl
+            ? [new(3, 0), new(4, 1), new(4, 2), new(3, 3)]
+            : [new(3, 0), new(2, 1), new(2, 2), new(1, 3), new(1, 4), new(2, 5)];
+        RelicModel relic = pearl ? ModelDb.Relic<GoldenPearl>() : ModelDb.Relic<WingedBoots>();
+        run.SetRoutePreviewPrefix(1, path);
+        PredictorRouteContinuation Preview(ImmutableArray<PredictorPlannedNode> plans) =>
+            run.PreviewRouteContinuation(plans, maximumNodes: path.Length, scope: PredictorRoutePreviewScope.AllModeledNodes,
+                policy: PredictorRoutePreviewPolicy.LiveMapDefaults, allowSelectedPrefixes: true);
+        var opening = Preview([]).Nodes[0];
+        var offer = opening.Ancient!.Offers.Single(o => o.Value?.Relic == Key(relic.Id)).Value!;
+        var choose = new PredictorPlannedNode(opening.Position.NodeId) { Ancient = new(opening.Ancient.Ancient, offer) };
+        var before = run.Working;
+        var result = Preview([choose]);
+        if (pearl)
+        {
+            var again = Preview([choose]);
+            Check(run.Working == before && result.Nodes[^2].Shop!.Offers.Select(o => o.Value!.Key)
+                    .SequenceEqual(again.Nodes[^2].Shop!.Offers.Select(o => o.Value!.Key)) &&
+                result.Nodes[^1].Rewards.SelectMany(r => r.Value!.Cards).Select(c => c.Key)
+                    .SequenceEqual(again.Nodes[^1].Rewards.SelectMany(r => r.Value!.Cards).Select(c => c.Key)),
+                "Repeating the merchant path must preserve the run, shelf and next cards");
+            CompareStreams(run, player, "Repeated merchant preview");
+        }
+        if (!pearl)
+        {
+            var library = result.Nodes[2];
+            Check(library.Model?.Entry == "WATERLOGGED_SCRIPTORIUM", "Unknown room before merchant");
+            result = Preview([choose, new(library.Position.NodeId) { Event = new(library.Model!.Value)
+                { Actions = [new(PredictorEventActionKind.Option)
+                    { ExpectedOption = library.Event!.EntryOptions.Single(o => o.Key == "BLOODY_INK").Value! }] } }]);
+        }
+        Check(result.Nodes.Length == path.Length && result.Nodes[1].Model?.Entry == "TOADPOLES_WEAK" &&
+            result.Nodes[^2].Room == PredictorRoomKind.Shop && result.Nodes[^1].Model?.Entry == "CORPSE_SLUGS_WEAK" &&
+            run.Working.Visits.IsEmpty, "Drawn merchant route " + string.Join(",", result.PendingCauses.Select(c => c.Code)));
+        var map = run.RouteMap(1);
+        while (map.Points.Single(p => p.Position == path[^1]).Children is { Count: > 0 } children)
+            path = path.Add(children.First());
+        run.SetRoute(1, path);
+        run.AdvanceRoute();
+        Send(run, new ChooseOpeningRelic(Key(relic.Id)));
+        player.AddRelicInternal(relic.ToMutable(), silent: true);
+        if (pearl) player.Gold += 150;
+        CompareBattle(run, native, player, result.Nodes[1]);
+        if (!pearl)
+        {
+            run.AdvanceRoute();
+            var occurrence = run.ObserveEventOccurrence()!;
+            var candidate = occurrence.Candidates.First(c => c.Event == result.Nodes[2].Model);
+            Send(run, new ChooseEventOccurrence(candidate.Event, candidate.QueueEvent, candidate.RawOrdinal, occurrence.Cursor, candidate.Cursor));
+            Send(run, new ChooseEventOption("BLOODY_INK")); // +6 max health, no reward or merchant rolls
+            if (run.EventNeedsHealthFact) Send(run, new ProvideEventHealthFact(new(80, 80)));
+            CompareBattle(run, native, player, result.Nodes[3]);
+        }
+        return result;
+    }
+
+    private static void CompareBattle(PredictorRun run, RunState native, Player player, PredictorRouteNodeKnowledge drawn)
+    {
+        run.AdvanceRoute();
+        Send(run, run.DefaultCombatInput()!);
+        CompareDrops(run, native, player, drawn.Model!.Value, drawn);
+        Send(run, new LeaveRewards());
+    }
+
+    private static void CompareDrops(PredictorRun run, RunState native, Player player, ModelKey encounter,
+        PredictorRouteNodeKnowledge? drawn = null)
+    {
+        var room = new CombatRoom(ModelDb.GetById<EncounterModel>(new ModelId(encounter.Category, encounter.Entry)).ToMutable(), native);
+        var rewards = new RewardsSet(player).WithRewardsFromRoom(room);
+        rewards.GenerateWithoutOffering().GetAwaiter().GetResult();
+        var cards = rewards.Rewards.OfType<CardReward>().SelectMany(r => r.Cards).Select(c => (Key(c.Id), c.CurrentUpgradeLevel)).ToArray();
+        var potions = rewards.Rewards.OfType<PotionReward>().Select(r => Key(r.Potion!.Id)).ToArray();
+        var gold = rewards.Rewards.OfType<GoldReward>().Select(r => r.Amount).ToArray();
+        var relics = rewards.Rewards.OfType<RelicReward>().Select(r => Key(r.Relic!.Id)).ToArray();
+        CheckRewards(run.Rewards);
+        if (drawn != null)
+        {
+            Check(drawn.Rewards.All(r => r.IsKnown), "Drawn combat result unresolved");
+            CheckRewards(drawn.Rewards.Select(r => r.Value!).ToImmutableArray());
+        }
+        CompareStreams(run, player, encounter.Entry);
+        Console.WriteLine($"MERCHANT_BATTLE {encounter.Entry} {string.Join(",", cards.Select(c => c.Item1.Entry))} " +
+            $"potions={string.Join(",", potions.Select(p => p.Entry))} gold={string.Join(",", gold)} relics={string.Join(",", relics.Select(r => r.Entry))}");
+
+        void CheckRewards(ImmutableArray<PredictorReward> forecast) =>
+            Check(forecast.Where(r => r.Kind == PredictorRewardKind.Card).SelectMany(r => r.Cards)
+                    .Select(c => (c.Key, c.UpgradeLevel)).SequenceEqual(cards) &&
+                forecast.Where(r => r.Kind == PredictorRewardKind.Potion).Select(r => r.Key).SequenceEqual(potions) &&
+                forecast.Where(r => r.Kind == PredictorRewardKind.Relic).Select(r => r.Key).SequenceEqual(relics) &&
+                forecast.Where(r => r.Kind == PredictorRewardKind.Gold).Select(r => r.GoldAmount).SequenceEqual(gold),
+                "Drawn and concrete combat drops vs native " + encounter);
+    }
+
     internal static void Run(PredictorContext context, RuntimeContextAuthoritySnapshot authority)
     {
+        // PredictorRuntimeSourceChecks supplies a legacy corpus. Native
+        // merchandise must use the same rules and pools as the assembly.
+        string version = NativeGameFixture.GameVersionOr(context.GameVersion);
+        if (version != context.GameVersion && OrdinarySearchData.TryGet(version, out var data))
+        {
+            authority = data.Solo(context.Character, context.Ascension);
+            context = PredictorSeedCapture.CreateFromSeedContext(context.Seed, authority, data.FullUnlocks()).Context;
+        }
         var manager = RunManager.Instance;
         var stateProperty = typeof(RunManager).GetProperty("State", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var ascensionProperty = typeof(RunManager).GetProperty("AscensionManager", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!;
@@ -50,9 +448,7 @@ internal static class PredictorShopChecks
             Check(runtime.Submit(runtime.Request!, new ChooseOpeningRelic(new("RELIC", "GOLDEN_PEARL"))) == PredictorInputResult.Accepted,
                 "opening choice");
             var player = Player.CreateForNewRun<Ironclad>(UnlockState.all, 1);
-            var native = RunState.CreateForTest([player],
-                runtime.Working.Acts.Select(a => ModelDb.GetById<ActModel>(new ModelId(a.Key.Category, a.Key.Entry))).ToArray(),
-                seed: seed, ascensionLevel: context.Ascension);
+            var native = CreateNativeRun(runtime, player);
             stateProperty.SetValue(manager, native);
             ascensionProperty.SetValue(manager, NativeGameFixture.StandardAscension(context.Ascension));
             native.SharedRelicGrabBag.Populate(ModelDb.RelicPool<SharedRelicPool>().GetUnlockedRelics(UnlockState.all), native.Rng.UpFront);
@@ -72,47 +468,18 @@ internal static class PredictorShopChecks
             finally { TestMode.IsOn = testMode; }
             var shopStart = runtime.Working;
             runtime.EnterShop(new(1, 2, "shop-native-a1-f2"));
-            var actual = source.AllEntries.ToArray();
-            var predicted = runtime.ShopEntries;
-            Check(actual.Length == predicted.Length && predicted.Length == 14, "entry count");
-            for (int i = 0; i < 7; i++)
-            {
-                var card = (MerchantCardEntry)actual[i];
-                Check(predicted[i].Key == Key(card.CreationResult!.Card.Id), $"card identity {i}");
-                Check(predicted[i].BaseCost == card.Cost, $"card base cost {i}: {predicted[i].BaseCost} vs {card.Cost}");
-                Check(predicted[i].IsOnSale == card.IsOnSale, $"sale {i}");
-            }
-            for (int i = 7; i < 10; i++)
-            {
-                var relic = (MerchantRelicEntry)actual[i];
-                Check(predicted[i].Key == Key(relic.Model!.Id), $"relic identity {i}");
-                Check(predicted[i].BaseCost == relic.Cost, $"relic base cost {i}");
-            }
-            for (int i = 10; i < 13; i++)
-            {
-                var potion = (MerchantPotionEntry)actual[i];
-                Check(predicted[i].Key == Key(potion.Model!.Id), $"potion identity {i}");
-                Check(predicted[i].BaseCost == potion.Cost, $"potion base cost {i}");
-            }
-            Check(predicted[13].BaseCost == actual[13].Cost, "removal base cost");
-            foreach (var (stream, nativeRng) in new[] { (PredictorStream.Shops, player.PlayerRng.Shops),
-                (PredictorStream.Rewards, player.PlayerRng.Rewards) })
-            {
-                var p = runtime.Working.Streams.Single(s => s.Stream == stream);
-                var n = nativeRng.ToSerializable();
-                Check((p.S0, p.S1, p.S2, p.S3, p.Calls) ==
-                    (n.state0, n.state1, n.state2, n.state3, n.counter), $"{stream} continuation");
-            }
+            CompareStock(runtime, native, source, "normal inventory");
             var targetCharacter = runtime.Context.Catalog!.CharacterPools
                 .First(p => p.Character != runtime.Context.Character).Character;
-            var unlocked = new UnlockState(context.RevealedEpochs,
-                context.SeenEncounters.Select(k => new ModelId(k.Category, k.Entry)), context.NumberOfRuns);
+            var unlocked = UnlockState.FromSerializable(new SerializableUnlockState
+            {
+                UnlockedEpochs = context.RevealedEpochs.ToList(), NumberOfRuns = context.NumberOfRuns,
+                EncountersSeen = context.SeenEncounters.Select(k => new ModelId(k.Category, k.Entry)).ToList()
+            });
             var altPlayer = Player.CreateForNewRun<Ironclad>(unlocked, 1);
             var characterCards = (CharacterCards)ModelDb.Modifier<CharacterCards>().ToMutable();
             characterCards.CharacterModel = new ModelId(targetCharacter.Category, targetCharacter.Entry);
-            var altNative = RunState.CreateForTest([altPlayer],
-                runtime.Working.Acts.Select(a => ModelDb.GetById<ActModel>(new ModelId(a.Key.Category, a.Key.Entry))).ToArray(),
-                [characterCards], seed: seed, ascensionLevel: context.Ascension);
+            var altNative = CreateNativeRun(runtime, altPlayer, characterCards);
             stateProperty.SetValue(manager, altNative);
             altNative.SharedRelicGrabBag.Populate(ModelDb.RelicPool<SharedRelicPool>().GetUnlockedRelics(unlocked), altNative.Rng.UpFront);
             altPlayer.PopulateRelicGrabBagIfNecessary(altNative.Rng.UpFront);
@@ -126,35 +493,21 @@ internal static class PredictorShopChecks
             var modifiedRun = new PredictorRun(runtime.Context with
                 { Modifiers = [new(new ModelKey("MODIFIER", "CHARACTER_CARDS"), targetCharacter)] }, shopStart);
             modifiedRun.EnterShop(new(1, 2, "shop-native-character-cards"));
-            for (int i = 0; i < 7; i++)
-            {
-                var expected = (MerchantCardEntry)modifiedInventory.AllEntries.ElementAt(i);
-                Check(modifiedRun.ShopEntries[i].Key == Key(expected.CreationResult!.Card.Id) &&
-                    modifiedRun.ShopEntries[i].BaseCost == expected.Cost,
-                    $"CharacterCards merchant slot {i}");
-            }
-            foreach (var (stream, nativeRng) in new[] { (PredictorStream.Shops, altPlayer.PlayerRng.Shops),
-                (PredictorStream.Rewards, altPlayer.PlayerRng.Rewards) })
-            {
-                var p = modifiedRun.Working.Streams.Single(s => s.Stream == stream);
-                var n = nativeRng.ToSerializable();
-                Check((p.S0, p.S1, p.S2, p.S3, p.Calls) ==
-                    (n.state0, n.state1, n.state2, n.state3, n.counter), $"CharacterCards {stream} continuation");
-            }
+            CompareStock(modifiedRun, altNative, modifiedInventory, "CharacterCards inventory");
             var hoarderRun = new PredictorRun(runtime.Context with
                 { Modifiers = [new(new ModelKey("MODIFIER", "HOARDER"))] }, shopStart);
             hoarderRun.EnterShop(new(1, 2, "shop-controlled-hoarder"));
             Check(!hoarderRun.ShopEntries[^1].Stocked && !hoarderRun.ShopOffers[^1].Selectable,
                 "Hoarder disables merchant removal entry");
             player.Gold = runtime.Working.GoldBudget;
-            var firstCard = (MerchantCardEntry)actual[0];
+            var firstCard = source.CardEntries.First();
             int runtimeDeckBefore = runtime.Working.Deck.Length;
             int goldBefore = runtime.Working.GoldBudget;
             Check(!runtime.ShopInventoryOpen && runtime.CanUseFoulPotionInShop &&
                 !runtime.ShopOffers[0].Selectable, "closed shop targets merchant and hides purchase action");
             Check(runtime.Submit(runtime.Request!, new OpenShopInventory()) == PredictorInputResult.Accepted &&
                 runtime.ShopInventoryOpen && !runtime.CanUseFoulPotionInShop, "open shop inventory");
-            Check(runtime.Submit(runtime.Request!, new BuyShopEntry(predicted[0].Id, runtime.ShopInventoryRevision)) ==
+            Check(runtime.Submit(runtime.Request!, new BuyShopEntry(runtime.ShopEntries[0].Id, runtime.ShopInventoryRevision)) ==
                 PredictorInputResult.Accepted, "runtime card purchase");
             Check(runtime.Working.GoldBudget == goldBefore - firstCard.Cost, "card purchase gold");
             Check(runtime.Working.Deck.Length == runtimeDeckBefore + 1, "card purchase deck count");
@@ -304,14 +657,7 @@ internal static class PredictorShopChecks
             var potionRestocked = courierInventory.PotionEntries[0];
             Check(courierRun.ShopEntries[10].Key == Key(potionRestocked.Model!.Id), "courier potion restock identity");
             Check(courierRun.ShopEntries[10].BaseCost == potionRestocked.Cost, "courier potion restock price");
-            foreach (var (stream, nativeRng) in new[] { (PredictorStream.Shops, player.PlayerRng.Shops),
-                (PredictorStream.Rewards, player.PlayerRng.Rewards) })
-            {
-                var p = courierRun.Working.Streams.Single(s => s.Stream == stream);
-                var n = nativeRng.ToSerializable();
-                Check((p.S0, p.S1, p.S2, p.S3, p.Calls) ==
-                    (n.state0, n.state1, n.state2, n.state3, n.counter), $"courier {stream} continuation");
-            }
+            CompareStreams(courierRun, player, "courier");
             Console.WriteLine($"RUNTIME_SHOP_NATIVE seed={seed} inventory=14 identity/cost/RNG, lens Nimble={nimble}, courier card+potion restock/RNG PASS; RT2 buy/leave/parasol forced removal PASS");
             RestContinuations(runtime, player);
             PaelsWingAlternatives(runtime);
@@ -391,9 +737,7 @@ internal static class PredictorShopChecks
                 RolltheSpire2.Core.Prediction.Maps.MapPointType.Monster,
             "first-run starting point is Monster with no Neow opening");
         var player = Player.CreateForNewRun<Ironclad>(UnlockState.none, 1);
-        var native = RunState.CreateForTest([player],
-            run.Working.Acts.Select(a => ModelDb.GetById<ActModel>(new ModelId(a.Key.Category, a.Key.Entry))).ToArray(),
-            seed: context.Seed, ascensionLevel: context.Ascension);
+        var native = CreateNativeRun(run, player);
         var manager = RunManager.Instance;
         typeof(RunManager).GetProperty("State", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(manager, native);
         typeof(RunManager).GetProperty("AscensionManager", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!
@@ -655,7 +999,8 @@ internal static class PredictorShopChecks
         var modern = baseline.Context with { GameVersion = "0.114.0", Live = new(1, true, []) };
         var modernStream = PredictorSeedState.Create(modern, [], [], 0, 0, optionState.Odds).Streams
             .Single(stream => stream.Stream == PredictorStream.NonCombatGeneration);
-        var modernState = optionState with { Streams = optionState.Streams.Add(modernStream) };
+        var modernState = baseline.Context.UsesNonCombatGeneration ? optionState :
+            optionState with { Streams = optionState.Streams.Add(modernStream) };
         var optionRun = cloneFromCards ? new PredictorRun(modern, modernState) : new PredictorRun(baseline.Context, optionState);
         optionRun.EnterRestSite(1, 4);
         Check(optionRun.RestOptions.Select(o => o.ToString().ToUpperInvariant()).SequenceEqual(nativeOptions),
@@ -744,8 +1089,9 @@ internal static class PredictorShopChecks
             crafted.Relics[candleIndex] with { KindleCount = 5 }) };
         var actions = new PredictorRun(baseline.Context, crafted);
         actions.EnterRestSite(1, 7);
-        Check(actions.RestOptions.SequenceEqual(new[] { PredictorRestAction.Heal, PredictorRestAction.Smith,
-            PredictorRestAction.Cook, PredictorRestAction.Clone, PredictorRestAction.Kindle }),
+        Check(actions.RestOptions.SequenceEqual(baseline.Context.Uses114RoomRules
+            ? [PredictorRestAction.Heal, PredictorRestAction.Smith, PredictorRestAction.Clone, PredictorRestAction.Cook, PredictorRestAction.Kindle]
+            : [PredictorRestAction.Heal, PredictorRestAction.Smith, PredictorRestAction.Cook, PredictorRestAction.Clone, PredictorRestAction.Kindle]),
             "rest option listener order");
         Check(actions.Submit(actions.Request!, new SelectRestAction(PredictorRestAction.Cook)) == PredictorInputResult.Accepted &&
             actions.Phase == PredictorPhase.RestCookCards, "begin cook choice");

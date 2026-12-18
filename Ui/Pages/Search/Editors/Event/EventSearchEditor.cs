@@ -23,6 +23,9 @@ namespace RolltheSpire2.Ui.Pages.Search.Editors;
 
 internal sealed partial class EventSearchEditor : Control
 {
+    internal RolltheSpire2.Ui.Workspace.SearchWorkspace? HintPreferences { get; init; }
+    internal bool Professional { get; set; }
+
     private readonly SearchEditorLayout _presentation = new();
     private readonly ModRuntimeSnapshot _runtime;
     private readonly WorkspacePalette _p = WorkspacePalette.MainPanel;
@@ -101,12 +104,13 @@ internal sealed partial class EventSearchEditor : Control
             : [];
     internal IReadOnlyList<TransformationSearchSource> TransformationSources(int seat)
     {
-        if (!_drafts.TryGetValue(seat, out var draft)) return [];
+        bool party = _queuePickerPlayers > 1;
+        if (!(party ? _partyDrafts : _drafts).TryGetValue(seat, out var draft)) return [];
         string[] supported = ["MORPHIC_GROVE", "AROMA_OF_CHAOS", "WHISPERING_HOLLOW", "SYMBIOTE", "TRIAL"];
         var independent = draft.Results.Where(pair => EventResultTransformSemantics.IsTransform(pair.Key) &&
                 pair.Value.Any(key => key.HasValue) && !draft.InactiveResultEvents.Contains(ResultEventId(pair.Key)))
             .Select(pair => ResultEventId(pair.Key)).ToHashSet(StringComparer.Ordinal);
-        return draft.QueueConditions.Where(condition => !condition.Excluded &&
+        return (party ? _partyQueue : draft.QueueConditions).Where(condition => !condition.Excluded &&
                 supported.Contains(condition.Event.Entry, StringComparer.Ordinal) &&
                 draft.Catalog.CandidatesForAct(condition.Act).Any(candidate => candidate.EventKey == condition.Event))
             .OrderBy(condition => condition.Act)
@@ -116,8 +120,15 @@ internal sealed partial class EventSearchEditor : Control
             .DistinctBy(source => source.Id).ToArray();
     }
 
-    internal void StashPartySeat(int slot, List<Action> restore) =>
-        WorkbenchConditionReset.StashSeat(_partyDrafts, slot, restore);
+    internal object SharedInputs => new { Queue = _partyQueue, _partyUnknownPrefix.EventCount, _partyUnknownPrefix.MonsterCount };
+
+    internal void RegisterDrafts(WorkbenchDraftTable table) =>
+        table.Register(table.Party ? _partyDrafts : _drafts, draft => new
+        {
+            draft.QueueConditions, draft.UnknownEventPrefixCount, draft.UnknownMonsterPrefixCount, draft.Results,
+            draft.OpportunityResults, draft.InactiveResultEvents, draft.CharacterColor, draft.TrialCase,
+            draft.TinkerType, draft.TinkerEffect, draft.PrototypeTargets, draft.CrystalDivinations, draft.CrystalRelics
+        });
 
     public void Refresh(string language, IUiTextProvider text, ModelKey character, int ascension,
         int players, int seat, SerializableUnlockState? unlocks = null, bool render = true,
@@ -130,7 +141,6 @@ internal sealed partial class EventSearchEditor : Control
         _queuePickerPlayers = players;
         _activeSeat = seat;
         var drafts = players > 1 ? _partyDrafts : _drafts;
-        foreach (int removedSeat in drafts.Keys.Where(index => index >= players).ToArray()) drafts.Remove(removedSeat);
         if (!drafts.TryGetValue(seat, out SeatDraft? draft)) drafts[seat] = draft = new SeatDraft();
         _draft = draft;
         partyAuthority = sharedContext?.Authority ?? partyAuthority;
@@ -208,7 +218,7 @@ internal sealed partial class EventSearchEditor : Control
             QueueOptions(content, _draft.UnknownPrefix.Options(_text),
                 _draft.UnknownPrefix.Selection, 270, 0, Math.Max(180, Math.Min(360, width - 286)), index =>
                 { _draft.UnknownPrefix.Select(index); UnknownRoomPrefixChanged?.Invoke(); Render(); }).Name = "FirstActUnknownEventPrefix";
-            queueTop = 60;
+            queueTop = 44;
         }
         float bottom = RenderQueue(content, width, queueTop);
         content.CustomMinimumSize = new(width, bottom + 12);
@@ -217,9 +227,19 @@ internal sealed partial class EventSearchEditor : Control
         if (scrollTop > 0) scroll.SetDeferred(ScrollContainer.PropertyName.ScrollVertical, scrollTop);
     }
 
+    private string EventTopic()
+    {
+        if (_queuePickerPlayers == 1 && _draft.UnknownPrefix.Selection != 0) return "hint.search.unknown";
+        if (StoredResultEvents().Any(id => !QueueConditions.Any(c => !c.Excluded && c.Event.Entry == id)))
+            return "hint.search.restore_event";
+        if (_queuePickerPlayers == 1 && _draft.SelectedEvent is { } key && StarterDeckReplaced?.Invoke() != true &&
+            TransformationSources(_activeSeat).Any(s => s.Identity == key)) return "hint.search.event_transform";
+        return "hint.search.event";
+    }
+
     private VBoxContainer FamilyGuide(Control host, float width) =>
-        SearchEditorGuide.Build(host, _p, width, _text.Get("query.event.guide.title"),
-            _text.Get("query.event.guide.summary"),
+        SearchEditorGuide.Build(_text, HintPreferences, host, _p, width, _text.Get("query.event.guide.title"),
+            EventTopic(),
             [_text.Get("query.event.guide.usage"), _text.Get("query.event.guide.boundary"),
                 .. _queuePickerPlayers == 1
                     ? new[] { _text.Get("query.event.unknown.title") + "\n" + _text.Get("query.event.unknown.premise") }
@@ -313,7 +333,7 @@ internal sealed partial class EventSearchEditor : Control
         label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         label.Size = new(400, 62);
         label.MouseFilter = MouseFilterEnum.Pass;
-        SearchTooltip.Set(label, premise);
+        UiTooltip.Set(label, premise);
     }
 
     private float RenderTrashHeapEditor(Control content, float x, float y)
@@ -469,14 +489,14 @@ internal sealed partial class EventSearchEditor : Control
     private Button ModeButton(Control parent, string title, float x, float y, float width, Action action, bool active, float height = 40)
     {
         var button = Button(parent, title, x, y, width, action, false, height);
-        _p.SetModeActive(button, active);
+        _p.SetModeActive(button, active, inset: true);
         return button;
     }
 
     private Button Button(Control parent, string title, float x, float y, float width, Action action,
         bool selected, float height)
     {
-        var button = _p.CompactButton(title, height, height < 32 ? 16 : 18, selected);
+        var button = _p.CompactButton(title, height, height < 32 ? 16 : 18, selected, inset: title.Length != 0);
         button.Position = new(x, y);
         button.Size = new(width, height);
         button.CustomMinimumSize = new(0, height);

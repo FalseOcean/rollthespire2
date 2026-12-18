@@ -3,23 +3,36 @@
   "Title": "Future Directions",
   "Blocks": [
     {
-      "Type": "BulletList",
-      "Items": [
-        "Keep adapting to new game content and add reliably predictable outcomes as seed search conditions.",
-        "Continue improving commonly used filter combinations to shorten the wait for search results."
-      ]
+      "Type": "Paragraph",
+      "Text": "I’m happy to say that RT2 now does most of what I wanted it to do."
     },
     {
       "Type": "Paragraph",
-      "Text": "With this round of development, RT2 has gradually come closer to doing what I originally hoped it would do. Next, I will follow updates to the game, continue maintaining the existing features, and welcome and explore new ideas for performance optimization."
+      "Text": "Some of the things left on my list would take an awful lot of work for what I think I’d get out of them. As for the rest, I probably just haven’t thought of them yet."
     },
     {
       "Type": "Paragraph",
-      "Text": "Further ahead, I would like to try connecting the prediction capabilities already in place and explore planning and solving an entire run around a seed: going beyond showing the outcomes of choices to helping players find ways to achieve their goals."
+      "Text": "I’ll keep up with game updates, look into new sources of randomness and see how much faster I can make seed searches."
     },
     {
       "Type": "Paragraph",
-      "Text": "These explorations have no fixed timetable for now. I want RT2 to see further ahead while remaining easy to use. The effort of using new capabilities, the time spent waiting, and the cost of maintaining them will also shape whether I keep pursuing them."
+      "Text": "I’d also like to spend some time getting RT2 to work with other mods."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "Some mods already let you pull off pretty outrageous builds. If I use RT2 to tip the odds even further in my favor, could a run get so ridiculously good that I’d get bored with it?"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "I’ve barely tried playing that way myself, though. I should probably give it a go first."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "I’ve already started adding predictions for some of the random outcomes in ARAM: Mayhem and 尖塔：琐事 (STS2_Things)."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "Why those two? They’re the ones I’ve been playing lately."
     }
   ]
 }

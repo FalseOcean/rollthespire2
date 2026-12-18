@@ -13,13 +13,18 @@ using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Bootstrap;
+using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Ui.Shell;
+using RolltheSpire2.Ui.Icons;
+using RolltheSpire2.Ui.Pages.Analysis;
 using RolltheSpire2.Ui.Pages.Search;
 using RolltheSpire2.Ui.Theme;
+using RolltheSpire2.Ui.Tooltips;
 using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Tests.FastSearch;
@@ -93,25 +98,59 @@ internal static class PartySearchContextChecks
                 "category switches without closing configuration or discarding a modifier");
             Toggle("SearchCustomRunEnabled", false);
             Press("CloseSearchRunConfiguration");
+            var soloDefaults = frame.CaptureDraft();
             Press("SearchMode1");
             var defaults = frame.CaptureDraft();
             check(defaults.Players.Count == 2, "default multiplayer size is 2");
             Offline(defaults, "initial party");
-            var previous = defaults with { GameVersion = "0.110.1" };
-            var oldStore = new SearchWorkspace(Path.Combine(directory, "older-manual-party"), false);
-            oldStore.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
-            oldStore.SaveWorkbench(previous);
-            var reopened = new QueryWorkbenchFrame(runtime, oldStore) { Size = frame.Size };
-            tree.CurrentScene.AddChild(reopened);
-            try
+            void PlaceProfile(int player)
             {
-                reopened.Refresh("en", JsonUiTextProvider.CreateUi13("en"));
-                var migrated = reopened.CaptureDraft();
-                check(migrated.GameVersion == runtime.Detection.NormalizedVersion && migrated.Players.Count == 2,
-                    "opening an older saved manual party rebinds to the detected game version");
-                Offline(migrated, "cross-version editable party");
+                var picker = frame.GetNode<OptionButton>("SearchPartyProfileSeat");
+                picker.Select(player);
+                picker.EmitSignal(OptionButton.SignalName.ItemSelected, (long)player);
             }
-            finally { reopened.Free(); }
+            void SecondProfile(WorkbenchSearchDraft draft, string reason)
+            {
+                check(!draft.UseFullUnlocks && draft.Players.Count == 2 && draft.Players[0].UnlockSource == "AssumedFullyUnlocked" &&
+                    SameProgress(draft.Players[0].Unlocks, full) && draft.Players[1].UnlockSource == "CapturedLocalProfile" &&
+                    SameProgress(draft.Players[1].Unlocks, local), reason);
+            }
+            PlaceProfile(2);
+            var moved = frame.CaptureDraft();
+            SecondProfile(moved, "A visiting player can use their own progress on P2");
+            check(moved.Players.Select(p => p.Character).SequenceEqual(defaults.Players.Select(p => p.Character)) &&
+                QueryHistoryIdentity.Key(moved) != QueryHistoryIdentity.Key(defaults),
+                "Moving progress does not exchange characters or reuse the earlier search identity");
+            var rebound = (WorkbenchSearchDraft)AccessTools.Method(typeof(QueryWorkbenchFrame), "BindPresetEnvironment")
+                .Invoke(frame, [moved.ToPresetIntent(), null])!;
+            SecondProfile(rebound, "An offline preset uses current progress on the designated seat");
+            frame.RestoreDraft(soloDefaults with { UseFullUnlocks = true });
+            Press("SearchMode1");
+            SecondProfile(frame.CaptureDraft(), "Loading a fully unlocked solo draft preserves the manual P2 profile");
+            PlaceProfile(0);
+            check(frame.CaptureDraft() is { UseFullUnlocks: true } all &&
+                all.Players.All(p => p.UnlockSource == "AssumedFullyUnlocked" && SameProgress(p.Unlocks, full)),
+                "A manual party can return to full unlocks on every seat");
+            PlaceProfile(1);
+            Offline(frame.CaptureDraft(), "restore local P1");
+            foreach (var saved in new[] { defaults, moved })
+            {
+                var oldStore = new SearchWorkspace(Path.Combine(directory, "older-manual-party-" + saved.Players[0].UnlockSource), false);
+                oldStore.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
+                oldStore.SaveWorkbench(saved with { GameVersion = "0.110.1" });
+                var reopened = new QueryWorkbenchFrame(runtime, oldStore) { Size = frame.Size };
+                tree.CurrentScene.AddChild(reopened);
+                try
+                {
+                    reopened.Refresh("en", JsonUiTextProvider.CreateUi13("en"));
+                    var migrated = reopened.CaptureDraft();
+                    check(migrated.GameVersion == runtime.Detection.NormalizedVersion && migrated.Players.Count == 2,
+                        "opening an older saved manual party rebinds to the detected game version");
+                    if (ReferenceEquals(saved, defaults)) Offline(migrated, "cross-version editable party");
+                    else SecondProfile(migrated, "Reopening the saved editor preserves the chosen manual seat");
+                }
+                finally { reopened.Free(); }
+            }
             foreach (var lang in new[] { "en", "zh" })
             {
                 var text = JsonUiTextProvider.CreateUi13(lang);
@@ -214,7 +253,7 @@ internal static class PartySearchContextChecks
                 var captured = frame.CaptureDraft();
                 check(captured.Ascension == 7 && captured.Players.Select(p => p.Character.Entry).SequenceEqual(slotKeys) &&
                     frame.GetNode<OptionButton>("PartyPlayerCount").GetSelectedId() == 3, "a late native party supplies count, ascension and characters without reopening");
-                check(captured.Players.Select(p => p.UnlockSource).SequenceEqual(["CapturedLobbySlot", "CapturedLobbySlot", "AssumedFullyUnlocked"]) &&
+                check(captured.Players.Select(p => p.UnlockSource).SequenceEqual(["CapturedLobbySlot", "CapturedLobbySlot", LobbyUnlockReadout.AssumedUnreadSlot]) &&
                     SameProgress(captured.Players[0].Unlocks, slotProgress[0]!) && SameProgress(captured.Players[1].Unlocks, slotProgress[1]!) &&
                     SameProgress(captured.Players[2].Unlocks, full), "missing P3 progress falls back independently");
                 _ = captured.Compile(runtime, out _);
@@ -232,7 +271,7 @@ internal static class PartySearchContextChecks
                 var sparse = frame.CaptureDraft();
                 check(lobby.Players.Select(p => p.slotId).SequenceEqual([0, 2]) &&
                     sparse.Players.Select(p => p.Character.Entry).SequenceEqual(["SILENT", "IRONCLAD"]) &&
-                    sparse.Players[1].UnlockSource == "AssumedFullyUnlocked",
+                    sparse.Players[1].UnlockSource == LobbyUnlockReadout.AssumedUnreadSlot,
                     "native client departure leaves a visual hole and RT2 reads the remaining two run seats");
 
                 var replacement = lobby.Players[0];
@@ -246,13 +285,24 @@ internal static class PartySearchContextChecks
                 var refilled = frame.CaptureDraft();
                 check(lobby.Players.Select(p => p.slotId).SequenceEqual([0, 2, 1]) &&
                     refilled.Players.Select(p => p.Character.Entry).SequenceEqual(["SILENT", "IRONCLAD", "REGENT"]) &&
-                    refilled.Players.Select(p => p.UnlockSource).SequenceEqual(["CapturedLobbySlot", "AssumedFullyUnlocked", "CapturedLobbySlot"]),
+                    refilled.Players.Select(p => p.UnlockSource).SequenceEqual(["CapturedLobbySlot", LobbyUnlockReadout.AssumedUnreadSlot, "CapturedLobbySlot"]),
                     "native join appends the reused visual slot while RT2 follows the actual run order and unlock sources");
                 var boundPreset = (WorkbenchSearchDraft)AccessTools.Method(typeof(QueryWorkbenchFrame), "BindPresetEnvironment")
                     .Invoke(frame, [refilled.ToPresetIntent(), null])!;
                 check(boundPreset.Players.Select(p => p.UnlockSource).SequenceEqual(refilled.Players.Select(p => p.UnlockSource)),
                     "party preset binding uses the same native seat positions as automatic read");
+                var missingProgress = lobby.Players[1];
+                var recovered = missingProgress;
+                recovered.unlockState = UnlockState.none.ToSerializable();
+                lobby.Players[1] = recovered;
+                var reboundLobby = (WorkbenchSearchDraft)AccessTools.Method(typeof(QueryWorkbenchFrame), "BindPresetEnvironment")
+                    .Invoke(frame, [refilled.ToPresetIntent(), null])!;
+                check(reboundLobby.Players[1].UnlockSource == "CapturedLobbySlot" && SameProgress(reboundLobby.Players[1].Unlocks, recovered.unlockState)
+                    && SameProgress(refilled.Players[1].Unlocks, full),
+                    "current binding retries the unread roster seat without changing its original full-unlock calculation");
+                lobby.Players[1] = missingProgress;
                 check(captured.Query.CustomRun is null && refilled.Query.CustomRun is null, "ordinary multiplayer remains ordinary");
+                CheckAnalysisRoster(runtime, panel, lobby, proxy, four, check);
                 proxy.Type = NetGameType.Host;
 
                 using var customScreen = new NCustomRunScreen();
@@ -342,6 +392,59 @@ internal static class PartySearchContextChecks
         }
         finally { panel.Free(); }
     }
+
+    private static void CheckAnalysisRoster(ModRuntimeSnapshot runtime, Control panel, StartRunLobby lobby,
+        PartySearchNetProxy proxy, WorkbenchSearchDraft previous, Action<bool, string> check)
+    {
+        var icons = new ReflectionGameIconResolver("party-roster");
+        using var characterIcons = new NativeCharacterPoolIconProvider(icons);
+        var tooltip = new AnchoredTooltipHost(new RuntimeRelicTooltipResolver(), new RuntimePotionTooltipResolver(), new RuntimeCardTooltipResolver());
+        var page = new AnalysisPage(runtime, icons, characterIcons,
+            [BaseGameModelKeys.Characters.Silent, BaseGameModelKeys.Characters.Ironclad, BaseGameModelKeys.Characters.Regent], tooltip);
+        page.ApplyLocalization(JsonUiTextProvider.CreatePredictorUi13("en"), RuntimeGameContentNameResolver.Create("en"));
+        panel.AddChild(page);
+        WorkbenchSearchDraft Read()
+        {
+            WorkbenchSearchDraft? result = null;
+            page.OpenPartyConfiguration(previous, draft => result = draft);
+            var popup = page.GetChildren().OfType<PopupPanel>().Last();
+            ((Button)popup.FindChild("ReadPartyLobby", owned: false)).EmitSignal(BaseButton.SignalName.Pressed);
+            ((Button)popup.FindChild("ApplyPartyConfig", owned: false)).EmitSignal(BaseButton.SignalName.Pressed);
+            return result ?? throw new InvalidOperationException("No roster applied");
+        }
+
+        var original = lobby.Players.ToArray();
+        try
+        {
+            var guest = original[1];
+            proxy.LocalId = guest.id;
+            check(Read().Players.Count == previous.Players.Count, "Incomplete unlocks keep the analysis roster intact");
+            guest.unlockState = UnlockState.all.ToSerializable();
+            guest.unlockState.NumberOfRuns = 37;
+            lobby.Players[1] = guest;
+            lobby.Players.RemoveAt(2);
+            var sparse = Read();
+            check(sparse.Ascension == 7 && sparse.Players.Select(p => (p.Slot, p.Character.Entry))
+                .SequenceEqual([(0, "SILENT"), (1, "IRONCLAD")]), "Analysis reads run seats even with an empty visual slot");
+            lobby.Players.Add(original[2]);
+            var filled = Read();
+            check(filled.Players.Select(p => (p.Slot, p.Character.Entry)).SequenceEqual([(0, "SILENT"), (1, "IRONCLAD"), (2, "REGENT")]) &&
+                filled.Players[1].RequireUnlocks().NumberOfRuns == 37 && filled.Players.All(p => p.UnlockSource == "CapturedLobbySlot"),
+                "A guest keeps their run seat and progress when a new member takes the empty slot");
+            var watch = new SavedSeedLobbyWatch();
+            watch.Changed(panel, 1);
+            lobby.Players.Reverse(1, 2);
+            check(watch.Changed(panel, 1), "Saved checks notice a change in run order with the same visual slots");
+        }
+        finally
+        {
+            proxy.LocalId = original[0].id;
+            lobby.Players.Clear();
+            lobby.Players.AddRange(original);
+            page.Free();
+            tooltip.Free();
+        }
+    }
 }
 
 internal partial class PartySearchLobbyScreen : NCharacterSelectScreen
@@ -355,9 +458,10 @@ public class PartySearchNetProxy : DispatchProxy
 {
     internal bool Connected = true;
     internal NetGameType Type = NetGameType.Host;
+    internal ulong LocalId = 100;
     protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
     {
-        "get_Type" => Type, "get_IsConnected" => Connected, "get_NetId" => 100UL,
+        "get_Type" => Type, "get_IsConnected" => Connected, "get_NetId" => LocalId,
         _ => method.ReturnType == typeof(void) || !method.ReturnType.IsValueType ? null : Activator.CreateInstance(method.ReturnType)
     };
 }

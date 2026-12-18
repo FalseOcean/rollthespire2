@@ -43,6 +43,7 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
     private int? _preferredOpeningChoiceSlotIndex;
     private string _preferredRewardRouteGroupId = string.Empty;
     private bool _openingPreselectionProvided;
+    private bool _openingDetailsCollapsed;
 
     public AnalysisPage(
         ModRuntimeSnapshot runtime,
@@ -53,6 +54,9 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
     {
         _icons = icons ?? throw new ArgumentNullException(nameof(icons));
         _tooltipHost = tooltipHost ?? throw new ArgumentNullException(nameof(tooltipHost));
+        _tooltipHost.EnergyCharacter = () => _wbPage == 3 && _shopSection == ShopSection.PartyChest
+            ? null : LastRequest?.Character.CharacterKey;
+        UiTooltip.AttachScope(this, _tooltipHost);
         _runtime = runtime;
         Theme = MainPanelTheme.Create();
         _partyCharacters = characterKeys.ToArray();
@@ -66,7 +70,7 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         AddChild(_requestBar);
         AddChild(_openingDonors);
         _neowChoiceStrip = new NeowChoiceStrip(icons);
-        _neowChoiceDetail = new NeowChoiceDetailPanel(icons, tooltipHost);
+        _neowChoiceDetail = new NeowChoiceDetailPanel(icons);
         _openingDonors.AddChild(_neowChoiceStrip);
         _openingDonors.AddChild(_neowChoiceDetail);
 
@@ -93,6 +97,7 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         _mapWorkspace = new MapWorkspace();
         _mapWorkspace.Closed += () => { EndMapWitness(); _workbenchRoot!.Show(); };
         _mapWorkspace.ActRequested += LoadMapAct;
+        _mapWorkspace.RouteAdoptionRequested += AdoptMapWitness;
         AddChild(_mapWorkspace);
         VisibilityChanged += () =>
         {
@@ -151,9 +156,11 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
 
     public void ApplyLocalization(IUiTextProvider uiText, IGameContentNameResolver contentNames)
     {
+        if (_contentNames?.LanguageCode != contentNames.LanguageCode) _markedPrices.Clear();
         _uiText = uiText;
         _contentNames = contentNames;
         _requestBar.ApplyLocalization(uiText, contentNames, uiText.Get(Ui1TextKey.MissingIconTooltip));
+        RefreshEnvironmentPicker();
         _neowChoiceDetail.ApplyLocalization(uiText);
         _mapWorkspace.ApplyLocalization(uiText);
         RefreshWorkbenchLabels();
@@ -194,7 +201,9 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
 
     internal void WithAdjacentSeed(string seed, Action predict)
     {
-        bool keepJuzu = UsesJuzuInPreview;
+        // Only a player's manual assumption follows the next seed. An
+        // automatic premise belongs to the query that supplied it.
+        bool keepJuzu = _searchGoals.Unknown is null ? UsesJuzuInPreview : _unknownJuzuOverride == true;
         SetSeedText(seed, commit: true);
         if (keepJuzu) _offlineJuzuPreviewSeed = CurrentDraft.RawSeed;
         _openingPreselectionProvided = true;
@@ -275,11 +284,15 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
             ClearWorkbenchProjections();
         // Copy the same player's unlock context used for this prediction. Never
         // substitute the local profile when inspecting another seat/favorite.
-        _eventTransformUnlocks = eventUnlocks is null ? null :
+        _eventTransformUnlocks = UsesOrdinaryEnvironment || eventUnlocks is null ? null :
             MegaCrit.Sts2.Core.Unlocks.UnlockState.FromSerializable(LobbyUnlockReadout.Copy(eventUnlocks));
         BindRouteContext(request, facts.CanonicalSeed, eventUnlocks);
         bool isNewAnalysisContext = LastRequest is null || LastRequest.RequestId != request.RequestId;
-        if (isNewAnalysisContext) ResetMaps();
+        if (isNewAnalysisContext)
+        {
+            ResetMaps();
+            _openingDetailsCollapsed = false;
+        }
         if (isNewAnalysisContext && !_openingPreselectionProvided)
         {
             _selectedNeowRelicKey = default;
@@ -290,6 +303,9 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         _openingPreselectionProvided = false;
         LastRequest = request;
         LastFacts = facts;
+        _unknownRunCount = openingParty?.World.EncounterNumberOfRuns ?? request.Authority.WorldAuthority?.EncounterNumberOfRuns;
+        BindSearchGoals();
+        ResetRewardPreview(request);
         _customOpening = ProjectCustomOpening(request, facts.CanonicalSeed, openingParty);
         if (_liveRunPremises is null && _offlineJuzuPreviewSeed != facts.CanonicalSeed)
             _offlineJuzuPreviewSeed = null;
@@ -330,6 +346,9 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         if (LastDocument is null || _uiText is null || _contentNames is null) return;
 
         _viewModel = SeedAnalysisPresentationBuilder.Build(LastDocument, _uiText, _contentNames, false);
+        // A later Act may be the first visible result. Use the same branch for
+        // transformations, the favorite and the eventual Act 1 presentation.
+        if (_customOpening is null) ReconcileOpeningSelection();
         _wbHasResult = true;
         RenderWorkbench();
     }
@@ -367,13 +386,13 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         {
             var captured = LastRequest.Authority;
             var observed = Beta111NormalMerchantColorlessSequenceProjector.Project(rootHash,
-                Beta111MerchantColorlessAuthority.From(captured), Beta111NormalMerchantColorlessSequenceProjector.MerchantCount, shops);
+                Beta111MerchantColorlessAuthority.From(captured), ShopPreviewCount, shops);
             if (observed.Precision != PredictionPrecision.Unknown ||
                 !Beta111MerchantColorlessAuthority.TryAssumeStandardRules(captured, out var merchantEffects, out var assumptions))
                 return observed;
             var modeled = Beta111NormalMerchantColorlessSequenceProjector.Project(rootHash,
                 Beta111MerchantColorlessAuthority.From(captured.WithEffectAuthority(merchantEffects)),
-                Beta111NormalMerchantColorlessSequenceProjector.MerchantCount, shops);
+                ShopPreviewCount, shops);
             return modeled.Merchants.Count == 0 ? modeled : modeled with
             {
                 Precision = PredictionPrecision.Partial,
@@ -418,6 +437,16 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
     }
 
 
+    internal Core.Neow.NeowChoiceResult? DefaultPartyOpening(Core.Authority.RuntimeContextAuthoritySnapshot authority,
+        IReadOnlyList<Core.Neow.NeowChoiceResult> choices)
+    {
+        // Resolve before advancing the next seat's shared streams.
+        var curse = choices.FirstOrDefault(choice => authority.NeowPreparation.EligibleCurses.Contains(choice.RelicKey));
+        return curse is not null && NeowPredictedResultPresentationPolicy.PreferForPreview(authority,
+            SeedAnalysisPresentationBuilder.BuildChoice(curse, _uiText!, _contentNames!, false))
+            ? curse : choices.FirstOrDefault();
+    }
+
     private void ReconcileOpeningSelection()
     {
         if (_viewModel is null || _viewModel.NeowChoices.Count == 0)
@@ -450,13 +479,12 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
             return;
         }
 
-        // A fresh analysis context always has a concrete opening selection. A route
-        // supplied by Search remains authoritative; otherwise use the first top-level
-        // choice and, for Bones, its first canonical acquisition route. This keeps the
-        // UI out of the RNG path while avoiding a half-selected opening report.
+        // Only choose a default when neither a restored route nor a seat/choice was supplied.
         if (selectedRoute is null && selectedChoice is null)
         {
-            selectedChoice = _viewModel.NeowChoices.OrderBy(choice => choice.SlotIndex).FirstOrDefault();
+            selectedChoice = _viewModel.NeowChoices.FirstOrDefault(choice =>
+                NeowPredictedResultPresentationPolicy.PreferForPreview(LastRequest!.Authority, choice))
+                ?? _viewModel.NeowChoices.MinBy(choice => choice.SlotIndex);
             _selectedNeowRelicKey = selectedChoice?.RelicKey ?? default;
         }
 
@@ -504,6 +532,7 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
             return;
         }
 
+        _openingDetailsCollapsed = false;
         if (_preferredOpeningChoiceSlotIndex != choice.SlotIndex || _preferredOpeningRouteId != openingRouteId)
             _pandoraCountOverride = null;
         _selectedNeowRelicKey = rootRelicKey;

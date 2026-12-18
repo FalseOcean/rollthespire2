@@ -6,13 +6,22 @@ internal sealed partial class BoundedActMap
     // postprocess, child ordering and RNG ownership remain in the numerical generator.
     internal (MapNode Start, MapNode Boss) SnapshotFinalRouteGraph(CancellationToken cancellationToken = default)
     {
-        if (!_complete) throw new InvalidOperationException("Route matching requires a complete Final replay.");
+        if (!Complete) throw new InvalidOperationException("Route matching requires a complete Final replay.");
+        cancellationToken.ThrowIfCancellationRequested();
+        // Centering, spreading and straightening move only column coordinates.
+        // Scalars and grouped predicates observe the same edges, room types
+        // and fixed markers before layout. An actual snapshot needs final columns.
+        if (_checkpoint == Checkpoint.Final)
+        {
+            PostProcess();
+            _checkpoint = Checkpoint.Placed;
+        }
         return SnapshotRouteGraph(cancellationToken);
     }
     // Private checkpoint adapter for bounded parity checks; never an Exact witness.
     internal (MapNode Start, MapNode Boss) SnapshotAssignmentRouteGraph(CancellationToken token = default)
     {
-        if (_complete) throw new InvalidOperationException("Expected private Assignment checkpoint.");
+        RequireAssignment();
         return SnapshotRouteGraph(token);
     }
     private (MapNode Start, MapNode Boss) SnapshotRouteGraph(CancellationToken cancellationToken)

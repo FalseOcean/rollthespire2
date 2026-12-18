@@ -66,7 +66,7 @@ internal sealed partial class CrystalSphereAssistantPanel : VBoxContainer
             (_includeEnchantments,"include_enchantments"), (_transparentMask,"transparent_mask") })
         {
             control.Text=T(key);
-            SearchTooltip.Set(control,T(key+"_hint"));
+            UiTooltip.Set(control,T(key+"_hint"));
         }
     }
 }

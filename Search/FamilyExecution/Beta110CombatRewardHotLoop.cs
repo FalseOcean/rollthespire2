@@ -1,3 +1,5 @@
+using RolltheSpire2.Core.Effects.Snapshots;
+using RolltheSpire2.Core.Rewards;
 using System.Globalization;
 using System.Text;
 using RolltheSpire2.Search.FamilyExecution;
@@ -61,10 +63,6 @@ internal static class Beta110GpuCombatRewardHotLoopCompiler
 {
     private const double DoubleUnit = 1.1102230246251565E-16;
     private const ulong NextFloatMantissaCardinality = 1UL << 53;
-    private const float InitialCardRarityOffset = -0.05f;
-    private const float CardRarityOffsetCap = 0.4f;
-    private const float UncommonBase = 0.37f;
-    private const float PotionOddsStep = 0.1f;
 
     internal static Beta110GpuCombatRewardHotLoopPlan Compile(
         int ascension, Beta110CombatRewardFastPlan reward, Beta110FastEffectCatalog catalog,
@@ -109,16 +107,15 @@ internal static class Beta110GpuCombatRewardHotLoopCompiler
         int cardStateCount = checked(maxBattle * 3 + 1);
         var rareCutoffs = new ulong[cardStateCount];
         var uncommonCutoffs = new ulong[cardStateCount];
-        float baseRare = ascension >= 7 ? 0.0149f : 0.03f;
-        float growth = ascension >= 7 ? 0.005f : 0.01f;
-        float offset = InitialCardRarityOffset;
+        var oddsTable = CardBaseOddsPolicyEvaluator.GetBaseOdds(CardBaseOddsType.Regular, ascension);
+        float offset = CardRarityRules.InitialOffset;
         for (int state = 0; state < cardStateCount; state++)
         {
-            float rareThreshold = baseRare + offset;
-            float uncommonThreshold = rareThreshold + UncommonBase;
+            float rareThreshold = oddsTable.Rare + offset;
+            float uncommonThreshold = rareThreshold + oddsTable.Uncommon;
             rareCutoffs[state] = FindNextFloatCutoff(rareThreshold, inclusive: false);
             uncommonCutoffs[state] = FindNextFloatCutoff(uncommonThreshold, inclusive: false);
-            offset = Math.Min(CardRarityOffsetCap, offset + growth);
+            offset = CardRarityRules.AdvanceOffset(offset, EffectCardRarity.Common, ascension);
         }
 
         // Exact float32 potion-odds states are path-dependent because the game
@@ -127,7 +124,7 @@ internal static class Beta110GpuCombatRewardHotLoopCompiler
         int potionNodeCount = (1 << maxBattle) - 1;
         var potionCutoffs = new ulong[potionNodeCount];
         var potionOddsByNode = new float[potionNodeCount];
-        potionOddsByNode[0] = 0.4f;
+        potionOddsByNode[0] = PotionDropRules.InitialChance;
         int internalNodeLimit = (1 << (maxBattle - 1)) - 1;
         for (int node = 0; node < potionNodeCount; node++)
         {
@@ -137,8 +134,8 @@ internal static class Beta110GpuCombatRewardHotLoopCompiler
             {
                 int dropChild = node * 2 + 1;
                 int missChild = dropChild + 1;
-                potionOddsByNode[dropChild] = odds - PotionOddsStep;
-                potionOddsByNode[missChild] = odds + PotionOddsStep;
+                potionOddsByNode[dropChild] = PotionDropRules.Advance(odds, dropped: true);
+                potionOddsByNode[missChild] = PotionDropRules.Advance(odds, dropped: false);
             }
         }
 
@@ -153,8 +150,8 @@ internal static class Beta110GpuCombatRewardHotLoopCompiler
             CardRareStrictCutoffs: rareCutoffs,
             CardUncommonStrictCutoffs: uncommonCutoffs,
             PotionDropStrictCutoffs: potionCutoffs,
-            PotionRareInclusiveCutoff: FindNextFloatCutoff(0.1f, inclusive: true),
-            PotionUncommonInclusiveCutoff: FindNextFloatCutoff(0.35f, inclusive: true)) {
+            PotionRareInclusiveCutoff: FindNextFloatCutoff(PotionRarityRules.RareInclusive, inclusive: true),
+            PotionUncommonInclusiveCutoff: FindNextFloatCutoff(PotionRarityRules.UncommonInclusive, inclusive: true)) {
             UnobservedFixedGoldEnabled = unobservedFixedGold
         };
     }

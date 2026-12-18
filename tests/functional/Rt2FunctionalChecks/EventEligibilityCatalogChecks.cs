@@ -32,6 +32,20 @@ internal static class EventEligibilityCatalogChecks
 
         var world = CreateWorld();
         var modern = world.Beta109Generation!;
+        var captured = EventImmutableEligibilityContext.From(modern);
+        foreach (var context in new[] { captured, captured with { PlayerCount = 2 },
+            captured with { CharacterCardPoolCount = 1 }, captured with { RngSemantics = RngSemanticProfileId.Modern110 } })
+        foreach (var key in new[] { Merchant, Colorful, Museum, Custom })
+        foreach (var source in new[] { EventPoolSourceKind.ActLocal, EventPoolSourceKind.Shared })
+        foreach (int act in new[] { 1, 2 })
+        {
+            var prepared = CapturedEventEligibility.For(modern.EventAuthority, RuntimeProfileId.Beta111, act, context);
+            var expected = EventStaticEligibilityCatalog.Evaluate(key, act, RuntimeProfileId.Beta111, source, context);
+            var actual = prepared.Evaluate(new(key, source, 1, []));
+            Check(actual.Decision == expected.Decision && actual.RuleId == expected.RuleId && actual.Precision == expected.Precision &&
+                actual.EvidenceCode == expected.EvidenceCode && actual.EligibilityKind == expected.EligibilityKind &&
+                actual.AllowedActs.SequenceEqual(expected.AllowedActs), "captured rules respect source, exact identity and player facts");
+        }
         var solo = EventSequenceSearchUiCatalog.FromAuthority(RuntimeProfileId.Beta111, world);
         Check(solo.Find(1, Museum) is null && solo.Find(2, Museum) is not null && solo.Find(3, Museum) is null,
             "Modern113 museum shares the raw pool but is selectable only in Act 2");

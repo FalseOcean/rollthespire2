@@ -15,19 +15,24 @@ namespace RolltheSpire2.Search.Semantics;
 public sealed record MerchantRelicCondition(int FirstMerchant, int LastMerchant, ModelKey TargetRelicKey)
 {
     internal const string Domain = "MerchantRelic";
-    internal const string UnsupportedCode = Domain + ".SinglePlayerModern113Required";
+    internal const string UnsupportedCode = Domain + ".Modern113Required";
 }
 
 internal static class MerchantRelicQueryEvaluator
 {
     internal static SearchQueryEvaluation Evaluate(IReadOnlyList<MerchantRelicCondition> conditions,
-        RuntimeContextAuthoritySnapshot authority, ulong rootHash)
+        RuntimeContextAuthoritySnapshot authority, ulong rootHash, CustomRunSearchConfig? custom = null)
     {
         if (conditions.Count == 0) return SearchQueryEvaluation.Match();
         var bags = RelicSequencePredictor.PredictFromRootHash(Beta111Profile.Instance, rootHash,
             "root-hash:" + rootHash, authority.WorldAuthority);
-        var projection = NormalMerchantRelicProjector.Project(rootHash, authority, bags,
-            merchantCount: conditions.Max(c => c.LastMerchant));
+        int count = conditions.Max(c => c.LastMerchant);
+        // Modern shops roll both ordinary slots before drawing any cards. An
+        // unproven card supply only affects the cursor for a subsequent shop.
+        bool firstOnly = count > 1 && !CustomWorldRules.HasMerchantCardStock(custom, authority);
+        var projection = NormalMerchantRelicProjector.Project(rootHash, authority, bags, firstOnly ? 1 : count);
+        if (firstOnly && projection.IssueCode.Length == 0)
+            projection = projection with { IssueCode = "MerchantRelic.CardSupplyUnknown" };
         return EvaluateProjection(conditions, projection, authority);
     }
 

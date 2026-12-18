@@ -57,7 +57,9 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         a.EncounterKey == b.EncounterKey && Same(a.Tags,b.Tags);
     private static bool EventsEqual(Beta109EventCatalogAuthoritySnapshot a, Beta109EventCatalogAuthoritySnapshot b) =>
         a with { OrderedSharedEventsRaw=b.OrderedSharedEventsRaw, EpochsInFilterOrder=b.EpochsInFilterOrder,
-            LockedEventsAfterShuffle=b.LockedEventsAfterShuffle } == b &&
+            JourneyRemovedEvents=b.JourneyRemovedEvents, ThingsRemovedEvents=b.ThingsRemovedEvents, LockedEventsAfterShuffle=b.LockedEventsAfterShuffle } == b &&
+        Same(a.JourneyRemovedEvents, b.JourneyRemovedEvents) &&
+        Same(a.ThingsRemovedEvents, b.ThingsRemovedEvents) &&
         (a.LockedEventsAfterShuffle == null ? b.LockedEventsAfterShuffle == null :
             b.LockedEventsAfterShuffle != null && Same(a.LockedEventsAfterShuffle,b.LockedEventsAfterShuffle)) &&
         Same(a.OrderedSharedEventsRaw,b.OrderedSharedEventsRaw) && Same(a.EpochsInFilterOrder,b.EpochsInFilterOrder,
@@ -88,7 +90,11 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         a with { EligibleActsInSourceOrder=b.EligibleActsInSourceOrder, CandidatesInSourceOrder=b.CandidatesInSourceOrder } == b &&
         Same(a.EligibleActsInSourceOrder,b.EligibleActsInSourceOrder) && Same(a.CandidatesInSourceOrder,b.CandidatesInSourceOrder);
     private static bool GenerationEqual(Beta109ActGenerationSnapshot a, Beta109ActGenerationSnapshot b) =>
-        a with { OrderedEvents=b.OrderedEvents, OrderedGenerateAllEncounters=b.OrderedGenerateAllEncounters,
+        a.BossDiscovery?.Replacement == b.BossDiscovery?.Replacement &&
+        (a.BossDiscovery is null) == (b.BossDiscovery is null) &&
+        Same(a.BossDiscovery?.Order,b.BossDiscovery?.Order) &&
+        ThingsTrain.Same(a.Train,b.Train) &&
+        a with { Train=b.Train, BossDiscovery=b.BossDiscovery, OrderedEvents=b.OrderedEvents, OrderedGenerateAllEncounters=b.OrderedGenerateAllEncounters,
             OrderedAncients=b.OrderedAncients, OrderedRawEvents=b.OrderedRawEvents, OrderedEligibleEvents=b.OrderedEligibleEvents,
             AncientsWithUnknownGenerator=b.AncientsWithUnknownGenerator } == b && Same(a.AncientsWithUnknownGenerator,b.AncientsWithUnknownGenerator) &&
         Same(a.OrderedEvents,b.OrderedEvents) && Same(a.OrderedAncients,b.OrderedAncients) &&

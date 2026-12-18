@@ -22,16 +22,36 @@ internal static partial class RewardSequenceForecast
                 reward.RerollRecipe is not { } plan) return null;
             var ordinaryOdds = room switch { PredictorCombatKind.Elite => PredictorCardOdds.Elite,
                 PredictorCombatKind.Boss => PredictorCardOdds.Boss, _ => PredictorCardOdds.Regular };
-            // Native RewardsSet, TheHunt and PrayerWheel all use ForRoom.
+            // The fixed-rarity recipe is shared by Blitz's own cards and
+            // 0.115's The Hunt. Relic-added rewards still use ForRoom.
+            if (plan is { BlitzUpgradeCount: not null, Odds: PredictorCardOdds.Uniform, Rarity: not null,
+                IsFromCombat: true, EncounterSource: false, NoUpgradeRoll: true }) return Driftwood;
             // Pool and option count are captured inputs to this recipe. SameRecipe
             // still compares both before grouping or labeling alternative orders.
             bool NativePlan(PredictorCardOdds odds) => SamePlan(plan with { CardPoolOverride = default },
-                new(PredictorRewardKind.Card, CardCount: plan.CardCount, Odds: odds, EncounterSource: true, IsFromCombat: plan.IsFromCombat));
+                new(PredictorRewardKind.Card, CardCount: plan.CardCount, Odds: odds, EncounterSource: true, IsFromCombat: plan.IsFromCombat)
+                { BlitzUpgradeCount = plan.BlitzUpgradeCount });
             if (plan.Odds == ordinaryOdds && NativePlan(ordinaryOdds))
                 return CandyApplies(snapshot, plan, reward.RerollIsCardReward) ? Candy : Driftwood;
             if (room == PredictorCombatKind.Elite && !plan.IsFromCombat && NativePlan(PredictorCardOdds.Boss) &&
                 snapshot.State.Relics.Any(r => !r.Melted && r.Key == WhiteStar)) return WhiteStar;
             return null;
+        }
+
+        // A fixed Blitz award can share the generic Driftwood icon with a
+        // ForRoom award (Prayer Wheel or pre-0.115 The Hunt). The actual row
+        // order is known even when their producer cannot be named uniquely.
+        private bool NeedsBlitzPositions(PredictorOperationSnapshot snapshot, PredictorCombatKind room,
+            ImmutableArray<PredictorReward> available)
+        {
+            PredictorReward? first = null;
+            foreach (var reward in available)
+            {
+                if (CombatRerollIcon(snapshot, room, reward) != Driftwood) continue;
+                if (first != null && !SameRecipe(snapshot, first, reward)) return true;
+                first = reward;
+            }
+            return false;
         }
 
         private bool CandyApplies(PredictorOperationSnapshot snapshot, PredictorRewardPlan plan, bool isCardReward)

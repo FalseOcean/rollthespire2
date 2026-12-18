@@ -29,14 +29,13 @@ internal static class EtaCostClosureChecks
             "tools/ProductionSearchHost/Corpus/v1/context.json").Context;
         var request = SearchPreparationCompiler.Compile(SearchCompiler.Compile(SearchQuery.Empty, context),
             new("000000000000", 65536, 100, 1, SkipExactValidation: true)).Plan!;
-        var method = typeof(FamilyExecutionCoordinator).GetMethod("PlanSimpleSingleplayer",
-            BindingFlags.Static | BindingFlags.NonPublic)!;
         FamilyExecutionPlan Select(FilterBodyDescription[] bodies, string? mode = null)
         {
             Environment.SetEnvironmentVariable("RT2_GPU_PREFIX_TRANSPORT", mode);
             var ordered = request with { RunOptions = request.RunOptions with {
                 ManualFamilyOrder = bodies.Select(f => f.FamilyId).ToArray() } };
-            return (FamilyExecutionPlan)method.Invoke(null, [ordered, bodies, true, false])!;
+            return FamilyExecutionCoordinator.PlanSimpleSingleplayer(ordered, bodies, replay: null,
+                gpuAvailable: true, allowFloat64Units: false);
         }
         string? old = Environment.GetEnvironmentVariable("RT2_GPU_PREFIX_TRANSPORT");
         try
@@ -155,6 +154,30 @@ internal static class EtaCostClosureChecks
         Check(wrapper.PhysicalBodies.SequenceEqual(units.OrderedFamilies) &&
             wrapper.EstimationStages.SequenceEqual(units.Stages), "metadata cannot select a different execution order");
         Check(prefix.Calls == 0 && suffix.Calls == 0, "ETA does not execute a physical family");
+
+        // The entire numerical CPU suffix runs even when its first matcher
+        // takes the population below the threshold for whole-query Exact.
+        FilterBodyDescription Matcher(string name, double survival, double cpuNs) =>
+            new Unit(name, survival, 20).Body with
+            {
+                SmallTailCpuMatcher = _ => true,
+                CpuAlternatives = [new Unit(name, survival, cpuNs, false).Body with { UsesGpu = false, CpuWorkers = 1 }]
+            };
+        var bounded = FamilyPlanner.InOrder([new Unit("Eta.Sparse", 16d / window, 10),
+            Matcher("Eta.Middle", .25, 60), Matcher("Eta.Last", .5, 90)]);
+        var boundedWrapper = AutomaticPrivateSerialInvocation.Prepare(request.Model,
+            FilterExecutionPreferences.From(request.RunOptions), bounded.OrderedFamilies,
+            enableSmallCandidateExact: true, estimationStages: bounded.Stages);
+        var boundedPlan = FamilyPlanner.InOrder([boundedWrapper]) with { AllowSmallCandidateExact = true };
+        var boundedEta = Project(request, boundedPlan, liveExactMsPerAttempt: .01);
+        Check(boundedEta.Status == FamilySearchEtaStatus.Ready &&
+            boundedEta.TargetStages[1].InputPopulation == 32 && boundedEta.TargetStages[2].InputPopulation == 8 &&
+            boundedEta.TargetStages.Skip(1).All(s => s.CostEvidence.Contains("BoundedCpuTailEstimate", StringComparison.Ordinal)) &&
+            boundedEta.TargetStages[2].SteadyStateMs is double cost && Math.Abs(cost - 8 * 90d / 1e6) < 1e-10,
+            "two full windows price both CPU filters, the seven-root fragment goes directly to Exact");
+        var noCpuTail = Project(request, boundedPlan with { AllowSmallCandidateExact = false }, liveExactMsPerAttempt: .01);
+        Check(noCpuTail.TargetStages.All(s => !s.CostEvidence.Contains("BoundedCpuTailEstimate", StringComparison.Ordinal)),
+            "explicit physical execution never credits the optional CPU suffix");
 
         var selective = new Unit("Eta.Selective", 4d / window, 10);
         var unpriced = new Unit("Eta.Unpriced", .5, null);

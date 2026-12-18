@@ -26,23 +26,53 @@ internal sealed partial class ActInformationSearchEditor
         }
     }
 
-    private float RenderMap(Control content, float width, float top)
+    private string MapTopic()
     {
+        if (Professional && DrawingActive(_draft, _draft.Scope)) return "hint.search.draw";
+        if (_draft.Players == 1 && _unknownRoomPrefix?.Selection > 0) return "hint.search.unknown";
+        if (Professional && _draft.Properties.GetValueOrDefault(_draft.Scope)?.Count > 0)
+            return "hint.search.property";
+        return _draft.Scope == 0 ? "hint.search.total" : "hint.search.act";
+    }
+
+    private float RenderMap(Control host, float width, float top)
+    {
+        top = Group(top + 4, RenderMapScope);
+        return Group(top + 12, RenderMapTargets);
+
+        float Group(float y, Func<Control, float, float> render)
+        {
+            var panel = SearchEditorLayout.Group(host, y);
+            var body = new Control { Position = new(16, 10), Size = new(width - 32, 1) };
+            panel.AddChild(body);
+            float height = render(body, body.Size.X);
+            body.Size = new(body.Size.X, height);
+            panel.Size = new(width, height + 20);
+            return y + panel.Size.Y;
+        }
+    }
+
+    private float RenderMapScope(Control content, float width)
+    {
+        float top = 0;
         _mapScopeBadges.Clear();
-        if (_draft.Players == 1 && _unknownRoomPrefix is { } prefix)
+        if (_draft.Players == 1 && _unknownRoomPrefix is { } prefix && (Professional || prefix.Selection != 0))
         {
             Text(content, _text.Get("query.unknown.prefix.title"), 0, top, width, 16, true);
             Options(content, prefix.Options(_text), prefix.Selection, 0, top + 30,
                 Math.Min(420, width), index => { prefix.Select(index); UnknownRoomPrefixChanged?.Invoke(); Render(); }).Name = "MapUnknownRoomPrefix";
             top += 84;
         }
-        var lossy = new CheckButton { Name = "MapLossyEnabled", Text = _text.Get("query.map.lossy.enable"),
-            Position = new(0, top), Size = new(width, 36), ButtonPressed = _persistence.Preferences.MapLossyEnabled };
-        lossy.AddThemeFontSizeOverride("font_size", 17);
-        lossy.Toggled += enabled => _persistence.SetMapLossyEnabled(enabled);
-        content.AddChild(lossy);
-        float lossyHint = MapHint(content, _text.Get("query.map.lossy.hint"), 0, top + 38, width);
-        top += 38 + lossyHint + 12;
+        if (Professional || _persistence.Preferences.MapLossyEnabled)
+        {
+            var lossy = new CheckButton { Name = "MapLossyEnabled", Text = _text.Get("query.map.lossy.enable"),
+                Position = new(0, top), Size = new(width, 36), ButtonPressed = _persistence.Preferences.MapLossyEnabled };
+            lossy.AddThemeFontSizeOverride("font_size", 17);
+            lossy.Toggled += enabled => _persistence.SetMapLossyEnabled(enabled);
+            content.AddChild(lossy);
+            float lossyHint = MapHint(content, _text.Get("query.map.lossy.hint"), 0, top + 38, width);
+            top += 38 + lossyHint + 12;
+        }
         Text(content, _text.Get("query.map.scope.current_label"), 0, top, width, 14, true);
         string[] scopes = ["query.map.scope.total", "query.map.scope.act1", "query.map.scope.act2", "query.map.scope.act3"];
         float scopeWidth = (width - 24) / scopes.Length;
@@ -52,6 +82,7 @@ internal sealed partial class ActInformationSearchEditor
             Button scope = ModeButton(content, string.Empty, index * (scopeWidth + 8), top + 28, scopeWidth,
                 () => SetMapScope(captured), _draft.Scope == index, 66);
             scope.Name = $"MapScope{index}";
+            _p.ApplyCandidateSurface(scope, _draft.Scope == index);
             Label name = Text(scope, _text.Get(scopes[index]), 8, 7, scopeWidth - 16, width < 520 ? 15 : 18);
             name.MouseFilter = MouseFilterEnum.Ignore;
             Label summary = Text(scope, string.Empty, 8, 35, scopeWidth - 16, 13, true);
@@ -60,8 +91,25 @@ internal sealed partial class ActInformationSearchEditor
             _mapScopeBadges[index] = summary;
         }
         RefreshMapCounts();
-        float y = DrawingActive(_draft, _draft.Scope)
-            ? RenderDrawing(content, width, top + 114) : RenderDailyRoute(content, width, top + 114);
+        return top + 94;
+    }
+
+    private float RenderMapTargets(Control content, float width)
+    {
+        if (!Professional)
+        {
+            int scope = _draft.Scope;
+            bool drawing = DrawingActive(_draft, scope) && _draft.Drawings.GetValueOrDefault(scope)?.Count > 0;
+            int properties = _draft.Properties.GetValueOrDefault(scope)?.Count ?? 0;
+            float next = 0;
+            if (drawing || properties > 0)
+                next += MapHint(content, _text.Format("query.simple.map_retained",
+                    drawing ? _text.Get("query.map.mode.drawing") : _text.Get("query.map.property.filter"),
+                    properties + (drawing ? 1 : 0)), 0, next, width) + 12;
+            return drawing ? next : RenderDailyRoute(content, width, next) + 12;
+        }
+        if (DrawingActive(_draft, _draft.Scope)) return RenderDrawing(content, width, 0);
+        float y = RenderDailyRoute(content, width, 0);
         if (_draft.Scope == 0 && (_draft.Properties.GetValueOrDefault(0)?.Count ?? 0) == 0) return y + 12;
         AddLine(content, 0, y + 4, width);
         return RenderMapProperties(content, width, y + 22);
@@ -79,17 +127,15 @@ internal sealed partial class ActInformationSearchEditor
     {
         int scope = _draft.Scope;
         Text(content, _text.Get("query.map.route"), 0, top, Math.Max(100, width - 200), 18);
-        if (scope > 0)
+        if (Professional && scope > 0)
         {
             Button mode = Button(content, _text.Get("query.map.mode.drawing"), width - 190, top - 4, 190,
                 () => { _draft.DrawingModes[scope] = true; Render(); }, false, 36);
             mode.Name = "MapDrawingMode";
             mode.AddThemeFontSizeOverride("font_size", 15);
         }
-        float hintHeight = MapHint(content, _text.Get(scope == 0 ? "query.map.route.hint.total" : "query.map.route.hint.act"),
-            0, top + 38, width);
-        float fieldsTop = top + 38 + hintHeight + 12;
-        RouteCondition? active = _draft.Routes.GetValueOrDefault(scope);
+        float fieldsTop = top + 44;
+        RouteCondition? active = DrawingActive(_draft, scope) ? null : _draft.Routes.GetValueOrDefault(scope);
         MapMetricKind[] metrics = RouteMetrics(scope);
         if (metrics.Length == 0) return top + 82;
         MapMetricKind selectedMetric = active?.Metric ?? _draft.DailyMetrics.GetValueOrDefault(scope, MapMetricKind.ReachableMaxElite);
@@ -115,7 +161,12 @@ internal sealed partial class ActInformationSearchEditor
         OptionButton target = Options(content, choices, active is null ? 0 : 1, 0, fieldsTop + 28, 1, index =>
             {
                 if (index == 0) _draft.Routes.Remove(scope);
-                else _draft.Routes[scope] = new(_draft.DailyMetrics[scope], (int)number.Value);
+                else
+            {
+                // Only a deliberate new target can replace an empty drawing.
+                _draft.DrawingModes[scope] = false;
+                _draft.Routes[scope] = new(_draft.DailyMetrics[scope], (int)number.Value);
+            }
                 Render();
             });
         target.Name = "MapRouteTarget";
@@ -144,31 +195,68 @@ internal sealed partial class ActInformationSearchEditor
             () => { _draft.DrawingModes[scope] = false; Render(); }, false, 36);
         daily.Name = "MapDailyMode";
         daily.AddThemeFontSizeOverride("font_size", 15);
-        float hintHeight = MapHint(content, _text.Get("query.map.drawing.hint"), 0, top + 40, width);
-        float clearTop = top + 40 + hintHeight + 8;
+        float clearTop = top + 44;
         List<MapDrawingNodeSnapshot> nodes = DrawingForScope(scope);
-        Button clear = Button(content, _text.Get("query.map.drawing.clear"), width - 90, clearTop, 90,
-            () => { nodes.Clear(); Render(); }, false, 28);
+        var history = _draft.DrawingUndo;
+        var drawing = new MapRouteDrawingControl { Name = "MapRouteDrawing", Position = new(0, clearTop + 34) };
+        var footer = new Control { MouseFilter = MouseFilterEnum.Ignore };
+        Button clear = Button(content, _text.Get("query.map.drawing.clear"), width - 90, clearTop, 90, null, false, 28);
         clear.Name = "MapDrawingClear";
-        clear.Disabled = nodes.Count == 0;
-        var drawing = new MapRouteDrawingControl();
-        drawing.Name = "MapRouteDrawing";
-        drawing.Position = new(0, clearTop + 34);
-        drawing.Configure(width, nodes, _p, _text, () => Render());
+        Button undo = Button(content, _text.Get("workflow.conditions.undo"), width - 188, clearTop, 90, null, false, 28);
+        undo.Name = "MapDrawingUndo";
+        clear.Pressed += ClearDrawing;
+        undo.Pressed += UndoDrawing;
+        drawing.Configure(width, nodes, _p, _text, previous =>
+        {
+            history[scope] = previous;
+            RefreshDrawingControls();
+        });
         content.AddChild(drawing);
-        float noteY = drawing.Position.Y + drawing.ContentHeight + 8;
-        float noteHeight = MapHint(content, _text.Get("query.map.drawing.fixed_note"), 0, noteY, width);
+        content.AddChild(footer);
+        float noteHeight = MapHint(footer, _text.Get("query.map.drawing.fixed_note"), 0, 0, width);
         if (drawing.MissingArtRooms.Count > 0)
-            noteHeight += MapHint(content, _text.Get("query.map.drawing.art_unavailable"),
-                0, noteY + noteHeight + 6, width) + 6;
-        return noteY + noteHeight + 8;
+            noteHeight += MapHint(footer, _text.Get("query.map.drawing.art_unavailable"), 0, noteHeight + 6, width) + 6;
+        AddLine(footer, 0, noteHeight + 12, width);
+        footer.Size = new(width, RenderMapProperties(footer, width, noteHeight + 30));
+        footer.Position = new(0, FooterTop());
+        RefreshDrawingControls();
+        return footer.Position.Y + footer.Size.Y;
+
+        float FooterTop() => drawing.Position.Y + drawing.ContentHeight + 8;
+        void RefreshDrawingControls()
+        {
+            float footerTop = FooterTop();
+            if (footerTop != footer.Position.Y)
+            {
+                content.CustomMinimumSize += new Vector2(0, footerTop - footer.Position.Y);
+                footer.Position = new(0, footerTop);
+            }
+            clear.Disabled = nodes.Count == 0;
+            undo.Disabled = !history.ContainsKey(scope);
+            RefreshMapCounts();
+        }
+        void ClearDrawing()
+        {
+            if (nodes.Count == 0) return;
+            history[scope] = nodes.ToArray();
+            nodes.Clear();
+            drawing.RefreshDrawing();
+            RefreshDrawingControls();
+        }
+        void UndoDrawing()
+        {
+            if (!history.Remove(scope, out var previous)) return;
+            nodes.Clear();
+            nodes.AddRange(previous);
+            drawing.RefreshDrawing();
+            RefreshDrawingControls();
+        }
     }
 
     private float RenderMapProperties(Control content, float width, float top)
     {
         Text(content, _text.Get("query.map.property.filter"), 0, top, width, 18);
-        float hintHeight = MapHint(content, _text.Get("query.map.property.hint"), 0, top + 32, width);
-        float y = top + 32 + hintHeight + 12;
+        float y = top + 36;
         int scope = _draft.Scope;
         if (scope == 0)
         {
@@ -240,7 +328,7 @@ internal sealed partial class ActInformationSearchEditor
         float compareLeft = x + width - valueWidth - compareWidth - 6;
         compare.Position = new(compareLeft, y); compare.Size = new(compareWidth, 38);
         number.Position = new(x + width - valueWidth, y); number.Size = new(valueWidth, 38);
-        string label = metric == MapMetricKind.ForcedMonsterPrefix ? PropertyLabel(metric) : NodeName(NodeKind(metric));
+        string label = metric == MapMetricKind.ForcedMonsterPrefix ? _text.Get(PropertyLabelKey(metric)) : NodeName(NodeKind(metric));
         Text(content, label, x + 4, y + 5, compareLeft - x - 10, 15);
     }
 
@@ -304,7 +392,7 @@ internal sealed partial class ActInformationSearchEditor
         MapMetricKind.ReachableMaxRest, MapMetricKind.ReachableMaxUnknown }.Where(metric =>
         MapMetricCapabilityCatalog.Find(_draft.Players, _draft.Ascension, scope, metric) is not null).ToArray();
 
-    private string PropertyLabel(MapMetricKind metric) => _text.Get(metric switch
+    internal static string PropertyLabelKey(MapMetricKind metric) => metric switch
     {
         MapMetricKind.GuaranteedMonster => "query.map.property.monster",
         MapMetricKind.GuaranteedElite => "query.map.property.elite",
@@ -315,7 +403,7 @@ internal sealed partial class ActInformationSearchEditor
         MapMetricKind.ReachableMaxElite => "query.map.property.max_elite",
         MapMetricKind.ReachableMaxRest => "query.map.property.max_rest",
         _ => "query.map.property.max_unknown"
-    });
+    };
 
     private static int NodeKind(MapMetricKind metric) => metric switch
     {

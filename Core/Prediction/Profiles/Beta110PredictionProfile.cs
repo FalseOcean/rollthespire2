@@ -145,7 +145,7 @@ public sealed class Beta110PredictionProfile : ISeedPredictionProfile
                     identityPrecision,
                     request.Authority,
                     input.RootHash,
-                    request.EnableComplexBonesDeckInteractions) : NeowChoiceFacts.UnrequestedNeowEffects;
+                    request.EnableComplexBonesDeckInteractions, request.ProjectedRelicBag) : NeowChoiceFacts.UnrequestedNeowEffects;
                 return NeowChoiceFacts.Choice(
                     index + 1,
                     key,

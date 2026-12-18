@@ -331,7 +331,7 @@ internal static class RelicFamilyPlanCompiler
         // the world (such as ordinary events) is missing. The bag checks below
         // still bind the shuffle, bucket order and shop eligibility to this run.
         sourceUsable |= generation.RngSemantics == RngSemanticProfileId.Modern113 &&
-            world.SourceAuthority == SourceAuthority.Incomplete && generation.NoUnknownHooksOrModifiers;
+            world.SourceAuthority == SourceAuthority.Incomplete && generation.HasOrdinaryRelicRun();
         bool singleplayer = generation.ModeFactsExact && generation.GameMode == WorldGameMode.Singleplayer &&
                             generation.IsMultiplayerExact && !generation.IsMultiplayer && generation.PlayerCount == 1;
         bool seedBranch = generation.RunSeedHashKind == Beta109RunSeedHashKind.ModernXxHash64 &&
@@ -341,14 +341,14 @@ internal static class RelicFamilyPlanCompiler
                            generation.PlayerRelicPoolCompositionExact &&
                            generation.SharedRelicBuckets.All(IsBucketExact) &&
                            generation.PlayerRelicBuckets.All(IsBucketExact);
-        bool party = generation.HasExactPartyRelicBags && generation.PlayerCount <= 4 &&
+        bool party = generation.HasPersonalRelicShuffleInputs() && generation.PlayerCount <= 4 &&
             generation.ModeFactsExact && generation.IsMultiplayerExact &&
             request.Authority.PlayersCount == generation.PlayerCount &&
             request.Authority.PlayerSlotIndex == generation.PersonalPlayerSlot && generation.PersonalPlayerSlot >= 0 &&
             generation.PersonalPlayerSlot < generation.PlayerCount && generation.PartyRelicBuckets
                 .Take(generation.PersonalPlayerSlot).SelectMany(b => b).All(IsBucketExact);
         if (!(sourceUsable || request.Authority.UsesBestEffortModel) || !(singleplayer || party) || !seedBranch || !generation.DirectSourceAudited ||
-            !generation.NoUnknownHooksOrModifiers && !request.Authority.UsesBestEffortModel || !exactInputs)
+            !generation.HasOrdinaryRelicRun() && !request.Authority.UsesBestEffortModel || !exactInputs)
             return Missing("UnsupportedOrIncompleteRelicRuntimeAuthority", out pool, out issue);
 
         // Shared and preceding personal bags consume the same UpFront stream.

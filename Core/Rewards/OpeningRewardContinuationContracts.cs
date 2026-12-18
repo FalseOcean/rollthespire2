@@ -145,8 +145,6 @@ public sealed record NormalCombatRewardProjectionRequest(
 
 public static class OpeningRewardNeutralityClassifier
 {
-    private const float DefaultPotionRewardState = 0.4f;
-
     public static OpeningRewardNeutrality Classify(OpeningRewardContinuation continuation)
     {
         ArgumentNullException.ThrowIfNull(continuation);
@@ -176,7 +174,7 @@ public static class OpeningRewardNeutralityClassifier
             return OpeningRewardNeutrality.Unknown;
 
         if (continuation.RewardsRngState.CallCount != 0 ||
-            !continuation.PotionRewardState.Equals(DefaultPotionRewardState) ||
+            !continuation.PotionRewardState.Equals(PotionDropRules.InitialChance) ||
             continuation.ActiveRewardImpactSources.Count != 0 ||
             continuation.Capabilities != OpeningRewardSupportFlags.None)
         {
@@ -212,7 +210,7 @@ public sealed record OpeningRewardContinuationAnalysis(
                     evidenceCode),
                 null,
                 0,
-                0.4f,
+                PotionDropRules.InitialChance,
                 OpeningRewardSupportFlags.IntroducesUnknownRewardHook,
                 string.Empty,
                 string.Empty,

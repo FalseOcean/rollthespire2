@@ -1,9 +1,11 @@
 using Godot;
+using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Core.Collections;
 using RolltheSpire2.Ui.Components;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Ui.Icons;
+using RolltheSpire2.Ui.Tooltips;
 
 namespace RolltheSpire2.Ui.Shell;
 
@@ -22,6 +24,10 @@ internal sealed partial class SeedLibraryCanvas
     {
         if (_cardCollections is null) return;
         _collectionEditor = new();
+        var tooltips = AnchoredTooltipHost.CreateDefault();
+        AddChild(tooltips);
+        UiTooltip.AttachScope(this, tooltips, shell);
+        UiTooltip.AttachScope(_collectionEditor, this);
         shell.AddChild(_collectionEditor);
         _collectionEditor.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _collectionEditor.Cancelled += EndModal;
@@ -36,14 +42,13 @@ internal sealed partial class SeedLibraryCanvas
                 ClearFilter();
                 RefreshEntries();
                 if (id is not null)
-                    ShowReceipt(T("牌集已保存。可回到筛种更新已选用的牌集。", "Collection saved. To use the changes in a search, update its collection in Search."));
+                    ShowReceipt(_labels.Get("library.collection.saved"));
                 else HideReceipt();
             }
             catch (Exception ex)
             {
                 RecordLibraryIssue(ex, "SaveCardCollection");
-                _collectionEditor.ShowIssue(T("牌集未保存。可重试，或重新打开牌集后再编辑。",
-                    "Collection not saved. Retry or reopen the collection before editing."));
+                _collectionEditor.ShowIssue(_labels.Get("library.collection.save_failed"));
             }
         };
     }
@@ -58,8 +63,7 @@ internal sealed partial class SeedLibraryCanvas
         {
             _cardCollections!.Refresh();
             if (_cardCollections.TryGet(id, out var collection)) EditCardCollection(collection);
-            else ShowIssue(T("原牌集当前不可用；筛种中保存的成员快照仍保留。",
-                "The source collection is unavailable; the member snapshot in Search is retained."));
+            else ShowIssue(_labels.Get("library.collection.snapshot_retained"));
         }
     }
 
@@ -91,7 +95,7 @@ internal sealed partial class SeedLibraryCanvas
         foreach (var collection in _visibleCollections)
         {
             AddListItem(collection.Id, collection.Name,
-                T($"{collection.Cards.Count} 张牌", $"{collection.Cards.Count} cards"),
+                _labels.Format("library.cards", collection.Cards.Count),
                 collection.Id == _selectedCollection,
                 () => { _selectedCollection = collection.Id; SelectDetail(); });
             yield return true;
@@ -103,14 +107,13 @@ internal sealed partial class SeedLibraryCanvas
         var selected = _visibleCollections.FirstOrDefault(c => c.Id == _selectedCollection);
         if (selected is null)
         {
-            EmptyDetail(T("新建一份牌集，连续勾选想保存的卡牌。之后在筛种的战斗奖励中选用。",
-                "Create a collection and select cards to save. Choose it later in Search's combat rewards."));
+            EmptyDetail(_labels.Get("library.collection.empty"));
             yield break;
         }
         var actions = DetailHeading(selected.Name,
-            T($"{selected.Cards.Count} 张牌 · 不区分升级与附魔", $"{selected.Cards.Count} cards · matches all upgrades and enchantments"));
-        AddAction(actions, T("编辑牌集", "Edit collection"), () => EditCardCollection(selected), true).Name = "EditCardCollection";
-        AddAction(actions, T("另存副本", "Duplicate"), () => EditCardCollection(selected, copy: true)).Name = "DuplicateCardCollection";
+            _labels.Format("library.collection.count_rules", selected.Cards.Count));
+        AddAction(actions, _labels.Get("library.edit_collection"), () => EditCardCollection(selected), true).Name = "EditCardCollection";
+        AddAction(actions, _labels.Get("library.duplicate"), () => EditCardCollection(selected, copy: true)).Name = "DuplicateCardCollection";
         AddDeleteAction(ManagementActions(), () => ConfirmDeleteCardCollection(selected)).Name = "DeleteCardCollection";
         yield return true;
         foreach (var card in selected.Cards)
@@ -122,7 +125,9 @@ internal sealed partial class SeedLibraryCanvas
                 row.AddChild(new TextureRect { Texture = texture, CustomMinimumSize = new(24, 24),
                     ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
                     StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered, MouseFilter = MouseFilterEnum.Ignore });
-            row.AddChild(Text(_names.Resolve(card, GameContentKind.Card), 17));
+            string name = _names.Resolve(card, GameContentKind.Card);
+            row.AddChild(Text(name, 17));
+            UiTooltip.BindItem(row, card, GameContentKind.Card, name);
             _detail.AddChild(row);
             yield return true;
         }
@@ -141,14 +146,13 @@ internal sealed partial class SeedLibraryCanvas
             catch (Exception error)
             {
                 RecordLibraryIssue(error, "DeleteCardCollection");
-                ShowIssue(T("未能删除牌集。列表已刷新，可以重新选择。", "Could not delete the collection. The list refreshes so you can select it again."), error.ToString());
+                ShowIssue(_labels.Get("library.collection.delete_failed"), error.ToString());
             }
             RefreshEntries();
         };
         BeginModal();
-        _confirmation.Open(T("删除牌集", "Delete collection"),
-            T($"删除「{collection.Name}」？已保存的搜索条件不会被删除。",
-                $"Delete “{collection.Name}”? Saved search conditions will be retained."),
-            T("删除", "Delete"), T("取消", "Cancel"));
+        _confirmation.Open(_labels.Get("library.delete_collection"),
+            _labels.Format("library.collection.confirm_delete", collection.Name),
+            _labels.Get("library.delete"), _labels.Get("library.cancel"));
     }
 }

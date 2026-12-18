@@ -17,6 +17,11 @@ internal static class VisibleSeedCandidateCodec
     public static string FormatOrdinal(IRuntimeProfile profile, ulong ordinal)
     {
         ArgumentNullException.ThrowIfNull(profile);
+        if (ReferenceEquals(profile, Beta111Profile.Instance))
+        {
+            if (ordinal >= Beta110SeedCodec.SpaceSize) throw new ArgumentOutOfRangeException(nameof(ordinal));
+            return Beta110SeedCodec.FormatOrdinal(ordinal);
+        }
         ulong spaceSize = SpaceSize(profile);
         if (ordinal >= spaceSize) throw new ArgumentOutOfRangeException(nameof(ordinal));
         string alphabet = profile.SeedAlphabet;

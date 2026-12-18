@@ -13,6 +13,7 @@ namespace RolltheSpire2.Ui.Pages.Search.Editors;
 
 internal sealed partial class TransformationSearchEditor : Control
 {
+    internal RolltheSpire2.Ui.Workspace.SearchWorkspace? HintPreferences { get; init; }
     private readonly SearchEditorLayout _presentation = new();
     private readonly WorkspacePalette _p = WorkspacePalette.MainPanel;
     private readonly IGameIconResolver _icons = new ReflectionGameIconResolver("transformation-prototype");
@@ -66,6 +67,13 @@ internal sealed partial class TransformationSearchEditor : Control
         _drafts.TryGetValue(seat, out SeatDraft? draft) &&
         (draft.TakenOver.Contains(sourceId) || draft.AdditionalGroups.Any(group => group.TakenOver.Contains(sourceId)));
 
+    internal void RegisterDrafts(WorkbenchDraftTable table) =>
+        table.Register(_drafts, draft => new
+        {
+            draft.TakenOver, draft.Objective, draft.RareCount, draft.CardsRareCount, draft.Cards,
+            draft.PandoraCountOverride, draft.ExplicitRequirements, draft.SingleCombination, draft.AdditionalGroups
+        });
+
     public void Refresh(string language, IUiTextProvider text, int seat,
         IReadOnlyList<TransformationSearchSource> sources, IReadOnlyList<ModelKey> cards, bool render = true,
         IReadOnlySet<string>? declaredSourceIds = null, int? startingStrikeDefendCount = null,
@@ -97,8 +105,10 @@ internal sealed partial class TransformationSearchEditor : Control
             _presentation.Finish();
             return;
         }
-        var guide = SearchEditorGuide.Build(_body, _p, Size.X - 20, _text.Get("query.transform.guide.title"),
-            _text.Get("query.transform.guide.summary"),
+        var guide = SearchEditorGuide.Build(_text, HintPreferences, _body, _p, Size.X - 20, _text.Get("query.transform.guide.title"),
+            PartyAncientsOnly || _sources.Count == 0 ? null : "hint.search.transform",
+            PartyAncientsOnly ? [_text.Get("query.transform.party.help"), _text.Get("query.transform.party.targets"),
+                _text.Get("query.transform.ancient.exclusive")] :
             [_text.Get("query.transform.guide.usage"), _text.Get("query.transform.guide.boundary"),
                 _text.Get("query.transform.guide.targets")],
             _guideExpanded, () => { _guideExpanded = !_guideExpanded; Render(); }, () => GuideRequested?.Invoke());
@@ -109,10 +119,14 @@ internal sealed partial class TransformationSearchEditor : Control
         if (_sources.Count == 0 && !TakenOver.Any())
         {
             Text(content, _text.Get("query.transform.empty.title"), 16, 12, width - 32, 22);
-            Text(content, _text.Get("query.transform.empty.help"), 16, 52, width - 32, 16, true);
-            Button(content, _text.Get("query.domain.neow"), 16, 104, 160, () => SourcePageRequested?.Invoke("neow"), false, 44);
-            Button(content, _text.Get("query.domain.events"), 188, 104, 160, () => SourcePageRequested?.Invoke("events"), false, 44);
-            Button(content, _text.Get("query.domain.ancients"), 360, 104, 160, () => SourcePageRequested?.Invoke("ancient"), false, 44);
+            Text(content, _text.Get(PartyAncientsOnly ? "query.transform.party.help" : "query.transform.empty.help"), 16, 52, width - 32, 16, true);
+            if (!PartyAncientsOnly)
+            {
+                Button(content, _text.Get("query.domain.neow"), 16, 104, 160, () => SourcePageRequested?.Invoke("neow"), false, 44);
+                Button(content, _text.Get("query.domain.events"), 188, 104, 160, () => SourcePageRequested?.Invoke("events"), false, 44);
+            }
+            Button(content, _text.Get("query.domain.ancients"), PartyAncientsOnly ? 16 : 360, 104, 160,
+                () => SourcePageRequested?.Invoke("ancient"), false, 44);
             float emptyBottom = RenderSavedRequirements(content, width, RenderDormantTargets(content, width, 168, group));
             content.CustomMinimumSize = new(width, emptyBottom);
             _presentation.Section(content, 0, emptyBottom);
@@ -120,12 +134,15 @@ internal sealed partial class TransformationSearchEditor : Control
             return;
         }
         Text(content, _text.Get("query.transform.sources.title"), 16, 0, width - 272, 20);
+        bool variable = _sources.Any(source => group.TakenOver.Contains(source.Id) && VariesByOpening(source));
         var resultCount = Text(content, _text.Format("query.transform.total_cards",
-            _sources.Any(source => group.TakenOver.Contains(source.Id) && !SourceCount(source).HasValue) ? "—" : ResultCount(group).ToString()),
+            _sources.Any(source => group.TakenOver.Contains(source.Id) && !SourceCount(source).HasValue) ? "—" :
+                (variable ? "≤" : "") + ResultCount(group)),
             width - 240, 4, 224, 15, true);
         resultCount.HorizontalAlignment = HorizontalAlignment.Right;
-        Text(content, _text.Get("query.transform.sources.hint"), 16, 32, width - 32, 14, true);
-        float y = RenderSources(content, 64, group);
+        if (PartyAncientsOnly)
+            Text(content, _text.Get("query.transform.party.summary"), 16, 32, width - 32, 14, true);
+        float y = RenderSources(content, PartyAncientsOnly ? 64 : 36, group);
         if (!ActiveTakeovers(group).Any())
         {
             Text(content, _text.Get("query.transform.none_managed"), 16, y + 14, width - 32, 16, true);
@@ -154,7 +171,7 @@ internal sealed partial class TransformationSearchEditor : Control
                 () => { group.Objective = captured; Render(); }, group.Objective == index, 36);
             button.Name = "TransformationObjective" + index;
             button.AddThemeFontSizeOverride("font_size", 14);
-            SearchTooltip.Set(button, _text.Get(objectives[index] + "_tooltip"));
+            UiTooltip.Set(button, _text.Get(objectives[index] + "_tooltip"));
             x += segmentWidth + 8;
         }
         y += 46;
@@ -191,7 +208,8 @@ internal sealed partial class TransformationSearchEditor : Control
             y += Math.Max(1, (shown + (addTarget ? 1 : 0) + columns - 1) / columns) * (WorkspaceResultTile.CompactHeight + 14);
             if (group.Objective == 2)
             {
-                Text(content, _text.Format("query.transform.remaining_rare", Math.Max(0, ResultCount(group) - Math.Max(1, shown))),
+                Text(content, variable ? _text.Get("query.transform.remaining_rare_by_opening") :
+                    _text.Format("query.transform.remaining_rare", Math.Max(0, ResultCount(group) - Math.Max(1, shown))),
                     16, y, width - 32, 16, true);
                 y += 38;
             }
@@ -237,16 +255,20 @@ internal sealed partial class TransformationSearchEditor : Control
     internal bool OpenSource(string sourceId)
     {
         if (IsTakenOver(_seat, sourceId)) return true;
-        return SetSourceTakenOver(sourceId, true);
+        // The workbench selects and renders this page after applying the source.
+        return ApplySourceTakeover(sourceId, true, render: false);
     }
 
-    internal bool SetSourceTakenOver(string sourceId, bool enabled)
+    internal bool SetSourceTakenOver(string sourceId, bool enabled) =>
+        ApplySourceTakeover(sourceId, enabled, render: true);
+
+    private bool ApplySourceTakeover(string sourceId, bool enabled, bool render)
     {
         if (enabled && (!_sources.Any(source => source.Id == sourceId) || ConflictsWithAncientTakeover(sourceId))) return false;
         bool changed = enabled ? _draft.TakenOver.Add(sourceId) : _draft.TakenOver.Remove(sourceId);
         if (!changed) return true;
         TakeoverChanged?.Invoke(_seat, sourceId);
-        Render();
+        if (render) Render();
         return true;
     }
 
@@ -331,7 +353,7 @@ internal sealed partial class TransformationSearchEditor : Control
             button.ButtonPressed = takenOver;
             button.Disabled = conflicting;
             button.AccessibilityName = (takenOver ? "✓  " : "+  ") + name;
-            SearchTooltip.Set(button, _text.Get(takenOver ? "query.transform.sources.release" : "query.transform.sources.takeover"));
+            UiTooltip.Set(button, _text.Get(takenOver ? "query.transform.sources.release" : "query.transform.sources.takeover"));
             GameContentKind kind = source.Id.StartsWith("E.", StringComparison.Ordinal) ? GameContentKind.Event : GameContentKind.Relic;
             content.AddChild(new TextureRect
             {
@@ -342,7 +364,7 @@ internal sealed partial class TransformationSearchEditor : Control
             string origin = source.IsAncient ? "A" : source.Id.StartsWith("E.", StringComparison.Ordinal) ? "E" : "N";
             string stage = source.IsAncient && source.AncientAct > 0 ? _text.Format("query.ancient.act", source.AncientAct) + " · " : "";
             string? amount = SourceCount(source)?.ToString();
-            var count = Text(content, amount is null ? "—" : "×" + amount, 0, y + 8, 1, 16, true);
+            var count = Text(content, amount is null ? "—" : (VariesByOpening(source) ? "≤" : "×") + amount, 0, y + 8, 1, 16, true);
             count.Size = new(Mathf.Ceil(count.GetThemeFont("font").GetStringSize(count.Text, fontSize: 16).X) + 2, 28);
             count.AccessibilityName = _text.Get("query.transform.result_count") + " · " + (amount ?? "—");
             var caption = Text(content, origin + " · " + stage + name, 108, y + 2, width - 312, 16);
@@ -376,7 +398,8 @@ internal sealed partial class TransformationSearchEditor : Control
 
     private float RenderAncientPremises(Control content, float width, float y, TransformationSearchSource source)
     {
-        var premise = Text(content, _text.Get(source.AncientPremiseKey), 16, y + 6, width - 32, 15, true);
+        var premise = Text(content, _text.Get(VariesByOpening(source) ? "query.transform.ancient.premise.reward_opening" :
+            source.AncientPremiseKey), 16, y + 6, width - 32, 15, true);
         premise.Name = "TransformationAncientPremise";
         premise.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         premise.ClipText = false;

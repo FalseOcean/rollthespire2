@@ -90,7 +90,34 @@ internal static class PredictorMapStrokeRecognitionChecks
             Left1, new(0, true));
         Vector2[] jumps = [new(0, 300), new(200, 200), new(0, 100)];
         var one = PredictorMapStrokeRecognition.Recognize(Fixture(), Targets(), jumps, Start, new(1));
-        Check(!one.SequenceEqual([Left1, Right2, Left3]), "one Boots cannot authorize a two-jump gesture");
+        Check(one.SequenceEqual([Left1, Right2]), "an unaffordable second jump never reroutes the first one");
+        var extension = PredictorMapStrokeRecognition.Recognize(Fixture(), Targets(), jumps[1..], Start,
+            new(1), [Left1, Right2], out bool spent);
+        Check(spent && extension.SequenceEqual([Right2]), "a separate stroke spends only charges left after the authored prefix");
+        var depleted = PredictorMapStrokeRecognition.Recognize(Fixture(), Targets(), jumps, Start,
+            new(WingedBootsExhausted: true), [], out spent);
+        Check(spent && depleted.SequenceEqual([Left1]), "already exhausted Boots keep the connected part of a gesture");
+        var crowded = Targets().Select(t => t.Position == Left2 ? t with { Center = new(169, 208) } : t).ToArray();
+        var along = PredictorMapStrokeRecognition.Recognize(Fixture(), crowded, jumps, Start, new(1), [], out spent);
+        Check(spent && along.SequenceEqual([Left1, Right2]), "an incidental nearby edge cannot replace a clear turn to make the last jump affordable");
+        Vector2[] offset = [new(0, 300), new(192, 200), new(0, 100)];
+        foreach (var gesture in new[] { offset, offset.AsEnumerable().Reverse().ToArray() })
+        {
+            var recognized = PredictorMapStrokeRecognition.Recognize(Fixture(), crowded, gesture, Start, new(1), [], out spent);
+            Check(spent && recognized.SequenceEqual([Left1, Right2]),
+                "an offset turn keeps its authored landing and budget in both drawing directions");
+        }
+        var fromStart = PredictorMapStrokeRecognition.Recognize(Fixture(), crowded, [new(100, 400), .. offset],
+            null, new(1), [], out spent);
+        Check(spent && fromStart.SequenceEqual([Start, Left1, Right2]), "drawing through row zero keeps the start and stops at the unaffordable jump");
+        var afterPrefix = PredictorMapStrokeRecognition.Recognize(Fixture(), crowded, [offset[^1], offset[^2]],
+            null, new(1), [Start, Left1, Right2], out spent);
+        Check(spent && afterPrefix.SequenceEqual([Right2]), "continuing in reverse consumes the authored prefix without counting its start twice");
+        var unclear = PredictorMapStrokeRecognition.Recognize(Fixture(), Targets(),
+            [new(0, 300), new(200, 300), new(200, 200), new(0, 200), new(0, 100), new(200, 100), new(100, 0)],
+            Start, new(1), [], out spent);
+        Check(!spent && unclear.SequenceEqual([Boss]), "equal turns on both branches stay ambiguous with Boots available");
+        Expect(jumps.AsEnumerable().Reverse().ToArray(), [Left1, Right2], "reversed over-budget drawing keeps the same prefix", Start, new(1));
         var draft = new PredictorMapRouteDraft(Fixture(), Start, new(1));
         Check(draft.ApplyStroke(one, PredictorMapStrokeMode.Draw) != PredictorMapDraftEditResult.Invalid,
             "partial one-Boot consensus remains legal");

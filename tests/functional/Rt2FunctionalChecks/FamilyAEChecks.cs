@@ -7,6 +7,7 @@ using RolltheSpire2.Core.World.Beta109;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Compilation;
 using RolltheSpire2.Search.FamilyExecution;
@@ -36,6 +37,20 @@ internal static class FamilyAEChecks
   var empty=NeowSearchFilter.Empty;
   var darvContext = g.AncientEventContexts.First(c => c.AncientKey.Entry == "DARV");
   var pandora = new ModelKey("RELIC", "PANDORAS_BOX");
+  // Two separate relic identities can spell the same native catalog token.
+  // Re-observing one id, or observing a card with that name, is not ambiguous.
+  Beta109NamedOptionPoolSnapshot BoxBinding(bool exact, params ModelKey[] catalog) =>
+      ReflectionNeowEffectSnapshotAdapter.BuildBeta109AncientEventContexts(
+          g.Profile, g.OrderedActCatalog, [darvContext.AncientKey], true, authority.EffectAuthority,
+          catalog, exact, g.RunSeedRoot, true, authority.Character, 0, true, g.UnlockedCharacters, true)
+          .First(c => c.AncientKey == darvContext.AncientKey).Catalog!.Pools.Single(p => p.PoolId == "darv.valid.pandoras-box");
+  var same = BoxBinding(true, pandora, pandora, new("CARD", "PANDORAS_BOX"));
+  var alias = new ModelKey("RELIC", "PANDORASBOX");
+  if (!same.OrderExact || same.OrderedOptions.Single() != pandora ||
+      BoxBinding(true, alias).OrderedOptions.Single() != alias ||
+      BoxBinding(true, pandora, alias, pandora).OrderExact ||
+      BoxBinding(false, pandora).OrderExact)
+      throw new Exception("Ancient option identity must be unique in this observed relic catalog");
   var requiredBox = new ActModelKeySetFilter(darvContext.Act, new([], [pandora], []));
   var menuRequest = Request(empty with { AncientOptionFilters = [requiredBox] }).Model;
   var owners = g.AncientEventContexts.Where(c => c.Act == darvContext.Act).Select(c => c.AncientKey).Distinct().ToArray();
@@ -730,6 +745,25 @@ internal static class FamilyAEChecks
       partialProjection.FakeMerchantPrecision == PredictionPrecision.Exact, "independent event table capture");
   ulong[] roots=Enumerable.Range(0,64).Select(i=>Beta111Profile.Instance.ComputeRootSeed(Beta110SeedCodec.FormatOrdinal((ulong)i)))
    .Concat(new[]{0UL,ulong.MaxValue,1UL<<63,(1UL<<63)-1}).ToArray();
+  foreach (var owner in new[] { authorities[0], authorities[^1] })
+  foreach (int slot in new[] { 0, 2 })
+  foreach (ulong root in roots.Take(4))
+  {
+   var authority = Beta111EventResultAuthority.From(owner);
+   var all = Beta111EventResultProjector.Project(root, slot, authority);
+   for (int mask = 1; mask < 16; mask++)
+   {
+    var parts = (EventResultCatalogParts)(mask & 7);
+    bool colors = (mask & 8) != 0;
+    var selected = Beta111EventResultProjector.Project(root, slot, authority, parts, colors);
+    Check(selected.EvidenceCode == all.EvidenceCode &&
+        (!parts.HasFlag(EventResultCatalogParts.TrashGrab) || selected.TrashHeapGrabCard == all.TrashHeapGrabCard && selected.TrashGrabPrecision == all.TrashGrabPrecision) &&
+        (!parts.HasFlag(EventResultCatalogParts.TrashDive) || selected.TrashHeapDiveRelic == all.TrashHeapDiveRelic && selected.TrashDivePrecision == all.TrashDivePrecision) &&
+        (!parts.HasFlag(EventResultCatalogParts.FakeMerchant) || selected.FakeMerchantInventory.SequenceEqual(all.FakeMerchantInventory) && selected.FakeMerchantPrecision == all.FakeMerchantPrecision) &&
+        (!colors || selected.ColorfulOfferedColors.SequenceEqual(all.ColorfulOfferedColors) && selected.ColorfulPrecision == all.ColorfulPrecision),
+        "requested event observables retain the full projection's outcomes and individual precision");
+   }
+  }
   foreach(var authority in authorities)
   foreach(var conditions in cases)
   {

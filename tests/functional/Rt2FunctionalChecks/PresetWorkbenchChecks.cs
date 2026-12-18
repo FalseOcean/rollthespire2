@@ -341,7 +341,11 @@ internal static class PresetWorkbenchChecks
                 return (string)draft.GetType().GetField("Context")!.GetValue(draft)!;
             }
             object Field(string name) => typeof(QueryWorkbenchFrame).GetField(name, flags)!.GetValue(frame)!;
-            string[] DisplayedValues() => ((Godot.Label?[])Field("_expectationValues")).Select(label => label!.Text).ToArray();
+            string[] DisplayedValues()
+            {
+                var combined = (Godot.Label)Field("_combinedEstimate");
+                return [combined.Visible ? combined.Text : "", .. ((Godot.Label?[])Field("_expectationValues")).Select(label => label!.Text)];
+            }
             IEnumerable<string> LabelTexts(Godot.Node node) => node.GetChildren().SelectMany(child =>
                 child is Godot.Label label ? new[] { label.Text } : LabelTexts(child));
             string DisplayedFamilies() => string.Join("\n", LabelTexts((Godot.Node)Field("_familyRows")));
@@ -400,20 +404,22 @@ internal static class PresetWorkbenchChecks
 
             // Start from a genuinely completed preview, without invalidating it or
             // manually updating/polling between the real reveal and visible Open.
-            Check(completedValues[0].StartsWith("1 / ", StringComparison.Ordinal) && completedFamilies.Length > 0,
+            Check(completedValues[0].Contains("1 / ", StringComparison.Ordinal) && completedFamilies.Length > 0,
                 "Completed-preview reopen fixture displays a numeric probability and family readings");
             shell.CleanupForTopLevelClose();
             progress.RevealEpoch(epoch);
             shell.Open();
             var reopenedValues = DisplayedValues();
             var note = (Godot.Label)Field("_expectationNote");
-            Check(frame.IsVisibleInTree() && reopenedValues[0] != completedValues[0] && reopenedValues[1] == "—" && reopenedValues[2] == "—" &&
-                note.IsVisibleInTree() && note.Text.Length > 0 && Field("_previewEta") is null,
-                "Changed-environment actual reopen removes completed displayed probability and ETA before any update or poll");
+            var text = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13((string)Field("_language"));
+            Check(frame.IsVisibleInTree() && reopenedValues is ["", "—", "—"] && Field("_previewEta") is null,
+                "Changed-environment reopen clears probability, speed and ETA before any update or poll");
+            Check((bool)Field("_probabilityPending") && note.IsVisibleInTree() &&
+                note.Text == text.Get("workbench.awaiting_updated_estimates") && note.Text.Length > 0,
+                "Changed-environment reopen shows the pending estimate in the sidebar note");
             Check(((System.Collections.ICollection)Field("_familyEntries")).Count == 0 &&
-                ((Godot.Node)Field("_familyRows")).GetChildren().All(child => !child.Name.ToString().StartsWith("ConditionEstimate_", StringComparison.Ordinal)) &&
-                DisplayedFamilies().Length > 0 && DisplayedFamilies() != completedFamilies,
-                "Changed-environment actual reopen replaces old rendered family readings with a pending display before any update or poll");
+                ((Godot.Node)Field("_familyRows")).GetChildCount() == 0,
+                "Changed-environment reopen removes all previous family rows before any update or poll");
             Check(JsonSerializer.Serialize(frame.CaptureDraft().Query) == authoredQuery && newlyUnlocked.All(Catalog().CharacterCards.Contains),
                 "Completed-preview actual reopen retains authored conditions and shows the revealed card catalog");
             Check(Update(), "Completed-preview changed reopen admits the current probability request");
@@ -422,7 +428,7 @@ internal static class PresetWorkbenchChecks
             var revealedInputs = Field("_editorInputs");
             var revealedShared = (EditorRefreshContext)revealedInputs.GetType().GetField("_solo", flags)!.GetValue(revealedInputs)!;
             Check(((System.Collections.ICollection)Field("_familyEntries")).Count > 0 &&
-                DisplayedValues()[0].StartsWith("1 / ", StringComparison.Ordinal) &&
+                DisplayedValues()[0].Contains("1 / ", StringComparison.Ordinal) &&
                 ReferenceEquals(revealedRequest.Compiled.Context.Authority, revealedShared.Authority) &&
                 EditorContext().EndsWith($"/{revealedShared.Key}/{revealedShared.Authority.CatalogFingerprint}", StringComparison.Ordinal) &&
                 newlyUnlocked.All(k => revealedRequest.Compiled.Context.Authority.EffectAuthority!.CharacterRewardPool!.Any(c => c.CardKey == k)),

@@ -7,11 +7,13 @@ namespace RolltheSpire2.Core.World;
 
 internal enum UnknownRoomCategory { Event, Monster, Treasure, Shop, Elite }
 internal readonly record struct UnknownOddsSnapshot(float Monster, float Elite, float Treasure, float Shop);
-// Draws after the checkpoint, or after run creation for an offline preview.
-internal readonly record struct UnknownRoomCursor(int Draws, Beta109RngStateSnapshot? Checkpoint = null, UnknownOddsSnapshot? Odds = null);
+// Prior visits since this checkpoint, or since run creation offline. On a
+// tutorial run the first three visits do not spend a draw, even across Acts.
+internal readonly record struct UnknownRoomCursor(int PriorVisits, Beta109RngStateSnapshot? Checkpoint = null,
+    UnknownOddsSnapshot? Odds = null, bool DeadlyEvents = false, int TutorialRemaining = 0);
 internal enum JuzuRoomRule { None, ExcludeMonster, ExcludeMonsterAndElite }
 internal sealed record UnknownRoomObservation(int Ordinal, MapPosition? Position, UnknownRoomCategory Room,
-    bool ShopBlacklisted, float Roll, UnknownOddsSnapshot Before, UnknownOddsSnapshot After, int RngCounter);
+    bool ShopBlacklisted, float? Roll, UnknownOddsSnapshot Before, UnknownOddsSnapshot After, int RngCounter);
 internal sealed record UnknownRoomSequence(bool RouteBound, int PriorDraws, IReadOnlyList<UnknownRoomObservation> Steps);
 
 /// <summary>
@@ -20,6 +22,11 @@ internal sealed record UnknownRoomSequence(bool RouteBound, int PriorDraws, IRea
 /// </summary>
 internal static class OrdinaryUnknownRoomPredictor
 {
+    internal const int TutorialCount = 3;
+    internal static UnknownRoomCategory TutorialRoom(int visit) =>
+        visit is 1 or 2 ? UnknownRoomCategory.Event : visit == 3 ? UnknownRoomCategory.Monster
+        : throw new ArgumentOutOfRangeException(nameof(visit));
+
     internal static UnknownRoomSequence Baseline(string seed, int priorDraws, int count, IReadOnlySet<int>? shopBlockedAt = null)
         => Preview(seed, new UnknownRoomCursor(priorDraws), 0, count, shopBlockedAt, JuzuRoomRule.None);
 
@@ -100,10 +107,14 @@ internal static class OrdinaryUnknownRoomPredictor
         return new(true, priorDraws, Array.AsReadOnly(result.ToArray()));
     }
 
-    private sealed class Replay
+    internal sealed class Replay
     {
         private readonly Xoshiro256StarStar _rng;
-        private UnknownOddsSnapshot _odds = new(.1f, -1f, .02f, .03f);
+        private readonly bool _deadlyEvents;
+        private int _tutorialRemaining;
+        private UnknownOddsSnapshot _odds;
+        private static UnknownOddsSnapshot InitialOdds(bool deadlyEvents) =>
+            new(.1f, deadlyEvents ? .1f : -1f, .02f, .03f);
         internal int Counter => _rng.CallCount;
         internal Replay(string seed, UnknownRoomCursor cursor)
         {
@@ -115,20 +126,33 @@ internal static class OrdinaryUnknownRoomPredictor
                 if (!ProfileSeedRules.TryCanonicalizePredictionSeed(profile, seed, out string canonical, out string issue)) throw new ArgumentException(issue);
                 _rng = new Xoshiro256StarStar(profile.DeriveNamedStreamSeed(profile.ComputeRootSeed(canonical), "unknown_map_point"));
             }
-            _rng.Advance(cursor.Draws);
-            if (cursor.Odds is { } odds) _odds = odds;
+            _deadlyEvents = cursor.DeadlyEvents;
+            _odds = cursor.Odds ?? InitialOdds(_deadlyEvents);
+            int forced = Math.Min(cursor.TutorialRemaining, cursor.PriorVisits);
+            _tutorialRemaining = cursor.TutorialRemaining - forced;
+            _rng.Advance(cursor.PriorVisits - forced);
         }
-        private readonly bool _deadlyEvents;
         internal Replay(ulong rootHash, bool deadlyEvents)
         {
             _deadlyEvents = deadlyEvents;
-            if (deadlyEvents) _odds = _odds with { Elite = .1f };
+            _odds = InitialOdds(deadlyEvents);
             _rng = new Xoshiro256StarStar(Beta111Profile.Instance.DeriveNamedStreamSeed(rootHash, "unknown_map_point"));
         }
-        internal UnknownRoomObservation Roll(int ordinal, MapPosition? position, bool shopBlocked, JuzuRoomRule juzu)
+        internal UnknownRoomObservation Roll(int ordinal, MapPosition? position, bool shopBlocked, JuzuRoomRule juzu,
+            bool eventOnly = false)
         {
             var before = _odds;
+            if (_tutorialRemaining > 0)
+            {
+                var tutorial = TutorialRoom(TutorialCount - _tutorialRemaining + 1);
+                _tutorialRemaining--;
+                return new(ordinal, position, tutorial, shopBlocked, null, before, before, _rng.CallCount);
+            }
             float roll = _rng.NextFloat();
+            // Lantern Key and Golden Compass leave only Event in roomTypes.
+            // Vanilla spends the roll but freezes all excluded room odds.
+            if (eventOnly)
+                return new(ordinal, position, UnknownRoomCategory.Event, shopBlocked, roll, before, before, _rng.CallCount);
             bool monsterBlocked = juzu != JuzuRoomRule.None;
             float total = 0;
             UnknownRoomCategory room;

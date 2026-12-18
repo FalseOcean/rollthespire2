@@ -43,6 +43,14 @@ internal sealed record SeedLibraryContext(string GameVersion, RuntimeProfileId P
     public SeedSearchEnvironment? SearchEnvironment { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CustomRunSearchConfig? CustomRun { get; init; }
+
+    // Call only after matching bookmark identities. Preserve the editor's
+    // selected seat and explicit choices, but keep observations with their source.
+    internal SeedLibraryContext WithAutomaticSelectionsFrom(SeedLibraryContext original) => this with
+    {
+        Players = Players.Select((player, slot) => player.Selection?.Explicit == true ? player :
+            player with { Selection = original.Players[slot].Selection }).ToArray()
+    };
 }
 
 // A bookmark records the source attempt; reopening independently recomputes prediction.
@@ -66,6 +74,8 @@ internal sealed record SeedLibraryResultProvenance(bool IsUnverified, bool IsUnf
     public CustomOpeningAward[]? CustomOpening { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CombatRewardOpeningChoice[]? RewardOpenings { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CombatRewardHit[]? RewardHits { get; init; }
     public IReadOnlyList<PersistedMapRouteWitness> MapRouteWitnesses { get; init; } = [];
     private IReadOnlyList<PersistedTreasureSource> _treasureSources = [];
     public IReadOnlyList<PersistedTreasureSource> TreasureSources
@@ -83,14 +93,10 @@ internal sealed record SeedLibraryResultProvenance(bool IsUnverified, bool IsUnf
             ReplayEstimate = result.ReplayEstimate, MapSearch = result.MapSearch, SourceSeed = result.Seed, SourceEnvironmentFingerprint = origin?.EnvironmentFingerprint ?? "",
             SourceContextIdentity = result.Context is { } context ? SeedLibraryStore.ContextIdentity(result.Seed, context) : "",
             TreasureSources = result.TreasureSources.ToArray(), MapRouteWitnesses = result.MapRouteWitnesses.ToArray(),
-            CustomOpening = result.CustomOpening, RewardOpenings = result.RewardOpenings };
-    internal static SeedLibraryResultProvenance From(SearchCandidate result, SeedQueryAssociation? origin) => new(
-        result.IsUnverified, result.IsUnfiltered, result.ValidationDisposition, result.ValidationIssue,
-        result.SupportScope, origin?.QueryKey ?? "", origin?.SearchRecordId ?? "")
-        { TrialEvidence = result.ValidationDisposition == SearchDisposition.Match ? FavoriteTrialEvidence.Unaffected : FavoriteTrialEvidence.Unrecorded,
-            ReplayEstimate = result.Evaluation.ReplayEstimate, MapSearch = result.MapSearch, SourceSeed = result.Seed, SourceEnvironmentFingerprint = origin?.EnvironmentFingerprint ?? "",
-            TreasureSources = SearchResultProjection.TreasureSources(result), MapRouteWitnesses = MapRouteWitnessProjection.FromCandidate(result),
-            CustomOpening = SearchResultProjection.CustomOpening(result), RewardOpenings = SearchResultProjection.RewardOpenings(result) };
+            CustomOpening = result.CustomOpening, RewardOpenings = result.RewardOpenings, RewardHits = result.RewardHits };
+    internal static SeedLibraryResultProvenance From(SearchCandidate result, SeedQueryAssociation? origin) =>
+        From(SearchResultProjection.FromCandidate(result, ""), origin) with
+        { TrialEvidence = result.IsUnverified ? FavoriteTrialEvidence.Unrecorded : FavoriteTrialEvidence.Unaffected };
     internal SeedLibraryResultProvenance ForContext(string seed, SeedLibraryContext context) => this with
     {
         AppliesToCurrentContext = AppliesToCurrentContext &&
@@ -111,7 +117,7 @@ internal sealed record SeedLibraryEntry(string Id, SeedLibrarySource Source, str
     {
         string instructions = DeveloperDetails?.Instructions.Resolve(language) ?? "";
         return instructions.Length == 0 ? NoteFor(language) : string.Join("\n\n", new[] { NoteFor(language),
-            (language == "zh" ? "游玩说明\n" : "How to play\n") + instructions }.Where(s => !string.IsNullOrWhiteSpace(s)));
+            JsonUiTextProvider.CreateUi13(language).Format("library.how_to_play", instructions) }.Where(s => !string.IsNullOrWhiteSpace(s)));
     }
     public IReadOnlyList<string> QueryKeys { get; init; } = [];
     public IReadOnlyList<SeedQueryAssociation> QueryAssociations { get; init; } = [];
@@ -153,9 +159,9 @@ internal sealed class SeedLibraryStore
 
     public bool TryFind(string seed, SeedLibraryContext context, out SeedLibraryEntry entry)
     {
-        string key = Identity(seed, context);
-        entry = _user.FirstOrDefault(e => e.Context is not null && Identity(e.Seed, e.Context) == key)!;
-        return entry is not null;
+        int index = FindUserEntry(CanonicalSeed(seed, context.Profile), context);
+        entry = index < 0 ? null! : _user[index];
+        return index >= 0;
     }
 
     public SeedLibraryEntry Save(string seed, SeedLibraryContext context, string note, string? queryKey = null, SeedQueryAssociation? association = null, string? title = null,
@@ -177,11 +183,16 @@ internal sealed class SeedLibraryStore
         if (resultProvenance is { AppliesToCurrentContext: false }) { association = null; queryKey = null; queryIntent = null; }
         if (resultProvenance is { ValidationDisposition: not SearchDisposition.Match } && association is { Kind: SeedQueryAssociationKind.VerifiedFromSearch })
             association = association with { Kind = SeedQueryAssociationKind.UnverifiedFromSearch };
-        string key = Identity(canonical, savedContext);
-        int index = _user.FindIndex(e => e.Context is not null && Identity(e.Seed, e.Context) == key);
-        if (index >= 0 && resultProvenance is { SearchRecordId.Length: 0 } &&
-            _user[index].ResultProvenance is { SearchRecordId.Length: > 0 } original)
+        int index = FindUserEntry(canonical, savedContext);
+        if (index >= 0 && _user[index] is { ResultProvenance: { } original, Context: { } previous } &&
+            (resultProvenance is null || resultProvenance.SearchRecordId.Length == 0 && original.SearchRecordId.Length > 0))
+        {
             resultProvenance = original;
+            // Automatic picks do not distinguish bookmarks. When a one-off
+            // check adds a link, keep the original result and its picks together.
+            if (original.AppliesToCurrentContext)
+                savedContext = savedContext.WithAutomaticSelectionsFrom(previous);
+        }
         string id = index >= 0 ? _user[index].Id : "user:" + Guid.NewGuid().ToString("N");
         var queries = index >= 0 ? new Dictionary<string, JsonElement>(_user[index].SavedQueries) : new();
         if ((association?.QueryKey ?? queryKey) is { Length: > 0 } keyForIntent && queryIntent is not null)
@@ -430,8 +441,20 @@ internal sealed class SeedLibraryStore
         return canonical;
     }
 
+    private int FindUserEntry(string canonical, SeedLibraryContext context)
+    {
+        // Save and Read both canonicalize user entry seeds. Only equal seeds can
+        // refer to the same favorite; their full context still decides identity.
+        string key = IdentityContext(context);
+        return _user.FindIndex(entry => entry.Seed == canonical && entry.Context is { } saved &&
+            IdentityContext(saved) == key);
+    }
+
     private static string Identity(string seed, SeedLibraryContext context) =>
-        CanonicalSeed(seed, context.Profile) + "\n" + JsonSerializer.Serialize(context with
+        CanonicalSeed(seed, context.Profile) + "\n" + IdentityContext(context);
+
+    private static string IdentityContext(SeedLibraryContext context) =>
+        JsonSerializer.Serialize(context with
         {
             SelectedSlot = 0,
             Players = context.Players.Select(player => player with
@@ -508,6 +531,16 @@ internal sealed class DeveloperSeedLibraryProvider
                 if (chineseTexts is not null && englishTexts is not null)
                     text = ApplyBundledTexts(text, id, chineseTexts, englishTexts);
                 var entry = SeedLibraryStore.Read(text, SeedLibrarySource.Developer, id);
+                if (chineseTexts is not null && englishTexts is not null && entry.DeveloperDetails is { } details)
+                    entry = entry with
+                    {
+                        DeveloperDetails = details with
+                        {
+                            Title = details.Title.WithTranslations("seed_recommendations", id, "title"),
+                            Description = details.Description.WithTranslations("seed_recommendations", id, "description"),
+                            Instructions = details.Instructions.WithTranslations("seed_recommendations", id, "instructions")
+                        }
+                    };
                 if (!ids.Add(id)) throw new InvalidDataException("SeedLibraryDeveloperDuplicateId");
                 entries.Add(entry);
             }

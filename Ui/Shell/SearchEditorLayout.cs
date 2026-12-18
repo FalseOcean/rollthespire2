@@ -13,6 +13,15 @@ internal sealed class SearchEditorLayout
     internal void Section(Control host, float top, float bottom, string? caption = null)
         => _sections.Add(new(host, top, bottom, caption));
 
+    internal static Panel Group(Control host, float top)
+    {
+        var panel = new Panel { Name = "SearchConditionGroup", Position = new(0, top),
+            MouseFilter = Control.MouseFilterEnum.Ignore };
+        panel.AddThemeStyleboxOverride("panel", WorkspacePalette.MainPanel.ContentBox());
+        host.AddChild(panel);
+        return panel;
+    }
+
     internal void Finish()
     {
         var palette = WorkspacePalette.MainPanel;
@@ -36,11 +45,7 @@ internal sealed class SearchEditorLayout
                 float bottom = Math.Max(section.Top + 20, Math.Min(section.Bottom, host.CustomMinimumSize.Y));
                 var members = content.Where(item => item.Position.Y >= section.Top && item.Position.Y < section.Bottom).ToArray();
                 float height = bottom - section.Top + captionHeight + 16;
-                var surface = palette.ContentBox();
-                var panel = new Panel { Name = "SearchConditionGroup", Position = new(0, top),
-                    MouseFilter = Control.MouseFilterEnum.Ignore };
-                panel.AddThemeStyleboxOverride("panel", surface);
-                host.AddChild(panel);
+                var panel = Group(host, top);
                 if (section.Caption is not null)
                 {
                     var title = palette.Label(section.Caption, 15, true);

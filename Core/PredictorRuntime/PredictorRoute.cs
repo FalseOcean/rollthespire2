@@ -21,6 +21,9 @@ internal sealed record ContinueVictory : PredictorInput;
 internal sealed partial class PredictorRun
 {
     internal ImmutableArray<PredictorRoute> Routes { get; private set; } = [];
+    private PredictorRoute? _liveMapPreviewRoute;
+
+    private bool UsesLiveMapTravel(int act) => _preview.Settings.LiveMapRouteAct == act;
     // A saved route is the player's commitment. A later inventory or map
     // change can make its unvisited suffix illegal without corrupting the
     // checkpoint; the UI must ask for a replacement before travel.
@@ -114,6 +117,20 @@ internal sealed partial class PredictorRun
         _routeRedrawUndo = previous;
     }
 
+    // This intent belongs to a disposable map forecast. Travel is validated on
+    // the private forecast run once the departure room's choices have settled.
+    internal void SetLiveMapPreviewRoute(int act, ImmutableArray<MapPosition> points)
+    {
+        var visited = Working.Maps.FirstOrDefault(m => m.Act == act)?.Visited ?? [];
+        if (act != Working.Position.Act || points.IsDefault ||
+            !IsRouteShapeValid(RouteMap(act), points, visited, requireBoss: false))
+            throw new ArgumentException("PredictorLiveMapPreviewRouteInvalid");
+        var route = new PredictorRoute(act, points);
+        Routes = Routes.RemoveAll(existing => existing.Act == act).Add(route);
+        _liveMapPreviewRoute = route;
+        PlannedNodes = PlansForRoutes(PlannedNodes);
+    }
+
     internal void AdvanceRoute(CancellationToken token = default)
     {
         RequireRouteSimulation();
@@ -185,7 +202,7 @@ internal sealed partial class PredictorRun
             }
         }
         var route = Routes.SingleOrDefault(r => r.Act == act) ?? throw new InvalidOperationException("PredictorRouteNotSelected");
-        if (!IsLegalRoute(map.Map, route.Points, map.Visited, requireBoss: !_preview.Settings.AcceptsPrefixes))
+        if (!UsesLiveMapTravel(act) && !IsLegalRoute(map.Map, route.Points, map.Visited, requireBoss: !_preview.Settings.AcceptsPrefixes))
             throw new InvalidOperationException("PredictorRouteNeedsReplan:Act" + act);
         int ordinal = map.Visited.IsEmpty ? 0 : route.Points.IndexOf(map.Visited[^1]) + 1;
         if (!map.Visited.IsEmpty && ordinal == 0) throw new InvalidOperationException("PredictorRouteMissingCurrentPoint");

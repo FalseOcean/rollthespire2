@@ -41,6 +41,7 @@ internal sealed partial class SeedLibraryCanvas : Control
     private Action? _confirmed;
     private Control? _returnFocus;
     private IGameContentNameResolver _names = RuntimeGameContentNameResolver.Create("zh");
+    private IUiTextProvider _labels = JsonUiTextProvider.CreateUi13("zh");
     private string _language = "zh";
     private bool _updatingFilter;
 
@@ -51,14 +52,15 @@ internal sealed partial class SeedLibraryCanvas : Control
         _currentGameVersion = RecordDisplayEnvironment.ParseVersion(gameVersion ?? RolltheSpire2.Bootstrap.RuntimeAuthorityEnvironment.Current.Authority.GameVersion);
         _cardCollections = cardCollections;
         _store = store ?? throw new ArgumentNullException(nameof(store));
-        _language = language == "en" ? "en" : "zh";
+        _language = UiLanguages.Normalize(language);
+        _labels = JsonUiTextProvider.CreateUi13(_language);
         Name = "SeedLibraryCanvas";
         FocusMode = FocusModeEnum.All;
         Theme = MainPanelTheme.Create();
         var body = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         AddChild(body); body.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        body.AddThemeConstantOverride("separation", 16);
-        _title = _palette.Label("", 28); body.AddChild(_title);
+        body.AddThemeConstantOverride("separation", 12);
+        _title = _palette.Label("", 28, heading: true);
         _receipt = Text("", 17, true);
         _receiptRow.AddThemeConstantOverride("separation", 12);
         body.AddChild(_receiptRow); _receiptRow.AddChild(_receipt);
@@ -78,30 +80,31 @@ internal sealed partial class SeedLibraryCanvas : Control
         _loadNoticeCopy = AddAction(_loadNoticeRow, "", () => DisplayServer.ClipboardSet(_loadEvidence));
         _loadNoticeCopy.Name = "LibraryLoadIssueCopy";
         var split = new HBoxContainer { Name = "LibrarySplit", SizeFlagsVertical = SizeFlags.ExpandFill };
-        split.AddThemeConstantOverride("separation", 24); body.AddChild(split);
-        var listPanel = new PanelContainer { Name = "LibraryListPanel", CustomMinimumSize = new(316, 0), SizeFlagsVertical = SizeFlags.ExpandFill };
-        listPanel.AddThemeStyleboxOverride("panel", _palette.ContentBox(0));
+        split.AddThemeConstantOverride("separation", 16); body.AddChild(split);
+        var listPanel = _palette.InformationPanel(12, 12);
+        listPanel.Name = "LibraryListPanel";
+        listPanel.CustomMinimumSize = new(324, 0);
+        listPanel.SizeFlagsHorizontal = SizeFlags.Fill;
+        listPanel.SizeFlagsVertical = SizeFlags.ExpandFill;
         var listColumn = new VBoxContainer(); listColumn.AddThemeConstantOverride("separation", 10); listPanel.AddChild(listColumn);
-        listColumn.AddChild(_filter); _filter.TextChanged += _ => { if (!_updatingFilter) RefreshEntries(); };
+        listColumn.AddChild(_filter); _filter.TextChanged += _ => { if (!_updatingFilter) RefreshFilteredEntries(); };
         var scroll = new ScrollContainer { Name = "LibraryListScroll", SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
-        listColumn.AddChild(scroll); scroll.AddChild(_entries); split.AddChild(listPanel);
+        scroll.FollowFocus = true;
+        listColumn.AddChild(scroll); WorkspacePalette.AddScrollContent(scroll, _entries); split.AddChild(listPanel);
         _entries.AddThemeConstantOverride("separation", 6);
-        var detailPanel = new PanelContainer { Name = "LibraryDetailPanel", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        var detailStyle = _palette.ContentBox();
-        detailStyle.ContentMarginLeft = detailStyle.ContentMarginRight = 22;
-        detailStyle.ContentMarginTop = detailStyle.ContentMarginBottom = 20;
-        detailPanel.AddThemeStyleboxOverride("panel", detailStyle);
-        var detailColumn = new VBoxContainer(); detailColumn.AddThemeConstantOverride("separation", 18);
+        var detailPanel = _palette.InformationPanel(20, 16);
+        detailPanel.Name = "LibraryDetailPanel";
+        var detailColumn = new VBoxContainer(); detailColumn.AddThemeConstantOverride("separation", 12);
         detailPanel.AddChild(detailColumn);
         detailColumn.AddChild(_detailHeader); detailColumn.AddChild(_detailScroll); detailColumn.AddChild(_detailFooter);
-        _detailScroll.AddChild(_detail); split.AddChild(detailPanel);
+        WorkspacePalette.AddScrollContent(_detailScroll, _detail); split.AddChild(detailPanel);
         _detail.AddThemeConstantOverride("separation", 16);
         Refresh(_language);
     }
 
     public event Action<SeedLibraryEntry>? OpenRequested;
     internal event Action<SeedLibraryEntry, PersistedSearchResult>? OpenRecheckedFavoriteRequested;
-    internal Func<SearchEnvironmentSignature>? CaptureManualEnvironment { get; set; }
+    internal Func<RolltheSpire2.Search.Contracts.SeedSearchEnvironment?, SearchEnvironmentSignature>? CaptureManualEnvironment { get; set; }
     public event Action<bool>? ModalChanged;
     public event Action<string>? ReceiptShown;
 
@@ -118,7 +121,7 @@ internal sealed partial class SeedLibraryCanvas : Control
             catch (Exception ex)
             {
                 RecordLibraryIssue(ex, "SaveFavorite");
-                _note.ShowIssue(T("收藏未保存。可重试，或先复制标题和备注。", "Favorite not saved. Retry or copy your title and notes first."));
+                _note.ShowIssue(_labels.Get("library.favorite.save_failed"));
             }
         };
         _confirmation.Cancelled += () => { _confirmed = null; EndModal(); };
@@ -132,21 +135,27 @@ internal sealed partial class SeedLibraryCanvas : Control
 
     public void Refresh(string language)
     {
-        _language = language == "en" ? "en" : "zh";
+        _language = UiLanguages.Normalize(language);
+        _labels = JsonUiTextProvider.CreateUi13(_language);
         _names = RuntimeGameContentNameResolver.Create(_language);
-        _title.Text = T("资料库", "Library");
+        _title.Text = _labels.Get("library.library");
         _issueExpand.Text = IssueText(_issueDetails.Visible ? "issues.hide_details" : "issues.details");
         _issueCopy.Text = IssueText("issues.copy");
         _loadNoticeCopy.Text = _issueCopy.Text;
-        RefreshHistoryToolbar();
         RefreshEntries();
     }
 
     public void RefreshEntries()
     {
         if (_retired) return;
-        _planNeeded = true;
         RefreshHistoryToolbar();
+        RefreshFilteredEntries();
+    }
+
+    private void RefreshFilteredEntries()
+    {
+        if (_retired) return;
+        _planNeeded = true;
         RequestPresentation(refreshList: true);
     }
 
@@ -166,15 +175,15 @@ internal sealed partial class SeedLibraryCanvas : Control
                 FindRecordedEnvironment(receipt.SearchRecordId, receipt.SourceQueryKey, receipt.SourceEnvironmentFingerprint) is { } observed)
                 receipt = receipt with { RecordedEnvironment = observed.Snapshot() };
             var manualEnvironment = !duplicate && (receipt?.AppliesToCurrentContext == false || receipt is null && key is null && intent is null)
-                ? CaptureManualEnvironment?.Invoke() ?? _historyStore?.Environment : null;
+                ? CaptureManualEnvironment?.Invoke(context.SearchEnvironment) ?? _historyStore?.Environment : null;
             var saved = _store.Save(seed, context, value, queryKey, association, title, receipt, intent, manualEnvironment);
             _selectedSeed = saved.Id;
             RefreshEntries();
-            ShowReceipt(duplicate ? T("收藏信息已更新。", "Favorite information updated.") : T("已加入我的收藏。", "Added to My favorites."));
+            ShowReceipt(duplicate ? _labels.Get("library.favorite_information_updated") : _labels.Get("library.added_to_my_favorites"));
         };
         BeginModal();
-        _note.Open(_language, T("收藏种子", "Favorite seed"), seed + "\n" + FormatContext(context), note,
-            duplicate ? T("已有相同种子与上下文的收藏。保存会更新它的标题和备注。", "This seed and context are already saved. Saving updates its title and notes.") : "",
+        _note.Open(_language, _labels.Get("library.favorite_seed"), seed + "\n" + FormatContext(context), note,
+            duplicate ? _labels.Get("library.favorite.duplicate") : "",
             duplicate ? existing.Title : initialTitle ?? "");
     }
 
@@ -227,9 +236,9 @@ internal sealed partial class SeedLibraryCanvas : Control
     {
         if (_selectedSeed.Length == 0 || entries.Count == 0)
         {
-            EmptyDetail(HasCurrentView
-                ? T("此范围内没有符合筛选的收藏。", "No favorites match the filters in this range.")
-                : T("从搜索结果或种子分析中收藏种子，就能在这里查看。", "Favorite seeds from search results or seed analysis to keep them here."));
+            EmptyDetail(HasCurrentView && !ShowOlderFavorites
+                ? _labels.Get("library.favorite.empty_range")
+                : _labels.Get("library.favorite.empty"));
             return;
         }
         var selected = entries.Single(e => e.Id == _selectedSeed);
@@ -238,37 +247,40 @@ internal sealed partial class SeedLibraryCanvas : Control
         bool current = HasCurrentView;
         var match = current ? FavoriteMatch(selected) : null;
         string version = FavoriteVersion(selected);
-        var actions = DetailHeading(selected.DisplayTitle,
-            selected.DisplayTitle == selected.Seed ? version : selected.Seed + " · " + version);
-        AddAction(actions, T("复制种子", "Copy seed"), () => CopySeed(selected.Seed)).Name = "CopyFavorite";
-        var predict = AddAction(actions, T("按当前规则预测", "Predict with current rules"), () =>
+        string caption = selected.DisplayTitle == selected.Seed ? version : selected.DisplayTitle + " · " + version;
+        if (selected.Context is { } roster)
+            caption += " · " + string.Join(" / ", roster.Players.OrderBy(p => p.Slot)
+                .Select(p => _names.Resolve(p.Character, GameContentKind.Character))) + $" · A{roster.Ascension}";
+        var actions = DetailHeading(selected.Seed, caption);
+        AddAction(actions, _labels.Get("library.copy_seed"), () => CopySeed(selected.Seed)).Name = "CopyFavorite";
+        var predict = AddAction(actions, _labels.Get("integration.analyze"), () =>
         {
             if (match is not null) OpenRecheckedFavoriteRequested?.Invoke(selected, match);
             else OpenRequested?.Invoke(selected);
         }, true);
         predict.Name = "PredictFavorite"; predict.Disabled = match is not null ? match.Context is null : !selected.CanOpen;
         var management = ManagementActions();
-        AddAction(management, T("编辑信息", "Edit information"), () => EditNote(selected)).Name = "EditFavorite";
+        AddAction(management, _labels.Get("library.edit_information"), () => EditNote(selected)).Name = "EditFavorite";
         AddDeleteAction(management, () => ConfirmRemove(selected)).Name = "DeleteFavorite";
         if (predict.Disabled)
             _detail.AddChild(Text(IssueText("issues.saved_seed_context_unavailable"), 16, true));
         if (!string.IsNullOrWhiteSpace(selected.Note)) _detail.AddChild(Text(selected.Note, 20));
-        if (current) AddFavoriteChecks(selected);
+        if (current) AddFavoriteChecks(selected, match);
         if (!AddOriginalRecordToggle(management, selected.Id)) return;
         if (selected.Context is { } context) _detail.AddChild(Text(FormatContext(context), 17, true));
         if (selected.ResultProvenance is { } provenance)
         {
             var text = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13(_language);
-            _detail.AddChild(Text(T("历史搜索来源；重新预测不代表再次通过原查询。", "Historical search source; prediction does not revalidate the original query."), 16));
+            _detail.AddChild(Text(_labels.Get("library.favorite.history_source"), 16));
             if (provenance.SourceSeed.Length > 0)
-                _detail.AddChild(Text(T("来源种子：", "Source seed: ") + provenance.SourceSeed, 16));
+                _detail.AddChild(Text(_labels.Format("library.source_seed", provenance.SourceSeed), 16));
             if (!provenance.AppliesToCurrentContext)
-                _detail.AddChild(Text(T("此收藏的种子或配置已改变；原结果仅作历史记录。", "This favorite's seed or configuration has changed; the original result is historical only."), 16, true));
+                _detail.AddChild(Text(_labels.Get("library.favorite.changed"), 16, true));
             _detail.AddChild(Text(text.Get(SearchResultValidationDisplay.StatusKey(provenance)), 18, true));
             SearchResultValidationDisplay.AddReason(_detail, provenance, _palette, text);
         }
         else if (selected.QueryKeys.Count > 0 || selected.QueryAssociations.Count > 0)
-            _detail.AddChild(Text(T("收藏时未记录筛选结论。", "No verdict was recorded when this seed was saved."), 16, true));
+            _detail.AddChild(Text(_labels.Get("library.favorite.no_verdict"), 16, true));
         AddBookmarkSource(selected);
     }
 
@@ -278,7 +290,7 @@ internal sealed partial class SeedLibraryCanvas : Control
     {
         var record = (_section, id);
         bool expanded = _expandedOriginal == record;
-        var button = AddAction(actions, expanded ? T("收起原记录", "Hide original record") : T("原记录", "Original record"), () =>
+        var button = AddAction(actions, expanded ? _labels.Get("library.hide_original_record") : _labels.Get("library.original_record"), () =>
         {
             _expandedOriginal = expanded ? null : record;
             RequestPresentation(refreshList: false);
@@ -295,17 +307,17 @@ internal sealed partial class SeedLibraryCanvas : Control
     }
 
     private string SavedVersion(string? version) =>
-        string.IsNullOrWhiteSpace(version) ? T("版本未记录", "Version unrecorded") : version;
+        string.IsNullOrWhiteSpace(version) ? _labels.Get("library.version_unrecorded") : version;
 
     private void EditNote(SeedLibraryEntry entry)
     {
         if (_note is null) return;
         _saveInformation = (title, value) =>
         {
-            _store.UpdateInformation(entry.Id, title, value); RefreshEntries(); ShowReceipt(T("收藏信息已保存。", "Favorite information saved."));
+            _store.UpdateInformation(entry.Id, title, value); RefreshEntries(); ShowReceipt(_labels.Get("library.favorite_information_saved"));
         };
         BeginModal();
-        _note.Open(_language, T("编辑信息", "Edit information"), entry.Seed + "\n" + (entry.Context is { } context ? FormatContext(context) : ""), entry.Note, seedTitle: entry.Title);
+        _note.Open(_language, _labels.Get("library.edit_information"), entry.Seed + "\n" + (entry.Context is { } context ? FormatContext(context) : ""), entry.Note, seedTitle: entry.Title);
     }
 
     private void ConfirmRemove(SeedLibraryEntry entry)
@@ -321,24 +333,24 @@ internal sealed partial class SeedLibraryCanvas : Control
             catch (Exception error)
             {
                 RecordLibraryIssue(error, "RemoveFavorite");
-                ShowIssue(T("未能移除收藏。请重新打开资料库后重试。", "Could not remove the favorite. Reopen the Library and try again."), error.ToString());
+                ShowIssue(_labels.Get("library.favorite.remove_failed"), error.ToString());
             }
         };
         BeginModal();
-        _confirmation.Open(T("移除收藏", "Remove favorite"), T($"确认移除种子 {entry.Seed} 和它的备注？", $"Remove seed {entry.Seed} and its note?"), T("移除", "Remove"), T("取消", "Cancel"));
+        _confirmation.Open(_labels.Get("library.remove_favorite"), _labels.Format("library.remove_seed_and_its_note", entry.Seed), _labels.Get("library.remove"), _labels.Get("library.cancel"));
     }
 
     private string FormatContext(SeedLibraryContext context)
     {
-        string mode = context.Mode == WorldGameMode.Multiplayer ? T($"多人 · {context.Players.Count} 人", $"Party · {context.Players.Count} players") : T("单人", "Solo");
+        string mode = context.Mode == WorldGameMode.Multiplayer ? _labels.Format("library.party_players", context.Players.Count) : _labels.Get("library.solo");
         string roster = string.Join(" / ", context.Players.Select(p => $"P{p.Slot + 1} {_names.Resolve(p.Character, GameContentKind.Character)}"));
         return $"{mode} · A{context.Ascension} · {roster} · {context.GameVersion}" + SearchEnvironmentSuffix(context.SearchEnvironment);
     }
 
     private string SearchEnvironmentSuffix(RolltheSpire2.Search.Contracts.SeedSearchEnvironment? environment) => environment switch
     {
-        RolltheSpire2.Search.Contracts.SeedSearchEnvironment.Ordinary => T(" · 普通环境", " · Ordinary environment"),
-        RolltheSpire2.Search.Contracts.SeedSearchEnvironment.Compatible => T(" · 兼容环境", " · Compatible environment"),
+        RolltheSpire2.Search.Contracts.SeedSearchEnvironment.Ordinary => _labels.Get("library.vanilla_fully_unlocked"),
+        RolltheSpire2.Search.Contracts.SeedSearchEnvironment.Compatible => _labels.Get("library.live_content"),
         _ => ""
     };
 
@@ -359,14 +371,15 @@ internal sealed partial class SeedLibraryCanvas : Control
 
     private Button AddAction(Control parent, string text, Action action, bool primary = false)
     {
-        Button button = _palette.Button(text, primary); button.CustomMinimumSize = new Vector2(96, 42);
-        if (!primary) button.AddThemeStyleboxOverride("normal", _palette.Box(_palette.Canvas, _palette.Line, 1));
+        Button button = _palette.Button(text, primary, inset: !primary);
+        button.CustomMinimumSize = new Vector2(96, 38);
+        if (primary) _palette.ApplyCandidateSurface(button);
         button.AddThemeFontSizeOverride("font_size", 16); button.Pressed += action; parent.AddChild(button); return button;
     }
 
     private Button AddDeleteAction(Control parent, Action action)
     {
-        var button = AddAction(parent, T("删除", "Delete"), action);
+        var button = AddAction(parent, _labels.Get("library.delete"), action);
         MainPanelTheme.ApplyButton(button, Ui1ButtonRole.Danger);
         button.AddThemeFontSizeOverride("font_size", 16); return button;
     }
@@ -374,16 +387,16 @@ internal sealed partial class SeedLibraryCanvas : Control
     private HBoxContainer DetailHeading(string title, string context, IReadOnlyList<SearchPresetVisualIconRef>? icons = null)
     {
         var stack = new VBoxContainer { Name = "LibraryHeadingStack", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        stack.AddThemeConstantOverride("separation", 16);
+        stack.AddThemeConstantOverride("separation", 10);
         _detailHeader.AddChild(stack);
         var information = new VBoxContainer { Name = "LibraryHeadingInformation", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        information.AddThemeConstantOverride("separation", 12); stack.AddChild(information);
+        information.AddThemeConstantOverride("separation", 6); stack.AddChild(information);
         var titleRow = new HBoxContainer(); titleRow.AddThemeConstantOverride("separation", 12); information.AddChild(titleRow);
         if (icons is not null) AddPresetIcons(titleRow, icons, 40);
-        var heading = Text(title, 27); heading.Name = "LibraryDetailTitle";
+        var heading = Text(title, 23); heading.Name = "LibraryDetailTitle";
         heading.MaxLinesVisible = 2; heading.ClipText = true;
         heading.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-        titleRow.AddChild(heading); information.AddChild(Text(context, 17, true));
+        titleRow.AddChild(heading); information.AddChild(Text(context, 15, true));
         // The fixed header keeps actions reachable; only overflowing names are
         // repeated in full in the existing scrollable detail content.
         var fullTitle = Text(title, 20); fullTitle.Name = "LibraryFullTitle";
@@ -432,8 +445,9 @@ internal sealed partial class SeedLibraryCanvas : Control
         UpdateSelectedRow();
         RequestPresentation(refreshList: false);
     }
-    private void EmptyDetail(string message) => _detail.AddChild(Text(string.IsNullOrWhiteSpace(_filter.Text) ? message : T("没有找到匹配的记录。", "No matching entries."), 19, true));
-    private void AddListItem(string id, string title, string context, bool selected, Action action, IReadOnlyList<SearchPresetVisualIconRef>? icons = null)
+    private void EmptyDetail(string message) => _detail.AddChild(Text(string.IsNullOrWhiteSpace(_filter.Text) ? message : _labels.Get("library.no_matching_entries"), 19, true));
+    private void AddListItem(string id, string title, string context, bool selected, Action action, IReadOnlyList<SearchPresetVisualIconRef>? icons = null,
+        WorkbenchSearchDraft? history = null, SeedLibraryContext? favorite = null)
     {
         var button = _palette.Button(""); ApplyListItemState(button, selected); button.Name = "LibraryItem" + _entries.GetChildCount();
         button.SetMeta("entry_id", id); button.SetMeta("selected", selected);
@@ -442,6 +456,8 @@ internal sealed partial class SeedLibraryCanvas : Control
         row.AddThemeConstantOverride("separation", 10);
         button.AddChild(row); row.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         row.OffsetLeft = row.OffsetTop = 12; row.OffsetRight = row.OffsetBottom = -12;
+        if (favorite is not null)
+            AddPortraits(row, favorite.Players.OrderBy(p => p.Slot).Select(p => p.Character), favorite.Players.Count > 2 ? 20 : 26);
         if (icons is { Count: > 0 })
         {
             var iconRow = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore, SizeFlagsVertical = SizeFlags.ShrinkCenter };
@@ -452,8 +468,22 @@ internal sealed partial class SeedLibraryCanvas : Control
         }
         var column = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore, SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ShrinkCenter };
         row.AddChild(column);
-        foreach (var label in new[] { _palette.Label(title, 18), _palette.Label(context.Replace("\n", " · "), 14, true) })
-        { label.MouseFilter = MouseFilterEnum.Ignore; label.ClipText = true; label.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis; column.AddChild(label); }
+        void Caption(string value, int size, bool secondary)
+        {
+            var label = _palette.Label(value, size, secondary);
+            label.MouseFilter = MouseFilterEnum.Ignore;
+            label.ClipText = true;
+            label.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
+            column.AddChild(label);
+        }
+        Caption(title, 18, false);
+        if (history is null) Caption(context.Replace("\n", " · "), 14, true);
+        else
+        {
+            row.OffsetTop = 8;
+            row.OffsetBottom = -8;
+            AddHistoryPreview(column, history);
+        }
         long version = _listVersion;
         button.Pressed += () =>
         {
@@ -493,17 +523,16 @@ internal sealed partial class SeedLibraryCanvas : Control
         try
         {
             DisplayServer.ClipboardSet(seed);
-            ShowReceipt(T("已复制种子。", "Seed copied."));
+            ShowReceipt(_labels.Get("library.seed_copied"));
         }
         catch (Exception error)
         {
             RecordLibraryIssue(error, "CopySeed");
-            ShowIssue(T("未能复制种子。请重试。", "Could not copy the seed. Try again."), error.ToString());
+            ShowIssue(_labels.Get("library.copy_failed"), error.ToString());
         }
     }
     private void RecordLibraryIssue(Exception error, string stage) =>
         Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(error, "LibraryOperationFailed",
             nameof(SeedLibraryCanvas), stage, "issues.library_failed");
     private string IssueText(string key) => JsonUiTextProvider.CreateUi13(_language).Get(key);
-    private string T(string zh, string en) => _language == "zh" ? zh : en;
 }

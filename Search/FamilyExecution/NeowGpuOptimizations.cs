@@ -35,16 +35,21 @@ internal readonly record struct NeowGpuOptimizations(bool LeafyLazy = false, boo
     internal NeowGpuOptimizations Applicable(NeowFamilyGpuPlan plan, bool compact, bool ordinary = true)
     {
         if (!ordinary || plan.IsMultiplayer) return default;
-        bool suffixProducts = SuffixProducts && GpuPrefix && !compact && plan.UsesStagedDense && plan.UsesChildShuffle;
+        // The joint N+event shader also needs the event draw from this root.
+        bool direct = !compact && plan.EventFirstDraw is null && plan.UseDirectFirstDraw;
+        bool gpuPrefix = GpuPrefix && !compact && (plan.UsesStagedDense || direct);
+        bool suffixProducts = SuffixProducts && gpuPrefix && plan.UsesChildShuffle;
         bool curseFirst = CurseFirst && !compact && NeowInternalFilterOrder.Compile(plan).Enabled;
-        bool firstDrawCheckpoint = LeafyStrikeCheckpoint && suffixProducts && plan.Meta[67] == 1 && LeafyLazy && DrawIntervals &&
-            NeowFamilyGpuExecutor.CompileOfferInterval(plan) is not null &&
+        bool offer = suffixProducts && plan.UsesStagedDense && plan.Meta[67] == 1 && DrawIntervals &&
+            NeowFamilyGpuExecutor.CompileOfferInterval(plan) is not null;
+        bool firstDrawCheckpoint = LeafyStrikeCheckpoint && offer && LeafyLazy &&
             NeowFamilyGpuExecutor.CompileTransformFirstDraw(plan) is not null;
-        bool tiles = SuffixTiles && firstDrawCheckpoint && !CompatibleSeedHash;
+        bool offerOnly = offer && !plan.UsesLeafyPreGate && plan.JointTransformMetaOffset < 0 && plan.ModernTransformGate is null;
+        bool tiles = SuffixTiles && !CompatibleSeedHash && (firstDrawCheckpoint || offerOnly || direct && suffixProducts);
         return this with {
             LeafyLazy = LeafyLazy && NeowFamilyGpuExecutor.SupportsLeafyLazy(plan),
             DrawIntervals = DrawIntervals && NeowFamilyGpuExecutor.SupportsDrawIntervals(plan, compact),
-            GpuPrefix = GpuPrefix && !compact && plan.UsesStagedDense,
+            GpuPrefix = gpuPrefix,
             SuffixProducts = suffixProducts,
             CurseFirst = curseFirst,
             LeafyStrikeCheckpoint = firstDrawCheckpoint,

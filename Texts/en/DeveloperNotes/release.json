@@ -4,8 +4,27 @@
   "Blocks": [
     {
       "Type": "Heading",
+      "ReleaseVersion": "1.6.0",
+      "Text": "RT2 1.6.0 · Simple and Pro"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "With help from GPT-6.3 Astra, I made extensive optimizations to RT2 and refactored much of its code."
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Switch between the new Simple and Pro search modes at any time. Your filters stay active in both modes.",
+        "Redesigned Search, Analysis, Library and Settings to make them easier to use and read. Search and Analysis now share an environment setting.",
+        "Added Fair mode for action previews, simplified the settings and reduced stuttering when previews appear.",
+        "Preview which rooms Fur Coat will mark. In multiplayer, see whether you can win a contested chest relic and what you might get if you lose.",
+        "Revised the English and Chinese encyclopedia for game version 0.115."
+      ]
+    },
+    {
+      "Type": "Heading",
       "ReleaseVersion": "1.5.2",
-      "Text": "RT2 1.5.2 Release Notes"
+      "Text": "RT2 1.5.2 · Beta 0.115.0 and per-account data migration"
     },
     {
       "Type": "BulletList",
@@ -20,13 +39,12 @@
     {
       "Type": "Heading",
       "ReleaseVersion": "1.5.1",
-      "Text": "RT2 1.5.1 Release Notes"
+      "Text": "RT2 1.5.1 · Faster searches and GPU compatibility settings"
     },
     {
       "Type": "BulletList",
       "Items": [
-        "Improved seed search performance.",
-        "Improved editing for search filters.",
+        "Sped up seed searches and refined the filter editor.",
         "Made error messages easier to read.",
         "Added a compatibility setting for graphics cards that can produce incorrect seed search results."
       ]
@@ -34,7 +52,7 @@
     {
       "Type": "Heading",
       "ReleaseVersion": "1.5.0",
-      "Text": "RT2 1.5.0 Release Notes"
+      "Text": "RT2 1.5.0 · Search environments, shop prices and unknown rooms"
     },
     {
       "Type": "BulletList",

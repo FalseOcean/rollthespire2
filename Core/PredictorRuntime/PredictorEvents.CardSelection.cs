@@ -116,7 +116,7 @@ internal sealed partial class PredictorRun
         }
         else if (_eventKey?.Entry == "WATERLOGGED_SCRIPTORIUM")
         {
-            var choice = Beta111EventOptionRules.Scriptorium(_eventBranch!);
+            var choice = ScriptoriumRule(_eventBranch!);
             foreach (long id in selection.CardIds)
                 Working = Working.WithCard(PredictorCardLevelEffects.Reconcile(Context, Working.Card(id) with
                     { Enchantment = choice.Enchantment, EnchantmentAmount = choice.Amount }));

@@ -12,12 +12,7 @@ internal sealed partial class AnalysisPage
     private sealed record LiveUnknownRooms(int Act, RoomType?[][] Visited, UnknownRoomCursor Cursor, bool PreviousWasShop)
     {
         internal static UnknownRoomCursor ReadCursor(IRunState run)
-        {
-            var rng = run.Rng.UnknownMapPoint.ToSerializable();
-            var odds = run.Odds.UnknownMapPoint;
-            return new(0, new(rng.state0, rng.state1, rng.state2, rng.state3, rng.counter),
-                new(odds.MonsterOdds, odds.EliteOdds, odds.TreasureOdds, odds.ShopOdds));
-        }
+            => Infrastructure.Snapshots.NextRoomForecast.UnknownCursor(run);
 
         internal static LiveUnknownRooms Capture(IRunState run, UnknownRoomCursor cursor) =>
             new(run.CurrentActIndex + 1, run.MapPointHistory.Select(history => history
@@ -27,6 +22,7 @@ internal sealed partial class AnalysisPage
     }
 
     private LiveUnknownRooms? _liveUnknownRooms;
+    private int? _unknownRunCount;
     private enum JuzuStatus { Absent, Inactive, Active }
     private JuzuStatus? _liveJuzu;
     private bool? _liveJuzuPreview;
@@ -36,15 +32,17 @@ internal sealed partial class AnalysisPage
 
     private bool UsesJuzuInPreview => _liveRunPremises is not null
         ? _liveJuzuPreview ?? (_liveJuzu == JuzuStatus.Active)
-        : LastFacts is { } facts && _offlineJuzuPreviewSeed == facts.CanonicalSeed;
+        : _unknownJuzuOverride ?? _searchGoals.Unknown?.Juzu ?? (LastFacts is { } facts && _offlineJuzuPreviewSeed == facts.CanonicalSeed);
 
     private JuzuRoomRule PreviewJuzuRule => OrdinaryUnknownRoomPredictor.JuzuRule(
         UsesJuzuInPreview, LastRequest!.Authority.VersionResolution.SemanticProfileId);
 
-    private UnknownRoomCursor UnknownCursor(int act, int futureDraws) =>
+    private UnknownRoomCursor UnknownCursor(int act, int priorVisits) =>
         _liveUnknownRooms is { } live && act >= live.Act
-            ? live.Cursor with { Draws = futureDraws, Odds = act == live.Act ? live.Cursor.Odds : null }
-            : new(futureDraws);
+            ? live.Cursor with { PriorVisits = priorVisits, Odds = act == live.Act ? live.Cursor.Odds : null }
+            : new(priorVisits, DeadlyEvents: AppliesMapModifier("DEADLY_EVENTS"),
+                TutorialRemaining: _searchRunConfiguration is not null && _unknownRunCount == 0
+                    ? OrdinaryUnknownRoomPredictor.TutorialCount : 0);
 
     private bool ReadJuzu(IRunState run, bool newRun)
     {

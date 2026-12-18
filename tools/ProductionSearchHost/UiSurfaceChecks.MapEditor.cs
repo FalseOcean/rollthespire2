@@ -59,10 +59,24 @@ internal static partial class UiSurfaceChecks
         async Task ClickControl(string name)
         {
             var control = Control<Godot.Control>(name);
-            foreach (var scroll in Nodes(editor).OfType<ScrollContainer>()) scroll.EnsureControlVisible(control);
+            for (var parent = control.GetParent(); parent != null; parent = parent.GetParent())
+                if (parent is ScrollContainer scroll) scroll.EnsureControlVisible(control);
             await Frames();
+            control = Control<Godot.Control>(name);
             Check(control.IsVisibleInTree(), "native control visible " + name);
-            await Click(control.GetGlobalRect().GetCenter());
+            var viewport = control.GetViewport();
+            Vector2 point = control.GetGlobalTransformWithCanvas() * (control.Size * .5f);
+            viewport.PushInput(new InputEventMouseMotion { Position = point, GlobalPosition = point }, true);
+            await Frames(1);
+            var hit = viewport.GuiGetHoveredControl();
+            Check(hit == control || hit != null && control.IsAncestorOf(hit),
+                $"click {name} at {point} reaches its target, hovered {hit?.GetPath()}");
+            viewport.PushInput(new InputEventMouseButton { Position = point, GlobalPosition = point,
+                ButtonIndex = MouseButton.Left, Pressed = true, ButtonMask = MouseButtonMask.Left }, true);
+            await Frames(1);
+            viewport.PushInput(new InputEventMouseButton { Position = point, GlobalPosition = point,
+                ButtonIndex = MouseButton.Left, Pressed = false }, true);
+            await Frames();
         }
         async Task Drag(MapRouteDrawingControl drawing, Vector2 start, Vector2 end, bool expectRoomArt = false)
         {
@@ -95,7 +109,10 @@ internal static partial class UiSurfaceChecks
         {
             foreach (var scroll in Nodes(editor).OfType<ScrollContainer>()) scroll.ScrollVertical = 0;
             Call(frame, "UpdateDraftStatus");
-            for (int wait = 0; wait < 600 && Field<bool>(frame, "_probabilityPending"); wait++) await Frames(1);
+            // An uncapped host can render hundreds of idle frames before the
+            // asynchronous probability calculation receives a CPU timeslice.
+            ulong deadline = Time.GetTicksMsec() + 15000;
+            while (Time.GetTicksMsec() < deadline && Field<bool>(frame, "_probabilityPending")) await Frames(1);
             Check(!Field<bool>(frame, "_probabilityPending"), "current probability presentation settled " + name);
             await Frames(6); RenderingServer.ForceDraw();
             Check(editor.IsVisibleInTree(), "map editor stays visible " + name);
@@ -151,6 +168,10 @@ internal static partial class UiSurfaceChecks
         try
         {
             shell.Open(); await AwaitPageReady(root, shell); await Frames();
+            Check(shell.FindChild("FirstSearchEnvironment", true, false) is null, "no first-launch modal");
+            ((Button)shell.FindChild("FilterPro", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+            await Frames();
+            Check(store.ProfessionalInterface, "drawing and property checks run in Pro");
             var initial = frame.CaptureDraft();
             var empty = new WorkbenchSearchDraft(initial.Character, initial.Ascension, SearchQuery.Empty, initial.AncientPremises);
             frame.RestoreDraft(empty);
@@ -198,6 +219,17 @@ internal static partial class UiSurfaceChecks
             await Box(first.Position - new Vector2(5, 5), second.End + new Vector2(5, 5));
             Check(Act().Nodes.Take(2).Select(n => n.GroupId).Distinct().Count() == 1 && Act().Nodes[0].GroupId != 0,
                 "native blank-area box creates unordered group");
+            var grouped = Act().Nodes.ToArray();
+            var source = drawing.NodeRects[original[0]].GetCenter();
+            await Drag(drawing, source, source + new Vector2(8, 0), expectRoomArt: true);
+            Check(Act().Nodes.SequenceEqual(grouped) && ReferenceEquals(Drawing(), drawing),
+                "returning a dragged member to its own group preserves the group and editor surface");
+            await ClickControl("MapDrawingUndo");
+            Check(Act().Nodes.All(n => n.GroupId == 0) && Act().Nodes.Select(n => n.Id).SequenceEqual(original) &&
+                Control<Button>("MapDrawingUndo").Disabled && ReferenceEquals(Drawing(), drawing),
+                "undo restores room order before grouping without consuming the no-op drop or rebuilding the editor");
+            first = drawing.NodeRects[original[0]]; second = drawing.NodeRects[original[1]];
+            await Box(first.Position - new Vector2(5, 5), second.End + new Vector2(5, 5));
             drawing = Drawing();
             Rect2 group = drawing.GroupRects[Act().Nodes[0].GroupId], third = drawing.NodeRects[original[2]];
             await Box(new Vector2(group.GetCenter().X, group.Position.Y - 5), third.End + new Vector2(5, 5));
@@ -237,6 +269,7 @@ internal static partial class UiSurfaceChecks
             Call(frame, "SelectDomain", "map"); await Frames();
             Check(Act().DrawingMode && Act().Daily.Minimum == 3 && Act().Nodes.Select(n => n.Id).SequenceEqual(saved.MapEditor!.Acts[0].Nodes.Select(n => n.Id)),
                 "actual frame JSON restore retains current mode and both drafts including added identity");
+            Check(Control<Button>("MapDrawingUndo").Disabled, "loading a saved workbench starts a fresh drawing undo history");
             string activeQuery = JsonSerializer.Serialize(frame.CaptureDraft().Query);
             var semanticContext = ProductionSearchReplay.Read<ProductionSearchReplayContext>(
                 ProjectSettings.GlobalizePath("res://Corpus/v1/context.json")).Context;
@@ -246,6 +279,8 @@ internal static partial class UiSurfaceChecks
             Check(JsonSerializer.Serialize(frame.CaptureDraft().Query) == activeQuery, "inactive daily edits do not affect active Search query");
             Check(SearchCompiler.Compile(frame.CaptureDraft().Query, semanticContext).SemanticFingerprint == activeIdentity,
                 "inactive draft edits preserve semantic and continuation query identity");
+            Check(Act().DrawingMode && Act().Daily.Minimum == 11 && Act().Nodes.Count == 3,
+                "both restored drafts are intact before the next mode switch");
             await ClickControl("MapDailyMode");
             Check(!Act().DrawingMode && frame.CaptureDraft().Query.StandardMaps.Any(c => c.Scope == 1 && c.RouteObjective && c.Value == 11) &&
                 frame.CaptureDraft().Query.StandardMapRoutes.Count == 0 && Act().Nodes.Count == 3, "return to daily activates retained draft and preserves drawing");
@@ -351,27 +386,28 @@ internal static partial class UiSurfaceChecks
             root.GetWindow().ContentScaleSize = new(1600, 1000); root.GetWindow().Size = new(1600, 1000); host.Size = new(1600, 1000); await Frames();
             frame.RestoreDraft(compactDraft); Call(frame, "SelectDomain", "map"); await Frames();
             Call(shell, "OpenSettings"); await AwaitPageReady(root, shell);
-            Call(shell, "SelectSettingsCategory", 2); await AwaitPageReady(root, shell); await Frames();
-            var batch = (OptionButton)shell.FindChild("SettingsMapLossyGpuBatchSize", true, false)!;
-            Check(batch.ItemCount == 4 && batch.GetItemId(batch.Selected) == 16384, "advanced map setting exposes four real batch capacities and default");
-            batch.Select(2); batch.EmitSignal(OptionButton.SignalName.ItemSelected, 2L);
-            Check(store.Preferences.MapLossyGpuBatchSize == 32768 && new SearchWorkspace(stateRoot, false).Preferences.MapLossyGpuBatchSize == 32768,
-                "map GPU batch choice persists");
-            var mapSettingsScroll = (ScrollContainer)shell.FindChild("SettingsCategoryPage2", true, false)!;
-            mapSettingsScroll.EnsureControlVisible(batch); await Frames(); RenderingServer.ForceDraw();
-            root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, "map-lossy-settings.png"));
-            ((Button)shell.FindChild("SettingsMapLossyReset", true, false)!).EmitSignal(Button.SignalName.Pressed);
+            Check(shell.FindChild("SettingsMapLossyGpuBatchSize", true, false) is null,
+                "calculation batch tuning stays out of the gear page");
+            store.SetMapLossyGpuBatchSize(32768);
+            Check(new SearchWorkspace(stateRoot, false).Preferences.MapLossyGpuBatchSize == 32768, "existing map batch preferences persist");
+            store.ResetMapLossyPreferences();
             Check(store.Preferences.MapLossyGpuBatchSize == 16384 && !store.Preferences.MapLossyEnabled,
                 "map lossy reset restores safe defaults");
             Call(shell, "CloseSettings"); await Frames();
             await ClickControl("MapScope2"); await ClickControl("MapDrawingMode");
             await Click(Drawing().GetGlobalTransformWithCanvas() * Drawing().PaletteRects[StandardMapRoomType.Shop].GetCenter());
             Check(Act(2).Nodes.Count == 1, "other Act owns its own drawing");
+            var beforeClear = Act().Nodes.ToArray();
             await ClickControl("MapScope1"); await ClickControl("MapDrawingClear");
             var cleared = frame.CaptureDraft();
             Check(Act().Nodes.Count == 0 && Act(2).Nodes.Count == 1 && Act().Daily.Minimum == 11 &&
                 cleared.Query.StandardMaps.Any(c => c.Scope == 0 && c.RouteObjective) && cleared.Query.StandardMaps.Any(c => !c.RouteObjective),
                 "clear only current Act drawing; preserve fixed structure, other Act, daily, total and independent properties");
+            await ClickControl("MapDrawingUndo");
+            Check(Act().Nodes.SequenceEqual(beforeClear) && Act(2).Nodes.Count == 1 && Control<Button>("MapDrawingUndo").Disabled,
+                "undo clear restores the current Act drawing including grouping and leaves the other Act alone");
+            await ClickControl("MapScope2"); await ClickControl("MapDrawingUndo");
+            Check(Act(2).Nodes.Count == 0 && Act().Nodes.SequenceEqual(beforeClear), "each Act retains its own last drawing edit");
             // Reuse this initialized, isolated workspace and existing native captures;
             // no lobby reader or new runtime fixture is needed for the legacy seam.
             var partyDraft = empty with

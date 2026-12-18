@@ -7,15 +7,23 @@ using RolltheSpire2.Search.FamilyExecution;
 
 namespace RolltheSpire2.Search.Selectivity;
 
-// A fixed, versioned unbiased corpus, never runtime search survivor learning.
+// Frozen observations per map law. Never learn from runtime search survivors.
 internal static partial class StandardMapProbabilityEstimator
 {
     private sealed record Histogram(ulong Count, Dictionary<uint, ulong>[] Families);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Histogram> Cache = new();
-    // The sampled layout predates the Modern113 change to the earliest rest-site row.
-    private static bool UsesSampledMapRules(SearchSelectivityInput input) =>
-        input.ProfileId == RuntimeProfileId.Beta111 &&
-        input.Authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern110;
+    // StandardMapExactEvaluator changes the graph for Hunter and its edges for Flight.
+    // A stripped workbench subquery still carries the applied lobby on the context.
+    internal static bool UsesStandardLayout(SearchContext context) =>
+        context.ProfileId == RuntimeProfileId.Beta111 &&
+        // Before hooks, map RNG depends on seed, Act law, player count and
+        // ascension. A character's origin does not change this distribution.
+        (context.Authority.WorldAuthority?.Beta109Generation is
+            { DirectSourceAudited: true, ModeFactsExact: true, ActSelectionGroups.Count: > 0 } ||
+            context.Authority.IsVanilla && (context.Party?.Players.All(p => p.IsVanilla) ?? true)) &&
+        context.Authority.VersionResolution.SemanticProfileId is RngSemanticProfileId.Modern110 or RngSemanticProfileId.Modern113 &&
+        (context.AppliedCustomRun is not { ChangesRules: true } lobby ||
+            CustomWorldRules.CanReuseVanillaFamilies(context) && !lobby.Has("BIG_GAME_HUNTER") && !lobby.Has("FLIGHT"));
 
     internal static JointSelectivityResult Compose(SearchSelectivityInput input, Func<SearchSelectivityInput, JointSelectivityResult> estimate)
     {
@@ -25,23 +33,30 @@ internal static partial class StandardMapProbabilityEstimator
         JointSelectivityResult Unknown(string why) => JointSelectivityResult.Partial("Probability.StandardMap." + why,
             "The available empirical joint projection cannot price this map query.", "No product of same-map marginals.",
             baseline.KnownComponents, baseline.UnknownComponents.Append("M.StandardMap:" + why).ToArray(), assumptions: baseline.Assumptions);
-        var conditions = UnresolvedCounts(input, out bool impossible);
+        if (!StandardMapFamily.SupportsRequest(input.CompiledSearch)) return Unknown("ActLayoutUnknown");
+        var conditions = UnresolvedCounts(input, out bool impossible, out bool projected);
         if (impossible) return ImpossibleCounts();
-        if (query.StandardMapRoutes.Count > 0) return Unknown("RouteSequenceJointMissing");
+        if (!projected) return Unknown(UsesStandardLayout(input.CompiledSearch.Context)
+            ? "RouteSequenceJointMissing" : "CorpusContextMismatch");
         if (conditions.Length == 0) return baseline.EvidenceCode == "Joint.NoPredicates"
             ? baseline with { EvidenceCode = "Probability.StandardMap.CountBounds" } : baseline;
-        if (!UsesSampledMapRules(input) || input.Authority.PlayersCount != 1 || !input.Authority.IsVanilla)
+        if (!UsesStandardLayout(input.CompiledSearch.Context) || input.Authority.PlayersCount != 1)
             return Unknown("CorpusContextMismatch");
+        if (input.Authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113)
+            return EstimatePaired(input, conditions, baseline);
+        // The earlier solo study retains only per-Act marginals. Never pair
+        // different ordinals or substitute these for the changed rest-site law.
         var totals = conditions.Where(c => c.Scope == 0).ToArray();
-        var totalDimensions = totals.Select(c => MaximumDimension(c.Metric)).Distinct().ToArray();
+        var totalDimensions = totals.Select(c => c.MaximumDimension).Distinct().ToArray();
         if (totalDimensions.Length > 1 || totalDimensions.Any(d => d < 0)) return Unknown("MultipleTotalMetricsJointMissing");
         var acts = totals.Length == 0 ? conditions.Select(c => c.Scope).Distinct().ToArray() : new[] {1,2,3};
         var evidence = new List<string>(); double mapProbability = 1;
+        (int Hits, int Seeds)? singleAct = null;
         var sumDistribution = new Dictionary<int,double> { [0] = 1 };
         foreach (int act in acts)
         {
             var local = conditions.Where(c => c.Scope == act).ToArray();
-            var maxima = local.Select(c => MaximumDimension(c.Metric)).Where(d => d >= 0).Concat(totalDimensions).Distinct().ToArray();
+            var maxima = local.Select(c => c.MaximumDimension).Where(d => d >= 0).Concat(totalDimensions).Distinct().ToArray();
             if (maxima.Length > 1) return Unknown("MultipleMaximaJointMissing");
             int family = maxima.Length == 0 ? 0 : maxima[0] + 1;
             string name = (act switch { 1 => "Overgrowth", 2 => "Hive", 3 => "Glory", _ => throw new ArgumentException("MapAct") }) +
@@ -52,13 +67,15 @@ internal static partial class StandardMapProbabilityEstimator
             ulong hits = 0; var distribution = new Dictionary<int,double>();
             foreach (var (key, count) in histogram.Families[family])
             {
-                if (!local.All(c => c.Comparison == StandardMapComparison.AtLeast ? Value(key, c.Metric) >= c.Value : Value(key, c.Metric) <= c.Value)) continue;
-                hits = checked(hits + count);
                 int maximum = family == 0 ? 0 : (int)(key >> 24 & 15);
+                if (!local.All(c => c.Accepts(c.MaximumDimension >= 0 ? maximum : (int)(key >> (4 * c.Dimension) & 15)))) continue;
+                hits = checked(hits + count);
                 distribution[maximum] = distribution.GetValueOrDefault(maximum) + (double)count/histogram.Count;
             }
             evidence.Add($"{name}:localHits={hits};samples={histogram.Count};Final;Phase5.UnbiasedCanonical;Beta111");
-            if (hits == 0) return Unknown("NoObservedHits:" + string.Join("|", evidence));
+            if (acts.Length == 1 && query.StandardMapRoutes.Count > 0)
+                singleAct = (checked((int)hits), checked((int)histogram.Count));
+            if (hits == 0) return Unknown("NoObservedHits:" + string.Join("|", evidence)) with { MapSample = singleAct };
             mapProbability *= (double)hits / histogram.Count;
             if (totals.Length > 0)
             {
@@ -70,7 +87,7 @@ internal static partial class StandardMapProbabilityEstimator
         }
         if (totals.Length > 0)
         {
-            mapProbability = sumDistribution.Where(x => totals.All(c => c.Comparison == StandardMapComparison.AtLeast ? x.Key >= c.Value : x.Key <= c.Value)).Sum(x => x.Value);
+            mapProbability = sumDistribution.Where(x => totals.All(c => c.Accepts(x.Key))).Sum(x => x.Value);
             if(mapProbability == 0) return Unknown("NoObservedSumSupport");
             evidence.Add("TotalMap=ConvolutionOfActHistogramsUnderAssumedIndependence;NotPairedSeedJointData");
         }
@@ -86,21 +103,21 @@ internal static partial class StandardMapProbabilityEstimator
         return JointSelectivityResult.Exact(baselineProbability * mapProbability, JointSelectivityCombinationMethod.IndependentProduct,
             "Probability.StandardMap.Empirical", "Versioned empirical map frequency, not a finite-seed proof.",
             "Joint map histograms × other query under stated independence assumption.", components: components, assumptions: assumptions,
-            dependencyCoverage: "EmpiricalSameActJoint;ModeledCrossAct") with { Confidence = SearchSelectivityConfidence.Low, ExactlyImpossible = baseline.ExactlyImpossible };
+            dependencyCoverage: "EmpiricalSameActJoint;ModeledCrossAct") with
+            { Confidence = SearchSelectivityConfidence.Low, ExactlyImpossible = baseline.ExactlyImpossible, MapSample = singleAct };
     }
     private static JointSelectivityResult ImpossibleCounts() => JointSelectivityResult.Exact(0,
         JointSelectivityCombinationMethod.ExactImpossible, "Probability.StandardMap.CountBounds",
-        "No route counts can satisfy these bounds.", "Guaranteed count ≤ reachable maximum on every map.");
+        "No route counts can satisfy these bounds.", "Route counts obey the fixed rooms, available rows and explicit ceilings.");
 
-    private static StandardMapSearchCondition[] UnresolvedCounts(SearchSelectivityInput input, out bool impossible)
+    private static MapSampleBound[] UnresolvedCounts(SearchSelectivityInput input, out bool impossible, out bool projected)
     {
-        var rows = input.CompiledSearch.NormalizedQuery.StandardMaps;
-        bool standard = input.Authority.IsVanilla && input.CompiledSearch.Context.AppliedCustomRun?.ChangesRules != true &&
-            input.ProfileId == RuntimeProfileId.Beta111 && input.Authority.VersionResolution.SemanticProfileId is
-                RngSemanticProfileId.Modern110 or RngSemanticProfileId.Modern113;
+        var query = input.CompiledSearch.NormalizedQuery;
+        var rows = query.StandardMaps;
+        bool standard = UsesStandardLayout(input.CompiledSearch.Context);
         int RoomLimit(int act) => standard ? Beta111StandardMapGenerator.GetNumberOfRooms(
             StandardMapFamily.Context(act, input.Ascension).Act, input.Authority.PlayersCount > 1) : int.MaxValue;
-        var unresolved = new List<StandardMapSearchCondition>();
+        var unresolved = new List<MapSampleBound>();
         impossible = false;
         foreach (var row in rows)
         {
@@ -111,7 +128,8 @@ internal static partial class StandardMapProbabilityEstimator
                 (long)rows.Where(r => r.Scope == act && r.Metric == row.Metric && r.Comparison == StandardMapComparison.AtMost)
                     .Select(r => r.Value).Append(RoomLimit(act)).Min());
             if (row.Comparison == StandardMapComparison.AtLeast ? row.Value > upper : row.Value < lower) impossible = true;
-            if (row.Comparison == StandardMapComparison.AtLeast ? row.Value > lower : row.Value < upper) unresolved.Add(row);
+            if (row.Comparison == StandardMapComparison.AtLeast ? row.Value > lower : row.Value < upper)
+                unresolved.Add(MapSampleBound.From(row));
         }
         foreach (var act in rows.GroupBy(r => r.Scope))
         {
@@ -123,6 +141,20 @@ internal static partial class StandardMapProbabilityEstimator
                      ReachableMaximum(r.Metric) == ceiling.Metric)))
                     impossible = true;
         }
+        projected = MapSampleBound.TryProjectDrawings(input.CompiledSearch.Context, query.StandardMapRoutes, out var drawings);
+        if (standard && !impossible)
+        {
+            // The compiler admits one drawing per Act. Ordered groups cannot reuse nodes.
+            // Only the remaining rows can pay drawn occurrences, after the three fixed rooms.
+            var required = projected ? drawings : query.StandardMapRoutes.SelectMany(MapSampleBound.RequiredDrawingRooms);
+            foreach (var act in required.GroupBy(bound => bound.Scope))
+                if (act.Sum(bound => (long)bound.Value - bound.FixedOccurrences) > RoomLimit(act.Key) - 3 ||
+                    act.Any(bound => unresolved.Any(c => c.Scope == bound.Scope && c.Dimension == bound.Dimension &&
+                        c.Comparison == StandardMapComparison.AtMost && c.Value < bound.Value)))
+                    impossible = true;
+        }
+        // The necessary bounds above only prove contradictions. Sample pricing needs all drawings equivalent.
+        unresolved.AddRange(drawings);
         return unresolved.ToArray();
     }
 
@@ -135,17 +167,6 @@ internal static partial class StandardMapProbabilityEstimator
         _ => null
     };
 
-    private static int MaximumDimension(StandardMapMetric metric) => metric switch {
-        StandardMapMetric.ReachableMaxMonster => 0, StandardMapMetric.ReachableMaxElite => 1,
-        StandardMapMetric.ReachableMaxRest => 2, StandardMapMetric.ReachableMaxUnknown => 4, _ => -1 };
-    private static int Value(uint key, StandardMapMetric metric)
-    {
-        if (MaximumDimension(metric) >= 0) return (int)(key >> 24 & 15);
-        int d = metric switch { StandardMapMetric.GuaranteedMonster => 0, StandardMapMetric.GuaranteedElite => 1,
-            StandardMapMetric.GuaranteedRest => 2, StandardMapMetric.GuaranteedUnknown => 4, StandardMapMetric.ForcedMonsterPrefix => 5,
-            _ => throw new ArgumentException("MapMetric") };
-        return (int)(key >> (4*d) & 15);
-    }
     private static Histogram Load(string name)
     {
         using var stream = typeof(StandardMapProbabilityEstimator).Assembly.GetManifestResourceStream("RolltheSpire2.MapEvidence." + name + ".hist.gz")

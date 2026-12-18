@@ -27,7 +27,9 @@ using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Core.World.Snapshots;
+using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Infrastructure.Snapshots;
+using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Ui.Pages.Analysis;
 using RolltheSpire2.Ui.Pages.Search;
@@ -175,14 +177,15 @@ internal static partial class UiSurfaceChecks
             stack.Push(customScreen);
             var frame = await OpenFrom(customScreen);
             var shell = (WorkspaceShell)PanelOpenField(stack.Peek()!, "_shell")!;
-            var first = Named<Control>(shell, "FirstSearchEnvironment");
-            Check(first.IsVisibleInTree() && Named<CheckButton>(first, "FirstSearchEnvironmentOrdinary").ButtonPressed &&
-                !Named<CheckButton>(first, "FirstSearchEnvironmentCompatible").ButtonPressed &&
-                !sharedWorkspace.HasChosenSearchEnvironment, "first open preselects ordinary before saving even in a ready Vintage lobby");
+            await Click(Named<Button>(shell, "ChooseSimple"));
+            Check(shell.IntroFocus is null && sharedWorkspace.Preferences.SearchModeIntroSeen,
+                "first launch accepts Simple before interacting with the environment selector");
+            Check(shell.FindChild("FirstSearchEnvironment", owned: false) is null &&
+                !sharedWorkspace.ProfessionalInterface && sharedWorkspace.SearchEnvironment == SeedSearchEnvironment.Ordinary,
+                "first launch goes directly to vanilla even in a Vintage lobby");
             await root.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             Check(viewport.GetTexture().GetImage().SavePng(Path.Combine(output, "first-search-environment.png")) == Error.Ok,
-                "first-run environment choice rendered in Chinese");
-            await Click(Named<Button>(first, "ConfirmSearchEnvironment"));
+                "first-run workbench rendered in Chinese");
             var ordinaryDraft = frame.CaptureDraft();
             Check(ordinaryDraft is { Environment: SeedSearchEnvironment.Ordinary, UseFullUnlocks: true,
                     Players.Count: 0, Query.CustomRun: null, SoloLobbyUnlocks: null } &&
@@ -191,23 +194,24 @@ internal static partial class UiSurfaceChecks
                 "ordinary solo does not apply lobby character, progress, or Vintage and keeps custom controls out of the way");
 
             await Click(Named<Button>(frame, "OpenSearchSettings"));
+            Check(Named<OptionButton>(frame, "RunSearchEnvironment").IsVisibleInTree(), "simple exposes the environment selector");
+            await Click(Named<Button>(shell, "FilterPro"));
+            Check(sharedWorkspace.ProfessionalInterface && frame.CaptureDraft().Environment == SeedSearchEnvironment.Ordinary,
+                "Pro retains the source");
             await ChooseEnvironment(Named<OptionButton>(frame, "RunSearchEnvironment"), SeedSearchEnvironment.Compatible);
             Check(frame.CurrentCustomRun?.Has("VINTAGE") == true && Named<OptionButton>(frame, "RunSearchEnvironment").IsVisibleInTree(),
                 "switching from search settings reads compatible lobby inputs and retains the settings panel");
             var shellSettings = (Button)PanelOpenField(shell, "_settings")!;
             await Click(shellSettings);
-            await Wait(() => shell.FindChild("SettingsCategory2", owned: false) is Button button && button.IsVisibleInTree(),
-                "global settings categories are visible");
-            await Click(Named<Button>(shell, "SettingsCategory2"));
-            await Wait(() => shell.FindChild("SettingsSearchEnvironment", owned: false) is OptionButton option && option.IsVisibleInTree(),
-                "the same selector is present under global search settings");
-            var globalEnvironment = Named<OptionButton>(shell, "SettingsSearchEnvironment");
-            Check(globalEnvironment.GetSelectedId() == (int)SeedSearchEnvironment.Compatible,
-                "global settings reflects the choice made from the search page");
-            await ChooseEnvironment(globalEnvironment, SeedSearchEnvironment.Ordinary);
+            await AwaitPageReady(root, shell);
+            await Wait(() => shell.FindChild("SettingsScroll", owned: false) is Control page && page.IsVisibleInTree(),
+                "shared settings are visible");
+            Check(shell.FindChild("SettingsSearchEnvironment", owned: false) is null, "one source selector");
             await Click(Named<Button>(shell, "SettingsBack"));
-            Check(Named<OptionButton>(frame, "RunSearchEnvironment").GetSelectedId() == (int)SeedSearchEnvironment.Ordinary &&
-                frame.CurrentCustomRun is null, "changing global settings updates the same retained search workbench");
+            var selector = Named<OptionButton>(frame, "RunSearchEnvironment");
+            Check(selector.GetSelectedId() == (int)SeedSearchEnvironment.Compatible, "global settings retain live content");
+            await ChooseEnvironment(selector, SeedSearchEnvironment.Ordinary);
+            Check(frame.CurrentCustomRun is null, "returning to vanilla restores the regular draft");
             await ChooseEnvironment(Named<OptionButton>(frame, "RunSearchEnvironment"), SeedSearchEnvironment.Compatible);
             Check(new SearchWorkspace(OS.GetUserDataDir(), false) is { HasChosenSearchEnvironment: true,
                     SearchEnvironment: SeedSearchEnvironment.Compatible },
@@ -217,7 +221,8 @@ internal static partial class UiSurfaceChecks
             var searchTab = (Button)PanelOpenField(shell, "_search")!;
             custom.SetModifiers([ModelDb.Modifier<Draft>().ToMutable()]);
             await Click(analysisTab);
-            await Wait(() => PanelOpenField(shell, "_predictor") is AnalysisPage { Visible: true, HasCustomOpeningCards: true },
+            await Wait(() => PanelOpenField(shell, "_predictor") is AnalysisPage { Visible: true } opening &&
+                opening.OpeningConfiguration?.Has("DRAFT") == true,
                 "seed information reads Draft directly from the solo lobby");
             var prediction = (AnalysisPage)PanelOpenField(shell, "_predictor")!;
             var inputBar = PanelOpenField(prediction, "_requestBar")!;
@@ -264,11 +269,34 @@ internal static partial class UiSurfaceChecks
             Check(CardsIn("INSANITY") == 30 && !guestCards.SequenceEqual(Named<Control>(prediction, "CustomOpeningINSANITY")
                 .FindChildren("*", "Label", owned: false).Cast<Label>().Select(label => label.Text)), "both seats show their own character cards");
             await Click(searchTab);
+            var remote = partyLobby.Players[0];
+            var unread = remote;
+            unread.unlockState = null!;
+            partyLobby.Players[0] = unread;
+            partyLobby.SetModifiers([ModelDb.Modifier<Vintage>().ToMutable()]);
+            await Click(analysisTab);
+            await Wait(() => prediction.LastRequest is { PlayersCount: 2, PlayerSlotIndex: 1 } &&
+                prediction.OpeningConfiguration?.Has("VINTAGE") == true &&
+                prediction.FindChild("CustomOpeningINSANITY", owned: false) == null &&
+                Named<Label>(prediction, "LiveRunPredictionScope").Text.Contains("P1"),
+                "Vintage keeps the local second seat and discloses unread P1 while waiting for progress");
+            partyLobby.Players[0] = remote;
+            await Wait(() => !Named<Label>(prediction, "LiveRunPredictionScope").Text.Contains("P1") &&
+                prediction.LastRequest is { PlayersCount: 2, PlayerSlotIndex: 1 },
+                "late remote progress refreshes the same Vintage preview");
+            await Click(searchTab);
             PanelOpenSet(customScreen, "_lobby", custom);
             custom.SetModifiers([nativeVintage]);
             await Click(analysisTab);
-            await Wait(() => !prediction.HasCustomOpeningCards && prediction.FindChild("CustomOpeningINSANITY", owned: false) == null,
-                "leaving a custom opening clears the previous cards");
+            await Wait(() => prediction.LastRequest is { PlayersCount: 1, Ascension: 3 } &&
+                prediction.OpeningConfiguration?.Has("VINTAGE") == true &&
+                prediction.FindChild("CustomBattleRewards", owned: false) is Control { Visible: true } &&
+                prediction.FindChild("OpeningBattleRewards", owned: false) == null,
+                "solo Vintage displays custom battle rewards even though it deals no opening cards");
+            var clasp = RuntimeGameContentNameResolver.Create("zh").Resolve(new("RELIC", "CLOAK_CLASP"), GameContentKind.Relic);
+            Check(Named<Control>(prediction, "Battle1Outcome").FindChildren("*", "Label", owned: false)
+                .OfType<Label>().Any(label => label.IsVisibleInTree() && label.Text == clasp),
+                "the first Vintage battle shows Cloak Clasp on 4CP88N3L2EHD");
             await Click(searchTab);
             await CloseFromRt2();
             PanelOpenSet(customScreen, "_lobby", null);

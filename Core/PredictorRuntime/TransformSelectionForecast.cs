@@ -8,10 +8,12 @@ namespace RolltheSpire2.Core.PredictorRuntime;
 internal static class TransformSelectionForecast
 {
     internal sealed record Result(long OriginalId, PredictorCard Card);
+    internal static readonly ModelKey BlitzMerchant = new("SHOP", "CARD_TRANSFORM");
 
     internal static ModelKey? Source(PredictorOperationSnapshot snapshot) => snapshot.Scene switch
     {
         PredictorOperationEventScene { AwaitingCards: true } scene when IsRandomEventTransform(scene.Event.Entry, scene.Branch) => scene.Event,
+        PredictorOperationMerchantTransformScene => BlitzMerchant,
         PredictorOperationObtainScene { Kind: PredictorOperationObtainChildKind.NewLeaf } scene => scene.Source,
         PredictorOperationObtainScene { Kind: PredictorOperationObtainChildKind.Deck,
             DeckChoice.Operation: PredictorObtainDeckOperation.Astrolabe } scene => scene.Source,
@@ -55,9 +57,9 @@ internal static class TransformSelectionForecast
     {
         if (Source(snapshot) is not { } source) throw new NotSupportedException("TransformSelectionSourceUnsupported");
         if (snapshot.Scene is PredictorOperationEventScene) return new SelectEventCards(orderedIds);
-        if (source.Entry == "NEW_LEAF")
+        if (source == BlitzMerchant || source.Entry == "NEW_LEAF")
             return orderedIds is [var only] ? new SelectTransformationCard(only) :
-                throw new ArgumentException("NewLeafTransformRequiresOneCard", nameof(orderedIds));
+                throw new ArgumentException("TransformRequiresOneCard", nameof(orderedIds));
         return new ChooseObtainDeckCards(orderedIds);
     }
 

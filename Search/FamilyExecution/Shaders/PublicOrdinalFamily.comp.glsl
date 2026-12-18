@@ -19,5 +19,8 @@ float next_float(){return float(double(next_u64()>>11u)*1.1102230246251565e-16lf
  if(matches(root_hash_for_ordinal(make_u64(batch.v[0],batch.v[1])+uint64_t(ordinal)))){
   uint p=atomicAdd(header.v[2],1u);
   if(p>=batch.v[5]){atomicOr(header.v[3],2u);return;}output_ids.v[p]=ordinal;
+#ifdef ORDINAL_MIRROR
+  if(p<ORDINAL_MIRROR)header.v[ORDINAL_OFFSET+p]=ordinal;
+#endif
  }
 }

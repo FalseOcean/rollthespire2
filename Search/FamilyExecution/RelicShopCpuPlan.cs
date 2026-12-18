@@ -12,6 +12,7 @@ internal sealed class RelicShopCpuPlan
     private readonly bool[]? _rejectFirstRaw;
     private readonly int[]? _orderedDraws;
     internal bool UsesDirectShop => _orderedDraws is not null;
+    internal RelicShopPosition? TargetPosition { get; }
     internal double FirstRawRejectProbability { get; }
     private RelicShopCpuPlan(RelicFamilyPlan plan, int bucket, RelicCpuPlan? ordinary)
     { _plan = plan; _bucket = bucket; _ordinary = ordinary; _depth = Math.Max(plan.PositiveDepthByLane[3], plan.ExclusionDepthByLane[3]);
@@ -19,6 +20,8 @@ internal sealed class RelicShopCpuPlan
         if (!plan.Pool.UsesChildShuffle || plan.AlwaysReject) return;
         _orderedDraws = plan.CompileOrderedShopDraws();
         if (_orderedDraws is not null) return;
+        TargetPosition = RelicShopPosition.Prepare(plan);
+        if (TargetPosition is not null) return;
         var required = plan.ShopPredicates.Where(row => row.OrderMode == 0 && row.TargetIds[0] != ushort.MaxValue)
             .Select(row => row.TargetIds[0]).Distinct().ToArray();
         if (required.Length == 0) return;
@@ -63,6 +66,10 @@ internal sealed class RelicShopCpuPlan
     internal bool Matches(ulong root)
     {
         if (_plan.AlwaysReject) return false;
+        // The child's seed depends only on its bucket number. Test this short
+        // shop window before replaying an independently required ordinary bag.
+        if (TargetPosition is { } position)
+            return position.Matches(root) && (_ordinary is null || _ordinary.Matches(root));
         var pool = _plan.Pool;
         Beta110FastRng rng;
         int nextBucket = 0;

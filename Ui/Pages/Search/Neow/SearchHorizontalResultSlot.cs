@@ -5,6 +5,8 @@ using RolltheSpire2.Ui.Controls.Pickers;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Theme;
 
+using RolltheSpire2.Ui.Tooltips;
+
 namespace RolltheSpire2.Ui.Pages.Search.Neow;
 
 /// <summary>
@@ -176,7 +178,7 @@ internal abstract partial class SearchHorizontalResultSlot : VBoxContainer, INeo
         _pickerTitle = pickerTitle;
         _cardPickerContext = cardPickerContext;
         _categories = categories ?? new Dictionary<ModelKey, RelicPickerCategory>(ModelKeyComparer.Instance);
-        TooltipText = tooltip;
+        _hint = tooltip;
         RefreshVisual();
     }
 
@@ -304,6 +306,8 @@ internal abstract partial class SearchHorizontalResultSlot : VBoxContainer, INeo
         });
     }
 
+    private string _hint = string.Empty;
+
     private void RefreshVisual()
     {
         if (!_selectedKey.HasValue || _names is null)
@@ -313,8 +317,7 @@ internal abstract partial class SearchHorizontalResultSlot : VBoxContainer, INeo
             _missing.Text = "＋";
             _missing.Visible = true;
             _name.Text = _emptyText;
-            _name.TooltipText = _emptyText;
-            _body.TooltipText = string.IsNullOrWhiteSpace(TooltipText) ? _emptyText : TooltipText;
+            UiTooltip.Set(_body, string.IsNullOrWhiteSpace(_hint) ? _emptyText : _hint);
             _clear.Visible = false;
             return;
         }
@@ -327,8 +330,7 @@ internal abstract partial class SearchHorizontalResultSlot : VBoxContainer, INeo
         _missing.Text = descriptor.Texture is null ? "?" : string.Empty;
         _missing.Visible = descriptor.Texture is null;
         _name.Text = displayName;
-        _name.TooltipText = displayName;
-        _body.TooltipText = displayName;
+        UiTooltip.BindItem(_body, key, _kind, displayName);
         _clear.Visible = true;
     }
 }

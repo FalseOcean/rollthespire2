@@ -15,6 +15,8 @@ internal sealed partial class WorkspaceShell
         {
             _statusPage = new SaveStatusPage(_runtime) { Name = "RuntimeStatusPage",
                 SearchBusy = () => _persistence?.Runtime.HasSearchInFlight == true };
+            _statusPage.RecordsButton.Pressed += ShowIssues;
+            _statusPage.RecordsButton.Visible = true;
             _content.AddChild(_statusPage);
             _statusPage.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         }
@@ -25,7 +27,10 @@ internal sealed partial class WorkspaceShell
     {
         // The launcher refreshes save/environment authority before opening RT2.
         // Read that snapshot and current device evidence without creating compute work.
-        _statusPage?.ApplyLocalization(JsonUiTextProvider.Create(_languageCode),
+        if (_statusPage is null) return;
+        _statusPage.Professional = Professional;
+        _statusPage.RecordsButton.Text = JsonUiTextProvider.CreateUi13(_languageCode).Get("settings.diagnostics.issues");
+        _statusPage.ApplyLocalization(JsonUiTextProvider.Create(_languageCode),
             RuntimeGameContentNameResolver.Create(_languageCode));
     }
 }

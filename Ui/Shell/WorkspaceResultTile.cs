@@ -57,7 +57,7 @@ internal sealed partial class WorkspaceResultTile : Control
         }
 
         string displayName = displayNameOverride ?? names.Resolve(value, kind);
-        SearchTooltip.SetIfScoped(tile, displayName);
+        UiTooltip.BindItem(tile, value, kind, displayName);
         var name = palette.Label(displayName, 15);
         if (palette.IsMainPanel) MainPanelTheme.SetColor(name, "font_color", isRequested ? palette.Selected : palette.Text);
         name.Position = compact ? new(44, 8) : new(8, 82);

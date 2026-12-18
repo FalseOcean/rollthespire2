@@ -12,6 +12,19 @@ namespace RolltheSpire2.Ui.Components;
 /// </summary>
 internal static class NeowPredictedResultPresentationPolicy
 {
+    // Equivalent outcomes share effect models, but the two numbered pickups
+    // still have to follow the route the player selected.
+    internal static BonesOutcomeGroupViewModel? SelectedBonesGroup(NeowChoiceViewModel choice, string routeId)
+    {
+        var group = choice.BonesOutcome?.OutcomeGroups.FirstOrDefault(g =>
+            g.EquivalentRouteIds.Contains(routeId, StringComparer.Ordinal));
+        if (group is not { RelicResults: [var first, var second] } || group.RepresentativeRouteId == routeId)
+            return group;
+        var selected = choice.OpeningRoutes.FirstOrDefault(route => route.RouteId == routeId);
+        return selected?.AcquisitionOrder is [var a, var b] && a == second.SourceRelicKey && b == first.SourceRelicKey
+            ? group with { RelicResults = [second, first] } : group;
+    }
+
     private static readonly HashSet<ModelKey> IdentitySufficientRelics = new()
     {
         BaseGameModelKeys.Relics.CursedPearl,
@@ -49,20 +62,35 @@ internal static class NeowPredictedResultPresentationPolicy
             .ToArray();
     }
 
+    // A curse is a member of this run's offer pool, not necessarily the third button.
+    internal static bool PreferForPreview(Core.Authority.RuntimeContextAuthoritySnapshot authority,
+        NeowChoiceViewModel choice) =>
+        authority.NeowPreparation.EligibleCurses.Contains(choice.RelicKey) &&
+        (choice.BonesOutcome is { OutcomeGroups.Count: > 0 } ||
+         Filter(choice.RelicKey, choice.EffectGroups).Count > 0);
+
     public static bool HasVisibleResults(NeowChoiceViewModel choice)
     {
         ArgumentNullException.ThrowIfNull(choice);
 
-        // Bones has a dedicated detail renderer, including its fail-soft route
-        // state, so the middle column remains visible for the composite result.
-        if (choice.BonesOutcome is not null ||
-            choice.PredictionState == NeowPredictionPresentationState.PredictionUnavailable)
+        if (choice.PredictionState == NeowPredictionPresentationState.PredictionUnavailable) return true;
+        if (choice.BonesOutcome is { } bones)
         {
-            return true;
+            if (bones.OutcomeGroups is not [var group] || bones.PlayerChoiceImpact is { RouteSets.Count: > 0 })
+                return true;
+            return group.RouteWarningLabels.Count > 0 ||
+                group.FinalCurseDisplay is null && Filter(default, group.SharedContinuationGroups).Count > 0 ||
+                group.RelicResults.Any(relic => NeedsPickupRow(bones, relic));
         }
 
         return Filter(choice.RelicKey, choice.EffectGroups).Count > 0;
     }
+
+    // A fixed pickup can still alter the other roll or its continuation.
+    // Only suppress it when the order comparison has ruled that out.
+    internal static bool NeedsPickupRow(BonesOutcomeViewModel bones, BonesRelicScopedResultViewModel relic) =>
+        bones.OutcomeGroups.Count != 1 || bones.OverallImpact != AcquisitionOrderImpact.ProvenIndependent ||
+        Filter(relic.SourceRelicKey, relic.EffectGroups).Count > 0;
 
     private static bool IsFixedInherentGroup(
         ModelKey sourceRelicKey,

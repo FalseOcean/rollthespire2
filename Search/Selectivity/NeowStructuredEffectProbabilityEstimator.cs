@@ -342,6 +342,9 @@ internal static partial class NeowStructuredEffectProbabilityEstimator
             double sum = 0d;
             int acceptedPairs = 0;
             var pairDetails = new List<string>();
+            // Each pair still has its own grant predicates and diagnostic weight.
+            // The conditional Capsule draw only observes the Capsules present.
+            var capsuleProbabilities = new Dictionary<(bool Small, bool Large), double>();
             for (int first = 0; first < bonesPool.Length - 1; first++)
             for (int second = first + 1; second < bonesPool.Length; second++)
             {
@@ -350,29 +353,32 @@ internal static partial class NeowStructuredEffectProbabilityEstimator
                     continue;
 
                 acceptedPairs++;
-                double capsuleP;
-                string capsuleDetail, capsuleIssue;
-                bool capsulePriced = plan.Authority.PlayersCount > 1
-                    ? CapsuleBagProbabilityEstimator.TryEstimateConjunction(plan,
-                        pair.Where(k => k == BaseGameModelKeys.Relics.SmallCapsule || k == BaseGameModelKeys.Relics.LargeCapsule).ToArray(),
-                        includeExplicitRelicSequence, out capsuleP, out capsuleDetail, out capsuleIssue)
-                    : CapsuleRelicProbabilityEstimator.TryEstimateBonesNestedCapsules(plan, capsuleConditions,
-                        includeExplicitRelicSequence, pair, out capsuleP, out capsuleDetail, out capsuleIssue);
-                if (!capsulePriced)
+                var capsuleSet = (pair.Contains(BaseGameModelKeys.Relics.SmallCapsule), pair.Contains(BaseGameModelKeys.Relics.LargeCapsule));
+                if (!capsuleProbabilities.TryGetValue(capsuleSet, out double capsuleP))
                 {
-                    return SearchSelectivityEstimate.Unpriced(
-                        "Probability.NeowStructured.BonesNestedCapsule:" + capsuleIssue,
-                        capsuleDetail,
-                        SearchSelectivityConfidence.High,
-                        SearchSelectivityMethod.WithoutReplacement,
-                        SearchSelectivityCoverage.PartialRequestedConjunction,
-                        SearchSelectivityDependencyClass.StructuralDependence,
-                        new[]
-                        {
-                            "Parent=NeowsBones",
-                            "SharedConstraint=BonesNestedCapsule×InitialRelicGrabBag",
-                            "BonesPair=" + string.Join("+", pair.Select(key => key.Serialized))
-                        });
+                    string capsuleDetail, capsuleIssue;
+                    bool capsulePriced = plan.Authority.PlayersCount > 1
+                        ? CapsuleBagProbabilityEstimator.TryEstimateConjunction(plan,
+                            pair.Where(NeowReplayPlan.IsCapsule).ToArray(), includeExplicitRelicSequence, out capsuleP, out capsuleDetail, out capsuleIssue)
+                        : CapsuleRelicProbabilityEstimator.TryEstimateBonesNestedCapsules(plan, capsuleConditions,
+                            includeExplicitRelicSequence, pair, out capsuleP, out capsuleDetail, out capsuleIssue);
+                    if (!capsulePriced)
+                    {
+                        return SearchSelectivityEstimate.Unpriced(
+                            "Probability.NeowStructured.BonesNestedCapsule:" + capsuleIssue,
+                            capsuleDetail,
+                            SearchSelectivityConfidence.High,
+                            SearchSelectivityMethod.WithoutReplacement,
+                            SearchSelectivityCoverage.PartialRequestedConjunction,
+                            SearchSelectivityDependencyClass.StructuralDependence,
+                            new[]
+                            {
+                                "Parent=NeowsBones",
+                                "SharedConstraint=BonesNestedCapsule×InitialRelicGrabBag",
+                                "BonesPair=" + string.Join("+", pair.Select(key => key.Serialized))
+                            });
+                    }
+                    capsuleProbabilities.Add(capsuleSet, capsuleP);
                 }
 
                 sum += unorderedPairMass * capsuleP;
@@ -934,7 +940,7 @@ internal static partial class NeowStructuredEffectProbabilityEstimator
         detail = string.Empty;
         issue = string.Empty;
 
-        if (authority.HasExactCharacterRewardPool != true || authority.CharacterRewardPool is null)
+        if (authority.HasCharacterPoolForBundles != true || authority.CharacterRewardPool is null)
             return FailCondition("ScrollBoxesCharacterPoolMissing", out detail, out issue);
 
         bool defectRule = plan.CharacterKey == BaseGameModelKeys.Characters.Defect;

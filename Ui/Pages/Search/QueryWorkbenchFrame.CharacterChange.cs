@@ -1,6 +1,8 @@
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Infrastructure.ContentNames;
+using RolltheSpire2.Bootstrap;
+using RolltheSpire2.Ui.Persistence;
 
 namespace RolltheSpire2.Ui.Pages.Search;
 
@@ -21,14 +23,20 @@ internal sealed partial class QueryWorkbenchFrame
             UpdateDraftStatus();
             return;
         }
+        // Use the same positive identities as preset restore, never the live
+        // installation's model lists when editing a versioned ordinary snapshot.
+        var content = CompatibleSearch ? RuntimeAuthorityEnvironment.Current.Authority
+            : _ordinarySearchData?.RuntimeAuthority;
+        Func<ModelKey, bool> known = content is null
+            ? static _ => false : SearchPresetCompatibilityResolver.KnownContent(content);
         var removed = new List<ModelKey>();
-        removed.AddRange(_neowEditor.RemoveUnavailableSelectionsAfterCharacterChange());
-        removed.AddRange(_combatEditor.RemoveUnavailableSelectionsAfterCharacterChange());
-        removed.AddRange(_relicEditor.RemoveUnavailableSelectionsAfterCharacterChange());
-        removed.AddRange(_shopEditor.RemoveUnavailableSelectionsAfterCharacterChange());
-        removed.AddRange(_ancientEditor.RemoveUnavailableSelectionsAfterCharacterChange());
+        removed.AddRange(_neowEditor.RemoveUnavailableSelectionsAfterCharacterChange(known));
+        removed.AddRange(_combatEditor.RemoveUnavailableSelectionsAfterCharacterChange(known));
+        removed.AddRange(_relicEditor.RemoveUnavailableSelectionsAfterCharacterChange(known));
+        removed.AddRange(_shopEditor.RemoveUnavailableSelectionsAfterCharacterChange(known));
+        removed.AddRange(_ancientEditor.RemoveUnavailableSelectionsAfterCharacterChange(known));
         if (!_multiplayer && _neowEditor.TryCharacterChangeTransformationCandidates(0, out var candidates))
-            removed.AddRange(_transformationEditor.RemoveUnavailableNeowTargetsAfterCharacterChange(candidates));
+            removed.AddRange(_transformationEditor.RemoveUnavailableNeowTargetsAfterCharacterChange(candidates, known));
         RefreshEditorContexts();
         UpdateDraftStatus();
         if (removed.Count > 0)

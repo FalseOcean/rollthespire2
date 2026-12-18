@@ -1,0 +1,470 @@
+using System.Reflection;
+using Godot;
+using HarmonyLib;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Helpers;
+using MegaCrit.Sts2.Core.Hooks;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Events;
+using MegaCrit.Sts2.Core.Multiplayer;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Multiplayer.Game.Lobby;
+using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
+using MegaCrit.Sts2.Core.Random;
+using MegaCrit.Sts2.Core.Rooms;
+using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.Saves;
+using MegaCrit.Sts2.Core.TestSupport;
+using MegaCrit.Sts2.Core.Unlocks;
+using RolltheSpire2.Core.Authority;
+using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Prediction;
+using RolltheSpire2.Core.Prediction.Maps;
+using RolltheSpire2.Core.World;
+using RolltheSpire2.Core.World.Snapshots;
+using RolltheSpire2.Infrastructure.Persistence;
+using RolltheSpire2.Infrastructure.Snapshots;
+using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Search.Compilation;
+using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Search.Runtime;
+using RolltheSpire2.Search.Semantics;
+using RolltheSpire2.Ui.Components;
+using RolltheSpire2.Ui.Controllers;
+using RolltheSpire2.Ui.InRunMap;
+using RolltheSpire2.Ui.Pages.Analysis;
+using RolltheSpire2.Ui.Pages.Search;
+using RolltheSpire2.Ui.Persistence;
+using RolltheSpire2.Ui.Shell;
+using RolltheSpire2.Ui.Workspace;
+
+namespace RolltheSpire2.Tests.FastSearch;
+
+internal static class DreadSearchChecks
+{
+    public static async Task<int> RunAsync()
+    {
+        const string seed = "000000000001";
+        string version = NativeGameFixture.GameVersionOr("0.115.0");
+        var runtime = NativeWorkbenchCheckEnvironment.Initialize("DreadSearch", version);
+        if (!Enum.TryParse<GameMode>("Dread", out var mode)) throw new NotSupportedException("Dread not installed");
+        int checks = 0;
+        void Check(bool ok, string detail)
+        {
+            checks++;
+            if (!ok) throw new InvalidOperationException("DreadSearch: " + detail);
+        }
+        var characters = new[] { BaseGameModelKeys.Characters.Ironclad, BaseGameModelKeys.Characters.Silent };
+        var known = (HashSet<ModelId>)SaveManager.Instance.Progress.DiscoveredActs;
+        known.UnionWith(ModelDb.ActsByIndex.SelectMany(a => a).Select(a => a.Id));
+        WorkbenchSearchDraft Draft(bool party, string second) => new(characters[0], 10, SearchQuery.Empty with
+        {
+            CustomRun = new("Dread", []),
+            VariantBossBranches = [new(3, new("ACT", "GLORY"), ModelKeySetFilter.Empty,
+                new([new("ENCOUNTER", second)], [], []), true)],
+            StandardMapRoutes = [new(1, [new([StandardMapRoomType.Elite])])],
+            LegacyNeow = party ? LegacyNeowSemanticConstraints.Empty : LegacyNeowSemanticConstraints.Empty with
+                { NeowRelics = new([new("RELIC", "GOLDEN_PEARL")], [], []) },
+            Players = party ? [new(0, ModelKeySetFilter.Empty), new(1, new([new("RELIC", "PHIAL_HOLSTER")], [], []))] : []
+        }, AncientOptionConditionProfile.BroadDefault)
+        {
+            Version = 4, GameVersion = version, Profile = runtime.Profile.ProfileId,
+            Mode = party ? WorldGameMode.Multiplayer : WorldGameMode.Singleplayer,
+            Environment = SeedSearchEnvironment.Compatible, UseFullUnlocks = true,
+            Players = party ? characters.Select((c, i) => new WorkbenchPlayerDraft(i, c,
+                UnlockState.all.ToSerializable(), "AssumedFullyUnlocked")).ToArray() : []
+        };
+        var solo = Draft(false, "QUEEN_BOSS");
+        var duo = Draft(true, "AEONGLASS_BOSS");
+        SearchPreparationResult Prepare(WorkbenchSearchDraft request) =>
+            SearchPreparationCompiler.Compile(request.Compile(runtime, out _), new(seed, 1, 1, 1));
+        (PreparedSearch Plan, SearchCandidate Hit) Evaluate(WorkbenchSearchDraft request, bool match)
+        {
+            var preparation = Prepare(request);
+            var plan = preparation.Plan ?? throw new InvalidOperationException(preparation.Issue);
+            var hit = ProductionExactSearchEvaluator.EvaluateCandidate(plan.Model,
+                TrustedRootHashInput.FromCanonicalSeed(runtime.Profile, seed)).ToCandidate(plan, seed);
+            Check(hit.ValidationDisposition == (match ? SearchDisposition.Match : SearchDisposition.NoMatch),
+                $"seats={request.Players.Count} expected match={match} actual={hit.ValidationDisposition}");
+            return (plan, hit);
+        }
+        static string Graph(MapPrediction map) => string.Join("|", map.Points.OrderBy(p => p.Position.Row)
+            .ThenBy(p => p.Position.Column).Select(p => $"{p.Position},{p.Type},{p.CanBeModified}>" +
+                string.Join(",", p.Children.OrderBy(c => c.Row).ThenBy(c => c.Column))));
+        async Task<string> Native(bool party)
+        {
+            var roster = characters.Take(party ? 2 : 1).Select((key, i) => Player.CreateForNewRun(
+                ModelDb.AllCharacters.Single(c => c.Id.Entry == key.Entry), UnlockState.all, (ulong)(i + 1))).ToArray();
+            var acts = ActModel.GetRandomList(new Rng(StringHelper.GetDeterministicHashCode(seed), "act_selection"),
+                new UnlockState(roster.Select(p => p.UnlockState)), party).Select(a => a.ToMutable()).ToArray();
+            var run = (RunState)typeof(RunState).GetMethod(nameof(RunState.CreateForNewRun))!.Invoke(null,
+                [roster, acts, Array.Empty<ModifierModel>(), mode, true, 10, seed])!;
+            var manager = RunManager.Instance;
+            TestMode.IsOn = true;
+            manager.SetUpTest(run, new NetSingleplayerGameService(), shouldSave: false);
+            try
+            {
+                TestMode.IsOn = false;
+                Check(!manager.ShouldApplyTutorialModifications(), "Dread custom skips tutorial room substitutions");
+                manager.GenerateRooms();
+                TestMode.IsOn = true;
+                Check(run.Acts[2].BossEncounter.Id.Entry == "TEST_SUBJECT_BOSS" &&
+                    run.Acts[2].SecondBossEncounter!.Id.Entry == (party ? "AEONGLASS_BOSS" : "QUEEN_BOSS"), "native bosses");
+                var owner = roster[^1];
+                var neow = ModelDb.Event<Neow>().ToMutable();
+                await neow.BeginEvent(owner, null, false);
+                Check(neow.CurrentOptions.Any(o => o.Relic!.Id.Entry == (party ? "PHIAL_HOLSTER" : "GOLDEN_PEARL")), "native offers");
+                run.CurrentActIndex = 2;
+                await manager.GenerateMap();
+                var map = InRunMapSnapshot.Actual(run);
+                // 0.113 sets Dominion after entering the act. Newer versions moved it before entry.
+                if (typeof(Hook).GetMethod("BeforeActEntered") is { } before)
+                    await (Task)before.Invoke(null, [run])!;
+                await Hook.AfterActEntered(run);
+                AbstractModel? Dominion() => (AbstractModel?)typeof(RunState).GetProperty("Dominion")!.GetValue(run);
+                Check(Dominion()?.Id.Entry == (party ? "AEONGLASS_DOMINION" : "QUEEN_DOMINION"), "second boss supplies Dominion");
+                await Hook.BeforeRoomEntered(run, new CombatRoom(run.Act.BossEncounter.ToMutable(), run));
+                Check(Dominion() == null, "Dominion ends at first boss");
+                return Graph(map);
+            }
+            finally { manager.CleanUp(); TestMode.IsOn = false; }
+        }
+        var soloMap = await Native(false);
+        var duoMap = await Native(true);
+        var (soloPlan, _) = Evaluate(solo, true);
+        Check(DreadSearchRules.CheckSetup(solo.Query.CustomRun!, "0.111.1", 10, [soloPlan.Model.Authority])
+            ?.FailureCode == "query.dread.version", "legacy games cannot confirm Dread");
+        Evaluate(duo, true);
+        Evaluate(Draft(true, "QUEEN_BOSS"), false);
+        Evaluate(Draft(false, "AEONGLASS_BOSS"), false);
+        var standard = solo with { Query = solo.Query with { CustomRun = new("Standard", []) } };
+        Check(Evaluate(standard, true).Plan.Model.CompiledSearch.SemanticFingerprint !=
+            soloPlan.Model.CompiledSearch.SemanticFingerprint, "custom mode identity");
+        var oldLevel = solo with { Ascension = 7, Query = solo.Query with { VariantBossBranches = [] } };
+        Check(Prepare(oldLevel).Issue == "query.dread.ascension", "do not upgrade old requests silently");
+        Check(Prepare(solo with { Query = solo.Query with { CustomRun = new("Dread", [new("VINTAGE")]) } }).Issue ==
+            "query.dread.modifiers", "modifiers not silently discarded");
+        Check(Prepare(solo with { Query = solo.Query with { FirstActUnknownEventPrefixCount = 1 } }).Issue ==
+            "query.dread.conditions", "an unknown event requirement is not a map icon");
+        Check(Prepare(solo with { Query = solo.Query with { OpeningRoute = new(new("RELIC", "GOLDEN_PEARL")) } }).Plan != null,
+            "pure opening identity supported");
+        Check(Prepare(solo with { Query = solo.Query with
+            { TreasureRelics = new(1, 1, TreasureRelicOrderMode.Ordered, [new("RELIC", "SHURIKEN"), null]) } }).Issue ==
+            "query.dread.conditions", "chest contents are not a map icon");
+        var locked = UnlockState.all.ToSerializable();
+        locked.UnlockedEpochs.Remove("DREAD_EPOCH");
+        var missing = duo with { UseFullUnlocks = false, Players = [duo.Players[0],
+            duo.Players[1] with { Unlocks = locked, UnlockSource = "CapturedLobbySlot" }] };
+        Check(Prepare(missing).Issue == "query.dread.locked:P2", "an unlocked host does not unlock another seat");
+        Check(DreadSearchRules.CheckUnlocks([RequestUnlockEvidence.Unknown]) is
+            { Disposition: SearchDisposition.Unknown, FailureCode: "query.dread.unread:P1" }, "unread is not locked");
+        var unseen = UnlockState.all.ToSerializable();
+        unseen.EncountersSeen.Clear();
+        Evaluate(solo with { UseFullUnlocks = false, SoloLobbyUnlocks = unseen }, true);
+        if (OrdinarySearchData.TryGet(version, out _))
+        {
+            try { Prepare(solo with { Environment = SeedSearchEnvironment.Ordinary }); throw new Exception("ordinary accepted Dread"); }
+            catch (InvalidOperationException error) when (error.Message == "query.environment.requires_compatible") { checks++; }
+        }
+        var tree = (SceneTree)Engine.GetMainLoop();
+        var scene = new Control { Size = new(1600, 900) };
+        tree.CurrentScene.AddChild(scene);
+        string directory = Path.Combine(OS.GetUserDataDir(), Guid.NewGuid().ToString("N"));
+        var store = SearchWorkspace.Open(directory);
+        store.SetLanguageOverride("en");
+        store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
+        store.SetWorkbenchSearchMode("CPU");
+        store.SetSearchWorkerBudget(1);
+        store.SetSkipExactValidation(false);
+        foreach (var section in new[] { RecordDisplayPage.Results, RecordDisplayPage.History, RecordDisplayPage.Favorites })
+            store.SetDisplayRange(section, RecordDisplayRange.All);
+        var shell = new WorkspaceShell();
+        shell.InitializeWithPersistence(runtime, directory);
+        scene.AddChild(shell);
+        shell.Open();
+        store.InitializeWorkbenchCursor();
+        T Field<T>(string name) => (T)AccessTools.Field(typeof(WorkspaceShell), name).GetValue(shell)!;
+        T Named<T>(string name) where T : Node => (T?)shell.FindChild(name, true, false)
+            ?? throw new InvalidOperationException("Missing " + name);
+        void Press(string name) => Named<Button>(name).EmitSignal(BaseButton.SignalName.Pressed);
+        void Navigate(string name) => Field<Button>(name).EmitSignal(BaseButton.SignalName.Pressed);
+        void Select(string name, int index)
+        {
+            var control = Named<OptionButton>(name);
+            control.Select(index);
+            control.EmitSignal(OptionButton.SignalName.ItemSelected, index);
+        }
+        async Task Settle()
+        {
+            for (int n = 0; n < 8; n++) await scene.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        }
+        async Task Library(SeedLibraryCanvas.LibrarySection section, string id, bool returning = false)
+        {
+            Navigate("_seeds");
+            var canvas = Named<SeedLibraryCanvas>("SeedLibraryCanvas");
+            canvas.ShowSection(section);
+            await Settle();
+            for (int i = 0; i < 80 && !canvas.IsPresentationReady; i++) await Settle();
+            var item = canvas.FindChildren("LibraryItem*", "Button", owned: false).OfType<Button>()
+                .Single(b => b.GetMeta("entry_id").AsString() == id);
+            if (returning) Check(item.GetMeta("selected").AsBool(), "retained row " + section);
+            else item.EmitSignal(BaseButton.SignalName.Pressed);
+            await Settle();
+            for (int i = 0; i < 80 && !canvas.IsPresentationReady; i++) await Settle();
+        }
+        SearchResultAction Row(WorkbenchSearchDraft request)
+        {
+            var (plan, hit) = Evaluate(request, true);
+            var prepared = store.PrepareSearchStart(request, plan, SeedLibraryContextCapture.ForSearch(request, runtime));
+            store.BindPreparedResultWorkspace(prepared);
+            store.AppendResult(hit, plan.Model.CompiledSearch.SemanticFingerprint, prepared.History, prepared.Batch);
+            return store.ResultAction(store.DisplayResults.Single(r => r.Seed == seed));
+        }
+        async Task Overview(bool party, string origin)
+        {
+            var page = Field<AnalysisPage>("_predictor");
+            var scope = Named<Label>("LiveRunPredictionScope");
+            Check(scope.IsVisibleInTree() && scope.Text.Contains("Dread A10") &&
+                page.OpeningConfiguration is { BaseMode: "Dread", Modifiers.Length: 0 }, origin + " scope " + scope.Text);
+            Check(page.LastRequest?.Ascension == 10 && page.LastRequest.PlayersCount == (party ? 2 : 1) &&
+                page.LastFacts!.World!.Bosses.Single(b => b.Ordinal == 2).BossKey.Entry ==
+                    (party ? "AEONGLASS_BOSS" : "QUEEN_BOSS"), origin + " native last boss");
+            Named<HBoxContainer>("PredictorPages").GetChild<Button>(2).EmitSignal(BaseButton.SignalName.Pressed);
+            await Settle();
+            var graph = Named<VerticalMapView>("Act3OverviewMap");
+            Check(graph.IsVisibleInTree() && Graph((MapPrediction)AccessTools.Field(typeof(VerticalMapView), "_map")
+                .GetValue(graph)!) == (party ? duoMap : soloMap), origin + " map");
+            var rows = Named<HBoxContainer>("BossIdentities").GetChildren().OfType<HBoxContainer>().ToArray();
+            bool Dominion(Node node) => node.FindChildren("*", "Label", true, false).OfType<Label>().Any(l => l.Text.Contains("(Dominion)"));
+            Check(rows.Length == 2 && !Dominion(rows[0]) && Dominion(rows[1]), origin + " only second boss marked");
+        }
+        try
+        {
+            var frame = Field<QueryWorkbenchFrame>("_references");
+            var text = JsonUiTextProvider.CreateUi13("en");
+            void Restore(WorkbenchSearchDraft draft)
+            {
+                frame.RestoreDraft(draft);
+                frame.Refresh("en", text);
+            }
+            string SearchStatus() => ((Label)AccessTools.Field(typeof(QueryWorkbenchFrame), "_status").GetValue(frame)!).Text;
+            async Task ExpectBlocked(string key)
+            {
+                Press("StartSearch");
+                await Settle();
+                Check(!store.Runtime.Receiving && SearchStatus().Contains(text.Get(key)), key + " display " + SearchStatus());
+            }
+            async Task<SearchResultAction> RunSearch()
+            {
+                Check(store.TrySetPersistentOrigin(seed, out _, out _), "known native seed as origin");
+                ((SpinBox)AccessTools.Field(typeof(QueryWorkbenchFrame), "_targetCount").GetValue(frame)!).Value = 1;
+                Check(Named<Button>("StartSearch") is { Disabled: false } start && start.IsVisibleInTree(), "start available");
+                Press("StartSearch");
+                await Settle();
+                for (int i = 0; i < 150 && store.Runtime.Receiving; i++) await Settle();
+                await Settle();
+                Check(!store.Runtime.Receiving && store.DisplayResults.Any(r => r.Seed == seed &&
+                    r.ValidationDisposition == SearchDisposition.Match), "workbench CPU result " + SearchStatus());
+                return store.ResultAction(store.DisplayResults.Single(r => r.Seed == seed));
+            }
+            Restore(oldLevel with { Query = oldLevel.Query with { CustomRun = new("Standard", []) } });
+            Press("SearchRunConfigurationEntry");
+            var modeChoice = Named<OptionButton>("SearchCustomBaseMode");
+            Select("SearchCustomBaseMode", Enumerable.Range(0, modeChoice.ItemCount).Single(i => modeChoice.GetItemText(i) == "Dread"));
+            Check(frame.CaptureDraft() is { Ascension: 10, Query.CustomRun.BaseMode: "Dread" } &&
+                Named<OptionButton>("SearchAscension").Disabled, "manual Dread selects fixed A10");
+            Press("CloseSearchRunConfiguration");
+            Restore(oldLevel);
+            Check(frame.CaptureDraft().Ascension == 7 && !Named<OptionButton>("SearchAscension").Disabled, "old level kept");
+            var stale = store.Presets.SaveUserPreset("Dread at wrong level", "", [], frame.CapturePreset(frame.CaptureDraft()));
+            var oldShared = SearchPresetShare.Decode(SearchPresetShare.Encode(stale), "en");
+            frame.ApplyPreset(oldShared); await Settle();
+            Check(frame.CaptureDraft().Ascension == 7 && Prepare(frame.CaptureDraft()).Issue == "query.dread.ascension",
+                "shared old request still needs an explicit A10 selection");
+            var oldResult = (await frame.CheckSavedSeeds(frame.CaptureDraft(), "old-level", [seed], default))[seed];
+            Check(oldResult.ValidationDisposition == SearchDisposition.Unsupported && oldResult.Ascension == 7 &&
+                oldResult.ValidationIssue == "query.dread.ascension", "current validation keeps old level");
+            await ExpectBlocked("query.dread.ascension");
+            Select("SearchAscension", 10);
+            Check(frame.CaptureDraft().Ascension == 10 && Named<OptionButton>("SearchAscension").Disabled, "explicit resolution");
+            Restore(solo with { Query = solo.Query with
+            {
+                CombatPotionRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [new(CombatPotionSlotRequirement.DropAny, null)])
+            } });
+            await ExpectBlocked("query.dread.conditions");
+            Check(frame.CaptureDraft().Query.CombatPotionRewards is { Count: 1 }, "unverified reward requirement retained");
+            Restore(solo);
+            var preset = store.Presets.SaveUserPreset("Dread solo", "", [], frame.CapturePreset(frame.CaptureDraft()));
+            var shared = SearchPresetShare.Decode(SearchPresetShare.Encode(preset), "en");
+            Restore(standard);
+            frame.ApplyPreset(shared); await Settle();
+            var captured = frame.CaptureDraft();
+            Check(captured is { Ascension: 10, Query.CustomRun.BaseMode: "Dread" }, "saved Dread context restored");
+            var row = await RunSearch();
+            var hit = frame.FindChildren("*", "Label", owned: false).OfType<Label>().Single(l => l.Name == "ResultSeed" && (l.Text == seed || l.Text.StartsWith(seed + " · "))).GetParent();
+            var analyze = hit.GetChildren().OfType<Button>().Single(b => b.Text == text.Get("integration.analyze"));
+            analyze.EmitSignal(BaseButton.SignalName.Pressed);
+            await Settle();
+            await Overview(false, "result");
+            Navigate("_search");
+            Check(frame.IsVisibleInTree() && analyze.IsVisibleInTree(), "back to search");
+            var library = new SeedLibraryStore(PlayerDataFiles.StateDirectory(directory), []);
+            var bookmark = library.Save(seed, row.Context!, "", association: row.Association,
+                resultProvenance: row.Provenance, queryIntent: row.Draft);
+            await Library(SeedLibraryCanvas.LibrarySection.History, row.HistoryId);
+            var status = Named<Label>("HistorySeedStatus" + seed);
+            for (int i = 0; i < 80 && status.Text.Contains("Checking"); i++) await Settle();
+            Check(status.Text == "Matches now" && !status.Visible, "compact history validation " + status.Text);
+            Named<HBoxContainer>("HistoryResultRow" + seed).GetChildren().OfType<Button>()
+                .Single(b => b.Name == "AnalyzeHistorySeed" + seed && !b.Disabled).EmitSignal(BaseButton.SignalName.Pressed);
+            await Settle();
+            await Overview(false, "history");
+            await Library(SeedLibraryCanvas.LibrarySection.History, row.HistoryId, true);
+            store.Workspace.QueryHistory.RemoveAll(h => h.Id == row.HistoryId);
+            await Library(SeedLibraryCanvas.LibrarySection.Favorites, bookmark.Id);
+            Press("PredictFavorite"); await Settle();
+            await Overview(false, "favorite");
+            await Library(SeedLibraryCanvas.LibrarySection.Favorites, bookmark.Id, true);
+            Navigate("_search"); await Settle();
+            Restore(duo);
+            var partyRow = await RunSearch();
+            AccessTools.Method(typeof(WorkspaceShell), "OpenSearchResult").Invoke(shell, [partyRow]);
+            await Settle();
+            Select("PredictorPlayer", 1); await Settle();
+            await Overview(true, "second seat");
+            var page = Field<AnalysisPage>("_predictor");
+            Check(page.LastRequest?.PlayerSlotIndex == 1 && page.LastFacts!.Neow!.Choices
+                .Any(c => c.RelicKey.Entry == "PHIAL_HOLSTER"), "native P2 offers");
+            var controller = Field<AnalysisPageController>("_predictorController");
+            var service = DispatchProxy.Create<INetHostGameService, PartySearchNetProxy>();
+            var lobby = (StartRunLobby)Activator.CreateInstance(typeof(StartRunLobby), mode, true,
+                service, DispatchProxy.Create<IStartRunLobbyListener, PartySearchNetProxy>(), 4)!;
+            AccessTools.Property(typeof(StartRunLobby), nameof(StartRunLobby.Ascension)).SetValue(lobby, 3);
+            for (int i = 0; i < 2; i++)
+                lobby.Players.Add(new() { id = (ulong)(101 - i), slotId = i,
+                    character = ModelDb.AllCharacters.Single(c => c.Id.Entry == characters[i].Entry),
+                    unlockState = UnlockState.all.ToSerializable() });
+            Check(controller.ReadCustomOpeningLobby(lobby), "native Dread lobby");
+            await Settle();
+            await Overview(true, "lobby");
+            Check(page.LastRequest?.PlayerSlotIndex == 1 && !Named<Label>("LiveRunPredictionScope").Text.Contains("Assumes"),
+                "lobby progress and local seat");
+            Check(controller.ReadCustomOpeningLobby(null), "leave lobby");
+            await Settle();
+            Check(page.OpeningConfiguration?.BaseMode == "Dread" && page.LastRequest?.PlayerSlotIndex == 1 &&
+                Named<Label>("LiveRunPredictionScope").Text.Contains("Assumes"), "previous saved party restored");
+            var ordinary = solo with { Ascension = 4, Query = SearchQuery.Empty with { StandardMapRoutes = solo.Query.StandardMapRoutes } };
+            AccessTools.Method(typeof(WorkspaceShell), "OpenSearchResult").Invoke(shell, [Row(ordinary)]);
+            await Settle();
+            void CheckOrdinary(string origin) => Check(page.LastRequest is { PlayersCount: 1, Ascension: 4, PlayerSlotIndex: 0 } &&
+                page.LastRequest.Character.CharacterKey == characters[0] && page.OpeningConfiguration == null &&
+                !Named<Label>("LiveRunPredictionScope").Text.Contains("Dread"),
+                $"{origin}, seats={page.LastRequest?.PlayersCount} A{page.LastRequest?.Ascension} mode={page.OpeningConfiguration?.BaseMode}");
+            CheckOrdinary("ordinary result after Dread");
+            Check(controller.ReadCustomOpeningLobby(lobby), "enter lobby again");
+            await Settle();
+            Check(controller.ReadCustomOpeningLobby(null), "leave lobby again");
+            await Settle();
+            CheckOrdinary("ordinary context restored on lobby exit");
+            Check(controller.ReadCustomOpeningLobby(lobby), "enter lobby before switching modes");
+            await Settle();
+            Named<HBoxContainer>("PredictorModeTabs").GetChild<Button>(0).EmitSignal(BaseButton.SignalName.Pressed);
+            await Settle();
+            CheckOrdinary("ordinary context restored on mode switch");
+            var ordinaryParty = duo with { Ascension = 6, Query = ordinary.Query with
+            {
+                Players = [new(0, ModelKeySetFilter.Empty), new(1, ModelKeySetFilter.Empty)]
+            } };
+            AccessTools.Method(typeof(WorkspaceShell), "OpenSearchResult").Invoke(shell, [Row(ordinaryParty)]);
+            await Settle();
+            Select("PredictorPlayer", 1); await Settle();
+            var local = new NetSingleplayerGameService();
+            var single = (StartRunLobby)Activator.CreateInstance(typeof(StartRunLobby), mode, true,
+                local, DispatchProxy.Create<IStartRunLobbyListener, PartySearchNetProxy>(), 1)!;
+            single.Players.Add(new() { id = local.NetId, slotId = 0, character = lobby.Players[0].character,
+                unlockState = UnlockState.all.ToSerializable() });
+            Check(controller.ReadCustomOpeningLobby(single), "singleplayer lobby");
+            await Settle();
+            await Overview(false, "local lobby");
+            Named<HBoxContainer>("PredictorModeTabs").GetChild<Button>(1).EmitSignal(BaseButton.SignalName.Pressed);
+            await Settle();
+            Check(page.LastRequest is { PlayersCount: 2, Ascension: 6, PlayerSlotIndex: 1 } && page.OpeningConfiguration == null &&
+                controller.CaptureSeedLibraryContext().Players.All(p => p.UnlockSource == "AssumedFullyUnlocked"),
+                "restored ordinary party uses its previous level, seat and progress");
+            void RemoteProgress(SerializableUnlockState? progress)
+            {
+                var remote = lobby.Players[0];
+                remote.unlockState = progress!;
+                lobby.Players[0] = remote;
+            }
+            Restore(duo with { UseFullUnlocks = false });
+            RemoteProgress(null);
+            var screen = new PartySearchLobbyScreen();
+            scene.AddChild(screen);
+            AccessTools.Field(typeof(NCharacterSelectScreen), "_lobby").SetValue(screen, lobby);
+            shell.BindSearchLobby(lobby, null);
+            await Settle();
+            var assumedRequest = page.LastRequest;
+            var partial = frame.CaptureDraft();
+            Check(assumedRequest?.PlayerSlotIndex == 1 && Named<Label>("LiveRunPredictionScope").Text.Contains("P1 unread") &&
+                controller.CaptureSeedLibraryContext().Players.Select(p => p.UnlockSource)
+                    .SequenceEqual([LobbyUnlockReadout.AssumedUnreadSlot, "CapturedLobbySlot"]), "missing teammate preserves local P2");
+            Check(Named<Label>("SearchCurrentUnlockStatus").Text.Contains("P1 unread") &&
+                partial.Players.Select(p => p.UnlockSource).SequenceEqual([LobbyUnlockReadout.AssumedUnreadSlot, "CapturedLobbySlot"]),
+                "same partial progress shown in search");
+            shell._Process(.5);
+            Check(ReferenceEquals(assumedRequest, page.LastRequest), "no full recompute while still waiting");
+            RemoteProgress(locked);
+            shell._Process(.5);
+            await Settle();
+            Check(Named<Label>("LiveRunPredictionScope").Text.Contains("P1 has not unlocked Dread") &&
+                controller.CaptureSeedLibraryContext().Players.All(p => p.UnlockSource == "CapturedLobbySlot"),
+                "a locked teammate replaces the assumption");
+            Navigate("_search");
+            frame._Process(1);
+            await Settle();
+            Check(Prepare(frame.CaptureDraft()).Issue == "query.dread.locked:P1" &&
+                !Named<Label>("SearchCurrentUnlockStatus").Text.Contains("unread"), "locked P1 is not an unread seat");
+            var current = (await frame.CheckSavedSeeds(partial, "partial", [seed], default))[seed];
+            Check(current.ValidationIssue == "query.dread.locked:P1" &&
+                current.Context?.Players[0].UnlockSource == "CapturedLobbySlot" && Prepare(partial).Plan != null,
+                "a new check rebinds the missing seat, preserving the original conditional snapshot");
+            var full = (await frame.CheckSavedSeeds(duo, "explicit-full", [seed], default))[seed];
+            Check(full.ValidationDisposition == SearchDisposition.Match &&
+                full.Context?.Players.All(p => p.UnlockSource == "AssumedFullyUnlocked") == true,
+                "explicit full unlocks are independent of lobby progress");
+            RemoteProgress(UnlockState.all.ToSerializable());
+            shell.BindSearchLobby(lobby, null);
+            Navigate("_analysis");
+            await Settle();
+            Check(Prepare(frame.CaptureDraft()).Plan != null && Named<Label>("LiveRunPredictionScope").Text.Contains("Dread A10") &&
+                !Named<Label>("LiveRunPredictionScope").Text.Contains("unread"), "lobby refresh uses current progress");
+            RemoteProgress(null);
+            shell.BindSearchLobby(lobby, null);
+            Named<HBoxContainer>("PredictorModeTabs").GetChild<Button>(0).EmitSignal(BaseButton.SignalName.Pressed);
+            RemoteProgress(UnlockState.all.ToSerializable());
+            shell._Process(.5);
+            await Settle();
+            Check(page.LastRequest?.PlayersCount == 1 && page.OpeningConfiguration == null,
+                "a late retry cannot take over manual solo analysis");
+            Navigate("_search");
+            frame.BindSearchLobby(lobby);
+            Check(frame.CaptureDraft() is { Players.Count: 2, Query.CustomRun.BaseMode: "Dread", Ascension: 10 },
+                "native search lobby enforces A10");
+            if (OrdinarySearchData.TryGet(version, out _))
+            {
+                store.SetSearchEnvironment(SeedSearchEnvironment.Ordinary);
+                Check(frame.CaptureDraft() is { Players.Count: 2, Query.CustomRun: null, Ascension: 3, UseFullUnlocks: true } &&
+                    !Named<OptionButton>("SearchAscension").Disabled, "ordinary environment does not import Dread or its A10");
+                store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
+                Check(frame.CaptureDraft() is { Players.Count: 2, Query.CustomRun.BaseMode: "Dread", Ascension: 10 },
+                    "return to compatible search restores Dread");
+            }
+            frame.BindSearchLobby(null);
+            Check(frame.CaptureDraft().Query.CustomRun == null, "leaving search lobby drops mode");
+        }
+        finally { shell.CleanupForTopLevelClose(); scene.Free(); }
+        Console.WriteLine($"DREAD_SEARCH_PASS checks={checks} game={version}");
+        return 0;
+    }
+}

@@ -1,6 +1,7 @@
 using Godot;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Presentation.ContentNames;
+using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Workspace;
 
@@ -15,15 +16,17 @@ internal sealed partial class AncientSearchEditor
     }
 
     internal Func<bool>? StarterDeckReplaced { get; set; }
+    internal TransformationSearchEditor? PartyCombinations { get; set; }
     internal event Action? TransformationContextChanged;
     internal event Action<string>? TransformationRequested;
     internal Func<int, string, bool>? TransformTakenOver { get; set; }
-    internal Func<TransformationSearchSource, int?>? AutomaticPandoraCount { get; set; }
+    internal Func<int, TransformationSearchSource, int?>? AutomaticPandoraCount { get; set; }
+    internal Func<int, PandoraRewardOpening>? PandoraOpening { get; set; }
     internal Action<Action<ModelKey>>? PickTransformationTarget { get; set; }
 
     private IEnumerable<(int Act, ModelKey Ancient, ModelKey Option)> DeclaredTransformationSelections() =>
-        _multiplayer ? [] : _draft.Acts.SelectMany(pair => pair.Value
-            .Where(row => row.Ancient.Entry == "DARV")
+        _draft.Acts.SelectMany(pair => pair.Value
+            .Where(row => row.Ancient.Entry == "DARV" && (!_multiplayer || SharedAncients(pair.Key).Contains(row.Ancient)))
             .SelectMany(row => row.Options.Where(option => TransformationSearchSource.AncientSourceId(option) is not null)
                 .Select(option => (pair.Key, row.Ancient, option))));
 
@@ -50,10 +53,15 @@ internal sealed partial class AncientSearchEditor
         };
     }
 
-    internal IReadOnlyList<AncientTransformationResult> ExportTransformationResults() => DeclaredTransformationSelections()
+    // The category badge needs the same selections as export, without copying cards
+    // or resolving availability (unavailable selections still count as authored).
+    private IEnumerable<((int Act, ModelKey Ancient, ModelKey Option) Selection, TransformationSearchSource Source)>
+        IndependentTransformations() => DeclaredTransformationSelections()
         .DistinctBy(selection => (selection.Act, selection.Option))
         .Select(selection => (Selection: selection, Source: DescribeTransformation(selection.Act, selection.Option)))
-        .Where(entry => entry.Source.HasIndependentResult && TransformTakenOver?.Invoke(_seat, entry.Source.Id) != true)
+        .Where(entry => entry.Source.HasIndependentResult && TransformTakenOver?.Invoke(_seat, entry.Source.Id) != true);
+
+    internal IReadOnlyList<AncientTransformationResult> ExportTransformationResults() => IndependentTransformations()
         .Select(entry => new AncientTransformationResult(entry.Source,
             _draft.Transformations[(entry.Selection.Act, entry.Selection.Option)].Cards.ToArray())
             { IsAvailable = IsTransformationAvailable(entry.Selection) })
@@ -81,6 +89,40 @@ internal sealed partial class AncientSearchEditor
 
     internal static bool SameTransformationTargets(IEnumerable<ModelKey> first, IEnumerable<ModelKey> second) =>
         first.OrderBy(key => key.Serialized, StringComparer.Ordinal).SequenceEqual(second.OrderBy(key => key.Serialized, StringComparer.Ordinal));
+
+    private void RestorePartyTransformation(TransformationAggregateCondition? condition)
+    {
+        // Shared conditions carry semantic targets without an editor snapshot.
+        // If both are present, the snapshot may retain inactive drafts but must
+        // agree on the active seat, source, quantity override and card copies.
+        if (condition is null)
+        {
+            if (StarterDeckReplaced?.Invoke() != true && IndependentTransformations().Any())
+                throw new InvalidOperationException("integration.load_shape");
+            return;
+        }
+        string source = "A." + condition.RequiredAncientKey.Entry;
+        if (PartyCombinations?.IsTakenOver(_seat, source) == true)
+        {
+            if (!condition.IsAncientOnly || !DeclaredTransformationSelections().Any(s =>
+                    s.Act == condition.AncientAct && s.Option == condition.RequiredAncientKey) ||
+                condition.PandoraCountOverride is { } manual && !TryRestorePandoraCount(condition.AncientAct, manual) ||
+                TransformationDraft(condition.AncientAct, condition.RequiredAncientKey).PandoraCountOverride != condition.PandoraCountOverride ||
+                IndependentTransformations().Any())
+                throw new InvalidOperationException("integration.load_shape");
+            return;
+        }
+        var targets = condition.ResultRequirements.Count == 0
+            ? new TransformationResultRequirement([source], condition.Predicate, condition.MinimumRareCount, condition.TargetMultiset)
+            : condition.ResultRequirements.Count == 1 ? condition.ResultRequirements[0] : null;
+        if (!condition.IsAncientOnly || targets is not { Predicate: TransformationAggregatePredicate.ContainsMultiset,
+                MinimumRareCount: 0, Sources: [var id], TargetMultiset.Count: > 0 } || id != source ||
+            !TryRestoreTransformationTargets(source, condition.AncientAct, targets.TargetMultiset) ||
+            condition.PandoraCountOverride is { } count && !TryRestorePandoraCount(condition.AncientAct, count) ||
+            IndependentTransformations().Count() != 1 ||
+            TransformationDraft(condition.AncientAct, condition.RequiredAncientKey).PandoraCountOverride != condition.PandoraCountOverride)
+            throw new InvalidOperationException("integration.load_shape");
+    }
 
     private AncientTransformationDraft TransformationDraft(int act, ModelKey option)
     {
@@ -144,7 +186,7 @@ internal sealed partial class AncientSearchEditor
                 TransformationSearchSource.AncientSourceId(selection.Option) is { } other && other != source.Id &&
                 (TransformTakenOver?.Invoke(_seat, other) == true ||
                     _draft.Transformations.GetValueOrDefault((selection.Act, selection.Option))?.Cards.Count > 0));
-            if (managed || comboSources.Contains(source.Id))
+            if ((!_multiplayer || PartyCombinations is not null) && (managed || comboSources.Contains(source.Id)))
             {
                 var title = _text.Format(managed ? "query.transform.sources.open_ancient" : "query.transform.sources.takeover_ancient", name);
                 var button = ModeButton(content, title, x, y + 8, width, () => TransformationRequested?.Invoke(source.Id), managed, 34);
@@ -168,13 +210,15 @@ internal sealed partial class AncientSearchEditor
     {
         AncientTransformationDraft draft = TransformationDraft(source.AncientAct, source.Identity);
         bool pandora = source.Id == TransformationSearchSource.PandoraId;
-        int? automatic = pandora ? AutomaticPandoraCount?.Invoke(source) : null;
-        int? Capacity() => pandora ? draft.PandoraCountOverride ?? automatic : source.ResultCount;
+        int? automatic = pandora ? AutomaticPandoraCount?.Invoke(_seat, source) : null;
+        var opening = automatic.HasValue ? PandoraOpening?.Invoke(_seat) ?? default : default;
+        int? maximum = automatic.HasValue ? opening.Capacity(automatic.Value) : null;
+        int? Capacity() => pandora ? draft.PandoraCountOverride ?? maximum : source.ResultCount;
         Action updateCapacity = () => { };
         if (pandora)
         {
             Text(host, _text.Get("query.transform.pandora.count"), x, y, width, 15);
-            var quantity = new MapQuantityInput(_p, Capacity(), true, compact: true)
+            var quantity = new MapQuantityInput(_p, draft.PandoraCountOverride ?? automatic, true, compact: true)
             { Name = "TransformationPandoraCount", Position = new(x, y + 28) };
             host.AddChild(quantity);
             quantity.ResetSize();
@@ -187,8 +231,10 @@ internal sealed partial class AncientSearchEditor
             }, false, 38);
             restore.Name = "TransformationPandoraRestoreAutomatic";
             restore.AddThemeFontSizeOverride("font_size", 15);
-            var status = Text(host, _text.Get(automatic.HasValue ? "query.transform.pandora.automatic" :
-                "query.transform.pandora.automatic_unavailable"), x, y, width, 14, true);
+            var status = Text(host, opening.Varies ? _text.Format("query.transform.pandora.by_opening", maximum!.Value) :
+                _text.Get(automatic.HasValue ? "query.transform.pandora.automatic" :
+                    "query.transform.pandora.automatic_unavailable"), x, y, width, 14, true);
+            status.Name = "TransformationPandoraAutomaticStatus";
             float nextX = quantity.GetRect().End.X + 12;
             bool stacked = width - (nextX - x) < restore.Size.X || !automatic.HasValue;
             restore.Position = stacked ? new(x, y + 72) : new(nextX, y + 28);
@@ -212,7 +258,8 @@ internal sealed partial class AncientSearchEditor
 
         if (conflicting || !managed && draft.Cards.Count > 0)
         {
-            var premise = Text(host, _text.Get(conflicting ? "query.transform.ancient.exclusive" : source.AncientPremiseKey),
+            var premise = Text(host, _text.Get(conflicting ? "query.transform.ancient.exclusive" :
+                    opening.Varies ? "query.transform.ancient.premise.reward_opening" : source.AncientPremiseKey),
                 x, y, width, 14, true);
             premise.Name = "AncientTransformationPremise";
             SizeWrappedText(premise, width);

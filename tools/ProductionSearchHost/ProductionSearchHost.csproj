@@ -10,6 +10,9 @@
     <Compile Include="../../tests/functional/Rt2FunctionalChecks/NativeGameFixture.cs" Link="NativeGameFixture.cs" />
     <Compile Include="../../tests/functional/Rt2FunctionalChecks/NeowEntryIdentityFixtures.cs" Link="NeowEntryIdentityFixtures.cs" />
     <ProjectReference Include="../../RolltheSpire2.csproj" />
+    <!-- Independent reference for the compact multiplayer frequency tables in the Mod. -->
+    <EmbeddedResource Include="../../Search/Selectivity/MapEvidence/*.signatures.gz"
+                      LogicalName="RolltheSpire2.MapEvidence.%(Filename)%(Extension)" />
     <Reference Include="sts2"><HintPath>$(Sts2ReferenceDir)/sts2.dll</HintPath><Private>true</Private></Reference>
     <Reference Include="0Harmony"><HintPath>$(Sts2ReferenceDir)/0Harmony.dll</HintPath><Private>true</Private></Reference>
   </ItemGroup>

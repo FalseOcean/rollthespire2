@@ -1,12 +1,13 @@
 using Godot;
 using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using RolltheSpire2.Core.PredictorRuntime;
+using RolltheSpire2.Ui.Persistence;
 
 namespace RolltheSpire2.Ui.InRunMap;
 
 internal sealed partial class InRunMapPredictionPanel
 {
-    private bool _recognitionDirty;
+    private bool _recognitionDirty, _bootsExhausted;
     private string? _routeSaveNotice;
 
     // Native tools own the line, its rendering, network messages and save data.
@@ -37,7 +38,7 @@ internal sealed partial class InRunMapPredictionPanel
     private void RecognizeNativeStroke()
     {
         if (!_recognitionDirty || _nativeDrawing == null || DisplayedDraft is not { } draft) return;
-        _recognitionDirty = false; _hits.Clear();
+        _recognitionDirty = _bootsExhausted = false; _hits.Clear();
         if (_strokeMode == PredictorMapStrokeMode.Erase)
         {
             // Native erase is a brush, not a deleted-stroke notification. Retain
@@ -60,7 +61,8 @@ internal sealed partial class InRunMapPredictionPanel
                 return new PredictorMapStrokeTarget(pair.Key, new(center.X, center.Y), Math.Min(region.Size.X, region.Size.Y) * .5f);
             }).ToArray();
             _hits.UnionWith(PredictorMapStrokeRecognition.Recognize(draft.Map, targets,
-                _stroke.Select(p => new System.Numerics.Vector2(p.X, p.Y)).ToArray(), draft.Previous, draft.Travel));
+                _stroke.Select(p => new System.Numerics.Vector2(p.X, p.Y)).ToArray(), draft.Previous, draft.Travel,
+                draft.ReadyPrefix, out _bootsExhausted));
         }
         RefreshVisuals();
     }
@@ -71,15 +73,23 @@ internal sealed partial class InRunMapPredictionPanel
         RecognizeNativeStroke();
         var hits = _hits.ToArray(); var mode = _strokeMode;
         CancelStroke();
-        if (DisplayedDraft is { } draft && hits.Length != 0 &&
-            (draft.ApplyNativeStroke(hits, mode) == PredictorMapDraftEditResult.Changed || _routeSaveNotice is not null))
-        {
-            bool saved = Persistence.MapRouteNotebook.Local().Edit(Persistence.RouteBookKey.ForRun(_run),
-                b => b.NativeDrawn[_actIndex] = draft.Selected.ToArray());
-            _routeSaveNotice = saved ? null : draft.Selected.Length == 0 ? "predictor.map.clear_unsaved" : "predictor.map.route_unsaved";
-        }
-        _message = null;
-        UpdateStatus();
+        var draft = DisplayedDraft;
+        bool changed = draft != null && hits.Length != 0 &&
+            draft.ApplyNativeStroke(hits, mode) == PredictorMapDraftEditResult.Changed;
+        if (draft != null && (changed || _routeSaveNotice is not null))
+            SaveNativeDrawing(RouteBookKey.ForRun(_run), draft);
+        // A second pass over the same ink can retry a failed save without
+        // discarding the current forecast or rebuilding its controls.
+        bool retry = _predictionFault != null || _nodeInformationFailures.Count > 0 || _message == "predictor.map.unavailable";
+        _message = _bootsExhausted ? "predictor.map.boots_exhausted" : null;
+        if (changed || retry) UpdateStatus();
+        else UpdateStatusText();
+    }
+
+    private void SaveNativeDrawing(RouteBookKey key, PredictorMapRouteDraft draft)
+    {
+        bool saved = MapRouteNotebook.Local().Edit(key, b => b.StoreNativeDrawing(_actIndex, draft));
+        _routeSaveNotice = saved ? null : draft.Selected.IsEmpty ? "predictor.map.clear_unsaved" : "predictor.map.route_unsaved";
     }
 
     internal void ClearNativePlans()
@@ -88,11 +98,12 @@ internal sealed partial class InRunMapPredictionPanel
         CancelStroke(); CloseInformation();
         bool hadPlan = DisplayedDraft?.Selected.Length > 0 || _routeSaveNotice is not null;
         foreach (var draft in _drafts.Values) draft.Reset();
-        bool saved = Persistence.MapRouteNotebook.Local().Edit(Persistence.RouteBookKey.ForRun(_run), b => b.NativeDrawn.Remove(_actIndex));
+        bool saved = Persistence.MapRouteNotebook.Local().Edit(Persistence.RouteBookKey.ForRun(_run), b => b.ClearNativeDrawing(_actIndex));
         _routeSaveNotice = !saved && hadPlan ? "predictor.map.clear_unsaved" : null;
         _prediction.ClearPlans();
         _presenter = new(_prediction, _names, _text);
         ClearAnnotations(); _message = null;
+        if (_pinnedCards != null || _previousPin != null) RefreshComparison(TrackedCards(), []);
         UpdateStatus();
     }
 

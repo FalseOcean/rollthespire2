@@ -23,7 +23,10 @@ internal sealed partial class NeowFamily
                 // All selected slots' initial observations precede local effects.
                 // Bound each authored arrival separately rather than silently
                 // dropping unknown correlation or inventing a joint witness.
-                double ns = 25 + 210d * _cpuPlayers.Count;
+                int fullOfferSlots = _cpuPlayers.Count - _program.CurseOnlySlots;
+                // The first slot's scalar gate is already priced below.
+                int otherCurseSlots = _program.CurseOnlySlots - (_program.FirstSlotCurseOnly ? 1 : 0);
+                double ns = 25 + 210d * fullOfferSlots + 33d * otherCurseSlots;
                 int arrivals = 0;
                 foreach (var plan in _cpuPlans)
                 {
@@ -45,7 +48,7 @@ internal sealed partial class NeowFamily
                 }
                 var quote = FamilyCoarsePricing.Cpu(FamilyId, "N.PartyInitial.Cpu", ns,
                     _workers, geometry,
-                    basis + $";OfferSlots={_cpuPlayers.Count};PredicateParts={_cpuPlans.Count};ArrivalAlternatives={arrivals};" +
+                    basis + $";OfferSlots={_cpuPlayers.Count};CurseOnlyOfferSlots={_program.CurseOnlySlots};PredicateParts={_cpuPlans.Count};ArrivalAlternatives={arrivals};" +
                     "CpuOwnReplayAnchors=25,210ns;WorkerRatioIsFamilyReferenceNotPartyMeasurement", CpuCapacity);
                 if (quote is null) return null;
                 // The historical wrapper floor belongs to complete-call timing.

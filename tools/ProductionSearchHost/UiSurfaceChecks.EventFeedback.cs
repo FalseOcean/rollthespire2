@@ -237,8 +237,7 @@ internal static partial class UiSurfaceChecks
         var originalOverlayMouseFilter = overlays.MouseFilter;
         var priorLayouts = game.GetChildren().OfType<NEventLayout>().Select(layout => (Layout: layout, layout.Visible)).ToArray();
         var synchronizer = RunManager.Instance.EventSynchronizer;
-        var eventList = PredictorOperationCapture.Read<List<EventModel>>(synchronizer, "_events");
-        var originalEvents = eventList.ToArray();
+        using var eventSlots = NativeGameFixture.PreserveEvents(synchronizer);
         var originalCanonicalEvent = PredictorOperationCapture.ReadNullable(synchronizer, "_canonicalEvent");
         var originalPage = PredictorOperationCapture.Read<uint>(synchronizer, "_pageIndex");
         var votes = PredictorOperationCapture.Read<List<uint?>>(synchronizer, "_playerVotes");
@@ -410,7 +409,6 @@ internal static partial class UiSurfaceChecks
             if (addedWheel != null) player.RemoveRelicInternal(addedWheel, silent: true);
             set(player, nameof(Player.DiscoveredRelics), originalDiscoveredRelics.ToList());
             if (room != null && ReferenceEquals(run.CurrentRoom, room)) run.PopCurrentRoom();
-            eventList.Clear(); eventList.AddRange(originalEvents);
             votes.Clear(); votes.AddRange(originalVotes); pendingTasks.Clear(); pendingTasks.AddRange(originalTasks);
             set(synchronizer, "_canonicalEvent", originalCanonicalEvent); set(synchronizer, "_pageIndex", originalPage);
             set(eventNode, "_event", originalNativeEvent);

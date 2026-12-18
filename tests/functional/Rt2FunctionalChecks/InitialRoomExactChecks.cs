@@ -61,6 +61,54 @@ internal static class InitialRoomExactChecks
         var empty = Evaluate(Treasure(Condition(1, 1, TreasureRelicOrderMode.Ordered, null, second)));
         Check(empty.IsMatch && !empty.Evaluation.Evidence.Any(e => e.ConditionId?.StartsWith("TreasureRelics.", StringComparison.Ordinal) == true),
             "empty active window leaves trailing draft target inactive");
+        // A modded conditional drop on the second chest cannot retroactively
+        // change the first. Exercise the production query and the fast fallback.
+        var baselineWorld = context.Authority.WorldAuthority!;
+        var generation = baselineWorld.Beta109Generation!;
+        var changed = generation with
+        {
+            SharedRelicBuckets = generation.SharedRelicBuckets.Select(bucket => bucket with
+            {
+                OrderedEntries = bucket.OrderedEntries.Select(e => e.RelicKey == second
+                    ? e with { UnmodeledRunEligibility = true } : e).ToArray()
+            }).ToArray()
+        };
+        var conditionalWorld = baselineWorld with { Beta109Generation = changed };
+        var conditionalBags = RelicSequencePredictor.Predict(profile, seed, conditionalWorld);
+        var partial = TreasureRelicPredictor.Predict(profile, profile.ComputeRootSeed(seed), conditionalBags, []);
+        Check(partial.Entries[0] == baseline.Entries[0] && partial.Entries[1] is
+            { RelicKey: null, Source: TreasureRelicSource.Unresolved, Precision: PredictionPrecision.Unknown } &&
+            partial.RngCallCount == baseline.RngCallCount, "second conditional drop leaves first chest and RNG exact");
+        Check(TreasureRelicPredictor.PredictInitialOrderPreview(profile, profile.ComputeRootSeed(seed), conditionalBags)
+            .Entries.Count == 1, "preview stops before the unknown, not an empty award");
+        Check(TreasureRelicPredictor.Predict(profile, profile.ComputeRootSeed(seed), conditionalBags, [second]).Entries
+            .SequenceEqual(TreasureRelicPredictor.Predict(profile, profile.ComputeRootSeed(seed), bags, [second]).Entries),
+            "acquired identity leaves no uncertain copy");
+        var scoped = context with { Authority = context.Authority.WithWorldAuthority(conditionalWorld) };
+        void CheckConditional(TreasureRelicOrderMode mode, ModelKey? one, ModelKey? two, SearchDisposition expected)
+        {
+            var query = Treasure(Condition(1, 2, mode, one, two));
+            var search = SearchPreparationCompiler.Compile(SearchCompiler.Compile(query, scoped),
+                source.Options with { StartSeed = seed, ScanCount = 1, WorkerCount = 1 }).Plan!;
+            Check(InitialRoomsPlan.TryCompileTreasure(search.Model) == null, "unsupported conditional kernel must defer");
+            var verdict = ProductionExactSearchEvaluator.Evaluate(search.Model, TrustedRootHashInput.FromCanonicalSeed(profile, seed));
+            Check(verdict.Evaluation.Disposition == expected,
+                $"conditional {mode} {one}/{two} expected {expected}, got {verdict.Evaluation.Disposition} {verdict.FailureCode}");
+        }
+        CheckConditional(TreasureRelicOrderMode.Ordered, first, null, SearchDisposition.Match);
+        CheckConditional(TreasureRelicOrderMode.Ordered, first, second, SearchDisposition.Unknown);
+        CheckConditional(TreasureRelicOrderMode.Ordered, second, first, SearchDisposition.NoMatch);
+        CheckConditional(TreasureRelicOrderMode.Unordered, null, first, SearchDisposition.Match);
+        CheckConditional(TreasureRelicOrderMode.Unordered, second, second, SearchDisposition.NoMatch);
+        var sharedOnly = RelicSequencePredictor.Predict(profile, seed, baselineWorld with
+        {
+            Beta109Generation = generation with { PlayerRelicBuckets = [], PlayerRelicPoolCompositionExact = false,
+                CharacterRelicPoolOrderExact = false, RelicInitializationExact = false }
+        });
+        Check(sharedOnly.GetPlayerLane(RelicSequenceKind.Common) == null && sharedOnly.ShopStockCount == null &&
+            TreasureRelicPredictor.Predict(profile, profile.ComputeRootSeed(seed), sharedOnly, []).Entries.SequenceEqual(baseline.Entries),
+            "missing private source preserves shared treasure without inventing empty personal lanes");
+        Console.WriteLine($"CONDITIONAL_CHEST_PASS seed={seed};first={first};second={second};calls={partial.RngCallCount}");
         foreach (string unknownSeed in new[] { "000000000000", "000000000006", "000000067C0S", "SKDNXGNU2A16" })
         foreach (int count in new[] { 1, 2, 3 })
         {
@@ -171,7 +219,7 @@ internal static class InitialRoomExactChecks
             .Disposition == SearchDisposition.Match, "Silver Crucible second encounter uses first rarity draw");
 
         var missingBags = silverDocument with { Relics = null };
-        foreach (var mode in Enum.GetValues<TreasureRelicOrderMode>())
+        foreach (var mode in new[] { TreasureRelicOrderMode.Ordered, TreasureRelicOrderMode.Unordered })
         {
             Check(Validate(silverQuery with { TreasureRelics = Condition(1, 1, mode, first, null) }, missingBags)
                 .Disposition == SearchDisposition.NoMatch, "A suppressed first chest needs no shared bag: " + mode);

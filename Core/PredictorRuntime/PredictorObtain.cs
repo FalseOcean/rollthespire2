@@ -1581,7 +1581,7 @@ internal static partial class PredictorObtainSources
         var catalog = context.Catalog ?? throw new InvalidOperationException("PredictorCatalogMissing");
         var characterPool = catalog.CharacterPools.SingleOrDefault(p => p.Character == targetCharacter)
             ?? throw new InvalidOperationException("PredictorSeaGlassTargetPoolMissing");
-        var definitions = catalog.CardDefinitions.ToDictionary(d => d.Prototype.Key);
+        var definitions = catalog.UniqueCardDefinitions();
         var state = entry;
         var all = ImmutableArray.CreateBuilder<PredictorCard>();
         foreach (string rarity in new[] { "Common", "Uncommon", "Rare" })

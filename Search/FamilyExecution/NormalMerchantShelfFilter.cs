@@ -12,11 +12,11 @@ internal static class NormalMerchantShelfFilter
     internal static FilterBodyDescription? TryPrepare(SearchModel model, FilterExecutionPreferences preferences, bool preferGpu)
     {
         const string id = MerchantRelicCondition.Domain;
-        string revision = id + ".Gpu.PersonalBagShops.Modern113.v1";
+        string revision = id + ".Gpu.PersonalBagShops.Modern113.v1" + PublicOrdinalGpuExecutor.MirrorRevision;
         NormalMerchantShelfPlan? plan;
         try
         {
-            if (!NormalMerchantShelfPlan.TryCompile(model, out plan, out string issue) || plan is null)
+            if (!NormalMerchantShelfPlan.TryCompile(model, out plan, out string issue, allowPartyCpu: !preferGpu) || plan is null)
             {
                 RuntimeLog.TryBackgroundInfo($"merchantShelf=Unprepared;preferGpu={preferGpu};cause={issue};context={model.SnapshotFingerprint}");
                 return null;
@@ -30,7 +30,7 @@ internal static class NormalMerchantShelfFilter
 
         if (model.CompiledSearch.Context.AppliedCustomRun?.Has("DEADLY_EVENTS") == true)
             revision += ".ModifierBagRemoval.v1";
-        if (plan.UsesRawTailGate) revision += ".RawTailGate.v1";
+        if (plan.UsesRawTailGate) revision += plan.UsesShortTailShader ? ".RawTailGate.v2" : ".RawTailGate.v1";
         var profile = RuntimeProfileRegistry.Select(model.Detection);
         var preparation = new PreparedFilter(id)
         {
@@ -40,7 +40,8 @@ internal static class NormalMerchantShelfFilter
                 ? FamilySurvivalProjection.Resolved(id, gatePass, "MerchantRelic.RawTailGateOnly;FullShelfSurvivalUpperEstimate")
                 : FamilySurvivalProjection.Unresolved(id, "MerchantRelic.JointShelfProbabilityUnknown")
         };
-        var cpu = PrepareCpu(preparation, plan, profile, preferences.WorkerCount, model.SnapshotFingerprint);
+        if (model.Authority.PlayersCount > 1 && plan.MayRetainUnknown) return null;
+        var cpu = PrepareCpu(preparation, plan, profile, preferences.WorkerCount, model);
         if (!preferGpu) return cpu;
         return new(preparation, revision, profile.ProfileId)
         {
@@ -55,7 +56,7 @@ internal static class NormalMerchantShelfFilter
             SupportsStandaloneLargeWindow = true,
             LargeWindowRole = GpuLargeWindowRole.Dense,
             CreateExecution = (body, _) => new GpuFilterExecution<PublicOrdinalGpuExecutor>(body,
-                device => new(device, id, plan.Buffers, plan.ShaderSource(), SubwindowCapacity),
+                device => new(device, id, plan.Buffers, plan.ShaderSource(), SubwindowCapacity, mirrorSmallOutputs: true),
                 (resource, input, token) =>
                 {
                     var output = resource.Execute(input, token, out var metrics);
@@ -66,11 +67,13 @@ internal static class NormalMerchantShelfFilter
     }
 
     private static FilterBodyDescription? PrepareCpu(PreparedFilter preparation, NormalMerchantShelfPlan plan,
-        IRuntimeProfile profile, int workers, string identity)
+        IRuntimeProfile profile, int workers, SearchModel model)
     {
-        var replay = NormalMerchantShelfCpuPlan.Prepare(plan.Buffers[0], plan.Buffers[1]);
+        string identity = model.SnapshotFingerprint;
+        var replay = NormalMerchantShelfCpuPlan.Prepare(plan.Buffers[0], plan.Buffers[1], model.Authority.PlayerSlotIndex);
         if (replay is null) return null;
-        const string id = MerchantRelicCondition.Domain, revision = id + ".Cpu.ShopBagTail.v1";
+        const string id = MerchantRelicCondition.Domain;
+        string revision = model.Authority.PlayersCount > 1 ? id + ".Cpu.PartyShopBagTail.v1" : id + ".Cpu.ShopBagTail.v1";
         if (!replay.CoversAll) preparation = preparation with { Remainders = [id + ":ProductionExactOnly"] };
         FamilyConditionPerformanceProjection Condition(bool compact) =>
             CpuFilterExecution.Describe(id, revision, workers, 65536, true, false, compact);
@@ -78,7 +81,7 @@ internal static class NormalMerchantShelfFilter
         FamilyPhysicalQuote? Raw(FamilyPhysicalQuoteRequest geometry) => replay.Quote(geometry, workers);
         return new(preparation, revision, profile.ProfileId)
         {
-            InputIdentity = identity, PlayersCount = 1, CpuWorkers = workers,
+            InputIdentity = identity, PlayersCount = model.Authority.PlayersCount, CpuWorkers = workers,
             WindowCapacity = 65536, CpuChunkCapacity = CpuFilterExecution.Capacity,
             PerformanceProjection = Condition,
             Cost = new() { CalibrationQuote = Raw, Quote = (body, geometry, _) => Raw(geometry) is { } raw
@@ -96,13 +99,14 @@ internal static class NormalMerchantShelfFilter
         double priorShopDraws = (meta[0] - 1) * meta[7];
         // 4060 Laptop reference, 67M dense roots: three-shop replays without the
         // bag-tail gate took roughly 5–6 ns/root in dispatch+sync; the gated
-        // three/five-target cases took roughly 3/1.7. These are coarse anchors.
+        // three/five-target cases took roughly 3/1.7. With the short position
+        // gate, two 4.29B five-target intervals took 1.12 and 1.24 ns/root.
         double fullReplay = 2 + .05 * priorShopDraws;
         double ns = plan.RawTailSurvival is { } pass
-            ? 1.6 + (1 - Math.Pow(1 - pass, 32)) * fullReplay : fullReplay;
+            ? (plan.UsesShortTailShader ? 1.3 : 1.6) + (1 - Math.Pow(1 - pass, 32)) * fullReplay : fullReplay;
         if (geometry.CompactInput) ns += .4; // Ordinal decode on the device.
         return FamilyCoarsePricing.Gpu(MerchantRelicCondition.Domain,
             plan.UsesRawTailGate ? "MerchantShelf.RawTail" : "MerchantShelf.Replay", ns, SubwindowCapacity, geometry,
-            FormattableString.Invariant($"Shops={meta[0]};PriorShopDraws={priorShopDraws};RawTailPass={plan.RawTailSurvival:G6};Reference=ShelfDispatch.20261201;NoHostTransport"));
+            FormattableString.Invariant($"Shops={meta[0]};PriorShopDraws={priorShopDraws};RawTailPass={plan.RawTailSurvival:G6};ShortTail={plan.UsesShortTailShader};Reference=ShelfDispatch.20261201+20261213;NoHostTransport"));
     }
 }

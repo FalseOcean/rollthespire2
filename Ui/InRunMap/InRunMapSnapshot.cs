@@ -15,11 +15,14 @@ namespace RolltheSpire2.Ui.InRunMap;
 // into the draft, and no game hooks execute during capture or future projection.
 internal static class InRunMapSnapshot
 {
-    internal static MapPrediction Actual(IRunState run)
+    internal static MapPrediction Actual(IRunState run) =>
+        Freeze(run.Map, run.Rng.StringSeed, Key(run.Act.Id), run.CurrentActIndex);
+
+    internal static MapPrediction Freeze(ActMap map, string seed, ModelKey key, int index)
     {
-        var points = run.Map.GetAllMapPoints().Append(run.Map.StartingMapPoint).Append(run.Map.BossMapPoint);
-        if (run.Map.SecondBossMapPoint is { } second) points = points.Append(second);
-        return new(run.Rng.StringSeed, Key(run.Act.Id), run.CurrentActIndex, run.Map.GetColumnCount(),
+        var points = map.GetAllMapPoints().Append(map.StartingMapPoint).Append(map.BossMapPoint);
+        if (map.SecondBossMapPoint is { } second) points = points.Append(second);
+        return new(seed, key, index, map.GetColumnCount(),
             Array.AsReadOnly(points.DistinctBy(p => p.coord).Select(p => new MapPredictionPoint(Position(p.coord),
                 (MapType)(int)p.PointType, p.CanBeModified,
                 Array.AsReadOnly(p.Children.Select(c => Position(c.coord)).ToArray()))).ToArray()), 0);
@@ -41,10 +44,12 @@ internal static class InRunMapSnapshot
             : map;
     }
 
-    internal static PredictorMapTravelAllowance Travel(IRunState run) => new(
-        Math.Clamp(run.Players.SelectMany(p => p.Relics).OfType<WingedBoots>()
-            .Where(r => !r.IsMelted).Select(r => 3 - r.TimesUsed).DefaultIfEmpty(0).Max(), 0, 3),
-        run.Modifiers.Any(m => m is Flight));
+    internal static PredictorMapTravelAllowance Travel(IRunState run)
+    {
+        var left = run.Players.SelectMany(p => p.Relics).OfType<WingedBoots>()
+            .Where(r => !r.IsMelted).Select(r => Math.Clamp(3 - r.TimesUsed, 0, 3)).DefaultIfEmpty(-1).Max();
+        return new(Math.Max(0, left), run.Modifiers.Any(m => m is Flight), WingedBootsExhausted: left == 0);
+    }
     internal static MapPosition Position(MapCoord coord) => new(coord.col, coord.row);
     private static ModelKey Key(MegaCrit.Sts2.Core.Models.ModelId id) => new(id.Category, id.Entry);
     internal static bool SameMap(MapPrediction a, MapPrediction b) => a.Act == b.Act && a.ActIndex == b.ActIndex &&

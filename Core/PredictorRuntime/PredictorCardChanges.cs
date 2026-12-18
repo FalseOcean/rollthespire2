@@ -10,7 +10,7 @@ internal sealed record SelectTransformationCard(long CardId) : PredictorInput;
 internal static class PredictorCardChanges
 {
     internal static PredictorCardDefinition Definition(PredictorContext context, ModelKey key) =>
-        (context.Catalog ?? throw new InvalidOperationException("PredictorCatalogMissing")).CardDefinitions.Single(d => d.Prototype.Key == key);
+        (context.Catalog ?? throw new InvalidOperationException("PredictorCatalogMissing")).RequireCard(key);
 
     internal static ImmutableArray<long> TransformCandidates(PredictorContext context, PredictorState state) =>
         state.Deck.Where(id => state.Card(id).Removable && !Definition(context, state.Card(id).Key).IsQuest).ToImmutableArray();
@@ -107,13 +107,13 @@ internal static class PredictorCardChanges
     private sealed class ReplacementPools
     {
         private readonly PredictorCatalog _catalog;
-        private readonly Dictionary<ModelKey, PredictorCardDefinition> _definitions;
+        private readonly IReadOnlyDictionary<ModelKey, PredictorCardDefinition> _definitions;
         private readonly Dictionary<ModelKey, PredictorCardDefinition[]> _pools = [];
 
         internal ReplacementPools(PredictorContext context)
         {
             _catalog = context.Catalog ?? throw new InvalidOperationException("PredictorCatalogMissing");
-            _definitions = _catalog.CardDefinitions.ToDictionary(d => d.Prototype.Key);
+            _definitions = _catalog.UniqueCardDefinitions();
         }
 
         internal PredictorCardDefinition[] For(ModelKey original)
@@ -206,20 +206,29 @@ internal sealed partial class PredictorRun
         _requestId++;
         if (candidates.Length <= 1)
         {
-            if (candidates.Length == 1) ApplyNewLeaf(candidates[0], token);
+            if (candidates.Length == 1) ApplySelectedTransformation(candidates[0], token);
             else FinishNewLeaf();
         }
     }
 
-    private PredictorInputResult ApplyNewLeaf(long id, CancellationToken token)
+    private PredictorInputResult ApplySelectedTransformation(long id, CancellationToken token)
     {
         if (!OperationTransformCandidates().Contains(id)) return PredictorInputResult.Invalid;
-        var result = PredictorCardChanges.TransformBatch(Context, Working, [id], Context.RelicTransformStream, token);
+        var stream = _merchantTransform ? PredictorStream.Transformations : Context.RelicTransformStream;
+        var result = PredictorCardChanges.TransformBatch(Context, Working, [id], stream, token);
         token.ThrowIfCancellationRequested();
         Working = result.State;
-        Accept(new("NewLeafTransform", id, result.Changes.Select(c => c.ReplacementId).ToImmutableArray(), null, null)
+        Accept(new(_merchantTransform ? "BlitzMerchantTransform" : "NewLeafTransform", id,
+            result.Changes.Select(c => c.ReplacementId).ToImmutableArray(), null, null)
         { Transformations = result.Changes });
-        FinishNewLeaf();
+        if (_merchantTransform)
+        {
+            // The free merchant choice ends here. Only vanilla commits the
+            // purchase, marks the offer used and advances the shop.
+            Phase = PredictorPhase.Complete;
+            _requestId++;
+        }
+        else FinishNewLeaf();
         return PredictorInputResult.Accepted;
     }
 

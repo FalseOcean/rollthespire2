@@ -6,6 +6,7 @@ using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Merchant;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Core.Authority.Runtime;
 using RolltheSpire2.Infrastructure.Snapshots.RuntimeAuthority;
@@ -33,7 +34,11 @@ internal static partial class SearchEnvironmentSignatureBuilder
         return signature.Snapshot();
     }
 
-    public static SearchEnvironmentSignature Capture(ModRuntimeSnapshot runtime)
+    public static SearchEnvironmentSignature Capture(ModRuntimeSnapshot runtime) => CaptureCompatible(runtime, null);
+
+    // Re-observe today's model catalog with the original account progress for one
+    // manual check. This detached observation never replaces the live environment.
+    internal static SearchEnvironmentSignature CaptureCompatible(ModRuntimeSnapshot runtime, UnlockState? recordedProgress)
     {
         if (!ProfileSeedGenerator.TryCreateProbeSeed(runtime.Profile, out string seed, out string issue))
             return CaptureUnavailable(runtime, issue + ";versionEvidence=" + runtime.Detection.Evidence);
@@ -48,8 +53,15 @@ internal static partial class SearchEnvironmentSignatureBuilder
                 playersCount: 1,
                 playerSlotIndex: 0,
                 predictionGameMode: WorldGameMode.Singleplayer,
-                predictionGameModeAuthority: PredictionGameModeAuthority.ExplicitRequest);
+                predictionGameModeAuthority: PredictionGameModeAuthority.ExplicitRequest,
+                explicitUnlockState: recordedProgress);
 
+            if (recordedProgress is not null)
+            {
+                using var observation = new RuntimeAuthorityObservationCursor(runtime.Detection.NormalizedVersion, recordedProgress);
+                return FromObservedInputs(authority, observation.CompleteOnMainThread().Derive(), recordedProgress.ToSerializable(),
+                    RuntimeAuthoritySnapshotCapture.CaptureCharacterStartingDecks(), CaptureModuleDiagnostics());
+            }
             return FromObservedInputs(authority, RuntimeAuthorityEnvironment.Current.Authority,
                 MegaCrit.Sts2.Core.Saves.SaveManager.Instance.GenerateUnlockStateFromProgress().ToSerializable(),
                 RuntimeAuthoritySnapshotCapture.CaptureCharacterStartingDecks(), CaptureModuleDiagnostics());
@@ -96,7 +108,15 @@ internal static partial class SearchEnvironmentSignatureBuilder
                 .Where(key => key.IsValid).Distinct(ModelKeyComparer.Instance).OrderBy(key => key.Serialized, StringComparer.Ordinal).ToArray();
 
             string gameVersion = authority.ExactGameVersionIdentity.ToString();
-            var signature = FromCapturedInputs(gameVersion, global, effect, world, unlocks, startingDecks: startingDecks);
+            // The existing probe may already own a copy even if observation of
+            // a patched getter was skipped. Never propagate it to other roles.
+            if (effect?.StartingRelics is { } observed &&
+                startingDecks?.Any(d => d.StartingRelicsUnavailable && d.CharacterKey == authority.Character.CharacterKey) == true)
+                startingDecks = startingDecks.Select(d => d.StartingRelicsUnavailable && d.CharacterKey == authority.Character.CharacterKey
+                    ? d.WithStartingRelics(observed) : d).ToArray();
+            var signature = FromCapturedInputs(gameVersion, global, effect, world, unlocks, startingDecks: startingDecks,
+                neowOffers: authority.CapturedNeowOffers, vanillaNeowCatalogExact: authority.VanillaNeowCatalogExact,
+                potionStock: NormalMerchantPotionProjector.Stock(authority));
             // Loaded code identities remain useful diagnostic evidence. They do
             // not change the environment unless captured content/unlocks change.
             signature.RuntimeModuleDiagnostics = moduleDiagnostics;

@@ -36,6 +36,9 @@ internal sealed record AncientEditorStateSnapshot(int ActiveMode, int LastAdvanc
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<AncientTransformationEditorSnapshot>? Transformations { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public TransformationEditorStateSnapshot? PartyCombination { get; init; }
 }
 
 internal sealed record NeowOfferEditorStateSnapshot(bool Advanced, int Relation,
@@ -55,6 +58,10 @@ internal sealed record WorkbenchSearchDraft(ModelKey Character, int Ascension, S
     AncientOptionConditionProfile AncientPremises)
 {
     public int Version { get; init; } = 3;
+    // Only the auto-reopened editor can contain unfinished transformation groups.
+    // The query omits their aggregate until the editor can build it again.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? UnfinishedTransformation { get; init; }
     // Older execution records predate the player's environment choice.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public SeedSearchEnvironment? Environment { get; init; }
@@ -82,9 +89,30 @@ internal sealed record WorkbenchSearchDraft(ModelKey Character, int Ascension, S
     internal WorkbenchSearchDraft WithoutSessionConfiguration() => Query.CustomRun is null
         ? this : this with { Query = Query with { CustomRun = null } };
 
+    // Running the workbench and checking one supplied seed must agree about which
+    // conditions are active. Never turn a completely paused request into a match.
+    internal WorkbenchSearchDraft ForExecution()
+    {
+        var active = ForNewSearch();
+        if (SearchQueryProjection.CountConditions(active.Query) > 0) return active;
+        if (Query.Players.Select(p => p.Conditions).Prepend(Query)
+            .Any(q => q.CustomOpeningCardGoals?.Any(g => g.Source is null) == true))
+            throw new InvalidOperationException("query.custom.legacy_combined_paused");
+        bool paused = SearchQueryProjection.CountConditions(Query) > 0;
+        if (active.Query.CustomRun?.PausesCombatRewardFilters == true && paused)
+            throw new InvalidOperationException("query.combat.paused_only");
+        if (paused || Query.CustomRun?.ClearsStarterDeck == true &&
+            (TransformationEditor?.TakenOver.Count > 0 ||
+             TransformationEditor?.AdditionalGroups?.Any(g => g.TakenOver.Count > 0) == true ||
+             AncientEditor?.Transformations?.Any(t => t.Cards.Count > 0) == true))
+            throw new InvalidOperationException("query.custom.paused_only");
+        return active;
+    }
+
     // Project editable conditions only. Historical validation compiles its frozen request directly.
     internal WorkbenchSearchDraft ForNewSearch()
     {
+        if (UnfinishedTransformation is { } issue) throw new InvalidOperationException(issue);
         var config = Query.CustomRun;
         bool pauseNeow = config is { Modifiers.Length: > 0 };
         bool pauseRewards = config?.PausesCombatRewardFilters == true;
@@ -209,9 +237,20 @@ internal sealed record WorkbenchSearchDraft(ModelKey Character, int Ascension, S
             { AncientEditor = null, NeowEditor = null, EventEditor = null, CombatRewardEditor = null }).ToArray()
     };
 
+    internal bool MatchesCapturedParty(OrderedPartyAuthority party, RuntimeProfileId profile, string version) =>
+        party.Players.Count == Players.Count && !party.Players.Where((p, slot) =>
+            Players[slot].Slot != slot || p.Character.CharacterKey != Players[slot].Character || p.Ascension != Ascension ||
+            p.ProfileId != profile || p.GameVersion != version ||
+            party.UnlockSources[slot] != Players[slot].UnlockSource ||
+            party.UnlockProvenance[slot] != OrderedPartyAuthority.Hash(
+                string.Join(",", Players[slot].RequireUnlocks().UnlockedEpochs.Order()) + "|" +
+                string.Join(",", Players[slot].RequireUnlocks().EncountersSeen.Select(k => k.ToString()).Order()) + "|" +
+                Players[slot].RequireUnlocks().NumberOfRuns)).Any();
+
     internal CompiledSearch Compile(ModRuntimeSnapshot runtime, out RuntimeContextAuthoritySnapshot authority,
         RuntimeContextAuthoritySnapshot? capturedAuthority = null, OrderedPartyAuthority? capturedParty = null)
     {
+        if (UnfinishedTransformation is { } issue) throw new InvalidOperationException(issue);
         string probeSeed = RolltheSpire2.Compatibility.ProfileSeedGenerator.CreateProbeSeed(runtime.Profile);
         if (RequiresLobbyRead)
         {
@@ -237,14 +276,7 @@ internal sealed record WorkbenchSearchDraft(ModelKey Character, int Ascension, S
         var party = ordinary?.Party(Players.Select(p => p.Character).ToArray(), Ascension) ?? capturedParty ??
             Infrastructure.Snapshots.PartyRuntimeAuthorityCapture.Capture(runtime.Profile, probeSeed,
             Players.Select(p => p.Character).ToArray(), Players.Select(p => p.Unlocks ?? throw new InvalidOperationException("Party.UnlocksUnread")).ToArray(), Ascension, runtime.Detection.NormalizedVersion, Players.Select(p => p.UnlockSource).ToArray());
-        if (party.Players.Count != Players.Count || party.Players.Where((p, slot) =>
-            p.Character.CharacterKey != Players[slot].Character || p.Ascension != Ascension ||
-            p.ProfileId != runtime.Profile.ProfileId || p.GameVersion != runtime.Detection.NormalizedVersion ||
-            party.UnlockSources[slot] != Players[slot].UnlockSource ||
-            party.UnlockProvenance[slot] != OrderedPartyAuthority.Hash(
-                string.Join(",", Players[slot].RequireUnlocks().UnlockedEpochs.Order()) + "|" +
-                string.Join(",", Players[slot].RequireUnlocks().EncountersSeen.Select(k => k.ToString()).Order()) + "|" +
-                Players[slot].RequireUnlocks().NumberOfRuns)).Any())
+        if (!MatchesCapturedParty(party, runtime.Profile.ProfileId, runtime.Detection.NormalizedVersion))
             throw new InvalidOperationException("Workbench.CapturedPartyContextMismatch");
         if (ordinary is null && Query.Players.Any(p => p.Conditions.CombatCardExclusion is { IsEmpty: false }))
             party = new OrderedPartyAuthority(party.Players.Select((p, slot) =>

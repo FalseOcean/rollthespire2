@@ -94,16 +94,35 @@ internal sealed partial class AncientSearchEditor
                 }
             }
         }
-        foreach (SeatDraft draft in _partyDrafts.Values) draft.Advanced = _partyAdvanced;
+        SyncPartyMode();
     }
 
     // Capture stored authoring state without refreshing controls or closing the shared picker.
-    internal SearchQuery ExportPartyQuery(int slot, SearchQuery q)
+    internal SearchQuery ExportPartyQuery(int slot, SearchQuery q) => ExportSeatInputs(slot, q, true);
+
+    internal SearchQuery ExportSeatInputs(int slot, SearchQuery q, bool includeAggregate)
     {
         var draft = PartyDraftOrDefault(slot);
         var active = _draft;
-        try { _draft = draft; return ExportQuery(q); }
-        finally { _draft = active; }
+        int activeSeat = _seat;
+        try
+        {
+            _draft = draft;
+            _seat = slot;
+            var query = ExportQuery(q);
+            if (!includeAggregate || StarterDeckReplaced?.Invoke() == true ||
+                draft.Transformations.Count == 0 && PartyCombinations?.HasPartyTakeover(slot) != true) return query;
+            var local = ExportTransformationResults();
+            int? Automatic(TransformationSearchSource source) => AutomaticPandoraCount?.Invoke(slot, source);
+            var opening = PandoraOpening?.Invoke(slot) ?? default;
+            return query with
+            {
+                TransformationAggregate = PartyCombinations is { } composite
+                    ? composite.ExportPartyCondition(slot, query, local, this, Automatic, opening)
+                    : TransformationSearchEditor.PartyAncientCondition(query, local, Automatic, opening)
+            };
+        }
+        finally { _draft = active; _seat = activeSeat; }
     }
     internal AncientOptionConditionProfile PartyOptionConditions(int slot) =>
         _partyDrafts.TryGetValue(slot, out var draft) ? draft.Eligibility : AncientOptionConditionProfile.BroadDefault;
@@ -133,8 +152,9 @@ internal sealed partial class AncientSearchEditor
             LegacyWorld = q.LegacyWorld with { AncientOptionFilters = all.ToArray() } }, _draft);
     }
     internal void ImportQuery(SearchQuery q, AncientOptionConditionProfile premises,
-        AncientEditorStateSnapshot? saved = null)
+        AncientEditorStateSnapshot? saved = null, bool usePlayerOffers = false)
     {
+        _draft.NeowUsesPlayerOffers = usePlayerOffers;
         _draft.Eligibility = premises with { DarvAllowPandorasBoxRelicSet = true };
         ImportTransformationEditorState(_draft, saved?.Transformations);
         foreach (ModeDraft mode in _draft.Modes)
@@ -176,7 +196,10 @@ internal sealed partial class AncientSearchEditor
         {
             bool together = q.LegacyWorld.AncientOptionFilters.Any(c => c.Keys.All.Count > 0) ||
                             q.LegacyNeow.NeowRelics.All.Count > 0;
-            bool advancedAny = q.LegacyNeow.NeowRelics.Any.Count > 0 ||
+            // A shared preset has no sidecar. If another player needs the
+            // advanced page, restore a single personal option on that same
+            // page too, or the next seat refresh would hide its targets.
+            bool advancedAny = _multiplayer && _partyAdvanced || q.LegacyNeow.NeowRelics.Any.Count > 0 ||
                                q.AncientBranches.GroupBy(branch => branch.Act).Any(group => group.Count() > 1) ||
                                q.AncientBranches.Any(branch => branch.OptionAny.Count > 1);
             _draft.Mode = together ? 2 : advancedAny ? 1 : 0;
@@ -196,6 +219,13 @@ internal sealed partial class AncientSearchEditor
             target.NeowEnabled = target.NeowOptions.Count > 0;
             ImportNeowOffers(q, null);
         }
+        if (_multiplayer)
+        {
+            PartyCombinations?.ImportPartyState(_seat, q.TransformationAggregate, saved?.PartyCombination);
+            RestorePartyTransformation(q.TransformationAggregate);
+        }
+        if (saved?.PartyCombination is not null && (!_multiplayer || PartyCombinations is null))
+            throw new InvalidOperationException("integration.load_shape");
         _draft.Context = "";
     }
 

@@ -6,6 +6,10 @@ RT2 has offered in-run Crystal Sphere prediction since 1.3.3. The current assist
 
 Enable the display under “In-run tools button” in Settings, then use the Bones icon at the top right during Crystal Sphere. Before starting the board, compare the **paid three-reveal** and **debt six-reveal** branches. Once started, continue from the current board and its **remaining reveals**.
 
+Before paying, choose **Compare entries**. The assistant checks whether each entry can deliver all the same targets together. Adding or removing a target updates both sides. With no targets, it compares gold alone. A running or paused search may still find a plan. Switching previews keeps your targets. Only verified plans can start guidance. Choose how to enter in the event itself.
+
+**Board gold** is the amount uncovered by that plan. **Collect** applies your current relics to each pile. **Net** includes only the gold change on entry and the collectible amount. It excludes later gains or losses from cards, new relics and Debt. A proven maximum refers to board gold for the selected targets.
+
 “Avoid board curses” constrains curses uncovered on the board. It does not remove the entry curse from the debt branch.
 
 ## Choose compatible rewards
@@ -30,7 +34,9 @@ When you own {{relic:DRIFTWOOD}}, “Driftwood rerolls” is initially enabled; 
 
 When you own {{relic:PAELS_WING}}, the assistant uses your current sacrifice count to find sacrifice relics obtainable alongside your selected cards. Relics available through sacrifice show a small Pael's Wing icon at the top left. Each sacrifice consumes an entire card reward group, and every two sacrifices produce a relic. You cannot both take a card and sacrifice the same group. Follow the indicated order of taking rewards and sacrificing groups; do not collect other rewards early. Joint Driftwood and Pael's Wing solving is currently unsupported, and the vanilla limit on reward alternative buttons still applies.
 
-Entering the selected three- or six-reveal board normally preserves the plan. Collecting an ordinary relic does not stop guidance solely because inventory changed. If actual cards, upgrades, event RNG or actions differ from the plan, guidance still stops; read the scene again and solve anew.
+Entering the selected three- or six-reveal board normally preserves the plan. Collecting an ordinary relic does not stop guidance solely because inventory changed. Guidance stops if the actual cards, upgrades, event RNG or actions differ from the plan.
+
+**Clicked the wrong cell?** If you have moves left, reopen the assistant. Once it confirms this is still your board, it keeps your selected targets and looks for a new plan. If you can’t get them all, select × next to a target to remove it and try again. Start guidance again once the new plan is verified.
 
 ## Display options and scope
 

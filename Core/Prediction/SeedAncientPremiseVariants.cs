@@ -64,7 +64,8 @@ public sealed class SeedAncientPremiseVariants
 
         foreach (var ancient in facts.World?.Ancients ?? [])
         {
-            var keys = AncientOptionConditionProfile.OptionsForAncient(ancient.AncientKey).ToArray();
+            var keys = AncientOptionConditionProfile.OptionsForAncient(ancient.AncientKey)
+                .Where(key => request.AncientOptionConditions.ShowArrivalOption(key, request.Authority.IsVanilla)).ToArray();
             if (keys.Length == 0) continue;
             try
             {
@@ -107,6 +108,10 @@ public sealed class SeedAncientPremiseVariants
     public bool CanRevise(AncientOptionConditionProfile conditions)
     {
         ArgumentNullException.ThrowIfNull(conditions);
+        if (conditions.DarvAllowPandorasBoxRelicSet != _request.AncientOptionConditions.DarvAllowPandorasBoxRelicSet)
+            return false;
+        if (_request.Authority.IsVanilla && _request.AncientOptionConditions.OrobasTouchOfOrobasConditionMet &&
+            !conditions.OrobasTouchOfOrobasConditionMet) return false;
         return (_facts.World?.Ancients ?? []).All(ancient =>
             _variants.ContainsKey((ancient.Act, ancient.AncientKey)) ||
             !AncientOptionConditionProfile.OptionsForAncient(ancient.AncientKey)

@@ -14,7 +14,7 @@ internal sealed partial class InRunMapNodeDetails
     {
         var area = Column(parent, 4); area.Name = "NodeGainRewards";
         area.AddChild(Text(JsonUiTextProvider.CreatePredictorUi13(UiLanguagePreferences.LanguageCode)
-            .Get("predictor.map.gains"), 15, true));
+            .Get("predictor.map.gains"), DetailCaptionSize, true));
         // Each chunk has at most three opportunities. Native flow can wrap
         // earlier for a long localized name without losing a repeated item.
         for (int start = 0; start < gains.Count; start += 3)
@@ -38,17 +38,17 @@ internal sealed partial class InRunMapNodeDetails
                         CustomMinimumSize = new(22, 22), ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
                         SizeFlagsVertical = SizeFlags.ShrinkBegin,
                         StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered, MouseFilter = MouseFilterEnum.Ignore });
-                    var label = Text(name, 15); label.Name = "NodeGainName"; label.MouseFilter = MouseFilterEnum.Ignore;
+                    var label = Text(name); label.Name = "NodeGainName"; label.MouseFilter = MouseFilterEnum.Ignore;
                     identity.AddChild(label);
-                    natural = Math.Max(natural, MainPanelTheme.Regular.GetStringSize(name, fontSize: 15).X + 28);
+                    natural = Math.Max(natural, MainPanelTheme.Regular.GetStringSize(name, fontSize: DetailTextSize).X + 28);
                 }
                 string state = gain.Objects.Count == 0 ? string.Join(" · ", new[] { gain.Title, gain.Text }
                     .Where(value => !string.IsNullOrWhiteSpace(value))) : gain.Text;
                 if (!string.IsNullOrWhiteSpace(state))
                 {
-                    item.AddChild(Text(state, 14, true));
+                    item.AddChild(Text(state, DetailCaptionSize, true));
                     natural = Math.Max(natural, state.Split('\n').Max(line =>
-                        MainPanelTheme.Regular.GetStringSize(line, fontSize: 14).X));
+                        MainPanelTheme.Regular.GetStringSize(line, fontSize: DetailCaptionSize).X));
                 }
                 foreach (var choice in gain.Choices) AddChoice(item, nodeId, choice, generation, editorAction: false, editor: false);
                 if (gain.EmbeddedEditor is { } editor)

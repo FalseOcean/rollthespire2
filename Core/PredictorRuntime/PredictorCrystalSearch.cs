@@ -21,9 +21,11 @@ internal sealed record PredictorCrystalTake(int RewardIndex, ModelKey Card, int?
 internal enum CrystalRewardActionKind { TakeCard, Sacrifice }
 internal sealed record CrystalRewardAction(int RewardIndex, CrystalRewardActionKind Kind, ModelKey Card = default,
     int? UpgradeLevel = null, CrystalCardEnchantment? Enchantment = null, ModelKey Gift = default);
+internal readonly record struct CrystalBoardOutcome(int Offered, int Collected, bool RevealedCurse);
 internal sealed record PredictorCrystalSolution(string Status, long Examined,
     ImmutableArray<PredictorCrystalStep> Steps, ImmutableArray<PredictorCrystalTake> Takes)
 {
+    internal CrystalBoardOutcome BoardOutcome { get; init; }
     public ImmutableArray<CrystalRewardAction> RewardActions { get; init; } = [];
     public ImmutableHashSet<ModelKey> SacrificeRelics { get; init; } = ImmutableHashSet<ModelKey>.Empty;
     internal long RewardRows { get; init; }
@@ -37,6 +39,21 @@ internal sealed record PredictorCrystalSolution(string Status, long Examined,
 
 internal sealed partial class PredictorRun
 {
+    // Read the verified replay before taking or sacrificing rewards. The
+    // board curse is applied on reveal, even if there's no reward screen.
+    internal CrystalBoardOutcome ReadCrystalOutcome()
+    {
+        int offered = 0, collected = 0;
+        foreach (var reward in Rewards)
+        {
+            if (reward.Kind != PredictorRewardKind.Gold) continue;
+            offered += reward.GoldAmount;
+            // GoldReward.OnSelect calls GainGold and rounds once per pile.
+            collected += PredictorSettlementEffects.GoldAfterModifiers(Working, reward.GoldAmount);
+        }
+        return new(offered, collected, _inputs.Any(input => input.Action == "CrystalDoubtRevealed"));
+    }
+
     internal PredictorCrystalSnapshot ExportCrystal() => new(Context, Working,
         PredictorStreamState.Capture(PredictorStream.Rewards, _eventRng!), _crystalRemaining, _crystalTool,
         _crystalPlacedAllItems, _crystalHidden.ToImmutableArray(), _crystalOccupancy.ToImmutableArray(),

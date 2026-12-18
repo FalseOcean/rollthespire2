@@ -1,4 +1,5 @@
 using Godot;
+using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Ui.Components;
@@ -10,6 +11,7 @@ internal sealed partial class WorkspaceShell
 {
     private VBoxContainer? _runSearchPage;
     private Label _runSearchStatus = null!;
+    private SearchMissNote? _runMissNote;
     private Button _runSearchStop = null!;
     private Button _runSearchRetrySave = null!;
     private VBoxContainer _runSearchRows = null!;
@@ -31,6 +33,7 @@ internal sealed partial class WorkspaceShell
             _runSearchPage.AddThemeConstantOverride("separation", 12);
             var header = new HBoxContainer();
             _runSearchPage.AddChild(header);
+            _runMissNote = new SearchMissNote(_palette.Label("", 16, true), _runSearchPage);
             _runSearchStatus = _palette.Label("", 20);
             _runSearchStatus.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             _runSearchStatus.AutowrapMode = TextServer.AutowrapMode.WordSmart;
@@ -99,18 +102,22 @@ internal sealed partial class WorkspaceShell
         _runSearchStop.Text = text.Get("integration.stop");
         _runSearchStop.Visible = runtime.Receiving;
         _runSearchStop.Disabled = progress?.CancellationRequested == true;
+        _runMissNote?.Update(runtime, text, Professional && rows.Count == 0);
         if (!languageChanged && !rowsChanged) return;
         foreach (var child in _runSearchRows.GetChildren())
         {
             _runSearchRows.RemoveChild(child);
             child.QueueFree();
         }
+        // This monitor renders the whole batch. Reuse resolved names for
+        // this redraw only, including repeated targets across many seeds.
+        var names = RuntimeGameContentNameResolver.Create(text.LanguageCode);
         for (int index = 0; index < rows.Count; index++)
         {
             var row = new HBoxContainer();
             var seed = rows[index].Seed;
             var label = _palette.Label(seed + " · " + text.Get(_runSearchStatusKeys[index]), 18);
-            if (!rows[index].IsUnverified && SearchResultValidationDisplay.RewardOpeningText(rows[index].RewardOpenings, text) is { Length: > 0 } pick)
+            if (SearchResultValidationDisplay.RewardText(rows[index], text, names) is { Length: > 0 } pick)
             {
                 label.Text += "\n" + pick;
                 label.AutowrapMode = TextServer.AutowrapMode.WordSmart;

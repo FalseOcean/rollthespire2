@@ -161,12 +161,11 @@ internal static partial class PartyPhase1Checks
                 var localEvent = ModelDb.Event<MegaCrit.Sts2.Core.Models.Events.CrystalSphere>().ToMutable();
                 await firstEvent.BeginEvent(players[0], null, false);
                 await localEvent.BeginEvent(players[1], null, false);
-                var nativeEvents = (List<EventModel>)typeof(EventSynchronizer).GetField("_events",flags)!.GetValue(readinessSync)!;
-                nativeEvents.Add(firstEvent);
+                NativeGameFixture.SetEvents(readinessSync, firstEvent);
                 Check(!InRunPredictionLauncher.TryGetCurrentEvent(run,out _), "partial multiplayer event initialization waits for the local slot");
-                nativeEvents.Add(firstEvent);
+                NativeGameFixture.SetEvents(readinessSync, firstEvent, firstEvent);
                 Check(!InRunPredictionLauncher.TryGetCurrentEvent(run,out _), "an old or different owner's local slot cannot bind a retained scene");
-                nativeEvents[1] = localEvent;
+                NativeGameFixture.SetEvents(readinessSync, firstEvent, localEvent);
                 Check(InRunPredictionLauncher.TryGetCurrentEvent(run,out var readyEvent) && ReferenceEquals(readyEvent,localEvent),
                     "a populated local slot with the actual player and canonical event is ready");
             }
@@ -206,7 +205,7 @@ internal static partial class PartyPhase1Checks
                 freshPanel.ApplyLanguage("en");freshPanel.ApplyLanguage("zh");
                 Check(options.Select(option => option.ButtonPressed).SequenceEqual([false, false, true, true]) &&
                     freshPanel.SuspendSession() is null &&
-                    options.All(option => option.TooltipText.Length == 0 && RolltheSpire2.Ui.Tooltips.SearchTooltip.IsScoped(option)),
+                    options.All(option => option.TooltipText.Length == 0 && RolltheSpire2.Ui.Tooltips.UiTooltip.IsScoped(option)),
                     "Language refresh preserves the options and uses the existing custom tooltip scope for all four");
             }
             finally
@@ -687,7 +686,7 @@ internal static partial class PartyPhase1Checks
                 bool pushedRoom=false;
                 try
                 {
-                    ((List<EventModel>)typeof(EventSynchronizer).GetField("_events", flags)!.GetValue(sync)!).Add(liveEvent);
+                    NativeGameFixture.SetEvents(sync, liveEvent);
                     syncProperty.SetValue(RunManager.Instance, sync);
                     LocalContext.NetId = crystalPlayer.NetId; panelRun.SetValue(panel, crystalRun);panel.SetProcess(true);
                     if (addedRoom)
@@ -779,11 +778,9 @@ internal static partial class PartyPhase1Checks
             Check(retainedSettingsPage.Visible && typeof(WorkspaceShell).GetField("_feedbackPage", flags)!.GetValue(shell) is null &&
                 typeof(WorkspaceShell).GetField("_seedLibrary", flags)!.GetValue(shell) is null,
                 "first shared Settings visit constructs only Settings in-run");
-            Check(shell.FindChild("SettingsCategoryPage1", true, false) is null &&
-                shell.FindChild("SettingsCategoryPage2", true, false) is null && shell.FindChild("SettingsCategoryPage3", true, false) is null,
-                "in-run first Settings visit constructs only its Features category");
-            ((Button)shell.FindChild("SettingsCategory1", true, false)).EmitSignal(Button.SignalName.Pressed);
-            await UiSurfaceChecks.AwaitPageReady(host, shell);
+            Check(shell.FindChild("SettingsOperationFair", true, false) is Button &&
+                shell.FindChild("SettingsScroll", true, false) is ScrollContainer,
+                "in-run settings show the same operation tiers and preferences");
             var fontChoice = (OptionButton)typeof(WorkspaceShell).GetField("_fontChoice", flags)!.GetValue(shell)!;
             var fontStore = (RolltheSpire2.Ui.Workspace.SearchWorkspace)typeof(WorkspaceShell).GetField("_persistence", flags)!.GetValue(shell)!;
             int originalFont = fontStore.Preferences.FontChoice == "game-sans" ? 0 : 1;

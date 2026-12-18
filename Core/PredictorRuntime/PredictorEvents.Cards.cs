@@ -47,7 +47,7 @@ internal sealed partial class PredictorRun
                 BeginEventCardSelection(SownCandidates(), 1, token);
                 return PredictorInputResult.Accepted;
             case ("ZEN_WEAVER", "BREATHING_TECHNIQUES"):
-                var breathing = Beta111EventOptionRules.ZenWeaver(choice.OptionKey);
+                var breathing = ZenWeaverRule(choice.OptionKey);
                 SpendEventGold(breathing.Cost);
                 var enlightenment = Context.Catalog!.CardDefinitions.Single(d => d.Prototype.Key == breathing.AddedCard).Prototype;
                 PredictorSettlementEffects.RequireImplementedCard(enlightenment, context: Context);
@@ -58,7 +58,7 @@ internal sealed partial class PredictorRun
                 return PredictorInputResult.Accepted;
             case ("ZEN_WEAVER", "EMOTIONAL_AWARENESS"):
             case ("ZEN_WEAVER", "ARACHNID_ACUPUNCTURE"):
-                var zenRemoval = Beta111EventOptionRules.ZenWeaver(choice.OptionKey);
+                var zenRemoval = ZenWeaverRule(choice.OptionKey);
                 _eventGoldAmount = zenRemoval.Cost.Amount;
                 var removable = Working.Deck.Where(id => Working.Card(id).Removable).ToImmutableArray();
                 if (removable.IsEmpty)
@@ -222,7 +222,7 @@ internal sealed partial class PredictorRun
                 return PredictorInputResult.Accepted;
             case ("WATERLOGGED_SCRIPTORIUM", "TENTACLE_QUILL"):
             case ("WATERLOGGED_SCRIPTORIUM", "PRICKLY_SPONGE"):
-                var scriptorium = Beta111EventOptionRules.Scriptorium(choice.OptionKey);
+                var scriptorium = ScriptoriumRule(choice.OptionKey);
                 SpendEventGold(scriptorium.Cost);
                 var steady = Working.Deck.Where(id => PredictorObtainSources.CanEnchant(Context, Working.Card(id)))
                     .ToImmutableArray();
@@ -288,17 +288,21 @@ internal sealed partial class PredictorRun
         return [new("PLAIN", GoldGain: _eventGoldAmount), new("ORNATE")];
     }
 
+    private ZenWeaverChoice ZenWeaverRule(string key) => Beta111EventOptionRules.ZenWeaver(key, Context.UsesNonCombatGeneration);
+
     private ImmutableArray<PredictorEventOption> ZenWeaverOptions() =>
         new[] { "BREATHING_TECHNIQUES", "EMOTIONAL_AWARENESS", "ARACHNID_ACUPUNCTURE" }.Select(key =>
         {
-            var choice = Beta111EventOptionRules.ZenWeaver(key);
+            var choice = ZenWeaverRule(key);
             return new PredictorEventOption(key, Enabled: choice.Cost.CanChoose(Working.GoldBudget), GoldCost: choice.Cost.Amount);
         }).ToImmutableArray();
+
+    private ScriptoriumEnchantmentChoice ScriptoriumRule(string key) => Beta111EventOptionRules.Scriptorium(key, Context.UsesNonCombatGeneration);
 
     private ImmutableArray<PredictorEventOption> ScriptoriumOptions() =>
         new[] { "TENTACLE_QUILL", "PRICKLY_SPONGE" }.Select(key =>
         {
-            var choice = Beta111EventOptionRules.Scriptorium(key);
+            var choice = ScriptoriumRule(key);
             return new PredictorEventOption(key, Enabled: choice.Cost.CanChoose(Working.GoldBudget), GoldCost: choice.Cost.Amount);
         }).Prepend(FixedEventHealthOption("BLOODY_INK")).ToImmutableArray();
 

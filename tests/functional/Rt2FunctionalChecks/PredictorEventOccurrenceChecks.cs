@@ -75,7 +75,7 @@ internal static class PredictorEventOccurrenceChecks
         int act, string[] entries, int cursor = 0, string[]? visited = null)
     {
         var player = Player.CreateForNewRun<Ironclad>(UnlockState.all, 1);
-        var native = RunState.CreateForTest([player], seed: captured.Context.Seed);
+        var native = NativeGameFixture.CreateRun([player], seed: captured.Context.Seed);
         native.CurrentActIndex = act - 1;
         player.Gold = 0;
         foreach (string key in visited ?? []) native.AddVisitedEvent(ModelDb.GetById<EventModel>(new("EVENT", key)));

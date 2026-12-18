@@ -1,3 +1,5 @@
+using RolltheSpire2.Core.Effects.Snapshots;
+using RolltheSpire2.Core.Rewards;
 using System.Runtime.CompilerServices;
 using RolltheSpire2.Search.Contracts;
 
@@ -22,12 +24,8 @@ internal sealed record CombatRewardCpuAssignmentEarlyPlan(
 internal static class Beta110CombatRewardFastStage
 {
     private const int BattleCount = 6;
-    private const int CardsPerReward = 3;
+    private const int CardsPerReward = CombatRewardRelicRules.DefaultCardOptionCount;
     private const int MaximumCardsPerBattle = 12;
-    private const float PotionOddsStep = 0.1f;
-    private const float InitialCardRarityOffset = -0.05f;
-    private const float CardRarityOffsetCap = 0.4f;
-    private const float UncommonBase = 0.37f;
 
     public static Beta110CombatRewardRouteEvaluation Evaluate(
         Beta110OpeningRewardState opening,
@@ -117,8 +115,8 @@ internal static class Beta110CombatRewardFastStage
             }
             else
             {
-                potionDropped = rewards.NextFloat() < potionOdds;
-                potionOdds += potionDropped ? -PotionOddsStep : PotionOddsStep;
+                potionDropped = PotionDropRules.Drops(rewards.NextFloat(), potionOdds);
+                potionOdds = PotionDropRules.Advance(potionOdds, potionDropped);
             }
             battlePotionDropped[battleIndex] = potionDropped ? (byte)1 : (byte)0;
 
@@ -456,58 +454,39 @@ internal static class Beta110CombatRewardFastStage
                 selected = ReadOnlySpan<ushort>.Empty;
         }
         float roll = rewards.NextFloat();
-        byte rolledRarity = baseOdds ? RollBaseCardRarity(roll, ascension) : RollCardRarity(roll, ascension, ref cardOffset);
-        byte rarity = rolledRarity;
+        var rolled = CardRarityRules.EvaluateWithOffset(roll, CardBaseOddsType.Regular, ascension,
+            baseOdds ? 0f : cardOffset).Rarity;
+        if (!baseOdds) cardOffset = CardRarityRules.AdvanceOffset(cardOffset, rolled, ascension);
+        EffectCardRarity rarity = rolled;
         for (int attempt = 0; attempt < 3; attempt++)
         {
-            ReadOnlySpan<ushort> candidates = CardPool(pool, rarity);
-            var indexed = selection?.Rarity(rarity);
-            int available = indexed?.CountAvailable(selected) ?? CountAvailable(candidates, selected);
-            if (available > 0)
+            byte bucket = rarity switch { EffectCardRarity.Common => 1, EffectCardRarity.Uncommon => 2, _ => 3 };
+            ReadOnlySpan<ushort> candidates = CardPool(pool, bucket);
+            var indexed = selection?.Rarity(bucket);
+            bool found;
+            if (indexed is not null)
+                found = indexed.TryDraw(ref rewards, selected, out card);
+            else
             {
-                int pick = rewards.NextInt(available);
-                card = indexed?.SelectAvailable(selected, pick) ?? SelectAvailable(candidates, selected, pick);
+                int count = CountAvailable(candidates, selected);
+                found = count > 0;
+                card = found ? SelectAvailable(candidates, selected, rewards.NextInt(count)) : Beta110FastDenseId.Invalid;
+            }
+            if (found)
+            {
                 _ = rewards.NextFloat(); // natural upgrade roll is always consumed
                 return card != Beta110FastDenseId.Invalid;
             }
-            rarity = rarity switch
-            {
-                1 => 2,
-                2 => 3,
-                _ => 1
-            };
+            rarity = CardRarityRules.NextEncounterRarity(rarity);
         }
         card = Beta110FastDenseId.Invalid;
         return false;
     }
 
-    private static byte RollBaseCardRarity(float value, int ascension)
+    private static byte RollPotionRarity(float value) => PotionRarityRules.Evaluate(value) switch
     {
-        float rare = ascension >= 7 ? .0149f : .03f;
-        return value < rare ? (byte)3 : value < rare + UncommonBase ? (byte)2 : (byte)1;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static byte RollCardRarity(float value, int ascension, ref float offset)
-    {
-        float baseRare = ascension >= 7 ? 0.0149f : 0.03f;
-        float rareThreshold = baseRare + offset;
-        float uncommonThreshold = rareThreshold + UncommonBase;
-        if (value < rareThreshold)
-        {
-            offset = InitialCardRarityOffset;
-            return 3;
-        }
-        float growth = ascension >= 7 ? 0.005f : 0.01f;
-        offset = Math.Min(CardRarityOffsetCap, offset + growth);
-        return value < uncommonThreshold ? (byte)2 : (byte)1;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static byte RollPotionRarity(float value) => value switch
-    {
-        <= 0.1f => 3,
-        <= 0.35f => 2,
+        EffectPotionRarity.Rare => 3,
+        EffectPotionRarity.Uncommon => 2,
         _ => 1
     };
 

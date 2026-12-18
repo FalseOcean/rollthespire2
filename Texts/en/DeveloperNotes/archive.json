@@ -5,7 +5,7 @@
     {
       "Type": "Heading",
       "ReleaseVersion": "1.4.12",
-      "Text": "RT2 1.4.12"
+      "Text": "RT2 1.4.12 · Search settings and speed improvements"
     },
     {
       "Type": "BulletList",
@@ -16,7 +16,7 @@
     {
       "Type": "Heading",
       "ReleaseVersion": "1.4.11",
-      "Text": "RT2 1.4.11 · Updated for beta 0.114.0"
+      "Text": "RT2 1.4.11 · Beta 0.114.0 and combined transform odds"
     },
     {
       "Type": "BulletList",
@@ -27,7 +27,7 @@
     {
       "Type": "Heading",
       "ReleaseVersion": "1.4.10",
-      "Text": "RT2 1.4.10 · Transform search"
+      "Text": "RT2 1.4.10 · GPU acceleration for transforms"
     },
     {
       "Type": "BulletList",
@@ -38,7 +38,7 @@
     {
       "Type": "Heading",
       "ReleaseVersion": "1.4.9",
-      "Text": "RT2 1.4.9 · Multiplayer seed search and route prediction"
+      "Text": "RT2 1.4.9 · Multiplayer search and route prediction"
     },
     {
       "Type": "BulletList",
@@ -54,7 +54,7 @@
     {
       "Type": "Heading",
       "ReleaseVersion": "1.4.8",
-      "Text": "RT2 1.4.8 · Seed search compatibility and main menu launcher improvements"
+      "Text": "RT2 1.4.8 · Mod compatibility and the main menu launcher"
     },
     {
       "Type": "BulletList",
@@ -66,7 +66,7 @@
     {
       "Type": "Heading",
       "ReleaseVersion": "1.4.7",
-      "Text": "RT2 1.4.7 Release Notes"
+      "Text": "RT2 1.4.7 · Ancient option fixes and faster combined searches"
     },
     {
       "Type": "BulletList",
@@ -78,15 +78,15 @@
     {
       "Type": "Heading",
       "ReleaseVersion": "1.4.6",
-      "Text": "RT2 1.4.6 Release Notes"
-    },
-    {
-      "Type": "Callout",
-      "Text": "One RT2 installation now supports stable [b]0.111.1[/b] and beta [b]0.113.1[/b]. RT2 detects your game version at startup."
+      "Text": "RT2 1.4.6 · Two game versions and new search filters"
     },
     {
       "Type": "Paragraph",
-      "Text": "[b]New seed filters for 0.113[/b]"
+      "Text": "One RT2 installation now supports stable 0.111.1 and beta 0.113.1. RT2 detects your game version at startup."
+    },
+    {
+      "Type": "Heading",
+      "Text": "New seed filters for 0.113"
     },
     {
       "Type": "BulletList",
@@ -98,8 +98,8 @@
       ]
     },
     {
-      "Type": "Paragraph",
-      "Text": "[b]In-run predictions[/b]"
+      "Type": "Heading",
+      "Text": "In-run predictions"
     },
     {
       "Type": "Paragraph",
@@ -112,64 +112,64 @@
     {
       "Type": "Heading",
       "ReleaseVersion": "1.4.5",
-      "Text": "RolltheSpire2 1.4.5"
+      "Text": "RT2 1.4.5 · RNG rules for newer game versions"
     },
     {
-      "Type": "Callout",
-      "Text": "Fixed incorrect predictions and seed filtering caused by newer game versions using older RNG rules."
+      "Type": "BulletList",
+      "Items": [
+        "Fixed incorrect predictions and seed filtering caused by newer game versions using older RNG rules."
+      ]
     },
     {
       "Type": "Heading",
       "ReleaseVersion": "1.4.4",
-      "Text": "RolltheSpire2 1.4.4"
+      "Text": "RT2 1.4.4 · Chest relic fixes and performance improvements"
     },
     {
-      "Type": "Callout",
-      "Text": "Improved performance under the new random number generation rules."
-    },
-    {
-      "Type": "Paragraph",
-      "Text": "Corrected treasure room relic sequences and second-chest filtering."
+      "Type": "BulletList",
+      "Items": [
+        "Improved performance under the new random number generation rules.",
+        "Corrected treasure room relic sequences and second-chest filtering."
+      ]
     },
     {
       "Type": "Heading",
       "ReleaseVersion": "1.4.3",
-      "Text": "RolltheSpire2 1.4.3"
+      "Text": "RT2 1.4.3 · Crystal Sphere support for 0.113.0"
     },
     {
-      "Type": "Callout",
-      "Text": "Updated Crystal Sphere support for Slay the Spire 2 v0.113.0."
+      "Type": "BulletList",
+      "Items": [
+        "Updated Crystal Sphere support for Slay the Spire 2 v0.113.0."
+      ]
     },
     {
       "Type": "Heading",
       "ReleaseVersion": "1.4.2",
-      "Text": "RolltheSpire2 1.4.2"
+      "Text": "RT2 1.4.2 · Initial support for 0.113.0"
     },
     {
-      "Type": "Callout",
-      "Text": "Adapted RT2 to Slay the Spire 2 v0.113.0 and updated as many seed search conditions as possible. Search accuracy still needs further verification, and performance needs more work."
+      "Type": "BulletList",
+      "Items": [
+        "Adapted RT2 to Slay the Spire 2 v0.113.0 and updated as many seed search conditions as possible. Search accuracy still needs further verification, and performance needs more work."
+      ]
     },
     {
       "Type": "Heading",
-      "Text": "RolltheSpire2 1.4.1",
+      "Text": "RT2 1.4.1 · Performance and search execution",
       "ReleaseVersion": "1.4.1"
     },
     {
-      "Type": "Callout",
-      "Text": "Fixed some performance issues and improved the execution architecture."
-    },
-    {
-      "Type": "Paragraph",
-      "Text": "I’ll pause regular RT2 updates after 1.4.1 and look into compatibility once the next game update is out."
+      "Type": "BulletList",
+      "Items": [
+        "Fixed some performance issues and improved the execution architecture.",
+        "I’ll pause regular RT2 updates after 1.4.1 and look into compatibility once the next game update is out."
+      ]
     },
     {
       "Type": "Heading",
-      "Text": "RolltheSpire2 1.4.0",
+      "Text": "RT2 1.4.0 · In-run predictions, route drawing and card sets",
       "ReleaseVersion": "1.4.0"
-    },
-    {
-      "Type": "Callout",
-      "Text": "This page summarizes the main changes and scope of version 1.4.0."
     },
     {
       "Type": "Paragraph",
@@ -227,7 +227,7 @@
     },
     {
       "Type": "Paragraph",
-      "Text": "The Seed Library has become the [b]Library[/b], adding independently saved card collections alongside favorites, presets and history."
+      "Text": "The Seed Library has become the Library, adding independently saved card collections alongside favorites, presets and history."
     },
     {
       "Type": "Paragraph",
@@ -278,19 +278,19 @@
     },
     {
       "Type": "Paragraph",
-      "Text": "Each Act now has a [b]drawing mode[/b]. Drag or append Monster, Unknown, Shop, Elite and Rest nodes to the axis in the order you want to encounter them. Box-select nodes into a group when their internal order does not matter."
+      "Text": "Each Act now has a drawing mode. Drag or append Monster, Unknown, Shop, Elite and Rest nodes to the axis in the order you want to encounter them. Box-select nodes into a group when their internal order does not matter."
     },
     {
       "Type": "Paragraph",
       "Text": "For example, you can ask for:"
     },
     {
-      "Type": "Callout",
+      "Type": "Paragraph",
       "Text": "Visit an Elite and a Rest Site in either order, then a Shop, then another Elite."
     },
     {
       "Type": "Paragraph",
-      "Text": "These requirements must all be satisfied by [b]one complete route[/b], with extra rooms allowed along the way. Fixed opening Monsters, fixed chests and the pre-Boss Rest Site do not automatically count toward the manually drawn requirements."
+      "Text": "These requirements must all be satisfied by one complete route, with extra rooms allowed along the way. Fixed opening Monsters, fixed chests and the pre-Boss Rest Site do not automatically count toward the manually drawn requirements."
     },
     {
       "Type": "Heading",
@@ -302,7 +302,7 @@
     },
     {
       "Type": "Paragraph",
-      "Text": "There is also a [b]lossy prefilter, off by default[/b], using the CPU or GPU for supported vanilla standard single-player conditions."
+      "Text": "There is also a lossy prefilter, off by default, using the CPU or GPU for supported vanilla standard single-player conditions."
     },
     {
       "Type": "Paragraph",
@@ -352,7 +352,7 @@
     },
     {
       "Type": "Paragraph",
-      "Text": "Route prediction currently focuses on [b]the actual current Act in single-player[/b]. Combat outcomes still have stated assumptions; it does not simulate the sequence of card plays in a whole battle. Your actual choices and additional random consumption during normal play can also change later outcomes."
+      "Text": "Route prediction currently focuses on the actual current Act in single-player. Combat outcomes still have stated assumptions; it does not simulate the sequence of card plays in a whole battle. Your actual choices and additional random consumption during normal play can also change later outcomes."
     },
     {
       "Type": "Heading",
@@ -444,7 +444,7 @@
     },
     {
       "Type": "Paragraph",
-      "Text": "Thank you, [b]James Zhou (@JamesZhou233)[/b]."
+      "Text": "Thank you, James Zhou (@JamesZhou233)."
     },
     {
       "Type": "Paragraph",
@@ -456,7 +456,7 @@
     },
     {
       "Type": "Paragraph",
-      "Text": "Thank you, [b]Egoistic今宵 (@shion0528)[/b]."
+      "Text": "Thank you, Egoistic今宵 (@shion0528)."
     },
     {
       "Type": "Paragraph",
@@ -472,7 +472,7 @@
     },
     {
       "Type": "Heading",
-      "Text": "RolltheSpire2 1.3.5",
+      "Text": "RT2 1.3.5 · Bones combinations and startup fixes",
       "ReleaseVersion": "1.3.5"
     },
     {
@@ -497,7 +497,7 @@
     },
     {
       "Type": "Heading",
-      "Text": "RolltheSpire2 1.3.4",
+      "Text": "RT2 1.3.4 · Seed Library, event predictions and Crystal Sphere enchantments",
       "ReleaseVersion": "1.3.4"
     },
     {
@@ -526,7 +526,7 @@
     },
     {
       "Type": "Heading",
-      "Text": "RolltheSpire2 1.3.3",
+      "Text": "RT2 1.3.3 · Crystal Sphere predictions and unchecked candidates",
       "ReleaseVersion": "1.3.3"
     },
     {
@@ -538,7 +538,7 @@
       "Text": "Enable the in-run prediction shortcut in Settings. At Crystal Sphere, read the current board, explore compatible rewards and choose targets for reveal guidance. Cards and their upgraded variants appear as separate targets and are verified separately. Prediction supports the three-reveal and six-reveal choices as well as remaining reveals. You can keep interacting while it computes; a combination not yet found is not treated as unreachable. The optional translucent mask is off by default."
     },
     {
-      "Type": "Callout",
+      "Type": "Paragraph",
       "Text": "Unverified candidates: enable this option in Settings; it is off by default. These candidates may fail some search conditions and can be validated individually after the search. Use Feedback to export a diagnostic bundle when reporting problems."
     },
     {
@@ -547,7 +547,7 @@
     },
     {
       "Type": "Heading",
-      "Text": "RolltheSpire2 1.3.2",
+      "Text": "RT2 1.3.2 · Multiplayer Neow fixes and the in-run shortcut",
       "ReleaseVersion": "1.3.2"
     },
     {
@@ -588,7 +588,7 @@
     },
     {
       "Type": "Heading",
-      "Text": "RolltheSpire2 1.3.1",
+      "Text": "RT2 1.3.1 · Neow fixes and problem reports",
       "ReleaseVersion": "1.3.1"
     },
     {
@@ -648,12 +648,12 @@
       "Text": "A description alone is often not enough to diagnose a problem. RT2 is a personal hobby project, so a timely reply or fix cannot be guaranteed for every report. Thank you for understanding."
     },
     {
-      "Type": "Callout",
+      "Type": "Paragraph",
       "Text": "Some previously reported GPU errors have not been retested on the affected devices. These improvements do not mean that every device has been verified."
     },
     {
       "Type": "Heading",
-      "Text": "RolltheSpire2 1.3.0",
+      "Text": "RT2 1.3.0 · Multiplayer search, map previews and the encyclopedia",
       "ReleaseVersion": "1.3.0"
     },
     {
@@ -690,7 +690,7 @@
     },
     {
       "Type": "Paragraph",
-      "Text": "Information prediction has its own multiplayer configuration. Each player can choose their Neow option, with pickups executed in [b]P1 → P2 → P3 → P4[/b] order. The options displayed by default also count as chosen. Modeled random consumption from earlier choices affects predictions for later players."
+      "Text": "Information prediction has its own multiplayer configuration. Each player can choose their Neow option, with pickups executed in P1 → P2 → P3 → P4 order. The options displayed by default also count as chosen. Modeled random consumption from earlier choices affects predictions for later players."
     },
     {
       "Type": "Paragraph",
@@ -722,7 +722,7 @@
     },
     {
       "Type": "Paragraph",
-      "Text": "Combat reward conditions can cover cards and potions in the first [b]1–6 battles[/b]. Each can target a specific battle or match anywhere within the range, regardless of order."
+      "Text": "Combat reward conditions can cover cards and potions in the first 1–6 battles. Each can target a specific battle or match anywhere within the range, regardless of order."
     },
     {
       "Type": "Paragraph",
@@ -751,6 +751,80 @@
     {
       "Type": "Paragraph",
       "Text": "Some combinations in multiplayer and modded environments have not yet been fully validated. Performance and ETA estimates for complex queries also need further improvement. Current support does not mean arbitrary mod changes can be predicted accurately."
+    },
+    {
+      "Type": "Heading",
+      "ReleaseVersion": "1.2.0",
+      "Text": "RT2 1.2.0 · Combined searches and time estimates"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Rebuilt search around families of related filters. All major families now support GPU acceleration. RT2 adjusts the order of checks to speed up some complex searches.",
+        "CPU-only acceleration covers more filters. Some searches still run slower than they did with the old specialized algorithms.",
+        "When you specify a choice in your filters, RT2 assumes you will make that choice in the run and uses it to predict later results.",
+        "Before a search, RT2 estimates the wait from your filters, their rarity, the search method and your hardware. It updates the estimate as it measures scan speed. Estimates for complex searches can be imprecise.",
+        "More searches and predictions use your actual character, card pool and unlocks. This helps with partially unlocked saves and some modded characters. Mods that change the rules for randomness, relics, events or rewards can still affect accuracy or leave some filters unsupported.",
+        "Fixed several issues with settings, language, status messages, logs and the interface."
+      ]
+    },
+    {
+      "Type": "Heading",
+      "ReleaseVersion": "1.1.0",
+      "Text": "RT2 1.1.0 · Event outcomes and colorless cards in shops"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Look for specific cards or relics in Trash Heap, colors from Colorful Philosophers, or the presence or absence of a particular relic in the Fake Merchant’s inventory.",
+        "Shop relics now have their own filters alongside colorless cards. You can specify card positions or leave the order open. Colorless card predictions assume no restocks or interference from the Fake Merchant.",
+        "Shop relic odds now use a separate shop sequence. Colorless card filters also show probability and rarity.",
+        "Improved searches combining Neow, relic and shop filters. More event, shop and relic filters support GPU acceleration. Long searches reuse more GPU resources.",
+        "Rearranged the search page and added previews to the tabs on the prediction page so you can see key results without opening each one."
+      ]
+    },
+    {
+      "Type": "Heading",
+      "ReleaseVersion": "1.0.0",
+      "Text": "RT2 1.0.0 · Seed Analysis redesign and presets"
+    },
+    {
+      "Type": "Heading",
+      "Text": "Search Semantics & Performance"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Search semantics reorganized: conditions involving order, including Bones, Kaleidoscope, and Combat Rewards, now match their actual execution more consistently.",
+        "Further Neow GPU coverage and performance improvements: more complex combinations now have more complete GPU search support, with additional speed optimizations.",
+        "Fixed multiple Exact false-rejection issues: some candidates that were actually correct could previously be rejected by final verification because of unrelated state requirements, including cases involving relics inside Gashapon and Phial Holster.",
+        "Improved long-running search stability: reduced frequent GPU resource creation and disposal to lower resource pressure during long searches."
+      ]
+    },
+    {
+      "Type": "Heading",
+      "Text": "UI & Features"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Seed Analysis page substantially redesigned: the old technical-report-like interface has been replaced with a more visual, player-oriented presentation. Opening results, Ancients, relics, shops, Bosses, events, and Combat Rewards have all been reorganized, while large amounts of internal diagnostic information have been removed from normal player-facing views.",
+        "Added a complete Preset system: presets can now be saved, loaded, edited, used as temporary search records, and assigned icons.",
+        "UI hierarchy reorganized: navigation and layering across the UI have been reworked to better match the presentation and interaction style of the game's own interface.",
+        "Added Developer Notes: future update notes, near-term plans, and frequently asked questions can now be shown here."
+      ]
+    },
+    {
+      "Type": "Heading",
+      "Text": "Compatibility & Versioning"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Added game-environment and save-state identification: RolltheSpire2 can now identify the current gameplay-semantic environment, the vanilla Beta111 baseline, and the current vanilla unlock state, providing a foundation for future version and Preset compatibility.",
+        "Improved display compatibility for Mod content: runtime names, icons, and Picker presentation for Mod characters, cards, relics, and potions are handled more gracefully, although complete runtime prediction/search compatibility is not finished yet.",
+        "Version number reaches 1.0.0: the project will no longer continue the ever-increasing `Beta xx` version numbering scheme."
+      ]
     }
   ]
 }

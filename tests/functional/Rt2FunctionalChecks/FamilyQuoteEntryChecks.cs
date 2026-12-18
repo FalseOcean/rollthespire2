@@ -65,9 +65,10 @@ internal static class FamilyQuoteEntryChecks
                 if (local is not null) Check(local.PublicTransportClass != "CompleteCanonicalAbi1",
                     name + " complete GPU call cannot become computation");
             }
+            // The frozen GPU supplied binary64. A headless test host may only see integer fallback.
             void Plan(string name, PreparedSearch request, bool gpu)
             {
-                var plan = FamilyExecutionCoordinator.Plan(request, gpu);
+                var plan = FamilyExecutionCoordinator.Plan(request, gpu, gpuFloat64Available: gpu);
                 var eta = FamilySearchEtaProjectorV1.Project(SearchEstimationPreparation.ForRun(request, plan), plan, liveExactMsPerAttempt: .001);
                 values[name] = new {
                     Order = plan.ExecutionOrderUnits.Select(FamilyExecutionCoordinator.FamilyOrderKey).ToArray(),
@@ -85,14 +86,19 @@ internal static class FamilyQuoteEntryChecks
 
             var card = context.Authority.EffectAuthority!.CharacterRewardPool!.First(c => c.IsUnlockedInCapturedPool &&
                 c.Rarity == EffectCardRarity.Common).CardKey;
+            // Exercise the measured neutral witness even when ordinary solo rewards need no hook checks.
+            var witnessContext = context with { Authority = context.Authority.WithEffectAuthority(
+                context.Authority.EffectAuthority! with { CardRewardHooksNoOpExact = false })
+            };
             var measuredRequest = Request(SearchQuery.Empty with { CombatCardRewards = new(6,
-                CombatRewardSequenceOrderMode.Ordered, [null, null, null, null, null, card]) }, workers: curve.Key.ConfiguredWorkers);
-            var combat = FamilyExecutionCoordinator.CreateRegisteredFamilies(measuredRequest, true).Single(f => f.FamilyId == "C.CombatReward");
+                CombatRewardSequenceOrderMode.Ordered, [null, null, null, null, null, card]) }, witnessContext, workers: curve.Key.ConfiguredWorkers);
+            var combat = FamilyExecutionCoordinator.CreateRegisteredFamilies(measuredRequest, true, gpuFloat64Available: true).Single(f => f.FamilyId == "C.CombatReward");
             Quote("canonical-C", combat, new(false, false, 1 << 24));
             var historical = new FamilyCanonicalCostSnapshot(source.Rows, source.CompleteCallCurves);
             var currentKey = FamilyCanonicalCostShape.Describe(combat, false, 1 << 24)!;
-            string currentCombatRevision = curve.Key.PhysicalRevision.Replace(".Dense.",
-                CombatRewardNeutralWitness.Revision + ".DenseCarry8.20261030.v1.Dense.", StringComparison.Ordinal) +
+            string currentCombatRevision = curve.Key.PhysicalRevision
+                .Replace(".Gpu.NeutralHotLoop", ".Gpu.NeutralHotLoop" + CombatRewardNeutralWitness.Revision, StringComparison.Ordinal)
+                .Replace(".Dense.", ".DenseCarry8.20261030.v1.Dense.", StringComparison.Ordinal) +
                 NeowIdentityOfferFacts.Revision + GpuRngRotation.Revision;
             // The neutral-opening proof extends the physical work key around the original reward calculation.
             string prefix = curve.Key.WorkShape[..curve.Key.WorkShape.IndexOf('{')];
@@ -105,10 +111,12 @@ internal static class FamilyQuoteEntryChecks
                 witness.GetProperty("NeutralMask").GetUInt32() == 629422147 &&
                 !witness.GetProperty("RequiresAllOffers").GetBoolean() && witness.GetProperty("Available").GetBoolean(),
                 "C preserves the measured device and reward workload and adds the captured neutral-opening proof");
-            Check(currentKey.PhysicalRevision == currentCombatRevision &&
-                FamilyCanonicalMeasuredCost.IsCanonicalQuote(historical.Quote(curve.Key with { RootWindow = 1 << 24 }, new(false, false, 1 << 24))) &&
-                historical.Quote(currentKey, new(false, false, 1 << 24)) is null,
-                "C historical finite reference remains available only for its actual measured body");
+            Check(currentKey.PhysicalRevision == currentCombatRevision,
+                $"C witness revision expected {currentCombatRevision}, got {currentKey.PhysicalRevision}");
+            Check(FamilyCanonicalMeasuredCost.IsCanonicalQuote(historical.Quote(curve.Key with { RootWindow = 1 << 24 }, new(false, false, 1 << 24))),
+                "C historical finite reference remains available for its measured body");
+            Check(historical.Quote(currentKey, new(false, false, 1 << 24)) is null,
+                "C historical finite reference cannot price the distinct witness body");
             var canonicalComplete = FamilyPhysicalQuote.CompleteCall(combat, new(false, false, 1 << 24), costs,
                 combat.Survival.SurvivalProbability ?? 1, rootPopulation: 1 << 24);
             var canonicalRaw = combat.QuotePhysicalWork(new(false, false, 1 << 24))!;
@@ -129,7 +137,7 @@ internal static class FamilyQuoteEntryChecks
             Plan("canonical-C-plan", measuredRequest, true);
 
             var shopRequest = Request(Read("pricing-hole-v1/S-mixed.json"));
-            var shop = FamilyExecutionCoordinator.CreateRegisteredFamilies(shopRequest, true)
+            var shop = FamilyExecutionCoordinator.CreateRegisteredFamilies(shopRequest, true, gpuFloat64Available: true)
                 .Single(f => f.FamilyId == "S.MerchantShopColorless");
             Quote("ordinary-S-GPU", shop, new(false, false, 1 << 24));
             var cpu = shop.CpuAlternatives.Single(cpu => cpu.CpuWorkers == Math.Clamp(shop.CpuWorkers, 1, 32));
@@ -171,7 +179,7 @@ internal static class FamilyQuoteEntryChecks
                     "000000000000", owner, RolltheSpire2.Compatibility.Beta111Profile.Instance, true).RelicKeys, []))
                 { Conditions = Read("pricing-hole-v1/S-mixed.json") }).ToArray() };
             var tableRequest = Request(table, partyContext);
-            var tableUnits = FamilyExecutionCoordinator.CreateRegisteredFamilies(tableRequest, true);
+            var tableUnits = FamilyExecutionCoordinator.CreateRegisteredFamilies(tableRequest, true, gpuFloat64Available: true);
             var personal = tableUnits.Single(f => f.FamilyId == "S.MerchantShopColorless");
             var neow = tableUnits.Single(f => f.FamilyId == "N.Neow");
             Quote("party-S", personal, new(false, false, 65536));
@@ -197,7 +205,7 @@ internal static class FamilyQuoteEntryChecks
 
             var initial = Request(Read("family-pricing-matrix-v1/R-three-common.json") with { TreasureRelics = new(1, 2,
                 TreasureRelicOrderMode.Ordered, [null, new ModelKey("RELIC", "JUZU_BRACELET")]) });
-            var initialUnit = FamilyExecutionCoordinator.CreateRegisteredFamilies(initial, true)
+            var initialUnit = FamilyExecutionCoordinator.CreateRegisteredFamilies(initial, true, gpuFloat64Available: true)
                 .Single(f => f.FamilyId == "R.Relic");
             Check(initialUnit.PhysicalBodies.Any(child => child.FamilyId == "R.Relic"), "InitialRooms fixture actually adds work to ordinary R");
             Quote("initial-R-Compact", initialUnit, new(true, false, 65536));
@@ -341,7 +349,7 @@ internal static class FamilyQuoteEntryChecks
                  "R.Relic.InitialTreasure.WithOrdinary.Public.DeclaredUnknownJuzu.20261029.v2.Gpu.Dense.CanonicalAbi1Ready" + rotation),
             "$.Values.M-unpriced.Revision" or "$.Values.M-plan.Stages[0].PhysicalImplementationRevision" =>
                 ("M.StandardMap.Cpu.Final.EndpointReach.20261028.v2.RootMode2.P4.B8192.Dense.CanonicalAbi1Ready",
-                 "M.StandardMap.Cpu.Final.EndpointReach.RouteSequence.20261028.v3.RootMode2.P4.B8192.Dense.PrefixHash.v1.CanonicalAbi1Ready"),
+                 "M.StandardMap.Cpu.Final.RoomFrontiers.20261213.v2.RootMode2.P4.B8192.Dense.PrefixHash.v1.CanonicalAbi1Ready"),
             "$.Values.ordinary-S-GPU.Revision" or "$.Values.ordinary-S-plan.Stages[0].PhysicalImplementationRevision" =>
                 ("S.MerchantShopColorless.Atomic.DenseCarry8.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.20261015.v2",
                  "S.MerchantShopColorless.Atomic.DenseCarry8.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.20261015.v2" + rotation),

@@ -84,13 +84,49 @@ internal static class TransformationAncientPrefilterChecks
             if (!ok) throw new InvalidOperationException("Transformation ancient prefilter: " + reason);
         }
 
+        // Compare the CPU union against a replay with one concrete witness
+        // per possible (cursor, quantity) pair. A remaining-rare condition can
+        // hold in a shorter window even when additional draws would break it.
+        if (!gpu) CompareOpeningOrders();
+        void CompareOpeningOrders()
+        {
+            var leaf = BaseGameModelKeys.Relics.NewLeaf;
+            var poultice = BaseGameModelKeys.Relics.LeafyPoultice;
+            var capsule = BaseGameModelKeys.Relics.LargeCapsule;
+            ModelKey[][] orders = [[BaseGameModelKeys.Relics.NutritiousOyster], [leaf], [poultice],
+                [leaf, poultice], [capsule], [capsule, leaf], [capsule, poultice]];
+            var context = Model(box).CompiledSearch.Context;
+            foreach (bool any in new[] { false, true })
+            foreach (var condition in new[] { box, needsRemainder, needsRemainder with { PandoraCountOverride = 7 }, astro })
+            {
+                var compiled = SearchCompiler.Compile(SearchQuery.Empty with { TransformationAggregate = condition,
+                    CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [common]),
+                    AllowAnyCombatRewardOpening = any }, context);
+                var model = new SearchModel(compiled, CompiledSearchEvaluationProjector.Project(compiled).Evaluation,
+                    CombatRewardRoutePolicyContract.None, compiled.SemanticFingerprint);
+                var union = TransformationAncientNumericalPlan.TryCreateOpeningUnion(model) ??
+                    throw new InvalidOperationException("Missing reward-opening CPU union");
+                var witnesses = orders.Take(any ? 7 : 4).Select((order, i) =>
+                    new SearchMatchWitness("", i.ToString(), order, [], "", 1, [])).ToArray();
+                for (ulong root = 0; root < 256; root++)
+                {
+                    var observed = TransformationAggregateValidator.Evaluate(model, root, model.Authority, rewardOpenings: witnesses);
+                    var pending = TransformationAggregateValidator.Evaluate(model, root, model.Authority);
+                    bool hit = observed.Disposition == SearchDisposition.Match;
+                    Check(union(root) == hit && pending.Disposition == (hit ? SearchDisposition.Unknown : SearchDisposition.NoMatch),
+                        $"opening union and unobserved replay disagree with concrete pickups at {root}");
+                    checkedSeeds++;
+                }
+            }
+        }
+
         void Compare(string label, SearchModel model, bool mixed, bool verifyPrivate = false)
         {
             var numerical = TransformationAncientNumericalPlan.TryCreate(model);
             Check(numerical is not null, label + " binds numerical execution");
             // Cross a cached eight-character prefix boundary in a high global range.
             var batch = gpu ? new SearchBatch((1UL << 28) * NeowPrefixHashCache.BlockSize - 73, 4099) : new SearchBatch(0, 4096);
-            var distinct = numerical!.CompileDistinctCardMatcher();
+            var compactCounts = numerical!.CompileDistinctCardMatcher() ?? numerical.CompileRepeatedCardMatcher();
             var accepted = new List<ulong>();
             for (ulong ordinal = 0; ordinal < (ulong)batch.BatchCandidateCount; ordinal++)
             {
@@ -98,7 +134,7 @@ internal static class TransformationAncientPrefilterChecks
                 var exact = TransformationAggregateValidator.Evaluate(model, root, model.Authority);
                 Check(exact.Disposition is SearchDisposition.Match or SearchDisposition.NoMatch &&
                     numerical!.Matches(root) == (exact.Disposition == SearchDisposition.Match) &&
-                    (distinct is null || distinct(root) == (exact.Disposition == SearchDisposition.Match)), label + " exact parity at " + ordinal);
+                    (compactCounts is null || compactCounts(root) == (exact.Disposition == SearchDisposition.Match)), label + " exact parity at " + ordinal);
                 if (exact.Disposition == SearchDisposition.Match) accepted.Add(ordinal);
                 checkedSeeds++;
             }
@@ -165,6 +201,21 @@ internal static class TransformationAncientPrefilterChecks
         }
 
         Compare("eight materials and three identical targets", Model(box), true);
+        var repeatedPair = Model(box with
+        {
+            ResultRequirements = [new([pandora], Predicate.ContainsMultiset, 0, [banshee, common, banshee])]
+        });
+        Check(TransformationAncientNumericalPlan.TryCreate(repeatedPair)!.CompileRepeatedCardMatcher() is not null,
+            "duplicate copies and a second identity share one bounded count mask");
+        Compare("two copies of one card and one of a second card", repeatedPair, true);
+        var sixtyFour = Model(box with
+        {
+            PandoraCountOverride = 64,
+            ResultRequirements = [new([pandora], Predicate.ContainsMultiset, 0, Enumerable.Repeat(banshee, 64).ToArray())]
+        }, authorityEffects: effects with { TransformPool = [basic with { CardKey = banshee, Rarity = EffectCardRarity.Rare }] });
+        var mask64 = TransformationAncientNumericalPlan.TryCreate(sixtyFour)!;
+        Check(mask64.CompileRepeatedCardMatcher() is { } full && full(17) && mask64.Matches(17),
+            "all 64 copies of one identity are supplied");
         Compare("uses the displayed automatic quantity even when the captured deck differs", Model(box with { PandoraAutomaticCount = 12 }), true);
         Compare("legacy single predicate and manual count above auto", Model(box with
             { PandoraCountOverride = 11, ResultRequirements = [] }), true);
@@ -175,6 +226,20 @@ internal static class TransformationAncientPrefilterChecks
         Check(TransformationAncientNumericalPlan.TryCreate(twoDifferent)!.CompileDistinctCardMatcher() is not null,
             "distinct targets use one membership bit each, including repeated pool entries");
         Compare("three Astrolabe draws must include both distinct targets", twoDifferent, true);
+        var separated = Model(astro with
+        {
+            ResultRequirements = [new([astrolabe], Predicate.ContainsMultiset, 0, [common, banshee, rare])]
+        }, authorityEffects: effects with
+        {
+            TransformPool = Enumerable.Range(0, 16).Select(i => basic with
+            {
+                CardKey = i switch { 0 => common, 8 => banshee, 15 => rare, _ => differentCommon },
+                PoolOrder = i, Rarity = i is 8 or 15 ? EffectCardRarity.Rare : EffectCardRarity.Common
+            }).ToArray()
+        });
+        Check(TransformationAncientNumericalPlan.TryCreate(separated)!.CompileRequiredDrawPrefix() is { UsesMask: true },
+            "three separated ranks use a conservative mask");
+        Compare("three nonadjacent targets including the first and last pool entries", separated, true, verifyPrivate: true);
         Compare("three upgraded Astrolabe draws with mixed criteria", Model(astro), true);
         Compare("multiple predicates and exact non-Rare remainder", Model(needsRemainder), true, verifyPrivate: true);
         Compare("manual quantity and target count above 31", Model(box with

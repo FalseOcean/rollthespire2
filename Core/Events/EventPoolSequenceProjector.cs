@@ -21,6 +21,31 @@ public static class EventPoolSequenceProjector
     // that explicitly model the opening Ancient. It is not a global Beta111 rule.
     public const int NormalNeowOpeningAncientEventCursorOffset = 1;
 
+    // Overgrowth.ApplyActDiscoveryOrderModifications runs after the shuffle
+    // and post-generation filter. A swap retains the displaced candidate's
+    // provenance. A missing tutorial event replaces the occupant in place.
+    internal static IReadOnlyList<Candidate> FirstRunQueue(PreparedAct prepared, Beta109ActGenerationSnapshot act)
+    {
+        var queue = prepared.GeneratedQueue.ToArray();
+        Place(0, new("EVENT", "BYRDONIS_NEST"));
+        Place(1, new("EVENT", "SAPPHIRE_SEED"));
+        return queue;
+
+        void Place(int slot, ModelKey key)
+        {
+            if (slot >= queue.Length) return;
+            int old = Array.FindIndex(queue, c => c.EventKey == key);
+            if (old >= 0) (queue[slot], queue[old]) = (queue[old], queue[slot]);
+            else
+            {
+                int ordinal = 0;
+                for (int i = 0; i < act.OrderedRawEvents.Count; ++i)
+                    if (act.OrderedRawEvents[i] == key) { ordinal = i + 1; break; }
+                queue[slot] = new(key, EventPoolSourceKind.ActLocal, ordinal, []);
+            }
+        }
+    }
+
     public sealed record Candidate(
         ModelKey EventKey,
         EventPoolSourceKind Source,
@@ -126,6 +151,15 @@ public static class EventPoolSequenceProjector
                 removedTotal += removed;
             }
         }
+        // Depths and Journey shuffle the complete pool before removing the
+        // original events. Dropping them earlier changes every retained slot.
+        if (authority.RemovedFor(actKey) is { Count: > 0 } originals)
+        {
+            var removed = originals.ToHashSet(ModelKeyComparer.Instance);
+            if (removedAfterShuffle != null) removed.UnionWith(removedAfterShuffle);
+            removedTotal += candidates.Count(c => removed.Contains(c.EventKey) && removedAfterShuffle?.Contains(c.EventKey) != true);
+            removedAfterShuffle = removed;
+        }
         prepared = new PreparedAct(
             act,
             actKey,
@@ -145,10 +179,18 @@ public static class EventPoolSequenceProjector
         SnapshotCompleteness completeness,
         int rngCallCountBefore,
         int rngCallCountAfter,
-        string evidenceCode)
+        string evidenceCode) => Complete(profileId, prepared, candidateContext, authority, completeness,
+            rngCallCountBefore, rngCallCountAfter, evidenceCode, null);
+
+    internal static EventPoolActSequenceResult Complete(
+        RuntimeProfileId profileId, PreparedAct prepared, EventEffectiveCandidateContext candidateContext,
+        SourceAuthority authority, SnapshotCompleteness completeness, int rngCallCountBefore,
+        int rngCallCountAfter, string evidenceCode, Beta109EventCatalogAuthoritySnapshot? catalogue,
+        IReadOnlyList<Candidate>? discoveredQueue = null)
     {
         PredictionPrecision projectionPrecision = EventStaticEligibilityCatalog.ProjectionPrecision(profileId);
-        var generated = prepared.GeneratedQueue;
+        var generated = discoveredQueue ?? prepared.GeneratedQueue;
+        string rawEvidence = evidenceCode + ".raw-entry";
         EventPoolRawSequenceEntryResult[] rawEntries = generated
             .Select((candidate, index) => new EventPoolRawSequenceEntryResult(
                 index + 1,
@@ -157,7 +199,7 @@ public static class EventPoolSequenceProjector
                 candidate.Source,
                 candidate.EpochIds,
                 PredictionPrecision.Exact,
-                evidenceCode + ".raw-entry"))
+                rawEvidence))
             .ToArray();
 
         if (!candidateContext.OpeningAncientCursorAuthorityExact)
@@ -171,6 +213,8 @@ public static class EventPoolSequenceProjector
         int cursorOffset = Math.Clamp(candidateContext.OpeningAncientCursorOffset, 0, generated.Count);
         var effectiveEntries = new List<EventPoolSequenceEntryResult>();
         var exclusions = new List<EventStaticExclusionEvidence>();
+        string authorityCode = EventStaticEligibilityCatalog.ProjectionAuthorityCode(profileId);
+        string effectiveEvidence = evidenceCode + ".effective-candidate-entry." + authorityCode;
         int openingSkipped = cursorOffset;
         int staticFiltered = 0;
 
@@ -185,14 +229,15 @@ public static class EventPoolSequenceProjector
                 candidateContext.OpeningAncientCursorAuthorityCode,
                 Array.Empty<int>(),
                 projectionPrecision,
-                "event-pool-sequence.opening-ancient-cursor-offset." +
-                EventStaticEligibilityCatalog.ProjectionAuthorityCode(profileId)));
+                "event-pool-sequence.opening-ancient-cursor-offset." + authorityCode));
         }
 
+        var rules = catalogue is null ? null :
+            CapturedEventEligibility.For(catalogue, profileId, prepared.Act, candidateContext.ImmutableEligibility);
         for (int rawIndex = cursorOffset; rawIndex < generated.Count; rawIndex++)
         {
             Candidate candidate = generated[rawIndex];
-            EventStaticEligibilityResult rule = EventStaticEligibilityCatalog.Evaluate(
+            EventStaticEligibilityResult rule = rules?.Evaluate(candidate) ?? EventStaticEligibilityCatalog.Evaluate(
                 candidate.EventKey,
                 prepared.Act,
                 profileId,
@@ -221,8 +266,7 @@ public static class EventPoolSequenceProjector
                 candidate.Source,
                 candidate.EpochIds,
                 projectionPrecision,
-                evidenceCode + ".effective-candidate-entry." +
-                EventStaticEligibilityCatalog.ProjectionAuthorityCode(profileId))
+                effectiveEvidence)
             {
                 EligibilityKind = rule.EligibilityKind,
                 EligibilityReasonCode = rule.RuleId

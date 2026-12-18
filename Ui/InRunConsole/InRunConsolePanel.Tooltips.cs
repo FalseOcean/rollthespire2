@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using Godot;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Models;
@@ -21,13 +20,16 @@ internal sealed partial class InRunConsolePanel
     {
         _contentTooltipHost = new AnchoredTooltipHost(new RuntimeRelicTooltipResolver(),
             new RuntimePotionTooltipResolver(), _contentCardTooltipResolver);
+        _contentTooltipHost.EnergyCharacter = () => ConsoleActions.GetLocalPlayer() is { } player
+            ? KeyOf(player.Character) : null;
         surface.AddChild(_contentTooltipHost);
         _contentTooltipHost.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        UiTooltip.AttachScope(this, _contentTooltipHost, surface);
         VisibilityChanged += () => { if (!IsVisibleInTree()) DismissContentTooltip(); };
         TreeExiting += DismissContentTooltip;
     }
 
-    internal void DismissContentTooltip() => _contentTooltipHost?.Dismiss();
+    internal void DismissContentTooltip() => UiTooltip.DismissScope(this);
 
     private void BindContentTooltip(Control tile, AbstractModel model, string title)
     {
@@ -41,29 +43,20 @@ internal sealed partial class InRunConsolePanel
             _ => null
         };
         if (kind is null) return;
-        bool heldCard = model is CardModel && _holdings.ButtonPressed;
-        tile.TooltipText = string.Empty;
-        tile.MouseEntered += () =>
-        {
-            if (_contentTooltipHost is null) return;
-            if (model is EncounterModel || model is EventModel and not AncientEventModel)
-            {
-                _contentTooltipHost.ShowText(tile, title);
-            }
-            else if (heldCard && model is CardModel instance)
-                ShowHeldCardTooltip(tile, instance, title);
-            else
-                _contentTooltipHost.ShowFor(tile, KeyOf(model), kind.Value, title);
-        };
-        tile.MouseExited += () => _contentTooltipHost?.Dismiss(tile);
-        tile.TreeExiting += () => _contentTooltipHost?.Dismiss(tile);
+        if (model is EncounterModel || model is EventModel and not AncientEventModel)
+            UiTooltip.BindPreview(tile, title);
+        else if (_holdings.ButtonPressed && model is CardModel instance)
+            UiTooltip.BindPreview(tile, title, () => HeldCardPreview(instance, title));
+        else
+            UiTooltip.BindItem(tile, KeyOf(model), kind.Value, title);
     }
 
-    private void ShowHeldCardTooltip(Control tile, CardModel card, string fallbackTitle)
+    private UiTooltip.Preview HeldCardPreview(CardModel card, string fallbackTitle)
     {
         string title = fallbackTitle;
         string metadata = string.Empty;
         string rules = string.Empty;
+        ItemIcon[] icons = [];
         try
         {
             metadata = CardInstanceDetails(card);
@@ -73,24 +66,12 @@ internal sealed partial class InRunConsolePanel
             // for upgraded/enchantment rules; never substitute canonical rules
             // if instance formatting fails. Preserve the resolver's mod-hook scope.
             if (card.GetType().Assembly == typeof(CardModel).Assembly)
-                rules = PlainInstanceCardRules(card.GetDescriptionForPile(PileType.None, null));
+                rules = ItemRules.Plain(card.GetDescriptionForPile(PileType.None, null), out icons, Godot.TranslationServer.GetLocale());
         }
         catch (Exception ex)
         {
             RuntimeLog.WarnException($"inRunConsoleCardTooltipFailed=true;card={card.Id}", ex);
         }
-        _contentTooltipHost!.ShowStructuredText(tile, title, metadata, rules);
-    }
-
-    // Match the existing runtime resolver's plain official rules presentation.
-    private static string PlainInstanceCardRules(string value)
-    {
-        const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant;
-        string text = value.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-        text = Regex.Replace(text, @"\[(?:br|p)\s*/?\]", "\n", options);
-        text = Regex.Replace(text, @"\[img(?:=[^\]]*)?\].*?\[/img\]", string.Empty, options);
-        text = Regex.Replace(text, @"\[img(?:=[^\]]*)?\]", string.Empty, options);
-        text = Regex.Replace(text, @"\[(?:/?)[a-z][^\]]*\]", string.Empty, options);
-        return Regex.Replace(text, @"\n{3,}", "\n\n").Trim();
+        return new(title, metadata, rules, icons);
     }
 }

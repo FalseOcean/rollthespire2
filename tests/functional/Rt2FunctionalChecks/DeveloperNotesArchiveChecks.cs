@@ -1,5 +1,6 @@
 using RolltheSpire2.Infrastructure.DeveloperNotes;
 using RolltheSpire2.Presentation.DeveloperNotes;
+using RolltheSpire2.Presentation.Localization;
 
 // Content/resource checks against the actual product assembly; no player-data writes.
 internal static class DeveloperNotesArchiveChecks
@@ -18,18 +19,19 @@ internal static class DeveloperNotesArchiveChecks
         {
             "RolltheSpire2.Infrastructure.DeveloperNotes.index.json"
         };
-        foreach (string language in new[] { "zh", "en" })
+        var languages = UiLanguages.All.Select(entry => entry.Code).ToArray();
+        foreach (string language in languages)
             foreach (string chapter in DeveloperNotesChapterIds.All)
                 expected.Add($"RolltheSpire2.Texts.{language}.DeveloperNotes.{chapter}.json");
         var actual = assembly.GetManifestResourceNames()
             .Where(name => name.Contains(".DeveloperNotes.", StringComparison.Ordinal)).ToArray();
         Check(expected.SetEquals(actual),
-            "Only the indexed bilingual chapters and their shared index are embedded");
+            "Every registered language has the indexed chapters and shares the same index");
 
         var provider = new DeveloperNotesDocumentProvider();
         string[]? releaseVersions = null;
         string[]? archiveVersions = null;
-        foreach (string language in new[] { "zh", "en" })
+        foreach (string language in languages)
         {
             var result = provider.Resolve(language);
             Check(result.IsAvailable && !result.UsedEnglishFallback && result.Issue.Length == 0,
@@ -52,9 +54,22 @@ internal static class DeveloperNotesArchiveChecks
             Check(archiveVersions is null || archiveVersions.SequenceEqual(archived),
                 "Both languages list the same archived releases in reading order");
             archiveVersions = archived;
-            Check(!release.Blocks.Any(block => block.Type == DeveloperNotesBlockKinds.Heading &&
-                    (block.Text?.StartsWith("RolltheSpire2 1.3.", StringComparison.Ordinal) ?? false)),
-                $"The {language} current release article excludes archived 1.3.x sections");
+            var timeline = sequence.Concat(archived).Select(Version.Parse).ToArray();
+            Check(timeline.SequenceEqual(timeline.OrderDescending().Distinct()),
+                $"The {language} release and archive entries run from newest to oldest without repeats");
+            Check(archived.Contains("1.0.0"), $"The {language} archive retains the first release");
+            foreach (var article in new[] { release, archive })
+            {
+                foreach (var block in article.Blocks.Where(b => b.ReleaseVersion is not null))
+                {
+                    string prefix = $"RT2 {block.ReleaseVersion}";
+                    Check(block.Type == DeveloperNotesBlockKinds.Heading &&
+                        block.Text is { } title && title.StartsWith(prefix, StringComparison.Ordinal) &&
+                        title.Length > prefix.Length && char.IsWhiteSpace(title[prefix.Length]) &&
+                        title[prefix.Length..].Any(char.IsLetterOrDigit),
+                        $"{language}/{article.Id} needs a version and topic for {block.ReleaseVersion}");
+                }
+            }
             var contributors = result.Document.Chapters.Single(chapter => chapter.Id == DeveloperNotesChapterIds.Contributors);
             Check(contributors.Blocks.Any(block => block.Text?.Contains(
                     "https://github.com/shion0528/rollthespire2/releases/tag/v1.3.5-resource.17",

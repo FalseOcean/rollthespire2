@@ -4,6 +4,8 @@ using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.World.Snapshots;
+using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Presentation.Ui1;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Predictability;
@@ -152,6 +154,7 @@ internal static class PredictabilityMathChecks
             }
         }
 
+        CheckSearchMissEstimate(Check);
         CheckCombatAssignmentHistories(Check);
         CheckCombatRewardCache(Check);
 
@@ -163,6 +166,60 @@ internal static class PredictabilityMathChecks
         foreach (string failure in failures.Take(25)) Console.Error.WriteLine(failure);
         Console.WriteLine($"Predictability math: {checks} checks, {failures.Count} failures; managed arithmetic only.");
         return failures.Count == 0 ? 0 : 1;
+    }
+
+    private static void CheckSearchMissEstimate(Action<bool, string> check)
+    {
+        var joint = JointSelectivityResult.Exact(1e-11, JointSelectivityCombinationMethod.SingleAuthorityTerm, "test", "", "");
+        check(FamilySearchEtaProjectorV1.IsReliableQueryProbability(joint) &&
+            FamilySearchEtaProjectorV1.IsReliableQueryProbability(joint with { Confidence = SearchSelectivityConfidence.Medium }),
+            "complete queries with high or medium confidence");
+        check(!FamilySearchEtaProjectorV1.IsReliableQueryProbability(joint with { Confidence = SearchSelectivityConfidence.Low }) &&
+            !FamilySearchEtaProjectorV1.IsReliableQueryProbability(joint with { Confidence = SearchSelectivityConfidence.Unknown }) &&
+            !FamilySearchEtaProjectorV1.IsReliableQueryProbability(joint with { Priced = false }) &&
+            !FamilySearchEtaProjectorV1.IsReliableQueryProbability(joint with { PartiallyPriced = true }) &&
+            !FamilySearchEtaProjectorV1.IsReliableQueryProbability(joint with { UnknownComponents = ["route"] }), "partial and low-confidence queries");
+        const ulong start = 1_000_000_000_000_000_000;
+        const long mean = 100_000_000_000;
+        var cursor = new SearchContinuationSnapshot("query", "session", start + (ulong)mean, [], []) { UnreceivedOrdinals = [] };
+        var live = new SearchProgressSnapshot(SearchRunState.Running, 3 * mean + 1, 0, 4 * mean, 1,
+            15, 1e9, SearchDisposition.NoMatch, "", false);
+        foreach (var (i, text) in new[] { (1, "36.8%"), (2, "13.5%"), (3, "5.0%") })
+        {
+            var sample = SearchMissEstimate.From(1e-11, start, cursor with { NextOrdinal = start + (ulong)(i * mean) }, live);
+            check(sample?.Count == i * mean, "count contiguous prefix, never the full parallel scan count");
+            foreach (string lang in new[] { "en", "zh" })
+            {
+                string message = sample?.Describe(JsonUiTextProvider.CreateUi13(lang)) ?? "";
+                check(message.Contains(text) && message.Contains(lang == "zh" ? "独立" : "independent"), lang + " estimate " + text);
+            }
+        }
+        foreach (double p in new[] { -1, 0, 1, 2, double.NaN, double.PositiveInfinity })
+            check(SearchMissEstimate.From(p, start, cursor, live) is null, "invalid or certain " + p);
+        var en = JsonUiTextProvider.CreateUi13("en");
+        check(SearchMissEstimate.From(double.Epsilon, start, cursor, live)?.Describe(en).Contains(">99.9%") == true &&
+            SearchMissEstimate.From(Math.BitDecrement(1d), start, cursor, live)?.Describe(en).Contains("<0.1%") == true,
+            "never round to certainty");
+        check(SearchMissEstimate.From(1e-18, start, cursor with { NextOrdinal = start * 2 },
+            live with { RequestedScanCount = long.MaxValue, ScannedCount = (long)start }) is { Probability: > .3678 and < .3680 },
+            "rare chance when 1-p rounds to 1");
+        foreach (var state in new[] { SearchRunState.Completed, SearchRunState.Cancelled })
+            check(SearchMissEstimate.From(1e-11, start, cursor, live with { State = state })?.Count == mean,
+                "final checked prefix remains available");
+        foreach (var invalid in new[] { live with { MatchCount = 1 }, live with { PendingCandidateCount = 1 },
+            live with { LastDisposition = SearchDisposition.Unknown }, live with { LastDisposition = SearchDisposition.Unsupported },
+            live with { RequestedScanCount = mean }, live with { FailureCode = "failure" }, live with { State = SearchRunState.Idle },
+            live with { UnverifiedCandidateCount = 1 }, live with { ModeledNonHitCount = 1 },
+            live with { ModeledNonHitSampleReceived = true }, live with { TargetCandidateCount = 1 },
+            live with { LastDisposition = SearchDisposition.NotEvaluatedByPolicy }, live with { State = SearchRunState.Faulted } })
+            check(SearchMissEstimate.From(.1, start, cursor, invalid) is null, "not a verified empty search");
+        foreach (var invalid in new[] { cursor with { NextOrdinal = start - 1 }, cursor with { NextOrdinal = start },
+            cursor with { NextOrdinal = start + 4 * (ulong)mean }, cursor with { PublishedOrdinals = [start] },
+            cursor with { UnreceivedOrdinals = [start] }, cursor with { UnreceivedOrdinals = null },
+            cursor with { ModeledNonHitSampleReceived = true },
+            cursor with { PendingCandidates = [new(start, "seed", "Exact", "failure", "", "", "", DateTimeOffset.UnixEpoch)] },
+            cursor with { MapSearch = new(new(true), true, "Gpu", "", "", "", [], start, start + (ulong)mean, "") } })
+            check(SearchMissEstimate.From(.1, start, invalid, live) is null, "untrustworthy checkpoint");
     }
 
     private static SearchContext CombatProbabilityFixture(string identityPrefix)

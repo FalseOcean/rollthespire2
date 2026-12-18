@@ -76,6 +76,10 @@ internal sealed class PredictorDeckKnowledge
     private readonly ImmutableArray<ScopedGap> _gaps;
     private readonly ImmutableArray<CountMutation> _countMutations;
     private readonly ImmutableArray<PossiblyPresentCard> _possiblyPresent;
+    // The deck, catalog and unresolved edits are immutable in this instance.
+    // A change produces a new deck. Never reuse a projection by card ID alone.
+    private static readonly int ScopeCount = (int)Enum.GetValues<PredictorDeckProjectionScope>().Max() + 1;
+    private readonly PredictorDeckProjection?[] _projections = new PredictorDeckProjection?[ScopeCount];
 
     private PredictorDeckKnowledge(PredictorContext context, ImmutableArray<Segment> segments,
         ImmutableArray<ScopedGap> gaps, ImmutableArray<CountMutation> countMutations = default,
@@ -276,10 +280,9 @@ internal sealed class PredictorDeckKnowledge
         if (alternative.Card == null) return new(alternative.OptionId, true, [], 0, [], null);
         if (!hookKnown) return Unsupported("CardObtainHooksNotKnown");
         var card = alternative.Card;
-        var definition = context.Catalog?.CardDefinitions.FirstOrDefault(d => d.Prototype.Key == card.Key);
-        if (definition == null || definition.Levels.IsDefaultOrEmpty ||
-            !definition.Levels.Any(l => l.UpgradeLevel == card.UpgradeLevel) ||
-            card.UpgradeLevel < card.MaxUpgradeLevel && !definition.Levels.Any(l => l.UpgradeLevel == card.UpgradeLevel + 1))
+        var definition = context.Catalog?.FindCard(card.Key);
+        if (definition?.CapturedLevel(card.UpgradeLevel) == null ||
+            card.UpgradeLevel < card.MaxUpgradeLevel && definition.CapturedLevel(card.UpgradeLevel + 1) == null)
             return Unsupported("CardObtainMetadataMissing:" + card.Key);
         try { PredictorSettlementEffects.RequireImplementedCard(card); }
         catch (NotImplementedException exception) { return Unsupported(exception.Message); }
@@ -515,10 +518,9 @@ internal sealed class PredictorDeckKnowledge
 
     private bool UpgradeMayChangeRemoval(PredictorCard card)
     {
-        var definition = _context.Catalog!.CardDefinitions.FirstOrDefault(d => d.Prototype.Key == card.Key);
-        if (definition == null || definition.Levels.IsDefaultOrEmpty ||
-            !definition.Levels.Any(l => l.UpgradeLevel == card.UpgradeLevel) ||
-            !definition.Levels.Any(l => l.UpgradeLevel == card.UpgradeLevel + 1)) return true;
+        var definition = _context.Catalog!.FindCard(card.Key);
+        if (definition?.CapturedLevel(card.UpgradeLevel) == null ||
+            definition.CapturedLevel(card.UpgradeLevel + 1) == null) return true;
         return PredictorCardLevelEffects.Resolve(_context, card).Eternal !=
             PredictorCardLevelEffects.Resolve(_context, card with { UpgradeLevel = card.UpgradeLevel + 1 }).Eternal;
     }
@@ -598,6 +600,14 @@ internal sealed class PredictorDeckKnowledge
     internal PredictorDeckProjection Project(PredictorDeckProjectionScope scope)
     {
         if (!Enum.IsDefined(scope)) throw new ArgumentOutOfRangeException(nameof(scope));
+        ref var slot = ref _projections[(int)scope];
+        if (Volatile.Read(ref slot) is { } known) return known;
+        var projection = ComputeProjection(scope);
+        return Interlocked.CompareExchange(ref slot, projection, null) ?? projection;
+    }
+
+    private PredictorDeckProjection ComputeProjection(PredictorDeckProjectionScope scope)
+    {
         var count = PredictorChoiceInt.Constant(0);
         bool countSupported = true, complete = true;
         var known = ImmutableArray.CreateBuilder<PredictorCard>();
@@ -616,16 +626,18 @@ internal sealed class PredictorDeckKnowledge
                 complete = false;
                 gaps.Add(addition);
             }
-            foreach (var possible in _possiblyPresent.Where(c => c.SegmentIndex == index))
+            foreach (var possible in _possiblyPresent)
             {
+                if (possible.SegmentIndex != index) continue;
                 var affected = RelevantGaps(index, possible.Card, scope).ToArray();
                 if (affected.Length == 0) continue;
                 countSupported = false; complete = false;
                 gaps.AddRange(affected); countGaps.AddRange(affected);
             }
+            int priorCount = known.Count;
             foreach (var card in segment.FixedCards)
             {
-                var affected = RelevantGaps(index, card, scope).ToArray();
+                var affected = _gaps.IsEmpty ? [] : RelevantGaps(index, card, scope).ToArray();
                 if (affected.Length != 0)
                 { countSupported = false; complete = false; gaps.AddRange(affected); countGaps.AddRange(affected); continue; }
                 if (MetadataMissing(card, scope))
@@ -638,8 +650,8 @@ internal sealed class PredictorDeckKnowledge
                 }
                 if (!Matches(card, scope)) continue;
                 known.Add(card);
-                count += 1;
             }
+            count += known.Count - priorCount;
             if (segment.Choice is not { } choice)
             { ApplyCountBoundary(index + 1, scope, ref count, ref countSupported, countSources, countGaps); continue; }
             var values = new long[choice.Effects.Length];
@@ -658,7 +670,7 @@ internal sealed class PredictorDeckKnowledge
                 }
                 foreach (var card in effect.AddedCards)
                 {
-                    var affected = RelevantGaps(index, card, scope).ToArray();
+                    var affected = _gaps.IsEmpty ? [] : RelevantGaps(index, card, scope).ToArray();
                     if (affected.Length != 0)
                     { blocked = true; countSupported = false; complete = false; gaps.AddRange(affected); countGaps.AddRange(affected); continue; }
                     if (MetadataMissing(card, scope))
@@ -695,6 +707,7 @@ internal sealed class PredictorDeckKnowledge
         ImmutableArray<PredictorDeckRewardChoice>.Builder countSources,
         ImmutableArray<PredictorDeckKnowledgeGap>.Builder countGaps)
     {
+        if (_countMutations.IsEmpty) return;
         var mutation = _countMutations.LastOrDefault(m => m.Scope == scope && m.SegmentLimit == segmentLimit);
         if (mutation == null) return;
         // Once every possible card in an old prefix is proved absent, an
@@ -732,7 +745,16 @@ internal sealed class PredictorDeckKnowledge
             PredictorDeckProjectionScope.BasicStrike or PredictorDeckProjectionScope.BasicDefend)) &&
         (RequiredType(scope) is not { } type || segment.UnknownAddition!.CardTypes.IsEmpty || segment.UnknownAddition.CardTypes.Contains(type));
 
-    internal bool HasFixedMember(long id) => _segments.Any(s => s.FixedCards.Any(c => c.Id == id));
+    private PredictorCard? FixedCard(long id, out int index)
+    {
+        for (index = 0; index < _segments.Length; index++)
+            foreach (var card in _segments[index].FixedCards)
+                if (card.Id == id) return card;
+        index = -1;
+        return null;
+    }
+
+    internal bool HasFixedMember(long id) => FixedCard(id, out _) != null;
 
     // A fixed record may carry an uncertain property. Readers declare the
     // fields their operation consumes instead of demanding the entire deck or
@@ -740,39 +762,43 @@ internal sealed class PredictorDeckKnowledge
     internal PredictorCard? ReadTarget(long instanceId, PredictorDeckProjectionScope scope,
         PredictorDeckUncertainFact requiredFacts = PredictorDeckUncertainFact.All)
     {
-        if (!TargetGaps(instanceId, scope, requiredFacts).IsEmpty) return null;
-        var card = _segments.SelectMany(s => s.FixedCards).Single(c => c.Id == instanceId);
-        return Matches(card, scope) ? card : null;
+        if (!TargetGaps(instanceId, scope, requiredFacts, out var card).IsEmpty) return null;
+        return card != null && Matches(card, scope) ? card : null;
     }
 
     internal ImmutableArray<PredictorDeckKnowledgeGap> TargetGaps(long instanceId, PredictorDeckProjectionScope scope,
-        PredictorDeckUncertainFact requiredFacts = PredictorDeckUncertainFact.All)
+        PredictorDeckUncertainFact requiredFacts = PredictorDeckUncertainFact.All) =>
+        TargetGaps(instanceId, scope, requiredFacts, out _);
+
+    private ImmutableArray<PredictorDeckKnowledgeGap> TargetGaps(long instanceId, PredictorDeckProjectionScope scope,
+        PredictorDeckUncertainFact requiredFacts, out PredictorCard? card)
     {
         if (instanceId <= 0 || !Enum.IsDefined(scope) || (requiredFacts & ~PredictorDeckUncertainFact.All) != 0)
             throw new ArgumentException("PredictorDeckTargetReadInvalid");
-        int index = _segments.FindIndex(s => s.FixedCards.Any(c => c.Id == instanceId));
-        var card = index < 0 ? _possiblyPresent.FirstOrDefault(c => c.Card.Id == instanceId)?.Card :
-            _segments[index].FixedCards.Single(c => c.Id == instanceId);
-        if (index < 0 && card != null)
-            index = _possiblyPresent.First(c => c.Card.Id == instanceId).SegmentIndex;
-        var gaps = ImmutableArray.CreateBuilder<PredictorDeckKnowledgeGap>();
+        card = FixedCard(instanceId, out int index);
+        bool fixedMember = card != null;
+        if (!fixedMember)
+            foreach (var possible in _possiblyPresent)
+                if (possible.Card.Id == instanceId) { index = possible.SegmentIndex; card = possible.Card; break; }
+        List<PredictorDeckKnowledgeGap>? gaps = null;
         var reads = requiredFacts | Reads(scope);
         if (card != null)
         {
-            gaps.AddRange(_gaps.Where(g => index < g.SegmentLimit &&
-                (!g.OnlyUpgradable || card.UpgradeLevel < card.MaxUpgradeLevel) &&
-                (g.Value.Facts & reads) != 0 &&
-                (g.Value.InstanceIds.IsEmpty || g.Value.InstanceIds.Contains(instanceId)) &&
-                (g.Value.CardTypes.IsEmpty || g.Value.CardTypes.Contains(card.Type))).Select(g => g.Value));
+            foreach (var g in _gaps)
+                if (index < g.SegmentLimit && (!g.OnlyUpgradable || card.UpgradeLevel < card.MaxUpgradeLevel) &&
+                    (g.Value.Facts & reads) != 0 &&
+                    (g.Value.InstanceIds.IsEmpty || g.Value.InstanceIds.Contains(instanceId)) &&
+                    (g.Value.CardTypes.IsEmpty || g.Value.CardTypes.Contains(card.Type)))
+                    (gaps ??= []).Add(g.Value);
             if (MetadataMissing(card, scope) || (reads & PredictorDeckUncertainFact.Definition) != 0 &&
-                !_context.Catalog!.CardDefinitions.Any(d => d.Prototype.Key == card.Key))
-                gaps.Add(new("deck-base", null, "DeckProjectionMetadataMissing:" + card.Key,
+                _context.Catalog!.FindCard(card.Key) == null)
+                (gaps ??= []).Add(new("deck-base", null, "DeckProjectionMetadataMissing:" + card.Key,
                     PredictorDeckUncertainFact.Definition, [instanceId], []));
         }
-        if (!HasFixedMember(instanceId))
-            gaps.Add(new("deck-base", null, "DeckTargetMembershipNotKnown",
+        if (!fixedMember)
+            (gaps ??= []).Add(new("deck-base", null, "DeckTargetMembershipNotKnown",
                 PredictorDeckUncertainFact.Membership, [instanceId], []));
-        return gaps.Distinct().ToImmutableArray();
+        return gaps == null ? [] : gaps.Distinct().ToImmutableArray();
     }
 
     internal int GoldProjectionBoundary => _segments.Length;
@@ -826,12 +852,11 @@ internal sealed class PredictorDeckKnowledge
     {
         if (RequiredType(scope) is { } type && card.Type != type ||
             (Reads(scope) & PredictorDeckUncertainFact.Definition) == 0) return false;
-        var definition = _context.Catalog!.CardDefinitions.FirstOrDefault(d => d.Prototype.Key == card.Key);
+        var definition = _context.Catalog!.FindCard(card.Key);
         if (definition == null) return true;
         return (scope is PredictorDeckProjectionScope.Enchantable or PredictorDeckProjectionScope.EnchantableAttack or
             PredictorDeckProjectionScope.EnchantableSkill or PredictorDeckProjectionScope.EnchantableDefend or
-            PredictorDeckProjectionScope.NonEternal) && (definition.Levels.IsDefaultOrEmpty ||
-                !definition.Levels.Any(l => l.UpgradeLevel == card.UpgradeLevel));
+            PredictorDeckProjectionScope.NonEternal) && definition.CapturedLevel(card.UpgradeLevel) == null;
     }
 
     private bool Matches(PredictorCard card, PredictorDeckProjectionScope scope)

@@ -2,6 +2,14 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using Godot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Events;
+using MegaCrit.Sts2.Core.Models.Characters;
+using MegaCrit.Sts2.Core.Models.Events;
+using MegaCrit.Sts2.Core.Models.Relics;
+using MegaCrit.Sts2.Core.Multiplayer;
+using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Compatibility;
@@ -81,7 +89,16 @@ internal static class NeowOperationPreviewChecks
         manager.Patch(method, postfix: new HarmonyMethod(typeof(NeowOperationPreviewChecks), nameof(ReverseCandidates)));
         try
         {
-            var changed = Capture();
+            var effect = NeowEffectRuntimeSnapshotCapture.Capture(profile, "000000000002", character, 10, version, 1, 0,
+                UnlockState.all).EffectAuthority!;
+            Check(effect.RewardCardOptionsUnobserved && !effect.HasExactKaleidoscopePools,
+                "unknown selector was silently treated as the original pool");
+            // The test owns the reversal hook. Exercise the reader directly to
+            // verify ordering without executing unknown selectors during search.
+            var changed = ReflectionNeowEffectSnapshotAdapter.ObserveKaleidoscopePools(
+                ModelDb.GetById<CharacterModel>(new("CHARACTER", "IRONCLAD")), UnlockState.all,
+                effect.OtherCharacterPools, 1, 10, 0, "000000000002", new NativeObservationSchedule(), null)
+                .GetAwaiter().GetResult().Pools ?? throw new InvalidOperationException("controlled reversal unavailable");
             Check(changed.Count == original.Count && original.Zip(changed).All(pair =>
                 pair.First.PoolId == pair.Second.PoolId && pair.Second.CandidateCaptureIssue is null &&
                 pair.First.Cards.Reverse().Select(c => c.CardKey).SequenceEqual(pair.Second.Cards.Select(c => c.CardKey))),
@@ -94,10 +111,63 @@ internal static class NeowOperationPreviewChecks
 
     private static void ReverseCandidates(ref IEnumerable<CardModel> __result) => __result = __result.Reverse();
 
+    private static void ReverseBones(ref IEnumerable<EventOption> __result) => __result = __result.Reverse().ToArray();
+
+    private static void CheckBonesSourceOrder(PredictorRun baseline)
+    {
+        const string seed = "000000000003";
+        string version = NativeGameFixture.GameVersionOr(baseline.Context.GameVersion);
+        var prior = LocalContext.NetId;
+        var player = Player.CreateForNewRun<Ironclad>(UnlockState.all, 1);
+        var native = NativeGameFixture.CreateRun([player], seed, acts: baseline.Working.Acts
+            .Select(a => ModelDb.GetById<ActModel>(new(a.Key.Category, a.Key.Entry))).ToArray());
+        var manager = RunManager.Instance;
+        var hook = new Harmony("rt2.tests.bones-pool-order");
+        var getter = AccessTools.PropertyGetter(typeof(Neow), nameof(Neow.AllPossibleOptions));
+        manager.SetUpTest(native, new NetSingleplayerGameService(), shouldSave: false);
+        try
+        {
+            LocalContext.NetId = player.NetId;
+            manager.GenerateRooms();
+            native.ExtraFields.StartedWithNeow = true;
+            manager.GenerateMap().GetAwaiter().GetResult();
+            native.AddVisitedMapCoord(native.Map.StartingMapPoint.coord);
+            native.AppendToMapPointHistory(MegaCrit.Sts2.Core.Map.MapPointType.Ancient, RoomType.Event, ModelDb.Event<Neow>().Id);
+            native.PushRoom(new EventRoom(ModelDb.Event<Neow>()));
+            var neow = (Neow)ModelDb.Event<Neow>().ToMutable();
+            neow.BeginEvent(player, null, false).GetAwaiter().GetResult();
+            NativeGameFixture.SetEvents(manager.EventSynchronizer, neow);
+            var offer = PredictorLiveRunCapture.Id(neow.CurrentOptions.Single(o => o.Relic is NeowsBones));
+            string before = PredictorLiveRunCapture.Fingerprint(native, true);
+            var original = PredictorOperationCapture.Capture(native, version, null, out string stamp);
+            var first = RelicOperationPreview.Build(original, offer).ContainedRelics;
+            hook.Patch(getter, postfix: new HarmonyMethod(typeof(NeowOperationPreviewChecks), nameof(ReverseBones)));
+            var pool = ModelDb.Event<Neow>().AllPossibleOptions.Where(o =>
+                o.Relic != null && o.Relic is not NeowsBones && o.Relic.IsAllowedAtNeow(player))
+                .Select(o => PredictorLiveRunCapture.Key(o.Relic!)).ToList();
+            var rng = PredictorOperationCapture.TryNonCombatGeneration(player) ?? player.PlayerRng.Rewards;
+            pool.UnstableShuffle(new Rng(rng.ToSerializable()));
+            var changed = PredictorOperationCapture.Capture(native, version);
+            Check(!PredictorOperationCapture.IsCurrent(original, native, version) &&
+                PredictorOperationCapture.ObservationStamp(native, original.Context.Catalog!, null,
+                    original.Context.VersionResolution.SemanticProfileId) != stamp &&
+                !first.SequenceEqual(pool.Take(2)) && RelicOperationPreview.Build(changed, offer).ContainedRelics.SequenceEqual(pool.Take(2)) &&
+                before == PredictorLiveRunCapture.Fingerprint(native, true),
+                "Changing only Neow.AllPossibleOptions must invalidate the hover and show both actual shuffled Bones rewards");
+        }
+        finally
+        {
+            hook.Unpatch(getter, HarmonyPatchType.Postfix, hook.Id);
+            manager.CleanUp();
+            LocalContext.NetId = prior;
+        }
+    }
+
     internal static void Run(PredictorRun baseline)
     {
         KaleidoscopePartialRunChecks.Run(baseline.Context.GameVersion);
         CheckExternalCandidateOrder();
+        CheckBonesSourceOrder(baseline);
         var simple = Snapshot(baseline, "WHETSTONE");
         RunCaptured(simple, OfferId(simple));
         var preview = RelicOperationPreview.Build(simple, OfferId(simple));

@@ -24,13 +24,13 @@ internal static class Beta110CombatRewardFastPlanCompiler
             .Select(c => c.BattleOrdinal == 0 ? 3 : c.BattleOrdinal)
             .Concat(cards?.Slots.Where(k => k.HasValue).Select(_ => cards!.Count) ?? [])
             .Concat(potions?.Slots.Where(p => !p.IsNeutral).Select(_ => potions!.Count) ?? [])
-            .Concat(collectionRows.Select(c => c.BattleOrdinal)).ToArray();
+            .Concat(collectionRows.Select(c => c.BattleOrdinal == 0 ? collection!.BattleCount : c.BattleOrdinal)).ToArray();
         var plan = CompileCore(
             request.Evaluation.NormalCombatRewardConditions.Where(c => !c.IsEmpty).Concat(collectionRows).ToArray(), windows,
             CombatRewardFastRoutePolicy.UnpinnedAssumeUnperturbed,
             Beta110CombatRewardExplicitContextProjector.Project(request.CompiledSearch),
             Beta110CombatRewardOpeningConsumptionProjector.Project(request.CompiledSearch), catalog, false,
-            Math.Max(collectionRows.Length, Math.Max(request.Evaluation.CombatCardRewardSequence?.Count ?? 0, request.Evaluation.CombatPotionRewardSequence?.Count ?? 0)));
+            Math.Max(collectionRows.Length == 0 ? 0 : collection!.BattleCount, Math.Max(cards?.Count ?? 0, potions?.Count ?? 0)));
         if (collection is { IsEmpty: false })
             plan = plan with { CollectionFilterRequested = true, CollectionFilterCovered = collectionRows.Length > 0,
                 CollectionFilterIssue = collectionIssue,

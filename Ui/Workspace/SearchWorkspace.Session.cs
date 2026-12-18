@@ -1,13 +1,10 @@
 using RolltheSpire2.Infrastructure.Persistence;
 using RolltheSpire2.Ui.Persistence;
-using Godot;
-using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Compilation;
 using RolltheSpire2.Search.FamilyExecution;
-using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Settings;
 
 namespace RolltheSpire2.Ui.Workspace;
@@ -127,103 +124,53 @@ internal sealed partial class SearchWorkspace
 
     internal sealed record SearchStartResolution(PreparedSearch Plan,
         SearchContinuationSnapshot? Continuation, string ExplicitOriginChangeId,
-        SearchContinuationSnapshot? InitialContinuation = null, string CursorGameVersion = "", string CursorRngRuleIdentity = "",
-        ulong? CursorEntrance = null);
+        SearchContinuationSnapshot? InitialContinuation = null, string CursorGameVersion = "", string CursorRngRuleIdentity = "");
 
-    internal SearchStartResolution ResolveSearchStart(global::RolltheSpire2.Ui.Workspace.WorkbenchSearchDraft draft, PreparedSearch plan)
+    internal SearchStartResolution ResolveSearchStart(WorkbenchSearchDraft draft, PreparedSearch plan) =>
+        ResolveSearchStart(QueryHistoryKeys.For(draft, _environment), plan);
+
+    private SearchStartResolution ResolveSearchStart(QueryHistoryKeys keys, PreparedSearch plan)
     {
-        var continuation = ContinuationFor(draft, plan);
-        var version = GameVersionIdentity.From(plan.Model.Detection.NormalizedVersion);
-        var cursorVersion = GameVersionIdentity.From(_cursor.GameVersionIdentity);
-        string rngRuleIdentity = SearchEnvironmentIdentity.RngRuleIdentity(plan.Model.Authority.VersionResolution);
-        bool cursorRngRulesChanged = _cursor.Initialized && SearchEnvironmentIdentity.RngRulesDiffer(_cursor.RngRuleIdentity, rngRuleIdentity);
-        bool cursorVersionChanged = _cursor.Initialized && version.IsExact && cursorVersion.IsExact && version != cursorVersion;
-        bool bindCursorIdentity = version.IsExact && (version != cursorVersion || cursorRngRulesChanged);
-        string explicitOrigin = _cursor.PendingOriginChangeId ?? "";
-        if (explicitOrigin.Length > 0 && continuation?.NextOrdinal != _cursor.PersistentOrigin)
-            continuation = null; // An independent start keeps the previous search's outstanding deliveries in its own history.
-        var compiled = plan.Model.CompiledSearch;
-        bool restartForRngRules = continuation is null && (cursorRngRulesChanged || HasPreviousScan(draft, record =>
-            record.EnvironmentSignature is { IdentityVersion: SearchEnvironmentIdentity.CurrentVersion } previous &&
-            GameVersionIdentity.From(previous.GameVersionIdentity) == version &&
-            SearchEnvironmentIdentity.RngRulesDiffer(previous.RngRuleIdentity, rngRuleIdentity)));
-        bool restartForTreasure = continuation is null && SearchCompiler.UsesRevisedTreasureClaims(compiled.Context, compiled.NormalizedQuery) &&
-            HasPreviousScan(draft, QueryHistoryIdentity.UsesPreviousTreasureRules);
-        var scanRestart = continuation is null && FindCurrentQuery(draft) is { } history
-            ? PreviousRuleScan(history, plan)
-            : default;
-        bool restartForRules = restartForRngRules || restartForTreasure || scanRestart.Restart;
-        ulong restartOrdinal = explicitOrigin.Length > 0 ? _cursor.PersistentOrigin : scanRestart.Origin ?? _cursor.PersistentOrigin;
-        string start = continuation is not null && continuation.NextOrdinal < Beta110SeedCodec.SpaceSize && explicitOrigin.Length == 0
-            ? Beta110SeedCodec.FormatOrdinal(continuation.NextOrdinal)
-            : explicitOrigin.Length > 0 || cursorVersionChanged || restartForRules
-                ? Beta110SeedCodec.FormatOrdinal(Math.Min(restartOrdinal, Beta110SeedCodec.SpaceSize - 1))
-                : plan.CanonicalStartSeed;
+        // The profile cursor is the only scan entrance. A record may supply individual
+        // retries and delivery receipts, never a scan interval or credit toward the target.
+        InitializeWorkbenchCursor();
+        ulong entrance = CurrentNextCursorOrdinal;
+        string start = CurrentNextCursorSeed;
         if (plan.CanonicalStartSeed != start)
         {
-            // A query resumes its own durable frontier unless the player has
-            // explicitly requested a new start. Its pending/delivery ledger is
-            // still passed to the session independently of ordinary scanning.
             var execution = SearchPreparationCompiler.Compile(plan.Model.CompiledSearch,
                 plan.RunOptions with { StartSeed = start });
             if (!execution.Success || execution.Plan is null) throw new InvalidOperationException(execution.Issue);
             plan = execution.Plan;
         }
-        SearchContinuationSnapshot? initial = null;
-        if (explicitOrigin.Length > 0 || restartForRules)
+        string explicitOrigin = _cursor.PendingOriginChangeId ?? "";
+        var saved = explicitOrigin.Length == 0 ? MatchingContinuation(FindCurrentQuery(keys), plan) : null;
+        // A parallel worker can publish beyond the first unfinished ordinal.
+        // Retain only receipts still ahead of this scan. Manual rescans start clean.
+        var recovery = saved is null ? null : saved with
         {
-            // Persist the new scan's entrance together with consuming the setting,
-            // even if the worker has not produced its first checkpoint yet.
-            initial = new(plan.Model.CompiledSearch.SemanticFingerprint, plan.SnapshotFingerprint,
-                restartOrdinal, continuation?.PendingCandidates ?? [], continuation?.PublishedOrdinals ?? [])
-            {
-                ContinuationFingerprint = SearchContinuationIdentity.For(plan),
-                ModeledNonHitSampleReceived = continuation?.ModeledNonHitSampleReceived ?? false,
-                UnreceivedOrdinals = continuation?.UnreceivedOrdinals ?? []
-            };
-        }
-        ulong? entrance = bindCursorIdentity && Beta110SeedCodec.TryParseOrdinal(start, out ulong ordinal, out _, out _) ? ordinal : null;
-        return new(plan, continuation, explicitOrigin, initial, version.ExactVersion, rngRuleIdentity, entrance);
+            NextOrdinal = entrance,
+            PublishedOrdinals = saved.PublishedOrdinals.Where(ordinal => ordinal >= entrance).ToArray(),
+            ModeledNonHitSampleReceived = false,
+            MapSearch = null
+        };
+        if (recovery is { PendingCandidates.Count: 0, PublishedOrdinals.Count: 0 } &&
+            recovery.UnreceivedOrdinals?.Count is not > 0) recovery = null;
+        var initial = recovery ?? new SearchContinuationSnapshot(plan.Model.CompiledSearch.SemanticFingerprint,
+            plan.SnapshotFingerprint, entrance, [], [])
+        {
+            ContinuationFingerprint = SearchContinuationIdentity.For(plan), UnreceivedOrdinals = []
+        };
+        var version = GameVersionIdentity.From(plan.Model.Detection.NormalizedVersion);
+        return new(plan, recovery, explicitOrigin, initial, version.IsExact ? version.ExactVersion : "",
+            SearchEnvironmentIdentity.RngRuleIdentity(plan.Model.Authority.VersionResolution));
     }
 
-    private static (bool Restart, ulong? Origin) PreviousRuleScan(QueryHistoryEntry history, PreparedSearch plan)
+    internal SearchContinuationSnapshot? ContinuationFor(WorkbenchSearchDraft draft, PreparedSearch plan) =>
+        MatchingContinuation(FindCurrentQuery(draft), plan);
+
+    private static SearchContinuationSnapshot? MatchingContinuation(QueryHistoryEntry? history, PreparedSearch plan)
     {
-        var previous = (history.Continuation is { } current ? new[] { current } : [])
-            .Concat(history.RetainedContinuations)
-            .Where(old => SearchContinuationIdentity.UsesPreviousScanRules(old, plan))
-            .ToArray();
-        if (previous.Length == 0) return default;
-
-        var mapScans = history.MapScans.Concat(previous.Select(old => old.MapSearch).OfType<MapSearchProvenance>())
-            .Where(scan => scan?.RequestedOptions is not null).ToArray();
-        // Coverage is the union for this query and environment. Its first
-        // ordinal belongs to a full scan if no lossy attempt covered it.
-        // Search saves provenance even for opt-in attempts that run Full Final.
-        if (!plan.MapLossy.Enabled && history.SeedCoverage?.Ranges is { Count: > 0 } ranges &&
-            !mapScans.Any(scan => scan.Applied && scan.StartOrdinal <= ranges[0].Start && ranges[0].Start < scan.EndOrdinalExclusive))
-            return (true, ranges[0].Start);
-
-        // Map provenance keeps the actual attempted range for each scope. A
-        // resumed scan can start beyond the first affected attempt.
-        ulong? origin = mapScans.Where(scan => SearchContinuationIdentity.MatchesMapScope(scan, plan.MapLossy) &&
-                scan.StartOrdinal < scan.EndOrdinalExclusive && scan.EndOrdinalExclusive <= Beta110SeedCodec.SpaceSize)
-            .Select(scan => (ulong?)scan.StartOrdinal).Min();
-        return (true, origin);
-    }
-
-    private bool HasPreviousScan(WorkbenchSearchDraft draft, Func<QueryHistoryEntry, bool> usesPreviousRules)
-    {
-        string key = QueryHistoryIdentity.Key(draft);
-        return _workspace.QueryHistory.Any(record => record.QueryKey == key &&
-            (record.RunCount > 0 || record.Continuation is not null || record.Results.Count > 0) &&
-            usesPreviousRules(record));
-    }
-
-    internal SearchContinuationSnapshot? ContinuationFor(global::RolltheSpire2.Ui.Workspace.WorkbenchSearchDraft draft,
-        PreparedSearch plan)
-    {
-        if (!_environment.CaptureComplete) return null;
-        var history = FindCurrentQuery(draft);
         if (history is null) return null;
         string fingerprint = SearchContinuationIdentity.For(plan);
         return (history.Continuation is { } current ? new[] { current } : [])

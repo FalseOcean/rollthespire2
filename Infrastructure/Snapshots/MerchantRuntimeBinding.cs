@@ -9,6 +9,10 @@ namespace RolltheSpire2.Infrastructure.Snapshots;
 
 internal static class MerchantRuntimeBinding
 {
+    // Older assemblies do not expose this stock type. A transform picker in
+    // the same room can also belong to a relic or a modded merchant entry.
+    internal static readonly Type? BlitzCardTransform = typeof(MerchantEntry).Assembly.GetType(
+        "MegaCrit.Sts2.Core.Entities.Merchant.BlitzMerchantCardTransformEntry");
     private static readonly MethodInfo? LegacyInventory = AccessTools.DeclaredMethod(typeof(MerchantRoom), "GetLocalInventory", Type.EmptyTypes);
     private static readonly PropertyInfo? Synchronizer = AccessTools.DeclaredProperty(typeof(RunManager), "MerchantSynchronizer");
     private static readonly MethodInfo? SynchronizedInventory = Synchronizer == null ? null :

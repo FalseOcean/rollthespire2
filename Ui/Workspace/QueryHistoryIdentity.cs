@@ -12,6 +12,15 @@ using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Ui.Workspace;
 
+internal readonly record struct QueryHistoryKeys(string QueryKey, string? KnownEnvironment)
+{
+    internal static QueryHistoryKeys For(WorkbenchSearchDraft draft, SearchEnvironmentSignature environment) =>
+        new(QueryHistoryIdentity.Key(draft), SearchEnvironmentIdentity.IsComparable(environment)
+            ? QueryHistoryIdentity.EnvironmentKey(draft, environment) : null);
+
+    internal string EnvironmentFor(string batchId) => KnownEnvironment ?? "unknown:" + batchId;
+}
+
 internal static class QueryHistoryIdentity
 {
     // Only unordered predicates are sorted. Player order, pickup order, slots,
@@ -20,7 +29,7 @@ internal static class QueryHistoryIdentity
     {
         "Any", "All", "Ban", "AllowedKeys", "OptionAny", "SeaGlassTargetAny", "EventSequenceConstraints",
         "EventResultConditions", "VariantBossBranches", "AncientBranches", "RelicSequenceConstraints",
-        "RelicShopSequenceConditions", "MerchantRelicConditions", "MerchantColorlessSequenceConditions", "StandardMaps",
+        "RelicShopSequenceConditions", "MerchantRelicConditions", "MerchantPotionConditions", "MerchantColorlessSequenceConditions", "StandardMaps",
         "BossFilters", "BossOrdinalFilters", "AncientIdentityFilters", "AncientOptionFilters",
         "AncientSeaGlassTargetFilters", "StructuredOpeningEffects", "unlocked_epochs", "encounters_seen", "CardKeys"
     };

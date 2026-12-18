@@ -1,9 +1,14 @@
 using Godot;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Presentation.ContentNames;
+using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Ui.Components;
 using RolltheSpire2.Ui.Persistence;
+using RolltheSpire2.Ui.Workspace;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Infrastructure.Snapshots;
+
+using RolltheSpire2.Ui.Tooltips;
 
 namespace RolltheSpire2.Ui.Shell;
 
@@ -11,13 +16,18 @@ internal sealed partial class SeedLibraryCanvas
 {
     private Button _importShare = null!;
     private SearchPresetDefinition? _sharePreview;
+    private string? _sharedSeed;
+    private bool _checkSharedSeed;
+    private bool _awaitingSharedCheckReceipt;
 
     internal void PreviewSharedPreset(string? code = null)
     {
         try
         {
-            var preview = SearchPresetShare.Decode(code ?? DisplayServer.ClipboardGet(), _language);
+            var (preview, seed) = SearchPresetShare.ReadClipboard(code ?? DisplayServer.ClipboardGet(), _language);
+            ResetChecks();
             _sharePreview = preview;
+            _sharedSeed = seed;
             _selectedPreset = preview.Id;
             ClearFilter(); HideReceipt(); RefreshEntries();
         }
@@ -28,12 +38,84 @@ internal sealed partial class SeedLibraryCanvas
         }
     }
 
-    private void CopySharedPreset(SearchPresetDefinition preset)
+    private void CopySeedAndConditions(string seed, WorkbenchSearchDraft draft)
+    {
+        try
+        {
+            DisplayServer.ClipboardSet(SearchPresetShare.WithSeed(seed, draft));
+            ShowReceipt(IssueText("workflow.seed_check.shared"));
+        }
+        catch (Exception error)
+        {
+            RecordLibraryIssue(error, "CopySeedAndConditions");
+            ShowIssue(IssueText("issues.preset_share_copy_failed"), error.ToString());
+        }
+    }
+
+    // A shared example can be checked and opened without installing a preset
+    // or replacing the recipient's workbench. Only a deliberate save persists it.
+    private void ShowSharedSeed(SearchPresetDefinition selected, string seed, WorkbenchSearchDraft intent)
+    {
+        string key = QueryHistoryIdentity.Key(intent);
+        var result = _checkSharedSeed ? _verdicts.GetValueOrDefault((key, seed)) : null;
+        var status = Text(seed + " · " + (result is not null ? CurrentCheckStatus(result) :
+            _checkSharedSeed ? _labels.Get("library.verifying") : _labels.Get("library.check_with_full_unlocks")), 18, true);
+        status.Name = "SharedSeedStatus";
+        _detail.AddChild(status);
+        var actions = Actions();
+        AddAction(actions, _labels.Get("library.copy_seed"), () => CopySeed(seed)).Name = "CopySharedSeed";
+        if (!_checkSharedSeed || result is not null)
+        {
+            var check = AddAction(actions, _labels.Get("library.check_this_seed"), () =>
+            {
+                if (_selectedPreset != selected.Id || !ReferenceEquals(_sharePreview, selected)) return;
+                ResetChecks();
+                _checkSharedSeed = true;
+                _awaitingSharedCheckReceipt = true;
+                _verdictsChanged = true;
+            });
+            check.Name = "CheckSharedSeed";
+            check.Disabled = CheckSavedSeeds is null || SearchQueryProjection.CountConditions(intent.Query) == 0;
+        }
+        if (result is null) return;
+        var text = JsonUiTextProvider.CreateUi13(_language);
+        if (result.Context is { } context)
+        {
+            bool Current() => _section == LibrarySection.Presets && _checkSharedSeed &&
+                ReferenceEquals(_sharePreview, selected) && _selectedPreset == selected.Id &&
+                _checkEnvironment == CheckEnvironment() && ReferenceEquals(_verdicts.GetValueOrDefault((key, seed)), result);
+            AddAction(actions, text.Get("integration.analyze"), () =>
+            {
+                if (Current()) HistoryResultsOpenRequested?.Invoke(new(result, 0, [seed]), intent, _historyStore?.Environment.Snapshot());
+            }).Name = "AnalyzeSharedSeed";
+            AddAction(actions, _labels.Get("library.favorite_seed"), () =>
+            {
+                if (!Current()) return;
+                var association = result.SourceAssociation;
+                OpenSave(seed, context, queryKey: key, association: association,
+                    resultProvenance: SeedLibraryResultProvenance.From(result, association) with
+                        { RecordedEnvironment = _historyStore?.Environment.Snapshot() }, queryIntent: intent);
+            }).Name = "FavoriteSharedSeed";
+        }
+        if (result.HasIncompleteValidation && DescribeSavedIssue(result.ValidationIssue) is { } issue)
+            _detail.AddChild(Text(issue, 16, true));
+        else SearchResultValidationDisplay.AddReason(_detail, result, _palette, text);
+        // A redraw, history recheck or automatic favorite check is not a new request.
+        if (_awaitingSharedCheckReceipt && _checkEnvironment == CheckEnvironment() && IsVisibleInTree())
+        {
+            _awaitingSharedCheckReceipt = false;
+            _historyStore?.RecordSeedCheck("SharePreview", intent, result);
+        }
+    }
+
+    private void CopySharedPreset(SearchPresetDefinition preset, bool fromHistory = false)
     {
         try
         {
             DisplayServer.ClipboardSet(SearchPresetShare.Encode(preset));
-            ShowReceipt(T("已复制分享码，分享副本按全解锁搜索。", "Share code copied with full unlocks."));
+            ShowReceipt(fromHistory
+                ? _labels.Get("library.share.original_copied")
+                : _labels.Get("library.share.copied"));
         }
         catch (Exception error)
         {
@@ -44,6 +126,7 @@ internal sealed partial class SeedLibraryCanvas
 
     private void SaveSharedPreset(SearchPresetDefinition preview)
     {
+        if (_selectedPreset != preview.Id || !ReferenceEquals(_sharePreview, preview)) return;
         try
         {
             var presets = _historyStore!.Presets;
@@ -51,14 +134,18 @@ internal sealed partial class SeedLibraryCanvas
             for (int copy = 2; presets.TryGetUserByName(title, out _); copy++)
                 title = $"{preview.Title} ({copy})";
             var saved = presets.SaveUserPresetFromExisting(title, preview.Description, preview.VisualIcons, preview);
-            _sharePreview = null; _selectedPreset = saved.Id;
+            bool example = _sharedSeed is not null;
+            ResetChecks();
+            if (!example) _sharePreview = null;
+            _selectedPreset = saved.Id;
             ClearFilter(); RefreshEntries();
-            ShowReceipt(T("已保存到我的预设。", "Saved to My presets."));
+            ShowReceipt(example ? _labels.Get("library.share.filters_saved") :
+                _labels.Get("library.saved_to_my_presets"));
         }
         catch (Exception error)
         {
             RecordLibraryIssue(error, "SaveSharedPreset");
-            ShowIssue(T("未能保存预设。可在分享预览中重试。", "Preset not saved. You can retry from the share preview."), error.ToString());
+            ShowIssue(_labels.Get("library.share.save_failed"), error.ToString());
         }
     }
 
@@ -68,20 +155,21 @@ internal sealed partial class SeedLibraryCanvas
     public event Action<SearchPresetDefinition>? PresetUseRequested;
     public event Action<SearchPresetDefinition>? PresetHistoryRequested;
     public event Action<SearchPresetDefinition?, bool>? PresetEditRequested;
-    public event Action<SearchPresetDefinition>? PresetEnvironmentRequested;
+
 
     private string PresetContext(SearchPresetDefinition preset)
     {
         string roster = preset.Workbench is { Players.Count: > 0 } workbench
             ? string.Join(" / ", workbench.Players.Select(p => $"P{p.Slot + 1} {_names.Resolve(p.Character, GameContentKind.Character)}"))
             : _names.Resolve(preset.CharacterKey, GameContentKind.Character);
-        string mode = preset.IsMultiplayer ? T($"{preset.Workbench!.Players.Count} 人", $"{preset.Workbench!.Players.Count} players") : T("单人", "Solo");
+        string mode = preset.IsMultiplayer ? _labels.Format("library.players", preset.Workbench!.Players.Count) : _labels.Get("library.solo");
         string context = $"{mode} · A{preset.Ascension} · {roster}";
-        return preset.Workbench?.UseFullUnlocks == true ? context + T(" · 全解锁", " · Full unlocks") : context;
+        return preset.Workbench?.UseFullUnlocks == true ? context + _labels.Get("library.full_unlocks") : context;
     }
 
-    private bool CanUse(SearchPresetDefinition preset, out string issue)
+    private bool CanUse(SearchPresetDefinition preset, out string issue, out SearchPresetReplacement? replacement)
     {
+        replacement = null;
         OrdinarySearchData? ordinary = null;
         if (_historyStore?.SearchEnvironment == RolltheSpire2.Search.Contracts.SeedSearchEnvironment.Ordinary)
         {
@@ -93,25 +181,36 @@ internal sealed partial class SeedLibraryCanvas
                 return false;
             }
         }
-        var resolution = SearchPresetCompatibilityResolver.ResolveWorkbench(preset, ordinary?.RuntimeAuthority ??
-            RuntimeAuthorityEnvironment.Current.Authority, ordinary?.Encounters ?? RuntimeEncounterCatalogCapture.Capture());
-        if (!resolution.CanLoad &&
-            DescribeSavedIssue(resolution.Issue) is { } reason)
+        var authority = ordinary?.RuntimeAuthority ?? RuntimeAuthorityEnvironment.Current.Authority;
+        var encounters = ordinary?.Encounters ?? RuntimeEncounterCatalogCapture.Capture();
+        var resolution = SearchPresetCompatibilityResolver.ResolveWorkbench(preset, authority, encounters);
+        if (!resolution.CanLoad && _currentGameVersion >= new Version(0, 114) &&
+            !(RecordDisplayEnvironment.ParseVersion(preset.Provenance.GameVersion) >= new Version(0, 114)))
         {
-            issue = reason;
-            return false;
+            try { replacement = SearchPresetReplacement.ForEditor(preset, resolution, authority, encounters); }
+            catch (Exception ex) { RecordLibraryIssue(ex, "PreparePresetReplacement"); }
         }
         var text = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreatePredictorUi13(_language);
-        issue = resolution.CanLoad ? "" : text.Get("ui1.preset.intent_unresolved");
+        issue = resolution.CanLoad ? "" : DescribeSavedIssue(resolution.Issue) ?? text.Get("ui1.preset.intent_unresolved");
         if (resolution.Unresolved.Count > 0)
             issue += "\n" + text.Get("ui1.preset.references_unavailable") + " " +
                 string.Join("、", resolution.Unresolved.Select(r => r.StableIdentity).Distinct());
         return resolution.CanLoad;
     }
 
-    private void AddLoadIssue(SearchPresetDefinition preset, string issue, bool showOriginal)
+    private void AddLoadIssue(SearchPresetDefinition preset, string issue, bool showOriginal, SearchPresetReplacement? replacement)
     {
-        string message = showOriginal ? issue : issue.Split('\n', 2)[0];
+        if (replacement is { } change)
+        {
+            string card = _names.Resolve(change.NewCard, GameContentKind.Card);
+            _detail.AddChild(Text(_labels.Format("library.preset.reworked_card", change.OldCard.Entry, card), 17, true));
+            var copy = AddAction(Actions(), _labels.Format("library.load_copy_with", card),
+                () => PresetUseRequested?.Invoke(change.Copy));
+            copy.Name = "LoadReplacementPreset";
+            RequireIdle(copy);
+            return;
+        }
+        string message = issue;
         if (showOriginal && preset.UnresolvedAsset?.Issue is { Length: > 0 } raw && !message.Contains(raw, StringComparison.Ordinal))
             message += "\n" + raw;
         _detail.AddChild(Text(message, 17, true));
@@ -122,49 +221,37 @@ internal sealed partial class SeedLibraryCanvas
         var selected = _visiblePresets.FirstOrDefault(p => p.Id == _selectedPreset);
         if (selected is null)
         {
-            EmptyDetail(T("可以在筛种页保存当前条件，或从开发者预设开始。", "Save conditions from Search, or start with a developer preset."));
+            EmptyDetail(_labels.Get("library.preset.empty"));
             return null;
         }
         var primary = DetailHeading(selected.TitleFor(_language),
             SavedVersion(selected.Provenance.GameVersion) + " · " + PresetContext(selected), selected.VisualIcons);
-        bool canUse = CanUse(selected, out string issue);
+        bool canUse = CanUse(selected, out string issue, out var replacement);
         bool preview = ReferenceEquals(selected, _sharePreview);
+        if (preview && _sharedSeed is { } seed && selected.Workbench is { } intent)
+            ShowSharedSeed(selected, seed, intent);
         if (preview)
-            AddAction(primary, T("保存到我的预设", "Save to My presets"), () => SaveSharedPreset(selected)).Name = "SaveSharedPreset";
+            AddAction(primary, _labels.Get("library.save_to_my_presets"), () => SaveSharedPreset(selected)).Name = "SaveSharedPreset";
         else
-            AddAction(primary, T("查看历史结果", "View search history"), () => PresetHistoryRequested?.Invoke(selected)).Name = "ViewPresetHistory";
-        var use = AddAction(primary, T("使用这组预设", "Use this preset"), () => PresetUseRequested?.Invoke(selected), true);
+            AddAction(primary, _labels.Get("library.preset.history_short"), () => PresetHistoryRequested?.Invoke(selected)).Name = "ViewPresetHistory";
+        var use = AddAction(primary, _labels.Get("library.preset.use_short"), () => PresetUseRequested?.Invoke(selected), true);
         use.Name = "UseLibraryPreset"; RequireIdle(use, !canUse);
         if (!preview && selected.QueryResolved)
-            AddAction(primary, T("复制分享码", "Copy share code"), () => CopySharedPreset(selected)).Name = "CopySharedPreset";
+            AddAction(primary, _labels.Get("library.copy_share_code"), () => CopySharedPreset(selected)).Name = "CopySharedPreset";
         bool showOriginal = false;
         if (selected.Source == SearchPresetSource.User)
         {
             var management = ManagementActions();
-            showOriginal = AddOriginalRecordToggle(management, selected.Id);
-            var edit = AddAction(management, T("修改信息", "Edit information"), () => PresetEditRequested?.Invoke(selected, true)); edit.Name = "EditLibraryPreset"; RequireIdle(edit);
+            if (!canUse && selected.UnresolvedAsset is not null)
+                showOriginal = AddOriginalRecordToggle(management, selected.Id);
+            var edit = AddAction(management, _labels.Get("library.preset.edit_information"), () => PresetEditRequested?.Invoke(selected, true)); edit.Name = "EditLibraryPreset"; RequireIdle(edit);
             AddDeleteAction(management, () => ConfirmDeletePreset(selected)).Name = "DeleteLibraryPreset";
         }
-        else if (!canUse && (selected.UnresolvedAsset is not null || issue.Contains('\n')))
+        else if (!canUse && selected.UnresolvedAsset is not null)
             showOriginal = AddOriginalRecordToggle(primary, selected.Id);
         string description = selected.DescriptionFor(_language);
-        if (!string.IsNullOrWhiteSpace(description)) _detail.AddChild(Text(description, 19));
-        if (!canUse) AddLoadIssue(selected, issue, showOriginal);
-        if (showOriginal && selected.Source == SearchPresetSource.User)
-        {
-            // Saved marker applicability is independent of historical executions.
-            var current = _historyStore!.Environment;
-            string key = SearchEnvironmentIdentity.PresetMarkerNoticeKey(selected, current, out var marked);
-            var text = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13(_language);
-            string message = key == "ui1.library.environment.preset_marker_different"
-                ? text.Format(key, RecordDisplayEnvironment.ChangeLabel(marked, current, _language))
-                : text.Get(key);
-            var notice = Text(message, 16, true);
-            notice.Name = "LibraryEnvironmentNotice"; _detail.AddChild(notice);
-            var update = AddAction(Actions(), T("用当前环境更新", "Update environment"), () => PresetEnvironmentRequested?.Invoke(selected));
-            update.Name = "UpdatePresetEnvironment"; RequireIdle(update);
-            update.TooltipText = T("更新环境标记，保留原有条件和历史结果。", "Update the environment marker while retaining the conditions and historical results.");
-        }
+        if (!string.IsNullOrWhiteSpace(description) && description != selected.TitleFor(_language)) _detail.AddChild(Text(description, 19));
+        if (!canUse) AddLoadIssue(selected, issue, showOriginal, replacement);
         return selected;
     }
 
@@ -193,13 +280,13 @@ internal sealed partial class SeedLibraryCanvas
             catch (Exception error)
             {
                 RecordLibraryIssue(error, "DeletePreset");
-                ShowIssue(T("未能删除预设。请重试。", "Could not delete the preset. Try again."), error.ToString());
+                ShowIssue(_labels.Get("library.preset.delete_failed"), error.ToString());
                 return;
             }
-            _historyStore.TrimQueryHistory(); _historyStore.FlushWorkspace();
+            // Removing a preset does not delete its searches. Normal retention applies at the next search.
             HideReceipt(); RefreshEntries();
         };
         BeginModal();
-        _confirmation.Open(T("删除预设", "Delete preset"), preset.Title, T("删除", "Delete"), T("取消", "Cancel"));
+        _confirmation.Open(_labels.Get("library.delete_preset"), preset.Title, _labels.Get("library.delete"), _labels.Get("library.cancel"));
     }
 }

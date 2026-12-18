@@ -21,6 +21,8 @@ internal static partial class CombatRewardFamily
             (replay.UsesObservedOpening ? CombatRewardObservedOpening.Revision : "") +
             (replay.ObservedOpening is { UsesLazyCapsuleBag: true } ? CombatRewardObservedOpening.LazyCapsuleBagRevision : "") +
             (replay.UsesNeutralWitness ? CombatRewardNeutralWitness.Revision : "") + replay.RuleRevision : replay.CpuRevision;
+        if (replay.UsesChildShuffle && System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported)
+            revision += ".CardPositionMasks.v1";
         bool numericalRoots = profile.ProfileId == RuntimeProfileId.Beta111;
         var costs = FamilyAuxiliaryEvidence.Read<CpuCostSnapshot?>(Id, "CpuCostSnapshot", CpuCostCalibration.Capture, null);
         FamilyPhysicalQuote? Raw(FamilyPhysicalQuoteRequest geometry) => potionPrefix

@@ -98,11 +98,6 @@ internal static partial class UiSurfaceChecks
         try
         {
             shell.Open(); await AwaitPageReady(root, shell); await Frames();
-            if (shell.FindChild("ConfirmSearchEnvironment", true, false) is Button environment && environment.IsVisibleInTree())
-            {
-                environment.EmitSignal(BaseButton.SignalName.Pressed);
-                await AwaitPageReady(root, shell); await Frames();
-            }
             foreach (string locale in new[] { "zh", "en" })
             {
                 LocManager.Instance.SetLanguage(locale == "zh" ? "zhs" : "eng");
@@ -118,17 +113,18 @@ internal static partial class UiSurfaceChecks
                 Check(names.Resolve(missing, GameContentKind.Enchantment) == missing.Serialized, "missing enchantment retains full ID " + locale);
                 namesEvidence.Add(new { locale, expectedSwift, actualSwift = names.Resolve(swiftKey, GameContentKind.Enchantment) });
 
-                Navigate("Search"); Call(frame, "SelectDomain", "ancient");
+                store.SetProfessionalInterface(true);
+                Navigate("Search"); frame.RefreshInterface(); Call(frame, "SelectDomain", "ancient");
                 var ancient = (AncientSearchEditor)Field(frame, "_ancientEditor");
                 var draft = Field(ancient, "_draft");
                 draft.GetType().GetField("EligibilityExpanded", flags)!.SetValue(draft, true); Call(ancient, "Render");
                 await Frames();
                 var settings = ancient.FindChild("AncientMatchingSettings", true, false)!;
                 var options = settings.GetChildren().OfType<Button>().Where(b => b.Size.X <= 45).OrderBy(b => b.Position.X).ToArray();
-                var ancientTooltip = (AnchoredTooltipHost)Field(ancient, "_eligibilityTooltip");
+                var ancientTooltip = (AnchoredTooltipHost)Field(frame, "_searchTooltipHost");
                 // This slice snapshots content; the regular content suite keeps
                 // physical hover/dismissal coverage. Freeze pointer monitoring here.
-                if (referenceCopyOnly) ancientTooltip.SetProcess(false);
+                var hintScope = ancientTooltip.GetChildren().OfType<UiTooltipScope>().Single();
                 foreach ((string option, string owner) in new[]
                 {
                     ("PAELS_CLAW", "PAEL"), ("PAELS_LEGION", "PAEL"), ("PAELS_TOOTH", "PAEL"),
@@ -138,7 +134,12 @@ internal static partial class UiSurfaceChecks
                 })
                 {
                     int index = AncientOptionConditionProfile.AuthoredOptionKeys.ToList().FindIndex(k => k.Entry == option);
-                    if (referenceCopyOnly) { options[index].EmitSignal(Control.SignalName.MouseEntered); await Frames(); }
+                    if (referenceCopyOnly)
+                    {
+                        options[index].EmitSignal(Control.SignalName.MouseEntered);
+                        hintScope.SetProcess(false);
+                        await Frames();
+                    }
                     else
                     {
                         // Global geometry can belong to a clipped, scrolled-out
@@ -220,6 +221,9 @@ internal static partial class UiSurfaceChecks
 
                 shell.Hide();
                 var queue = new HBoxContainer { Position = new(160, 120) }; host.AddChild(queue);
+                var queueHints = AnchoredTooltipHost.CreateDefault();
+                host.AddChild(queueHints);
+                UiTooltip.AttachScope(queue, queueHints, host);
                 var elite = ModelDb.AllEncounters.First(e => e.RoomType == RoomType.Elite);
                 var eliteKey = new ModelKey(elite.Id.Category, elite.Id.Entry);
                 string eliteName = names.Resolve(eliteKey, GameContentKind.Encounter);
@@ -227,10 +231,11 @@ internal static partial class UiSurfaceChecks
                 await Frames();
                 Check(string.IsNullOrEmpty(tile.TooltipText), "elite no longer owns a native text tooltip " + locale);
                 await MovePointer(tile.GetGlobalRect().GetCenter());
-                Check(((PanelContainer)Field(tooltip, "_panel")).Visible && ((Label)Field(tooltip, "_title")).Text.Contains(eliteName), "elite pointer opens existing content host " + locale);
+                Check(((PanelContainer)Field(queueHints, "_panel")).Visible && ((Label)Field(queueHints, "_title")).Text.Contains(eliteName), "elite pointer opens existing content host " + locale);
                 await Snapshot("owner-content-" + locale + "-elite-hover");
                 queue.QueueFree(); await Frames();
-                Check(!((PanelContainer)Field(tooltip, "_panel")).Visible, "elite host dismisses when tile exits tree " + locale);
+                Check(!((PanelContainer)Field(queueHints, "_panel")).Visible, "elite host dismisses when tile exits tree " + locale);
+                queueHints.QueueFree();
 
                 var overlay = new NeowOperationOverlay(); host.AddChild(overlay);
                 var card = new PredictorCard(1, new("CARD", "STRIKE_IRONCLAD"), EffectCardType.Attack, 0, 1, true, 0);

@@ -10,7 +10,7 @@ internal static class CombatCardCollectionFastProjection
     {
         if (request.Evaluation.CombatCardExclusion is not { IsEmpty: false } collection) return "";
         if (request.Authority.AvailableCardIdentities is not { } identities) return "CardIdentityAuthorityUnavailable";
-        if (collection.Mode == CombatCardCollectionMode.Blacklist && collection.CardKeys.Except(identities, ModelKeyComparer.Instance).Any())
+        if (collection.HasUnresolvedMembers(identities))
             return "CollectionMemberUnavailable";
         return request.Authority.EffectAuthority?.HasExactCharacterRewardPool == true ? "" : "CardPoolAuthorityIncomplete";
     }
@@ -35,6 +35,11 @@ internal static class CombatCardCollectionFastProjection
             .Concat(catalog.CombatRewardPowerPool.Rare).Distinct().ToArray();
         if (ids.Any(id => id == Beta110FastDenseId.Invalid || id >= catalog.DenseKeys.Length))
         { issue = "CardPoolIdentityUnavailable"; return []; }
+        // One existential row spans its own first N battles. Keep registered
+        // out-of-pool members as targets: an empty Any list would be a wildcard.
+        if (collection.Mode == CombatCardCollectionMode.AnyOffered)
+            return [new(0, new(collection.CardKeys, [], []),
+                NormalCombatPotionRequirement.Any, ModelKeySetFilter.Empty, null, null)];
         var members = collection.CardKeys.ToHashSet(ModelKeyComparer.Instance);
         var banned = ids.Select(id => catalog.DenseKeys[id]).Where(key => collection.Mode == CombatCardCollectionMode.Whitelist
             ? !members.Contains(key) : members.Contains(key)).ToArray();

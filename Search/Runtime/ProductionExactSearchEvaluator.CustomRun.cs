@@ -29,8 +29,8 @@ internal static partial class ProductionExactSearchEvaluator
     private static CustomEvaluationParts PrepareCustomParts(SearchModel model)
     {
         var original = model.CompiledSearch.NormalizedQuery;
-        if (CustomRunPredicates.Unsupported(original.CustomRun) is { } unsupported)
-            return new(null, false, SearchQueryEvaluation.Unsupported(unsupported));
+        if (CustomRunPredicates.Admission(model.CompiledSearch) is { } rejection)
+            return new(null, false, rejection);
         if (CustomRunPredicates.Conflict(model.CompiledSearch) is { } conflict)
             return new(null, false, SearchQueryEvaluation.NoMatch(conflict));
         bool replacesOpening = original.CustomRun?.Modifiers.Length > 0;

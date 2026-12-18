@@ -1,4 +1,6 @@
 using RolltheSpire2.Ui.Pages.Search;
+using RolltheSpire2.Ui.Tooltips;
+using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Ui.Workspace;
 using RolltheSpire2.Ui.Pages.Search.Editors;
 using RolltheSpire2.Ui.Controls.Pickers;
@@ -83,8 +85,8 @@ internal static class WorkbenchContractChecks
             }
         }
         check(!ReferenceEquals(providers[0], providers[3]) && ReferenceEquals(providers[0], factories[0]("other")) &&
-            ReferenceEquals(providers[3], factories[0]("ZH")) && ReferenceEquals(providers[2], factories[2]("ZH")),
-            "Locale switches and each factory's existing normalization are preserved");
+            ReferenceEquals(providers[3], factories[0]("ZH")) && ReferenceEquals(providers[5], factories[2]("ZH")),
+            "Locale switches and normalization agree across factories");
         var loadEntries = catalogType.GetMethod("LoadEntries", flags)!;
         var firstEntries = (IReadOnlyDictionary<string, Dictionary<string, string>>)loadEntries.Invoke(null, ["seed_presets", "en"])!;
         var secondEntries = (IReadOnlyDictionary<string, Dictionary<string, string>>)loadEntries.Invoke(null, ["seed_presets", "en"])!;
@@ -119,8 +121,18 @@ internal static class WorkbenchContractChecks
         Console.WriteLine($"UI_TEXT_REUSE warmFactoryCalls={iterations * factories.Length * 2};allocatedBytes={allocated};embeddedCatalogs=4;providers=6;looseReload=PASS");
     }
 
-    private static void CheckSearchTooltipBindings(Action<bool, string> check)
+    private static void CheckUiTooltipBindings(Action<bool, string> check)
     {
+        const string energy = "[img]res://images/packed/sprite_fonts/ironclad_energy_icon.png[/img]";
+        const string star = "[img]res://images/packed/sprite_fonts/star_icon.png[/img]";
+        string rules = ItemRules.Plain($"获得{energy}{energy}和{star}{star}{star}。[br]费用[blue]0[/blue]{energy}，获得7{star}。", out var spans);
+        check(rules == "获得2点能量和3点辉星。\n费用0能量，获得7辉星。" &&
+              spans.Select(icon => icon.Count).SequenceEqual([2, 3, 1, 1]) &&
+              spans.Select(icon => rules.Substring(icon.Offset, icon.Length)).SequenceEqual(["2点能量", "3点辉星", "能量", "辉星"]),
+              "Icons keep their inline positions and counts, including explicit zero and seven");
+        check(ItemRules.Plain($"Gain {star}{star}{star}.[img]res://other.png[/img]", out var stars) == "Gain 3 Stars." &&
+              stars.Length == 1 && ItemRules.EnergyPath("../other") is null,
+              "Unknown images are never passed to the inline resource loader");
         var tree = (Godot.SceneTree)Godot.Engine.GetMainLoop();
         var sandbox = new Godot.Control { Size = new(800, 600) };
         tree.CurrentScene.AddChild(sandbox);
@@ -129,23 +141,23 @@ internal static class WorkbenchContractChecks
         var host = new RolltheSpire2.Ui.Tooltips.AnchoredTooltipHost(new RolltheSpire2.Infrastructure.ContentNames.RuntimeRelicTooltipResolver(),
             new RolltheSpire2.Infrastructure.ContentNames.RuntimePotionTooltipResolver(), new RolltheSpire2.Infrastructure.ContentNames.RuntimeCardTooltipResolver());
         scopeRoot.AddChild(host);
-        RolltheSpire2.Ui.Tooltips.SearchTooltip.AttachScope(scopeRoot, host);
+        RolltheSpire2.Ui.Tooltips.UiTooltip.AttachScope(scopeRoot, host);
         var anchor = new Godot.Button { Size = new(80, 32) };
         // Shared tiles bind while still detached from the Search tree.
-        RolltheSpire2.Ui.Tooltips.SearchTooltip.SetIfScoped(anchor, "detached text");
+        RolltheSpire2.Ui.Tooltips.UiTooltip.SetIfScoped(anchor, "detached text");
         scopeRoot.AddChild(anchor);
-        var scope = host.GetChildren().OfType<RolltheSpire2.Ui.Tooltips.SearchTooltipScope>().Single();
+        var scope = host.GetChildren().OfType<RolltheSpire2.Ui.Tooltips.UiTooltipScope>().Single();
         bool embedded = tree.Root.GuiEmbedSubwindows;
         try
         {
             anchor.EmitSignal(Godot.Control.SignalName.MouseEntered);
             check(anchor.TooltipText.Length == 0 && scope.IsProcessing(), "Detached tile binding adopts Search custom tooltip on hover");
-            RolltheSpire2.Ui.Tooltips.SearchTooltip.Set(anchor, "updated text");
-            check(host.GetChildren().OfType<RolltheSpire2.Ui.Tooltips.SearchTooltipScope>().Count() == 1 && scope.IsProcessing(),
+            RolltheSpire2.Ui.Tooltips.UiTooltip.Set(anchor, "updated text");
+            check(host.GetChildren().OfType<RolltheSpire2.Ui.Tooltips.UiTooltipScope>().Count() == 1 && scope.IsProcessing(),
                 "Updating a hint reuses its existing tooltip coordinator");
-            RolltheSpire2.Ui.Tooltips.SearchTooltip.Set(anchor, "");
+            RolltheSpire2.Ui.Tooltips.UiTooltip.Set(anchor, "");
             check(!scope.IsProcessing(), "Clearing the active hint dismisses it");
-            RolltheSpire2.Ui.Tooltips.SearchTooltip.Set(anchor, "visible text");
+            RolltheSpire2.Ui.Tooltips.UiTooltip.Set(anchor, "visible text");
             anchor.EmitSignal(Godot.Control.SignalName.MouseEntered);
             anchor.Hide();
             check(!scope.IsProcessing(), "Hiding an anchor dismisses its hint");
@@ -156,20 +168,59 @@ internal static class WorkbenchContractChecks
             anchor.Free();
 
             var overlay = new Godot.Control();
-            RolltheSpire2.Ui.Tooltips.SearchTooltip.AttachScope(overlay, scopeRoot);
+            RolltheSpire2.Ui.Tooltips.UiTooltip.AttachScope(overlay, scopeRoot);
             sandbox.AddChild(overlay);
             var overlayButton = new Godot.Button(); overlay.AddChild(overlayButton);
             var neighbor = new Godot.Button(); sandbox.AddChild(neighbor);
-            RolltheSpire2.Ui.Tooltips.SearchTooltip.SetIfScoped(neighbor, "other page");
-            check(RolltheSpire2.Ui.Tooltips.SearchTooltip.IsScoped(overlayButton) &&
-                !RolltheSpire2.Ui.Tooltips.SearchTooltip.IsScoped(neighbor) && neighbor.TooltipText == "other page",
+            RolltheSpire2.Ui.Tooltips.UiTooltip.SetIfScoped(neighbor, "other page");
+            check(RolltheSpire2.Ui.Tooltips.UiTooltip.IsScoped(overlayButton) &&
+                !RolltheSpire2.Ui.Tooltips.UiTooltip.IsScoped(neighbor) && neighbor.TooltipText == "other page",
                 "Detached overlay forwards the Search scope without changing neighboring page tooltips");
+
+            var item = new Godot.Button { Size = new(100, 44) };
+            UiTooltip.BindItem(item, new ModelKey("RELIC", "NUNCHAKU"), GameContentKind.Relic, "Nunchaku");
+            overlay.AddChild(item);
+            int entered = item.GetSignalConnectionList(Godot.Control.SignalName.MouseEntered).Count;
+            item.EmitSignal(Godot.Control.SignalName.MouseEntered);
+            var panel = host.GetChildren().OfType<Godot.PanelContainer>().Single();
+            check(item.TooltipText.Length == 0 && panel.Visible && scope.IsProcessing(),
+                "Item bound before parenting opens one anchored preview through an overlay");
+            UiTooltip.BindItem(item, new ModelKey("POTION", "STAR_POTION"), GameContentKind.Potion, "Star Potion");
+            check(panel.Visible && item.GetSignalConnectionList(Godot.Control.SignalName.MouseEntered).Count == entered,
+                "Reusing a row for another item does not add a second hover handler");
+            item.EmitSignal(Godot.Control.SignalName.MouseExited);
+            check(!panel.Visible && !scope.IsProcessing(), "Leaving the recycled row closes its preview");
+
+            var preview = new Godot.Button { Size = new(60, 42) };
+            int reads = 0;
+            UiTooltip.BindPreview(preview, "Event", () => { reads++; return new("Event", "Condition", "Shown"); });
+            overlay.AddChild(preview);
+            check(reads == 0, "Binding an event does not run prediction");
+            preview.EmitSignal(Godot.Control.SignalName.MouseEntered);
+            check(panel.Visible && reads == 1 && preview.TooltipText.Length == 0,
+                "A dynamic event uses the same anchored host as items");
+            var sibling = new Godot.Control { Size = new(600, 400) };
+            sandbox.AddChild(sibling);
+            var other = AnchoredTooltipHost.CreateDefault();
+            sibling.AddChild(other);
+            UiTooltip.AttachScope(sibling, other);
+            var next = new Godot.Button { Size = new(60, 42) };
+            sibling.AddChild(next);
+            UiTooltip.BindPreview(next, "Encounter");
+            next.EmitSignal(Godot.Control.SignalName.MouseEntered);
+            var otherPanel = other.GetChildren().OfType<Godot.PanelContainer>().Single();
+            check(!panel.Visible && otherPanel.Visible && !scope.IsProcessing(),
+                "Switching pages or layers leaves at most one tooltip per viewport");
+            preview.EmitSignal(Godot.Control.SignalName.MouseExited);
+            check(otherPanel.Visible, "A late exit never dismisses the next target");
+            UiTooltip.Dismiss(next);
+            check(!otherPanel.Visible, "Clicking a preview can dismiss the proxy by its original control");
 
             tree.Root.GuiEmbedSubwindows = true;
             var option = new Godot.OptionButton { Size = new(120, 32) }; scopeRoot.AddChild(option);
             option.AddItem("One"); option.AddItem("Two");
-            RolltheSpire2.Ui.Tooltips.SearchTooltip.SetItem(option, 0, "First item");
-            RolltheSpire2.Ui.Tooltips.SearchTooltip.SetItem(option, 1, "Second item");
+            RolltheSpire2.Ui.Tooltips.UiTooltip.SetItem(option, 0, "First item");
+            RolltheSpire2.Ui.Tooltips.UiTooltip.SetItem(option, 1, "Second item");
             option.GetPopup().Popup();
             scope._Process(0);
             check(option.GetItemTooltip(0).Length == 0 && option.GetItemTooltip(1).Length == 0,
@@ -179,7 +230,7 @@ internal static class WorkbenchContractChecks
         }
         finally
         {
-            RolltheSpire2.Ui.Tooltips.SearchTooltip.DetachScope(scopeRoot);
+            RolltheSpire2.Ui.Tooltips.UiTooltip.DetachScope(scopeRoot);
             sandbox.Free();
             tree.Root.GuiEmbedSubwindows = embedded;
         }
@@ -233,10 +284,12 @@ internal static class WorkbenchContractChecks
                 int beforeRange = (int)Field(row, "ShopRange");
                 string beforeSlots = Snapshot(Field(row, "Slots"));
                 var beforeMode = Field(row, "OrderMode");
-                Call(shop, "SetShopRange", row, beforeRange - 1);
+                // Ordered targets need their original positions. The unordered rare pair needs two visits.
+                int tooSmall = beforeMode.Equals(CombatRewardSequenceOrderMode.Unordered) ? 1 : beforeRange - 1;
+                Call(shop, "SetShopRange", row, tooSmall);
                 check((int)Field(row, "ShopRange") == beforeRange && Snapshot(Field(row, "Slots")) == beforeSlots &&
                     ((string)Field(row, "RangeProblem")).Length > 0,
-                    "Shop block " + index + " refuses to exclude its last-position target and explains why");
+                    "Shop block " + index + " rejects a range that cannot hold its targets and explains why");
                 Call(shop, "ToggleMode", row);
                 check(Snapshot(Field(row, "Slots")) == beforeSlots, "Shop mode change keeps exact authored slot positions for block " + index);
                 Call(shop, "ToggleMode", row);
@@ -247,6 +300,19 @@ internal static class WorkbenchContractChecks
                 Snapshot(independent.MerchantColorlessSequenceConditions) &&
                 Snapshot(shop.ExportQuery(SearchQuery.Empty).RelicShopSequenceConditions) == Snapshot(independent.RelicShopSequenceConditions),
                 "Rejected shop reductions and mode round trips preserve exported requirements");
+            var rare = rows[2];
+            Call(shop, "SetShopRange", rare, 4);
+            var reduced = shop.ExportQuery(SearchQuery.Empty);
+            var expected = independent.MerchantColorlessSequenceConditions.Select(c => c.Slot == MerchantColorlessSlot.Rare
+                ? c with { Count = 4, Slots = [otherCard, card, null, null] } : c).ToArray();
+            check((int)Field(rare, "ShopRange") == 4 && ((string)Field(rare, "RangeProblem")).Length == 0 &&
+                Snapshot(reduced.MerchantColorlessSequenceConditions) == Snapshot(expected) &&
+                Snapshot(reduced.RelicShopSequenceConditions) == Snapshot(independent.RelicShopSequenceConditions),
+                "Shrinking a sparse unordered shop row compacts targets in order and leaves other blocks intact");
+            Call(shop, "SetShopRange", rare, 5);
+            check(shop.ExportQuery(SearchQuery.Empty).MerchantColorlessSequenceConditions.Single(c => c.Slot == MerchantColorlessSlot.Rare)
+                    .Slots is [var first, var second, null, null, null] && first == otherCard && second == card,
+                "Expanding the compacted shop row does not resurrect a duplicate in the old last slot");
             shop.ImportQuery(SearchQuery.Empty);
             check(rows.All(row => (int)Field(row, "ShopRange") == 3 &&
                 (CombatRewardSequenceOrderMode)Field(row, "OrderMode") == CombatRewardSequenceOrderMode.Unordered),
@@ -499,6 +565,68 @@ internal static class WorkbenchContractChecks
             result.Error?.Message == "Preview test fault", "Invalidated query never publishes; worker failure is observed");
     }
 
+    private static void CheckPreviewBeforeSaveTick(ModRuntimeSnapshot runtime, string directory,
+        WorkbenchSearchDraft draft, Action<bool, string> check)
+    {
+        var store = new SearchWorkspace(Path.Combine(directory, "preview-edits"), false);
+        store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
+        store.Preferences.SearchMode = "CPU";
+        draft = draft with { Environment = SeedSearchEnvironment.Compatible, UseFullUnlocks = true };
+        store.SaveWorkbench(draft);
+        var frame = new QueryWorkbenchFrame(runtime, store) { Size = new(1536, 772) };
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        T Field<T>(string name) => (T)typeof(QueryWorkbenchFrame).GetField(name, flags)!.GetValue(frame)!;
+        try
+        {
+            frame.Refresh("en", RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13("en"));
+            ((Godot.SceneTree)Godot.Engine.GetMainLoop()).CurrentScene.AddChild(frame);
+            var queue = Field<WorkbenchProbabilityPreviewQueue>("_probabilityPreview");
+            frame.RestoreDraft(draft with { Ascension = 3 }, render: false);
+            frame._Process(0);
+            string previous = Field<string>("_analysisKey");
+            check(previous.Length > 0 && SpinWait.SpinUntil(() => queue.HasCompletion, 5000),
+                "A draft edit submits a preview before its persistence timer");
+
+            frame.RestoreDraft(draft with { Ascension = 4 }, render: false);
+            frame._Process(0);
+            check(Field<string>("_analysisKey") != previous && Field<bool>("_probabilityPending") &&
+                Field<FamilySearchEtaProjectionV1?>("_previewEta") is null,
+                "A completed estimate is suppressed when a newer draft arrives in the same frame");
+            check(SpinWait.SpinUntil(() => queue.HasCompletion, 5000), "Replacement draft preview completed");
+            frame._Process(0);
+            check(!Field<bool>("_probabilityPending") && Field<FamilySearchEtaProjectionV1?>("_previewEta") is not null &&
+                store.LoadWorkbench()?.Ascension == draft.Ascension,
+                "Current estimate publishes before the save timer without saving the edited draft early");
+
+            var seats = Enumerable.Range(0, 2).Select(slot => new WorkbenchPlayerDraft(slot, draft.Character,
+                MegaCrit.Sts2.Core.Unlocks.UnlockState.all.ToSerializable(), "AssumedFullyUnlocked")).ToArray();
+            var party = draft with { Version = 4, Mode = RolltheSpire2.Core.World.Snapshots.WorldGameMode.Multiplayer,
+                GameVersion = runtime.Detection.NormalizedVersion, Profile = runtime.Profile.ProfileId, Players = seats,
+                Query = SearchQuery.Empty with { Players = seats.Select(p => new PlayerOfferQuery(p.Slot, ModelKeySetFilter.Empty)).ToArray() } };
+            previous = Field<string>("_analysisKey");
+            frame.RestoreDraft(party, render: false);
+            frame._Process(0);
+            check(Field<string>("_analysisKey") != previous && Field<bool>("_probabilityPending") &&
+                SpinWait.SpinUntil(() => queue.HasCompletion, 5000), "Restored multiplayer draft submits before the save timer");
+            frame._Process(0);
+            check(!Field<bool>("_probabilityPending") && store.LoadWorkbench()?.Players.Count == 0,
+                "Restored multiplayer preview publishes while the original saved draft is retained");
+
+            var option = new Godot.OptionButton();
+            option.AddItem("First");
+            option.AddItem("Second");
+            frame.AddChild(option);
+            option.GrabFocus();
+            using var open = new Godot.InputEventKey { Keycode = Godot.Key.Space, Pressed = true };
+            frame._Input(open);
+            bool beforeChoice = Field<bool>("_checkEditedPreview");
+            option.EmitSignal(Godot.OptionButton.SignalName.ItemSelected, 1L);
+            check(!beforeChoice && Field<bool>("_checkEditedPreview"),
+                "A selection inside a workbench popup schedules the new preview even when the popup takes the release");
+        }
+        finally { frame.Free(); }
+    }
+
     private static void CheckConfiguredCpuPreview(SearchContext context, Action<bool, string> check)
     {
         var shop = ProductionSearchReplay.Read<ProductionSearchReplayWorkload>(
@@ -588,7 +716,7 @@ internal static class WorkbenchContractChecks
         try
         {
             CheckUiTextCatalogReuse(Check);
-            CheckSearchTooltipBindings(Check);
+            CheckUiTooltipBindings(Check);
             CheckShopCombatAuthoringRanges(runtime, Check);
             CheckEditorStateRoundTrip(runtime, frame, store, directory, Check);
             frame.Refresh("zh", RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13("zh"));
@@ -631,14 +759,18 @@ internal static class WorkbenchContractChecks
                 var queueEditor = (EventSearchEditor)Field("_eventEditor");
                 object queueDraft = typeof(EventSearchEditor).GetField("_draft", flags)!.GetValue(queueEditor)!;
                 void CallQueue(string name, params object[] values) => typeof(EventSearchEditor).GetMethod(name, flags)!.Invoke(queueEditor, values);
-                Godot.Button QueueButton(string name) => (Godot.Button)queueEditor.FindChild(name, true, false);
+                void SetBuilderMode(bool pro)
+                {
+                    queueEditor.Professional = pro;
+                    CallQueue("Render");
+                }
                 void QueueOption(string name, int index)
                 {
                     var option = (Godot.OptionButton)queueEditor.FindChild(name, true, false);
                     option.Select(index);
                     option.EmitSignal(Godot.OptionButton.SignalName.ItemSelected, index);
                 }
-                Check((int)queueDraft.GetType().GetField("QueueAct")!.GetValue(queueDraft)! == 1 && !queueEditor.AdvancedOpen &&
+                Check((int)queueDraft.GetType().GetField("QueueAct")!.GetValue(queueDraft)! == 1 && !queueEditor.Professional &&
                     queueEditor.FindChild("EventQueuePositionValue", true, false) is Godot.Label { Text: "3" } &&
                     queueEditor.FindChild("EventQueueRangeMode", true, false) is Godot.Label &&
                     queueEditor.FindChild("EventQueuePolarity", true, false) is Godot.Label,
@@ -651,14 +783,14 @@ internal static class WorkbenchContractChecks
                 queueEditor.ImportQuery(SearchQuery.Empty with { EventSequenceConstraints = [imported] });
                 Check((int)queueDraft.GetType().GetField("QueueAct")!.GetValue(queueDraft)! == 1,
                     "Importing Act 2 rows preserves their act without changing the new-row default");
-                QueueButton("EventQueueAdvanced").EmitSignal(Godot.BaseButton.SignalName.Pressed);
-                Check(queueEditor.AdvancedOpen && queueEditor.FindChild("EventQueueRangeMode", true, false) is Godot.OptionButton &&
+                SetBuilderMode(true);
+                Check(queueEditor.Professional && queueEditor.FindChild("EventQueueRangeMode", true, false) is Godot.OptionButton &&
                     queueEditor.FindChild("EventQueuePolarity", true, false) is Godot.OptionButton,
                     "Advanced event builder exposes position and polarity choices");
                 QueueOption("EventQueueRangeMode", 1);
                 QueueOption("EventQueuePolarity", 1);
-                QueueButton("EventQueueAdvanced").EmitSignal(Godot.BaseButton.SignalName.Pressed);
-                Check(!queueEditor.AdvancedOpen && (bool)queueDraft.GetType().GetField("QueueExact")!.GetValue(queueDraft)! &&
+                SetBuilderMode(false);
+                Check(!queueEditor.Professional && (bool)queueDraft.GetType().GetField("QueueExact")!.GetValue(queueDraft)! &&
                     (bool)queueDraft.GetType().GetField("QueueExcluded")!.GetValue(queueDraft)! &&
                     queueEditor.FindChild("EventQueueRangeMode", true, false) is Godot.Label &&
                     queueEditor.FindChild("EventQueuePolarity", true, false) is Godot.Label &&
@@ -669,18 +801,16 @@ internal static class WorkbenchContractChecks
                 CallQueue("AddQueueCondition", queueKey);
                 var simpleAdded = queueEditor.ExportQuery(SearchQuery.Empty);
                 Check(simpleAdded.EventSequenceConstraints.Count == 2 && simpleAdded.EventSequenceConstraints[1] is
-                    { Act: 1, RangeValue: 3, RangeMode: SearchSequenceRangeMode.ExactSlot } && simpleAdded.EventSequenceConstraints[1].Keys.Ban.Single() == queueKey,
-                    "Collapsed event builder adds the retained exact exclusion without changing its meaning");
-                QueueButton("EventQueueAdvanced").EmitSignal(Godot.BaseButton.SignalName.Pressed);
-                QueueOption("EventQueueRangeMode", 0);
-                QueueOption("EventQueuePolarity", 0);
+                    { Act: 1, RangeValue: 3, RangeMode: SearchSequenceRangeMode.FirstN } && simpleAdded.EventSequenceConstraints[1].Keys.Any.Single() == queueKey,
+                    "Simple additions always use First N and Appears");
+                SetBuilderMode(true);
                 CallQueue("AddQueueCondition", queueKey);
                 Check(queueEditor.ExportQuery(SearchQuery.Empty).EventSequenceConstraints[2] is
-                    { Act: 1, RangeValue: 3, RangeMode: SearchSequenceRangeMode.FirstN } &&
-                    queueEditor.ExportQuery(SearchQuery.Empty).EventSequenceConstraints[2].Keys.Any.Single() == queueKey &&
-                    queueEditor.ExportQuery(SearchQuery.Empty).EventSequenceConstraints[1].Keys.Ban.Single() == queueKey,
-                    "Explicit builder edits add a new inclusion while preserving the previous exact exclusion");
-                CallQueue("ToggleQueueAdvanced");
+                    { Act: 1, RangeValue: 3, RangeMode: SearchSequenceRangeMode.ExactSlot } &&
+                    queueEditor.ExportQuery(SearchQuery.Empty).EventSequenceConstraints[2].Keys.Ban.Single() == queueKey &&
+                    queueEditor.ExportQuery(SearchQuery.Empty).EventSequenceConstraints[1].Keys.Any.Single() == queueKey,
+                    "Returning to Pro restores the builder without changing simple rows");
+                SetBuilderMode(false);
                 var savedQueueDraft = frame.CaptureDraft();
                 frame.RestoreDraft(savedQueueDraft, false);
                 Check(JsonSerializer.Serialize(queueEditor.ExportQuery(SearchQuery.Empty).EventSequenceConstraints) ==
@@ -804,9 +934,10 @@ internal static class WorkbenchContractChecks
                     "A fresh store and frame recover matching query results");
                 var rows = (Godot.VBoxContainer)typeof(QueryWorkbenchFrame).GetField("_resultRows", flags)!.GetValue(reopened)!;
                 var resultRow = rows.GetChildren().OfType<Godot.PanelContainer>().Single().GetChild<Godot.VBoxContainer>(0).GetChild<Godot.HBoxContainer>(0);
-                var recordedVerdict = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13("zh").Get("workflow.verified");
+                var recordedVerdict = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13("zh").Get("workbench.original_verdicts");
                 var actions = resultRow.GetChildren().OfType<Godot.Button>().ToArray();
-                Check(resultRow.GetChild<Godot.Label>(0).Text == candidate.Seed + " · " + recordedVerdict &&
+                Check(resultRow.GetChild<Godot.Label>(0).Text == candidate.Seed &&
+                    rows.GetChildren().OfType<Godot.Label>().Any(label => label.Text.Contains(recordedVerdict)) &&
                     actions.Length == 3 && actions.All(button => !button.Disabled),
                     "Reloaded row retains its seed, saved verdict, copy, favorite and analysis actions");
                 Check(!reopenedStore.Runtime.Receiving &&
@@ -912,10 +1043,7 @@ internal static class WorkbenchContractChecks
                     ApplyLibraryPresentation();
                     Check(canvas.FindChildren("*", "PanelContainer", true, false).Count > 0, "History tab renders saved query rows");
                     canvas.ShowPresetResults(savedPreset);
-                    var historyRange = (Godot.OptionButton)canvas.FindChild("RecordDisplayRange", true, false);
-                    int allRecords = historyRange.GetItemIndex((int)RecordDisplayRange.All);
-                    historyRange.Select(allRecords);
-                    historyRange.EmitSignal(Godot.OptionButton.SignalName.ItemSelected, (long)allRecords);
+                    Check(canvas.FindChild("RecordDisplayRange", true, false) is null, "All history is available directly");
                     ApplyLibraryPresentation();
                     Godot.Button[] ListRows() => canvas.FindChildren("*", "Button", true, false).OfType<Godot.Button>()
                         .Where(b => b.HasMeta("entry_id")).ToArray();
@@ -939,27 +1067,21 @@ internal static class WorkbenchContractChecks
                         "Opening history evidence reveals coverage and retains every list node");
                     ((Godot.Button)canvas.FindChild("ReloadHistory", true, false)).EmitSignal(Godot.BaseButton.SignalName.Pressed);
                     Check(reloadedHistory?.Id == history.Id, "History reload keeps the original query identity");
-                    var marked = store.Presets.UpdateUserEnvironment(savedPreset.Id, store.Environment);
                     canvas.ShowSection(SeedLibraryCanvas.LibrarySection.Presets);
                     ApplyLibraryPresentation();
-                    var presetRow = ListRows().Single(b => b.GetMeta("entry_id").AsString() == marked.Id);
+                    var presetRow = ListRows().Single(b => b.GetMeta("entry_id").AsString() == savedPreset.Id);
                     presetRow.EmitSignal(Godot.BaseButton.SignalName.Pressed);
                     ApplyLibraryPresentation();
                     Check(canvas.FindChild("LibraryConditionSummary", true, false) is not null &&
                         canvas.FindChild("LibraryEnvironmentNotice", true, false) is null &&
                         canvas.FindChild("UpdatePresetEnvironment", true, false) is null,
-                        "Preset conditions are visible by default and environment management is folded");
-                    ((Godot.Button)canvas.FindChild("LibraryOriginalRecord", true, false)).EmitSignal(Godot.BaseButton.SignalName.Pressed);
-                    ApplyLibraryPresentation();
-                    var notice = (Godot.Label)canvas.FindChild("LibraryEnvironmentNotice", true, false);
-                    Check(notice.Text == RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13(language)
-                        .Get("ui1.library.environment.preset_marker_same"),
-                        "Personal presets explain their own matching marker separately from historical evidence in both languages");
+                        "Preset conditions are visible without environment management");
+                    var detail = canvas.FindChild("LibraryConditionSummary", true, false);
                     var presetRows = ListRows().Select(b => b.GetInstanceId()).ToArray();
                     presetRow.EmitSignal(Godot.BaseButton.SignalName.Pressed);
                     canvas.ShowSection(SeedLibraryCanvas.LibrarySection.Presets);
                     ApplyLibraryPresentation();
-                    Check(ReferenceEquals(notice, canvas.FindChild("LibraryEnvironmentNotice", true, false)) &&
+                    Check(ReferenceEquals(detail, canvas.FindChild("LibraryConditionSummary", true, false)) &&
                         ListRows().Select(b => b.GetInstanceId()).SequenceEqual(presetRows),
                         "Repeated preset/section selection retains the rendered list and detail");
 
@@ -967,7 +1089,6 @@ internal static class WorkbenchContractChecks
                     var oldCards = original.Snapshot();
                     oldCards.SemanticSchemaVersion = 1;
                     oldCards.SemanticDomains = new() { ["Cards"] = new string('a', 64) };
-                    store.Presets.UpdateUserEnvironment(marked.Id, oldCards);
                     var newCards = oldCards.Snapshot();
                     newCards.Fingerprint = "new-catalog";
                     newCards.SemanticDomains["Cards"] = new string('b', 64);
@@ -975,11 +1096,11 @@ internal static class WorkbenchContractChecks
                     canvas.ShowSection(SeedLibraryCanvas.LibrarySection.History);
                     canvas.ShowSection(SeedLibraryCanvas.LibrarySection.Presets);
                     ApplyLibraryPresentation();
-                    ListRows().Single(b => b.GetMeta("entry_id").AsString() == marked.Id).EmitSignal(Godot.BaseButton.SignalName.Pressed);
+                    ListRows().Single(b => b.GetMeta("entry_id").AsString() == savedPreset.Id).EmitSignal(Godot.BaseButton.SignalName.Pressed);
                     ApplyLibraryPresentation();
-                    var changedNotice = (Godot.Label)canvas.FindChild("LibraryEnvironmentNotice", true, false);
-                    Check(changedNotice.Text.Contains(language == "zh" ? "内容变化 · 卡牌" : "Content changed · Cards", StringComparison.Ordinal),
-                        "A partial card-domain witness reaches the selected preset detail in both languages");
+                    Check(canvas.FindChild("UpdatePresetEnvironment", true, false) is null &&
+                        canvas.FindChild("LibraryConditionSummary", true, false) is not null,
+                        "A changed card catalog does not require the player to update a preset");
                     store.EnsureEnvironment(original);
                 }
             }
@@ -1064,8 +1185,8 @@ internal static class WorkbenchContractChecks
                 target.Value = 1;
                 target.EmitSignal(Godot.Range.SignalName.ValueChanged, target.Value);
                 check((int)Field(frame, "_target")! == 1 && store.Preferences.SearchMode == "CPU" &&
-                    store.Preferences.SkipExactValidation,
-                    label + ": native target input event binds target one while CPU and candidate settings remain selected");
+                    store.Preferences.SkipExactValidation == !reopen,
+                    label + ": a legacy skip flag expires on reopen without changing the CPU budget or target");
                 var start = (Godot.Button)Field(frame, "_start")!;
                 check(!start.Disabled, label + ": actual Workbench Start button is available");
                 store.RecordPresentationFailure(new InvalidOperationException("integration.transform.capacity",
@@ -1085,7 +1206,7 @@ internal static class WorkbenchContractChecks
                 check(!new SearchWorkspace(path, false).Workspace.AuxiliaryIssues.Any(detail =>
                     detail.StartsWith("QueryAdmission: ", StringComparison.Ordinal) || detail.StartsWith("DraftSave: ", StringComparison.Ordinal)),
                     label + ": reopening the committed workspace does not revive recovered admission/save errors");
-                check(resultPlan?.CanonicalStartSeed == selected && resultPlan.RunOptions.SkipExactValidation &&
+                check(resultPlan?.CanonicalStartSeed == selected && resultPlan.RunOptions.SkipExactValidation == !reopen &&
                     resultPlan.RunOptions.TargetMatchCount == 1 && store.Cursor.PendingOriginChangeId.Length == 0,
                     label + ": real StartSearch uses the Settings origin and consumes its token after successful binding; selected=" +
                     selected + "; planStart=" + (resultPlan?.CanonicalStartSeed ?? "<null>") + "; skip=" + resultPlan?.RunOptions.SkipExactValidation +
@@ -1119,6 +1240,7 @@ internal static class WorkbenchContractChecks
         frame.RestoreDraft(empty, render: false);
         var capture=empty.Compile(runtime,out var authority);
         CheckProbabilityPreviewQueue(capture, Check);
+        CheckPreviewBeforeSaveTick(runtime, directory, empty, Check);
         CheckShopCombatAuthoringRanges(runtime, Check);
         CheckEditorStateRoundTrip(runtime, frame, store, directory, Check);
         CheckSettingsSearchStartOrigin(runtime, directory, Check);
@@ -1921,8 +2043,17 @@ internal static class WorkbenchContractChecks
         Check(rejected,"incomplete internal party authority is rejected at compilation");
         frame.RestoreDraft(empty,render:false);
         object Private(object instance,string field) => instance.GetType().GetField(field,BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(instance)!;
-        void Refused(string issue)
-        { bool refused=false;try{frame.CaptureDraft();}catch(InvalidOperationException e){refused=e.Message==issue;}Check(refused,issue); }
+        void Refused(string issue, Action? attempt = null, string? name = null)
+        {
+            bool refused = false;
+            try
+            {
+                if (attempt is null) frame.CaptureDraft();
+                else attempt();
+            }
+            catch (InvalidOperationException ex) when (ex.Message == issue) { refused = true; }
+            Check(refused, name ?? issue);
+        }
         var map=Private(frame,"_actInformationEditor");
         var mapDraft=Private(map,"_draft");
         var routes=(System.Collections.IDictionary)mapDraft.GetType().GetProperty("Routes")!.GetValue(mapDraft)!;
@@ -1938,15 +2069,23 @@ internal static class WorkbenchContractChecks
         tDraft.GetType().GetField("Objective")!.SetValue(tDraft,2);
         Refused("integration.transform.capacity");
         store.SaveWorkbench(empty);
-        string savedDraftPath = Path.Combine(directory, "RolltheSpire2", "state", "query_workbench.json");
-        string savedDraftBeforeIncomplete = File.ReadAllText(savedDraftPath);
         int auxiliaryBeforeIncomplete = store.Workspace.AuxiliaryIssues.Count;
         var explain = typeof(QueryWorkbenchFrame).GetMethod("Explain", BindingFlags.Instance | BindingFlags.NonPublic)!;
         string conditionMessage = (string)explain.Invoke(frame, [new InvalidOperationException("integration.transform.capacity"), "QueryAdmission"])!;
         typeof(QueryWorkbenchFrame).GetMethod("SaveDraft", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(frame, null);
         Check(conditionMessage == RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13("zh").Get("integration.transform.capacity") &&
-            store.Workspace.AuxiliaryIssues.Count == auxiliaryBeforeIncomplete && File.ReadAllText(savedDraftPath) == savedDraftBeforeIncomplete,
-            "An unfinished T condition keeps its localized capacity rejection and saved intent without inventing admission/save system failures");
+            store.Workspace.AuxiliaryIssues.Count == auxiliaryBeforeIncomplete,
+            "An unfinished transformation reports a localized capacity issue without an admission or save system failure");
+        var unfinished = new SearchWorkspace(directory, false).LoadWorkbench(SeedSearchEnvironment.Compatible)!;
+        Check(unfinished.UnfinishedTransformation == "integration.transform.capacity" &&
+            unfinished.Query.OpeningRoute == cases["T.Leafy"].OpeningRoute && unfinished.Query.TransformationAggregate is null &&
+            unfinished.TransformationEditor is { Objective: 2, Cards.Count: 0, TakenOver: ["N.LeafyPoultice"] },
+            "Autosave retains the unfinished mixed objective and its opening without inventing an executable target");
+        Refused("integration.transform.capacity", () => unfinished.ForExecution(), "Saved unfinished transformation cannot start a search");
+        Refused("integration.transform.capacity", () => unfinished.Compile(runtime, out _), "Direct compilation refuses an unfinished transformation");
+        frame.RestoreDraft(unfinished, render: false);
+        Refused("integration.transform.capacity", () => frame.CapturePreset(), "Reopened unfinished transformation cannot be exported as a preset");
+        tDraft = Private(Private(frame, "_transformationEditor"), "_draft");
         ((List<ModelKey>)tDraft.GetType().GetProperty("Cards")!.GetValue(tDraft)!).Add(card);
         var mixedDraft=frame.CaptureDraft();
         Check(mixedDraft.Query.TransformationAggregate is {Predicate:TransformationAggregatePredicate.ContainsMultisetAndRemainingRare,TargetMultiset.Count:1},

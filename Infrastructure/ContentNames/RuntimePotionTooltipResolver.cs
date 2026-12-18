@@ -1,6 +1,5 @@
 using System.Collections;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Ui.Tooltips;
@@ -15,14 +14,6 @@ namespace RolltheSpire2.Infrastructure.ContentNames;
 /// </summary>
 internal sealed class RuntimePotionTooltipResolver : IPotionTooltipResolver
 {
-    private static readonly Regex ImageTag = new(
-        @"\[img(?:=[^\]]*)?\].*?\[/img\]",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
-
-    private static readonly Regex AnyBbCodeTag = new(
-        @"\[(?:/?)[a-z][^\]]*\]",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-
     private readonly RuntimeContentModels? _models;
     private readonly Type? _potionModelType;
     private readonly PropertyInfo? _hoverTipProperty;
@@ -100,14 +91,14 @@ internal sealed class RuntimePotionTooltipResolver : IPotionTooltipResolver
             string? runtimeDescription = descriptionProperty.GetValue(hoverTip) as string;
             if (!string.IsNullOrWhiteSpace(runtimeTitle))
             {
-                string plainTitle = ToPlainText(runtimeTitle).Trim();
+                string plainTitle = ItemRules.Plain(runtimeTitle);
                 if (plainTitle.Length > 0)
                 {
                     title = plainTitle;
                 }
             }
 
-            string description = ToPlainText(runtimeDescription ?? string.Empty).Trim();
+            string description = ItemRules.Plain(runtimeDescription ?? string.Empty, out var icons, Godot.TranslationServer.GetLocale());
             return new PotionTooltipSnapshot(
                 potionKey,
                 title,
@@ -115,7 +106,7 @@ internal sealed class RuntimePotionTooltipResolver : IPotionTooltipResolver
                 description.Length > 0,
                 description.Length > 0
                     ? "RuntimePotionTooltipHoverTipResolved"
-                    : "RuntimePotionTooltipDescriptionEmpty");
+                    : "RuntimePotionTooltipDescriptionEmpty") { Icons = icons };
         }
         catch (Exception ex)
         {
@@ -125,18 +116,4 @@ internal sealed class RuntimePotionTooltipResolver : IPotionTooltipResolver
 
     private static PotionTooltipSnapshot Missing(ModelKey key, string title, string evidence) =>
         new(key, title, string.Empty, false, evidence);
-
-    private static string ToPlainText(string value)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return string.Empty;
-        }
-
-        string text = ImageTag.Replace(value, string.Empty);
-        text = AnyBbCodeTag.Replace(text, string.Empty);
-        text = text.Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Replace('\r', '\n');
-        return text;
-    }
 }

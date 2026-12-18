@@ -1,3 +1,4 @@
+using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Workspace;
 using Godot;
 using MegaCrit.Sts2.Core.ControllerInput;
@@ -37,7 +38,7 @@ internal sealed partial class InRunConsoleLauncher : Button
             Name = name, Text = "RT2\n›", _run = run, _runtime = runtime,
             _enabled = preferences.ShowConsole, _vertical = preferences.ConsoleVerticalPercent,
             _scale = preferences.ConsoleScalePercent, FocusMode = FocusModeEnum.None,
-            TooltipText = "", AccessibilityName = "RT2 Console"
+            TooltipText = "", AccessibilityName = JsonUiTextProvider.CreateUi13(Settings.UiLanguagePreferences.LanguageCode).Get("console.launcher.label")
         };
         WorkspacePalette.MainPanel.ApplyButton(entry);
         entry.AddThemeFontSizeOverride("font_size", 16);
@@ -53,7 +54,9 @@ internal sealed partial class InRunConsoleLauncher : Button
         parent.AddChild(layer);
         layer.AddChild(entry);
         entry.AddToGroup(EntryGroup);
-        entry.Pressed += entry.Open;
+        entry.ButtonDown += () => entry._moved = false;
+        entry.ButtonUp += entry.EndDrag;
+        entry.Pressed += () => { if (!entry._moved) entry.Open(); };
         entry.Align();
         entry.RefreshAvailability();
     }
@@ -72,6 +75,41 @@ internal sealed partial class InRunConsoleLauncher : Button
             entry.Align();
             entry.RefreshAvailability();
         }
+    }
+
+    private bool _dragging, _moved;
+    private float _originY, _pressedY;
+
+    public override void _GuiInput(InputEvent input)
+    {
+        if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } press)
+        {
+            _dragging = true;
+            _originY = Position.Y;
+            _pressedY = (GetGlobalTransform() * press.Position).Y;
+            return;
+        }
+        if (!_dragging || input is not InputEventMouseMotion motion ||
+            (motion.ButtonMask & MouseButtonMask.Left) == 0) return;
+        float dy = (GetGlobalTransform() * motion.Position).Y - _pressedY;
+        if (!_moved && Math.Abs(dy) < 5) return;
+        _moved = true;
+        _vertical = Math.Clamp((_originY + dy) * 100 / Math.Max(1, GetViewportRect().Size.Y - Size.Y * Scale.Y), 10, 90);
+        Align();
+        AcceptEvent();
+    }
+
+    private void EndDrag()
+    {
+        _dragging = false;
+        if (_moved) SavePlacement(_scale);
+    }
+
+    private void SavePlacement(double scale)
+    {
+        var store = RolltheSpire2.Ui.Workspace.SearchWorkspace.Open(OS.GetUserDataDir());
+        store.SetInRunConsole(_enabled, _vertical, scale);
+        ApplyPreferences(GetTree(), _enabled, _vertical, scale);
     }
 
     private void Align()
@@ -118,6 +156,7 @@ internal sealed partial class InRunConsoleLauncher : Button
         try
         {
             surface.Initialize(_run, _runtime, stack, _vertical, _scale);
+            surface.ScaleRequested += SavePlacement;
             surface.Closed += () => { _surface = null; RefreshAvailability(); };
             _surface = surface;
             stack.Push(surface);
@@ -147,6 +186,7 @@ internal sealed partial class InRunConsoleOverlay : Control, IOverlayScreen
     private Control _surfaceRoot = null!;
     private double _vertical, _scale;
     internal event Action? Closed;
+    internal event Action<double>? ScaleRequested;
     public NetScreenType ScreenType => NetScreenType.None;
     public bool UseSharedBackstop => false;
     internal bool CanTakeCoveredScreenPriority => !_closed && IsInsideTree() && Visible &&
@@ -172,12 +212,13 @@ internal sealed partial class InRunConsoleOverlay : Control, IOverlayScreen
         _panel.AttachContentTooltips(_surfaceRoot);
         _panel.CloseRequested += Close;
         _panel.LayoutChanged += LayoutPanel;
+        _panel.PanelScale.ValueChanged += value => ScaleRequested?.Invoke(value);
         ApplyPlacement(vertical, scale);
         Resized += LayoutPanel;
     }
 
     internal void ApplyPlacement(double vertical, double scale)
-    { _vertical = vertical; _scale = scale; LayoutPanel(); }
+    { _vertical = vertical; _scale = scale; _panel.PanelScale.SetValueNoSignal(scale); LayoutPanel(); }
 
     private void LayoutPanel()
     {

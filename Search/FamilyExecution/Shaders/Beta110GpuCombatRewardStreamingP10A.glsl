@@ -142,7 +142,7 @@ bool cr_evaluate_rewards(inout RewardRouteState state){
             }
 #endif
         }
-        if((state.influence_flags&4u)!=0u&&(state.lasting_candy_counter&1u)==1u){
+        if((state.influence_flags&4u)!=0u&&(state.lasting_candy_counter&1u)==1u&&cr_has_power_cards()){
             uint excluded[12];for(uint i=0u;i<12u;++i)excluded[i]=i<count?cards[i]:0xffffffffu;
             uint v=cr_generate_combat_card(true,asc,excluded,count,state);if(v==0xffffffffu)return RT2_CR_NUMERIC_FAILURE();cards[count++]=v;
         }

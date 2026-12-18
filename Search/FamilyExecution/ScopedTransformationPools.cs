@@ -22,6 +22,14 @@ internal static partial class ScopedTransformationPools
 
     private static bool SupportsPersonalStream(SearchModel model, TransformationAggregateCondition condition) =>
         model.Authority.PlayersCount == 1 && model.Authority.PlayerSlotIndex == 0 &&
+        HasModernStream(model, condition);
+
+    // A single Darv source uses a fixed player-local pool and offset. The
+    // multi-source count kernels above still assume slot zero.
+    internal static bool SupportsAncientOnly(SearchModel model, TransformationAggregateCondition condition) =>
+        condition.IsAncientOnly && HasModernStream(model, condition);
+
+    private static bool HasModernStream(SearchModel model, TransformationAggregateCondition condition) =>
         model.Authority.ProfileId == RuntimeProfileId.Beta111 &&
         model.Authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113 &&
         condition.AncientOpportunityCount is >= 0 and <= TransformationRelicProjector.ProjectionDrawBudget;

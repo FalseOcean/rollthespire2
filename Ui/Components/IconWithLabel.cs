@@ -2,6 +2,8 @@ using Godot;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Theme;
 
+using RolltheSpire2.Ui.Tooltips;
+
 namespace RolltheSpire2.Ui.Components;
 
 internal sealed partial class IconWithLabel : HBoxContainer
@@ -65,7 +67,7 @@ internal sealed partial class IconWithLabel : HBoxContainer
         _texture.Visible = !descriptor.IsMissing && descriptor.Texture is not null;
         _missing.Visible = !_texture.Visible;
         _name.Text = displayName;
-        TooltipText = descriptor.IsMissing ? $"{displayName}\n{missingTooltip}" : tooltip;
+        UiTooltip.Set(this, descriptor.IsMissing ? $"{displayName}\n{missingTooltip}" : tooltip);
     }
 
     public void UseClippedName()

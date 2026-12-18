@@ -71,6 +71,21 @@ internal static class MapLossyIntegrationChecks
             unsupported.FullFinalRemainders.SequenceEqual(["Beta111StandardMapsOnly"]) &&
             unsupportedRequest.Model.CompiledSearch.NormalizedQuery.StandardMaps.SequenceEqual(supportedRequest.Model.CompiledSearch.NormalizedQuery.StandardMaps),
             "unavailable proposal keeps the complete original query and named Full remainder");
+        // A cancelled reuse must not expose the preceding seed's partial graph.
+        var reused = new BoundedActMap(StandardMapFamily.Context(1, 0));
+        reused.ReplayAssignmentRound1Root(37);
+        using (var cancelled = new CancellationTokenSource())
+        {
+            cancelled.Cancel();
+            try { reused.ReplayAssignmentRound1Root(38, cancelled.Token); throw new Exception("Expected cancellation"); }
+            catch (OperationCanceledException) { }
+        }
+        bool invalidated = false;
+        try { reused.EvaluateAssignmentProperty(0); } catch (InvalidOperationException) { invalidated = true; }
+        Check(invalidated, "cancelled assignment cannot expose an earlier map");
+        reused.ReplayAssignmentRound1Root(38);
+        _ = reused.EvaluateAssignmentProperty(0);
+
         // Every general DFA is checked against the established graph predicate on
         // the exact same private checkpoint, including mixed ordered groups.
         MapRouteSequenceQuery[] sequences = [new([MapPointType.Monster]), new([MapPointType.Unknown, MapPointType.Shop]),

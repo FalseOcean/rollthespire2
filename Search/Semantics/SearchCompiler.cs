@@ -1,3 +1,4 @@
+using RolltheSpire2.Core.Rewards;
 using RolltheSpire2.Core.Authority;
 using System.Globalization;
 using RolltheSpire2.Compatibility;
@@ -66,25 +67,51 @@ public static class SearchCompiler
             context.Authority.PlayerSlotIndex != 0 || context.ProfileId != RuntimeProfileId.Beta111 ||
             context.Authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113))
             throw new ArgumentException(FishingRodDrawResearch.UnsupportedCode);
-        if (query.MerchantRelicConditions.Count > 0 && (context.Authority.PlayersCount != 1 ||
-            context.Authority.PlayerSlotIndex != 0 || context.ProfileId != RuntimeProfileId.Beta111 ||
+        if (query.MerchantRelicConditions.Count > 0 && (context.ProfileId != RuntimeProfileId.Beta111 ||
             context.Authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113))
             throw new ArgumentException(MerchantRelicCondition.UnsupportedCode);
+        ProductSemanticPolicy policy = productPolicy ?? ProductSemanticPolicy.Current;
+        if (query.TransformationAggregate is { } transform)
+        {
+            var opening = PandoraRewardOpening.For(query, context.Authority,
+                context.AppliedCustomRun ?? query.CustomRun, policy.UnpinnedCombatRewardRoute == ResolvedCombatRewardRouteKind.AnyRealOpeningRoute);
+            var normalizedTransform = transform.Normalize(opening);
+            query = normalizedTransform.BindOpening(query with { TransformationAggregate = normalizedTransform });
+        }
         TransformationAggregateCondition.ValidateExclusiveOwnership(query);
-        if (query.TransformationAggregate is { AnyBonesCompanion: true } poultice)
-            query = poultice.WithOpeningPremise(query);
-        if (query.TransformationAggregate is not null && (context.ProfileId != RuntimeProfileId.Beta111 || context.Authority.PlayersCount != 1))
+        if (query.TransformationAggregate is { } aggregate && (context.ProfileId != RuntimeProfileId.Beta111 ||
+            context.Authority.PlayersCount != 1 && !aggregate.IsAncientOnly))
             throw new ArgumentException("TransformationAggregate.SinglePlayerBeta111Required");
-        query = query with { TransformationAggregate = query.TransformationAggregate?.Normalize() };
         if (query.TransformationAggregate?.EventScenario is { } scenario)
             RolltheSpire2.Core.Prediction.MorphicGrovePredictor.ValidateAuthority(context.Detection, context.Authority, scenario);
 
-        ProductSemanticPolicy policy = productPolicy ?? ProductSemanticPolicy.Current;
         QueryNormalizationResult normalized = SearchQueryNormalizer.Normalize(query);
         foreach (var condition in normalized.NormalizedQuery.EventResultConditions.Where(c =>
                      EventResultTransformSemantics.IsTransform(c.Kind)))
             RolltheSpire2.Core.Prediction.MorphicGrovePredictor.ValidateAuthority(context.Detection,
                 context.Authority, condition.MorphicGroveScenario!);
+        return Finish(normalized, context, policy);
+    }
+
+    // Old T+C/R requests could omit the outer selection. Recreate that
+    // historical identity only for recognizing an attempted scan interval.
+    // It is never used to run a search or transfer a delivery ledger.
+    internal static CompiledSearch? BeforeOpeningBinding(CompiledSearch current)
+    {
+        var query = current.NormalizedQuery;
+        if (query.TransformationAggregate is not { UsesNeow: true, AnyBonesCompanion: false } ||
+            query.OpeningRoute is null || query.StructuredOpeningEffects.Count != 0 ||
+            TransformationAggregateCondition.HasLegacyNeow(query.LegacyNeow) ||
+            current.ResolvedRouteSemantics.CombatReward.ProductPolicyId != ProductSemanticPolicy.Current.PolicyId) return null;
+        var previous = query with { OpeningRoute = null, OpeningRouteRelicRequirement = null };
+        if (!TransformationAggregateCondition.HasUnresolvedRewardContinuation(previous) &&
+            !TransformationAggregateCondition.HasUnresolvedRelicContinuation(previous) &&
+            previous.TreasureRelics is not { IsEmpty: false }) return null;
+        return Finish(SearchQueryNormalizer.Normalize(previous), current.Context, ProductSemanticPolicy.Current);
+    }
+
+    private static CompiledSearch Finish(QueryNormalizationResult normalized, SearchContext context, ProductSemanticPolicy policy)
+    {
         ResolvedRouteSemantics routeSemantics = ResolveRouteSemantics(normalized.NormalizedQuery, policy);
         bool requiresComplexBonesDeckInteractionEvaluation = RequiresComplexBonesDeckInteractionEvaluation(normalized.NormalizedQuery);
         string fingerprint = BuildSemanticFingerprint(
@@ -136,7 +163,8 @@ public static class SearchCompiler
             Require(count >= 0 && count <= maximum && slots >= count && Enum.IsDefined(order), path + ":InvalidShape");
         Require(query.FirstActUnknownEventPrefixCount is >= 0 and <= 3, "FirstActUnknownEventPrefix:InvalidCount");
         Require(query.FirstActUnknownMonsterPrefixCount is >= 0 and <= 3, "FirstActUnknownMonsterPrefix:InvalidCount");
-        if (query.TreasureRelics is { } treasure) Require(treasure.IsValid, "TreasureRelics:InvalidShape");
+        if (query.TreasureRelics is { } treasure) Require(treasure.IsValid &&
+            (treasure.OrderMode != TreasureRelicOrderMode.PartyAll || query.Players.Count > 1), "TreasureRelics:InvalidShape");
         if (query.OpeningRoute is { } opening) Require(opening.IsValid, "OpeningRoute:InvalidShape");
         if (query.OpeningRouteRelicRequirement is { } route)
         {
@@ -197,6 +225,12 @@ public static class SearchCompiler
             Require(item is { FirstMerchant: >= 1, LastMerchant: <= 5 } && item.FirstMerchant <= item.LastMerchant,
                 "MerchantRelic:InvalidWindow");
             Keys([item.TargetRelicKey], "MerchantRelic", BaseGameModelKeys.Categories.Relic);
+        }
+        foreach (var item in query.MerchantPotionConditions ?? [])
+        {
+            Require(item is { FirstMerchant: >= 1, LastMerchant: <= 5 } && item.FirstMerchant <= item.LastMerchant,
+                "MerchantPotion:InvalidWindow");
+            Keys([item.TargetPotionKey], "MerchantPotion", BaseGameModelKeys.Categories.Potion);
         }
         foreach (var item in query.MerchantColorlessConditions) Require(item.IsValid, "MerchantColorlessConditionInvalid");
         foreach (var item in query.RelicShopSequenceConditions)
@@ -367,7 +401,7 @@ public static class SearchCompiler
             "standardMaps=" + Sorted(query.StandardMaps.Select(c => $"{c.Scope}:{c.Metric}:{c.Comparison}:{c.Value}:{c.RouteObjective}")),
             "combatCardExclusion=" + (query.CombatCardExclusion is { IsEmpty: false } exclusion
                 ? $"count={exclusion.BattleCount}:keys={StableKeys(exclusion.CardKeys)}" +
-                    (exclusion.Mode == CombatCardCollectionMode.Whitelist ? ":mode=Whitelist" : "") : string.Empty),
+                    (exclusion.Mode == CombatCardCollectionMode.Blacklist ? "" : ":mode=" + exclusion.Mode) : string.Empty),
             "combatCards=" + (query.CombatCardRewards is { IsEmpty: false } cards
                 ? $"count={cards.Count}:order={cards.OrderMode}:slots={string.Join(">", cards.Slots.Select(key => key?.Serialized ?? "*"))}"
                 : string.Empty),
@@ -403,6 +437,10 @@ public static class SearchCompiler
         if (query.MerchantRelicConditions.Count > 0)
             identity += "|merchantRelic:Pristine113:v1=" + Sorted(query.MerchantRelicConditions.Select(row =>
                 FormattableString.Invariant($"{row.FirstMerchant}:{row.LastMerchant}:{row.TargetRelicKey.Serialized}")));
+        if (query.MerchantPotionConditions is { } merchantPotions)
+            identity += "|merchantPotion:v1=" + MerchantPotionQueryEvaluator.StockFingerprint(context.Authority) + ":" +
+                Sorted(merchantPotions.Select(row =>
+                    FormattableString.Invariant($"{row.FirstMerchant}:{row.LastMerchant}:{row.TargetPotionKey.Serialized}")));
         if (query.NeowOfferWhitelist is { } whitelist) identity += "|neowOfferWhitelist=" + StableKeys(whitelist.AllowedKeys);
         if (query.StandardMapRoutes.Count > 0) identity += "|standardMapRoutes=" + Sorted(query.StandardMapRoutes.Select(c => c.Fingerprint));
         if (query.ElitePrefixResearch is { } research)
@@ -417,6 +455,9 @@ public static class SearchCompiler
             identity += "|CustomInputs=" + OrderedPartyAuthority.Hash(System.Text.Json.JsonSerializer.Serialize(
                 new { StartingRelics = effects?.StartingRelics, CustomCharacterCardPools = effects?.CustomCharacterCardPools }));
         }
+        else if (query.HasCombatRewardConstraints && StartingCombatRewardRules.HasListeners(context.Authority.EffectAuthority))
+            identity += "|HeldBattleEffects.v1=" + string.Join(",", StartingCombatRewardRules.Capture(context.Authority.EffectAuthority)
+                .Select(key => key.Serialized));
         if (query.FishingRodDrawResearch)
             identity += "|" + FishingRodDrawResearch.SemanticIdentity(query.FishingRodDrawRequirements);
         if (query.TreasureRelics is { } treasure) identity +=
@@ -729,6 +770,8 @@ internal static class SearchQueryNormalizer
             EventResultConditions = eventResults,
             MerchantRelicConditions = query.MerchantRelicConditions.Distinct().OrderBy(c => c.FirstMerchant)
                 .ThenBy(c => c.LastMerchant).ThenBy(c => c.TargetRelicKey.Serialized, StringComparer.Ordinal).ToArray(),
+            MerchantPotionConditions = query.MerchantPotionConditions?.Distinct().OrderBy(c => c.FirstMerchant)
+                .ThenBy(c => c.LastMerchant).ThenBy(c => c.TargetPotionKey.Serialized, StringComparer.Ordinal).ToArray(),
             MerchantColorlessConditions = merchantColorless.ToArray(),
             MerchantColorlessSequenceConditions = merchantColorlessSequences,
             LegacyCombatRewardConstraints = legacyRewards,

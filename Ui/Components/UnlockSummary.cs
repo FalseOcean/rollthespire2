@@ -1,6 +1,8 @@
 using Godot;
 using RolltheSpire2.Ui.Theme;
 
+using RolltheSpire2.Ui.Tooltips;
+
 namespace RolltheSpire2.Ui.Components;
 
 internal sealed partial class UnlockSummary : PanelContainer
@@ -25,6 +27,6 @@ internal sealed partial class UnlockSummary : PanelContainer
                 false => MainPanelTheme.Palette.Warning,
                 null => MainPanelTheme.Palette.Unknown
             });
-        TooltipText = tooltip;
+        UiTooltip.Set(this, tooltip);
     }
 }

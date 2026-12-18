@@ -28,6 +28,10 @@ internal sealed record PredictorOperationDeckObtain(long RelicId, ModelKey Sourc
     internal bool Cancelable { get; init; }
 }
 internal sealed record PredictorOperationPaidPurchase(long EntryId, int BeforeGold, bool IgnoreCost);
+internal sealed record PredictorOperationMerchantTransformScene(ImmutableArray<long> CandidateIds) : PredictorOperationScene
+{
+    internal override void Restore(PredictorRun run) => run.RestoreMerchantTransform(this);
+}
 internal sealed record PredictorOperationShopRemoval(long EntryId, int QuotedCost,
     ImmutableArray<long> CandidateIds, bool Cancelable);
 internal sealed record PredictorOperationPaidRelic(long EntryId, int BeforeGold, bool IgnoreCost,
@@ -71,6 +75,18 @@ internal sealed partial class PredictorRun
     {
         if (Phase != PredictorPhase.Complete || !Rewards.IsEmpty || !_inputs.IsEmpty)
             throw new InvalidOperationException("PredictorOperationSceneAlreadyStarted");
+    }
+
+    internal void RestoreMerchantTransform(PredictorOperationMerchantTransformScene scene)
+    {
+        RequireEmptyOperationScene();
+        if (scene.CandidateIds.IsDefaultOrEmpty || scene.CandidateIds.Distinct().Count() != scene.CandidateIds.Length ||
+            scene.CandidateIds.Any(id => !Working.Deck.Contains(id)))
+            throw new InvalidDataException("PredictorMerchantTransformCandidatesInvalid");
+        _operationTransformCandidates = scene.CandidateIds;
+        _merchantTransform = true;
+        Phase = PredictorPhase.TransformCards;
+        _requestId++;
     }
 
     internal void RestoreOperationRewards(PredictorOperationRewardsScene scene, bool requireEmpty = true)

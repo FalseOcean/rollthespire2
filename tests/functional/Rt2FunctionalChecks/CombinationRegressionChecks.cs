@@ -39,6 +39,8 @@ internal static partial class CombinationRegressionChecks
         CheckPartyGaps(context);
         CheckPartyCombatPoolContinuation(context);
         CheckCapsuleOpeningContinuation(context);
+        CheckFixedCompanion();
+        CheckOpeningFacts(context);
         CheckCapsuleJointWitness(context);
         CheckPartyWorkerBudgets(context);
         CheckPartyModIdentity(context);

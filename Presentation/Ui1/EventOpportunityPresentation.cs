@@ -46,6 +46,43 @@ internal static class EventOpportunityPresentation
             _ => throw new ArgumentOutOfRangeException(nameof(relic))
         }), GameContentKind.Relic);
 
+    internal static ModelKey ResultKey(EventResultSearchCondition condition)
+    {
+        if (EventOpportunitySemantics.TryGetEventKey(condition, out var key)) return key;
+        return new ModelKey("EVENT", condition.Kind switch
+        {
+            EventResultConditionKind.TrashHeapGrabCard or EventResultConditionKind.TrashHeapDiveRelic => "TRASH_HEAP",
+            EventResultConditionKind.ColorfulPhilosophersOfferedColor => "COLORFUL_PHILOSOPHERS",
+            EventResultConditionKind.FakeMerchantOfferedFakeRelic => "FAKE_MERCHANT",
+            EventResultConditionKind.TrialCase => "TRIAL",
+            EventResultConditionKind.TinkerTimeTypeAndRider => "TINKER_TIME",
+            _ => EventResultTransformSemantics.Entry(condition.Kind)
+        });
+    }
+
+    internal static string DescribeResult(IUiTextProvider text, IGameContentNameResolver names,
+        EventResultSearchCondition condition)
+    {
+        if (TryDescribe(text, names, condition, out string description)) return description;
+        string target;
+        if (condition.TrialCase is { } trial)
+            target = text.Get($"query.event.results.case_{(int)trial + 1}");
+        else if (condition.TinkerCardType is { } cardType)
+            target = text.Get($"query.event.results.card_type_{(int)cardType + 1}") +
+                (condition.TinkerRider is { } rider ? " · " + text.Get("query.event.results.rider." + rider.ToString().ToLowerInvariant()) : "");
+        else
+        {
+            GameContentKind kind = condition.Kind switch
+            {
+                EventResultConditionKind.TrashHeapDiveRelic or EventResultConditionKind.FakeMerchantOfferedFakeRelic => GameContentKind.Relic,
+                EventResultConditionKind.ColorfulPhilosophersOfferedColor => GameContentKind.Character,
+                _ => GameContentKind.Card
+            };
+            target = names.Resolve(condition.TargetKey, kind) + (condition.MorphicGroveSecondCard is { } second ? " + " + names.Resolve(second, GameContentKind.Card) : "");
+        }
+        return names.Resolve(ResultKey(condition), GameContentKind.Event) + " · " + target;
+    }
+
     internal static bool TryDescribe(IUiTextProvider text, IGameContentNameResolver names,
         EventResultSearchCondition condition, out string description)
     {

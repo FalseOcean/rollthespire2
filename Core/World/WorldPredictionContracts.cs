@@ -166,6 +166,7 @@ public sealed record WorldPredictionResult(
     public IReadOnlyDictionary<int, string> EventSequenceIssues { get; init; } =
         System.Collections.Immutable.ImmutableDictionary<int, string>.Empty;
     public EventPoolSequencePredictionResult? EventPoolSequencePrediction { get; init; }
+    internal ulong? TrainSeed { get; init; }
     public IReadOnlyList<ActEncounterSequenceResult> EncounterSequences { get; init; } = [];
     public static WorldPredictionResult Unsupported(string bossIssue, string ancientIssue) => new(
         SeedDomainEvaluationStatus.Unsupported,

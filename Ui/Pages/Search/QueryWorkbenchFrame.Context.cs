@@ -1,4 +1,5 @@
 using RolltheSpire2.Ui.Shell;
+using RolltheSpire2.Ui.Components;
 using Godot;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Infrastructure.ContentNames;
@@ -24,7 +25,7 @@ internal sealed partial class QueryWorkbenchFrame
             mode.Name = "SearchMode" + i;
             string hint = !multi ? "query.context.singleplayer_hint" : _runtime.Compatibility.UsesLegacyPartyPickupOrder
                 ? "query.context.multiplayer_hint_legacy" : "query.context.multiplayer_hint";
-            SearchTooltip.Set(mode, _text.Get(hint));
+            UiTooltip.Set(mode, _text.Get(hint));
             mode.AddThemeFontSizeOverride("font_size", 16);
             ApplyContextTab(mode, _multiplayer == multi);
             FitContextButton(mode, SelectorWidth, ContextControlHeight);
@@ -105,20 +106,18 @@ internal sealed partial class QueryWorkbenchFrame
         ModelKey character = _multiplayer ? _seatCharacters[_seat] : _soloCharacter;
         var picker = ContextOptions(ColumnInset, characterTop, RailContentWidth);
         picker.Name = "SearchCharacter";
-        picker.ExpandIcon = true;
-        picker.AddThemeConstantOverride("icon_max_width", 28);
-        for (int i = 0; i < _characters.Length; i++)
-        {
-            ModelKey key = _characters[i];
+        var choices = _characters;
+        foreach (var key in choices)
             picker.AddIconItem(_characterIcons.Resolve(key).Texture, names.Resolve(key, GameContentKind.Character));
-            if (key == character) picker.Select(i);
-        }
-        RolltheSpire2.Ui.Components.CharacterDropdownVisuals.Apply(picker);
+        CharacterDropdownVisuals.SelectCurrent(picker, choices, character);
+        CharacterDropdownVisuals.Apply(picker);
         picker.ItemSelected += index =>
         {
-            ChangeCharacter(_characters[(int)index]);
+            if ((ulong)index >= (ulong)choices.Length || choices != _characters) return;
+            CharacterDropdownVisuals.SelectCurrent(picker, choices, choices[(int)index]);
+            ChangeCharacter(choices[(int)index]);
         };
-        Text(_multiplayer ? (_language == "zh" ? "共享进阶" : "Shared asc.") : _text.Get("query.context.ascension"), 18, 8, characterTop + 44, true).Name = "SearchAscensionCaption";
+        Text(_multiplayer ? (_text.Get("workbench.shared_asc")) : _text.Get("query.context.ascension"), 18, 8, characterTop + 44, true).Name = "SearchAscensionCaption";
         var ascension = ContextOptions(ColumnInset + SelectorColumnStride, characterTop + 40, SelectorWidth);
         ascension.Name = "SearchAscension";
         for (int n = SeedPredictionInputLimits.MinimumAscension; n <= SeedPredictionInputLimits.MaximumAscension; n++)
@@ -129,12 +128,28 @@ internal sealed partial class QueryWorkbenchFrame
             int value = ascension.GetItemId((int)index);
             if (value == (_multiplayer ? _partyAscension : _soloAscension)) return;
             MarkSearchContextManual();
-            RefreshRunConfiguration();
             if (_multiplayer) _partyAscension = value;
             else _soloAscension = value;
+            RefreshRunConfiguration();
             RefreshEditorContexts();
+            UpdateDraftStatus();
         };
-        if (ShowsUnlockStatus)
+        if (CanChooseProfileSeat)
+        {
+            var progress = ContextOptions(ColumnInset, characterTop + 80, RailContentWidth, horizontalPadding: 5);
+            progress.Name = "SearchPartyProfileSeat";
+            progress.AddThemeFontSizeOverride("font_size", 15);
+            progress.AddItem(_text.Get("query.context.all_full"));
+            for (int slot = 0; slot < _playerCount; slot++)
+                progress.AddItem(_text.Format("query.context.profile_seat", slot + 1));
+            progress.Select(ActiveProfileSeat + 1);
+            progress.ItemSelected += index =>
+            {
+                SetManualProfileSeat((int)index - 1);
+                progress.Select(ActiveProfileSeat + 1);
+            };
+        }
+        else if (ShowsUnlockStatus)
         {
             _currentUnlockStatus = Text(CurrentUnlockCaption(), 14, ColumnInset, characterTop + 80, true);
             _currentUnlockStatus.Name = "SearchCurrentUnlockStatus";
@@ -158,8 +173,16 @@ internal sealed partial class QueryWorkbenchFrame
         _ => "query.context.lobby_progress"
     });
 
-    private string CurrentUnlockCaption() => _multiplayer ? SeatCaption(_seat) :
-        _text.Get(_soloLobbyUnlocks is not null ? "query.context.lobby_progress" : "query.context.assumed_full");
+    private string CurrentUnlockCaption()
+    {
+        if (_multiplayer)
+        {
+            var missing = LobbyUnlockReadout.SlotsWithSource(_partyUnlockSources.Take(_playerCount), LobbyUnlockReadout.AssumedUnreadSlot);
+            if (missing.Length > 0) return _text.Format("query.context.unread_assumed", missing);
+            return SeatCaption(_seat);
+        }
+        return _text.Get(_soloLobbyUnlocks is not null ? "query.context.lobby_progress" : "query.context.assumed_full");
+    }
 
     private void UpdateSeatReadLabels()
     {

@@ -31,6 +31,7 @@ if (args.Contains("--event-eligibility-editor", StringComparer.Ordinal)) return 
 if (args.Contains("--crystal-seed-cards", StringComparer.Ordinal)) return CrystalSeedCardChecks.Run();
 if (args.Contains("--crystal-search-integration", StringComparer.Ordinal)) return CrystalSearchIntegrationChecks.Run();
 if (args.Contains("--event-operation-authority", StringComparer.Ordinal)) return EventOperationAuthorityChecks.Run();
+if (args.Contains("--operation-potion-native", StringComparer.Ordinal)) return OperationPotionNativeChecks.Run();
 if (args.Contains("--crystal-native-pools", StringComparer.Ordinal)) return CrystalNativePoolChecks.Run();
 if (args.Contains("--event-opportunity-persistence", StringComparer.Ordinal)) return EventOpportunityPersistenceChecks.Run();
 if (args.Contains("--event-opportunities-gpu", StringComparer.Ordinal)) return EventOpportunityGpuChecks.Run();
@@ -111,7 +112,11 @@ if (args.Contains("--predictor-runtime-dependency-boundaries", StringComparer.Or
 if (args.Contains("--predictor-runtime-repy", StringComparer.Ordinal)) return PredictorRuntimeSourceChecks.Run(domain: "repy");
 if (args.Contains("--predictor-runtime-tablet", StringComparer.Ordinal)) return PredictorRuntimeSourceChecks.Run(domain: "tablet");
 if (args.Contains("--predictor-runtime-combat-facts", StringComparer.Ordinal)) return PredictorRuntimeSourceChecks.Run(domain: "combat-facts");
+if (args.Contains("--predictor-runtime-mode-rewards", StringComparer.Ordinal)) return PredictorModeRewardChecks.Run();
+if (args.Contains("--party-relic-eligibility", StringComparer.Ordinal)) return PartyRelicEligibilityChecks.Run();
+if (args.Contains("--next-room-victory", StringComparer.Ordinal)) return NextRoomVictoryChecks.Run();
 if (args.Contains("--predictor-runtime-shop", StringComparer.Ordinal)) return PredictorRuntimeSourceChecks.Run(domain: "shop");
+if (args.Contains("--predictor-runtime-shop-versioned", StringComparer.Ordinal)) return PredictorShopChecks.RunVersioned();
 if (args.Contains("--predictor-runtime-route-choices", StringComparer.Ordinal)) return PredictorRuntimeSourceChecks.Run(domain: "route-choices");
 if (args.Contains("--predictor-runtime-route-events", StringComparer.Ordinal)) return PredictorRuntimeSourceChecks.Run(domain: "route-events");
 if (args.Contains("--predictor-runtime-route-journey", StringComparer.Ordinal)) return PredictorRuntimeSourceChecks.Run(domain: "route-journey");
@@ -120,6 +125,7 @@ if (args.Contains("--predictor-runtime-map", StringComparer.Ordinal)) return Pre
 if (args.Contains("--predictor-operation", StringComparer.Ordinal)) return PredictorRuntimeSourceChecks.Run(domain: "operation");
 if (args.Contains("--neow-operation", StringComparer.Ordinal)) return PredictorRuntimeSourceChecks.Run(domain: "neow-operation");
 if (args.Contains("--hextech-rune-availability", StringComparer.Ordinal)) return HextechRuneAvailabilityChecks.Run();
+if (args.Contains("--things-prediction", StringComparer.Ordinal)) return ThingsPredictionChecks.Run();
 if (args.Contains("--predictor-runtime-native-events", StringComparer.Ordinal)) return PredictorRuntimeSourceChecks.Run(domain: "events");
 if (args.Contains("--transformation-relic")) return TransformationRelicContinuationChecks.Run();
 if (args.Contains("--runtime-version-profile", StringComparer.Ordinal)) return RuntimeVersionProfileChecks.Run();
@@ -146,6 +152,7 @@ if (args.Contains("--party-search-context", StringComparer.Ordinal)) return Pres
 if (args.Contains("--custom-run-search-checks", StringComparer.Ordinal)) return CustomRunSearchChecks.Run();
 if (args.Contains("--custom-run-workbench", StringComparer.Ordinal)) return CustomRunWorkbenchChecks.Run();
 if (args.Contains("--seed-library-workflow", StringComparer.Ordinal)) return SeedLibraryWorkflowChecks.Run();
+if (args.Contains("--recorded-solo-validation", StringComparer.Ordinal)) return RecordedSoloValidationChecks.Run();
 if (args.Contains("--custom-result-analysis", StringComparer.Ordinal)) return SeedLibraryWorkflowChecks.Run(customResultOnly: true);
 if (args.Contains("--archived-history", StringComparer.Ordinal)) return SeedLibraryWorkflowChecks.Run(archivedHistory: true);
 if (args.Contains("--seed-library-persistence", StringComparer.Ordinal)) return SeedLibraryPersistenceChecks.Run();
@@ -165,6 +172,10 @@ if (args.Contains("--unknown-room", StringComparer.Ordinal)) return UnknownRoomC
 if (args.Contains("--treasure-room", StringComparer.Ordinal)) { Console.WriteLine("TREASURE_ROOM_PASS " + RelicCpuChecks.CheckTreasureProjection()); return 0; }
 if (args.Contains("--initial-room-exact", StringComparer.Ordinal)) return InitialRoomExactChecks.Run();
 if (args.Contains("--map-route", StringComparer.Ordinal)) return MapRouteChecks.Run();
+if (args is ["--export-paired-maps", var destination]) return PairedMapEvidenceChecks.Export(destination);
+if (args is ["--map-paired-oracle", var oracleCases, var oracleOutput])
+    return PairedMapEvidenceChecks.CheckOracle(oracleCases, oracleOutput);
+if (args.Contains("--map-thresholds", StringComparer.Ordinal)) return PairedMapEvidenceChecks.CheckThresholds();
 if (args.Contains("--elite-prefix-research", StringComparer.Ordinal)) return ElitePrefixResearchChecks.Run();
 if (args.Contains("--merchant-relics", StringComparer.Ordinal)) return MerchantRelicSearchChecks.Run();
 if (args.Contains("--fishing-rod-draw-research", StringComparer.Ordinal)) return FishingRodDrawResearchChecks.Run();
@@ -203,6 +214,7 @@ if (args.Contains("--shop-ordered", StringComparer.Ordinal)) return ShopOrderedC
 if (args.Contains("--wwp-commitment", StringComparer.Ordinal)) return WwpCommitmentChecks.Run();
 if (args.Contains("--exact-boundary", StringComparer.Ordinal)) return ExactBoundaryChecks.Run();
 if (args.Contains("--world-ancient-independent", StringComparer.Ordinal)) return ExactBoundaryChecks.RunWorldAncientIndependent();
+if (args.Contains("--world-discovery", StringComparer.Ordinal)) return WorldDiscoveryChecks.Run();
 if (args.Contains("--replay-non-hit-sample", StringComparer.Ordinal)) return ExactBoundaryChecks.RunReplayNonHitSample();
 if (args.Contains("--exact-cancellation", StringComparer.Ordinal)) return ExactBoundaryChecks.RunCancellation();
 if (args.Contains("--party-exact-independent", StringComparer.Ordinal)) return ExactBoundaryChecks.RunPartyIndependentMismatch();

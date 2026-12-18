@@ -28,32 +28,32 @@ internal static class NeowEffectCardRegistry
 
         values[BaseGameModelKeys.Relics.ArcaneScroll] = Generic(
             BaseGameModelKeys.Relics.ArcaneScroll,
-            One("generated-card", "随机稀有牌", NeowStructuredEffectScope.ProductRelevantEffects,
+            One("generated-card", "neow.component.random_rare_card", NeowStructuredEffectScope.ProductRelevantEffects,
                 NeowStructuredOutputKind.Card, NeowCandidatePoolKind.RareCharacterCards),
             "ProjectArcaneScroll");
         values[BaseGameModelKeys.Relics.HeftyTablet] = Generic(
             BaseGameModelKeys.Relics.HeftyTablet,
-            One("chosen-card", "三选一结果", NeowStructuredEffectScope.SelectableOfferGroups,
+            One("chosen-card", "neow.component.choice_of_three", NeowStructuredEffectScope.SelectableOfferGroups,
                 NeowStructuredOutputKind.Card, NeowCandidatePoolKind.RareCharacterCards),
             "ProjectHeftyTablet");
         values[BaseGameModelKeys.Relics.LeadPaperweight] = Generic(
             BaseGameModelKeys.Relics.LeadPaperweight,
-            One("chosen-card", "无色牌选择结果", NeowStructuredEffectScope.SelectableOfferGroups,
+            One("chosen-card", "neow.component.colorless_card_choice", NeowStructuredEffectScope.SelectableOfferGroups,
                 NeowStructuredOutputKind.Card, NeowCandidatePoolKind.ColorlessCards),
             "ProjectLeadPaperweight");
         values[BaseGameModelKeys.Relics.LostCoffer] = Generic(
             BaseGameModelKeys.Relics.LostCoffer,
             new[]
             {
-                One("chosen-card", "卡牌结果", NeowStructuredEffectScope.SelectableOfferGroups,
+                One("chosen-card", "neow.component.card_result", NeowStructuredEffectScope.SelectableOfferGroups,
                     NeowStructuredOutputKind.Card, NeowCandidatePoolKind.CharacterCards),
-                One("potion", "药水结果", NeowStructuredEffectScope.SelectableOfferGroups,
+                One("potion", "neow.component.potion_result", NeowStructuredEffectScope.SelectableOfferGroups,
                     NeowStructuredOutputKind.Potion, NeowCandidatePoolKind.Potions)
             },
             "ProjectLostCoffer");
         values[BaseGameModelKeys.Relics.MassiveScroll] = Generic(
             BaseGameModelKeys.Relics.MassiveScroll,
-            One("chosen-card", "多人牌选择结果", NeowStructuredEffectScope.SelectableOfferGroups,
+            One("chosen-card", "neow.component.multiplayer_card_choice", NeowStructuredEffectScope.SelectableOfferGroups,
                 NeowStructuredOutputKind.Card, NeowCandidatePoolKind.MultiplayerCards),
             "MassiveScroll.AfterObtained");
         values[BaseGameModelKeys.Relics.Kaleidoscope] = Generic(
@@ -61,7 +61,7 @@ internal static class NeowEffectCardRegistry
             new[]
             {
                 new NeowEffectComponentDefinition(
-                    "independent-offers", "两组独立三选一", NeowStructuredConditionKind.IndependentOfferGroupTargets,
+                    "independent-offers", "neow.component.two_independent_choices_of_three", NeowStructuredConditionKind.IndependentOfferGroupTargets,
                     NeowStructuredEffectScope.SelectableOfferGroups, NeowStructuredOutputKind.Card,
                     NeowCandidatePoolKind.OtherCharacterCards, 2, Unordered: true, AllowDuplicateOutputs: true, SupportsOrderSelection: true)
             },
@@ -77,7 +77,7 @@ internal static class NeowEffectCardRegistry
             new[]
             {
                 new NeowEffectComponentDefinition(
-                    "potions", "两瓶药水", NeowStructuredConditionKind.ExactUnorderedPair,
+                    "potions", "neow.component.two_potions", NeowStructuredConditionKind.ExactUnorderedPair,
                     NeowStructuredEffectScope.GeneratedPotions, NeowStructuredOutputKind.Potion,
                     NeowCandidatePoolKind.Potions, 2, Unordered: true)
             },
@@ -87,19 +87,19 @@ internal static class NeowEffectCardRegistry
             new[]
             {
                 new NeowEffectComponentDefinition(
-                    "transforms", "两张变化结果", NeowStructuredConditionKind.ExactUnorderedPair,
+                    "transforms", "neow.component.two_transformations", NeowStructuredConditionKind.ExactUnorderedPair,
                     NeowStructuredEffectScope.TransformResults, NeowStructuredOutputKind.Card,
                     NeowCandidatePoolKind.TransformCards, 2, Unordered: true, AllowDuplicateOutputs: true)
             },
             "ProjectLeafyPoultice");
         values[BaseGameModelKeys.Relics.NewLeaf] = Generic(
             BaseGameModelKeys.Relics.NewLeaf,
-            One("transform", "变化结果（默认目标：基础打击）", NeowStructuredEffectScope.TransformResults,
+            One("transform", "neow.component.transformation", NeowStructuredEffectScope.TransformResults,
                 NeowStructuredOutputKind.Card, NeowCandidatePoolKind.NewLeafTransformCards),
             "ProjectNewLeaf");
         values[BaseGameModelKeys.Relics.SmallCapsule] = Generic(
             BaseGameModelKeys.Relics.SmallCapsule,
-            One("nested-relic", "内部遗物", NeowStructuredEffectScope.NestedRelics,
+            One("nested-relic", "neow.component.nested_relic", NeowStructuredEffectScope.NestedRelics,
                 NeowStructuredOutputKind.Relic, NeowCandidatePoolKind.OrdinaryRelics),
             "ProjectCapsule(count=1)");
         values[BaseGameModelKeys.Relics.LargeCapsule] = Generic(
@@ -107,7 +107,7 @@ internal static class NeowEffectCardRegistry
             new[]
             {
                 new NeowEffectComponentDefinition(
-                    "nested-relics", "两个内部遗物", NeowStructuredConditionKind.ExactUnorderedPair,
+                    "nested-relics", "neow.component.two_nested_relics", NeowStructuredConditionKind.ExactUnorderedPair,
                     NeowStructuredEffectScope.NestedRelics, NeowStructuredOutputKind.Relic,
                     NeowCandidatePoolKind.OrdinaryRelics, 2, Unordered: true)
             },
@@ -158,12 +158,12 @@ internal static class NeowEffectCardRegistry
 
     private static NeowEffectComponentDefinition One(
         string id,
-        string description,
+        string descriptionKey,
         NeowStructuredEffectScope scope,
         NeowStructuredOutputKind output,
         NeowCandidatePoolKind pool) => new(
             id,
-            description,
+            descriptionKey,
             NeowStructuredConditionKind.ExactSingle,
             scope,
             output,

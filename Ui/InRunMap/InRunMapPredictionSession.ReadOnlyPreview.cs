@@ -28,8 +28,7 @@ internal sealed partial class InRunMapPredictionSession
         var run = source.CreateRun();
         var visited = source.State.Maps.FirstOrDefault(map => map.Act == act)?.Visited ?? [];
         var path = visited.AddRange(draft.ReadyPrefix);
-        if (run.IsLegalRoute(run.RouteMap(act), path, visited)) run.SetRoute(act, path);
-        else run.SetRoutePreviewPrefix(act, path);
+        run.SetLiveMapPreviewRoute(act, path);
         var projection = run.PreviewRouteContinuation(plans, maximumNodes: target + 1,
             scope: PredictorRoutePreviewScope.AllModeledNodes, policy: PredictorRoutePreviewPolicy.LiveMapDefaults,
             allowSelectedPrefixes: true, isolateNodeFailures: true, currentPotionSlots: _currentPotionSlots);

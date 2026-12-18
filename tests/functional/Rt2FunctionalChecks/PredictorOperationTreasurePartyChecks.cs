@@ -1,6 +1,9 @@
 using System.Collections.Immutable;
 using System.Reflection;
 using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Extensions;
+using RolltheSpire2.Infrastructure.Snapshots;
 using MegaCrit.Sts2.Core.Entities.TreasureRelicPicking;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Characters;
@@ -30,6 +33,62 @@ internal static class PredictorOperationTreasurePartyChecks
     private static void Check(bool condition, string message)
     { if (!condition) throw new InvalidOperationException("OPERATION_TREASURE_PARTY " + message); }
 
+    private static void CheckDecision(PredictorOperationTreasurePartyScene scene)
+    {
+        int n = scene.Players.Length;
+        var keys = scene.Relics.Select(r => r.Key.Entry).ToArray();
+        for (int self = 0; self < n; self++)
+        for (int target = 0; target < n; target++)
+        for (int fixedCount = 0; fixedCount < n; fixedCount++)
+        {
+            var votes = Enumerable.Repeat(TreasureDecision.Pending,n).ToArray();
+            for (int j = 1; j <= fixedCount; j++) votes[(self+j)%n] = j % 2;
+            var decision = new TreasureDecision(self,target,votes,keys,scene.Rng,scene.SemanticProfile);
+            int actual = decision.Outcomes(default);
+            int expected = 0;
+            void Complete(int seat)
+            {
+                if (seat == n)
+                {
+                    if (votes.Count(v => v == target) < 2) return;
+                    var full = scene with { LocalPlayerId = scene.Players[self],
+                        Votes = scene.Votes.Select((v,i) => v with { RelicIndex = votes[i] }).ToImmutableArray() };
+                    var award = PredictorOperationTreasureParty.Query(full,target).Awards.Single(a => a.PlayerId == full.LocalPlayerId);
+                    expected |= 1 << award.RelicIndex;
+                }
+                else if (votes[seat] != TreasureDecision.Pending) Complete(seat+1);
+                else
+                {
+                    for (int slot = 0; slot < n; slot++) { votes[seat] = slot; Complete(seat+1); }
+                    votes[seat] = TreasureDecision.Pending;
+                }
+            }
+            votes[self] = target;
+            Complete(0);
+            if (n == 2 && fixedCount == 0)
+                Check(actual is 1 or 2, "a duel must have exactly one outcome before either vote");
+            if (fixedCount == n-1 && votes.Count(v => v == target) == 1)
+                Check(actual == 0, "an uncontested pickup must not report a fight");
+            Check(actual == expected, $"wrong outcome set for seat {self}, slot {target}, known {fixedCount}");
+        }
+    }
+
+    private static void CheckPickup(RunState run, Player player)
+    {
+        var rng = PredictorOperationCapture.NonCombatGeneration(player);
+        var before = rng.ToSerializable();
+        foreach (var (relic, type) in new (RelicModel, CardType)[]
+                 { (ModelDb.Relic<Whetstone>(), CardType.Attack), (ModelDb.Relic<WarPaint>(), CardType.Skill) })
+        {
+            var expected = player.Deck.Cards.Where(c => c.Type == type && c.IsUpgradable).ToList()
+                .StableShuffle(new Rng(before)).Take(2).Select(PredictorLiveRunCapture.Id).ToArray();
+            var preview = PredictorLiveRunCapture.TreasureUpgrades(run, player, relic, "0.115.0");
+            Check(expected.Length == 2 && expected.SequenceEqual(preview.Select(c => c.Id)) &&
+                preview.All(c => c.UpgradeLevel == 1) && player.Deck.Cards.All(c => c.CurrentUpgradeLevel == 0) &&
+                rng.ToSerializable().counter == before.counter, "chest pickup targets or mutation " + relic.Id);
+        }
+    }
+
     internal static void Run(PredictorRun baseline)
     {
         const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -48,6 +107,7 @@ internal static class PredictorOperationTreasurePartyChecks
             var models = new RelicModel[] { ModelDb.Relic<Whetstone>(), ModelDb.Relic<WarPaint>(), ModelDb.Relic<OldCoin>(), ModelDb.Relic<Anchor>() }
                 .Take(count).ToList();
             object owner = modern ? CreateRun(players) : new Party(players);
+            if (owner is RunState run && count == 2) CheckPickup(run, players[1]);
             var relics = models.Select((r, i) => new PredictorRelic(baseline.Working.NextInstanceId + i,
                 new ModelKey(r.Id.Category, r.Id.Entry), 1)).ToImmutableArray();
             var scenarios = new[]
@@ -76,6 +136,7 @@ internal static class PredictorOperationTreasurePartyChecks
                         relics, players.Select((p, i) => new PredictorOperationTreasureVote(p.NetId, true, votes[i])).ToImmutableArray(), cursor, true)
                     { SemanticProfile = semanticProfile };
                     var predicted = PredictorOperationTreasureParty.Query(scene, votes[0]);
+                    if (offset == 0 && votes.All(v => v == 0)) CheckDecision(scene);
                     var nativeRng = new Rng(new SerializableRng { state0 = cursor.S0, state1 = cursor.S1, state2 = cursor.S2,
                         state3 = cursor.S3, counter = cursor.Calls });
                     // AwardRelics only reads the supplied player collection,

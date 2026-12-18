@@ -325,12 +325,17 @@ Each repeat recompiles and replans the same Query/range using current Production
 Outputs: `runtime.log` (normal Production timing/planner/parity/cursor logs), `stderr.log`, input copies, `runN.summary.json`, and `runN.matches.jsonl` with seed, match evidence, route IDs and Witnesses. Warmup files are labeled separately. Godot's host-specific user-data directory isolates its performance store from the game's store. A synthetic context must not be presented as live performance evidence.
 
 `hostObservations` records first confirmed candidate, requested/completed
-cancellation, total managed allocation and process peak working set. Its25ms
-`completedScanSamples` observer records actual completed-root growth; the final
-post-completion point is marked separately. An interpolated central scan interval
-is a host observation with sampling error, not GPU-only throughput. The ordinary
-`ObservedScanningSeconds` counter begins after the first root and can include
-later lazy setup; whole-session elapsed and first result keep their own boundaries.
+cancellation, total managed allocation and process peak working set. Every 25 ms
+the host samples two independent counters and records advances. `completedScanSamples`
+tracks total progress, which can include rejections beyond an earlier pending
+candidate. `safeCursorSamples` tracks `TryGetSafeNextOrdinal` and the distance
+from the canonical start of this request. Each series marks advances observed
+after completion. For sustained search speed, exclude those final points, take
+four consecutive safe-cursor intervals of at least 500 ms each and report the
+best minimum rate among complete windows. Report whole-search time from request
+preparation through result drain separately. The production
+`ObservedScanningSeconds` counter starts after the first root and can include
+later lazy setup.
 
 Selected physical recovery is rejected before publishing to downstream/Exact; selected GPU errors do not become CPU rescans. Normal compiler-selected CPU paths for physically inapplicable GPU shapes remain normal Production behavior. Closing the host requests session cancellation; the launcher timeout force-terminates only its own host and marks the run invalid (not a clean cursor completion). Default game recovery behavior is unchanged.
 

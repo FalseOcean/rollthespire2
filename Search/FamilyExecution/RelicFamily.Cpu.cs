@@ -18,6 +18,7 @@ internal static partial class RelicFamily
             ? "R.Relic.Cpu.TrackedPositions.20261016.v3" : "R.Relic.Cpu.Reference.20260912.v1";
         if (plan.Pool.UsesChildShuffle) revision += ".Modern113";
         string prefixRevision = shop?.UsesDirectShop == true ? ".OrderedShopDraws.v1" :
+            shop?.TargetPosition is not null ? RelicShopPosition.Revision :
             plan.RequiredPrefixMask() != 0 ? ".RequiredPrefixMask.v1" : "";
         revision += prefixRevision;
         if (shop?.FirstRawRejectProbability > 0) revision += ".OrderedFirstRaw.v1";
@@ -26,7 +27,7 @@ internal static partial class RelicFamily
         var costs = FamilyAuxiliaryEvidence.Read<CpuCostSnapshot?>(Id, "CpuCostSnapshot", CpuCostCalibration.Capture, null);
         var numericalWork = numericalRoots && (ordinary is not null || shop is not null)
             ? RelicCpuWorkEstimate.Describe(plan, ordinary?.NextBucket ?? shop!.OrdinaryBucketCount,
-                shop?.Bucket, preparation.ExpectedFilteringCost, shop?.FirstRawRejectProbability ?? 0) : null;
+                shop?.Bucket, preparation.ExpectedFilteringCost, shop?.FirstRawRejectProbability ?? 0, shop?.TargetPosition) : null;
         FamilyPhysicalQuote? Raw(FamilyPhysicalQuoteRequest geometry) =>
             (common && workers == 1 ? FamilyCpuReferenceCost.Quote(authority, geometry, Id, "R.CommonFirst3All3", 1, "254.912-257.253",
                 cpuPhysicalRevision: Condition(geometry.CompactInput).PhysicalImplementationRevision, cpuWindowCapacity: 65536) :

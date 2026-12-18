@@ -1,3 +1,4 @@
+using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Infrastructure.Persistence;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Search.Runtime;
@@ -20,7 +21,7 @@ internal readonly record struct InRunLauncherPreferences(bool ShowPrediction, st
     internal static InRunLauncherPreferences From(UserPreferencesDocument preferences)
     {
         var (vertical, scale) = NormalizeConsolePlacement(preferences.InRunConsoleVerticalPercent, preferences.InRunConsoleScalePercent);
-        string language = preferences.LanguageOverride is "zh" or "en" ? preferences.LanguageOverride : string.Empty;
+        string language = UiLanguages.Preference(preferences.LanguageOverride);
         return new(preferences.ShowInRunPredictionEntry || preferences.PersistentSearch, language,
             preferences.ShowInRunConsole, vertical, scale);
     }
@@ -34,13 +35,20 @@ internal sealed partial class SearchWorkspace
 {
     private const double PreferenceDebounceSeconds = 0.60;
     private UserPreferencesDocument _preferences;
-    private PredictorContextDocument _predictorContext;
+    private PredictorContextsDocument _predictorContext;
     private bool _preferencesDirty;
     internal bool PreferencesSaveFailed => _preferencesDirty && _documentFailures.ContainsKey("user_preferences.json");
     private bool _predictorContextDirty;
     private double _preferencesDirtyAge;
     private double _predictorContextDirtyAge;
     public PredictorContextDocument PredictorContext => _predictorContext;
+    internal PredictorContextDocument? PredictorFor(SeedSearchEnvironment environment) =>
+        environment == SeedSearchEnvironment.Ordinary ? _predictorContext.Ordinary : _predictorContext;
+
+    private PredictorContextDocument EditablePredictor(SeedSearchEnvironment environment) =>
+        environment == SeedSearchEnvironment.Ordinary
+            ? _predictorContext.Ordinary ??= new PredictorContextDocument()
+            : _predictorContext;
     public void FlushPredictorContext() => FlushDocument(ref _predictorContextDirty, ref _predictorContextDirtyAge, "predictor_context.json", _predictorContext);
     public void FlushPreferences()
     {
@@ -213,7 +221,7 @@ internal sealed partial class SearchWorkspace
     public void SetLanguageOverride(string language)
     {
         InitializeFeaturePreferences();
-        _preferences.LanguageOverride = language is "en" or "zh" ? language : string.Empty;
+        _preferences.LanguageOverride = UiLanguages.Preference(language);
         InRunFeaturePreferences.SetLanguage(_directory, _preferences.LanguageOverride);
         MarkPreferencesDirty();
         FlushPreferences();
@@ -274,36 +282,40 @@ internal sealed partial class SearchWorkspace
         AncientOptionConditionProfile conditions,
         string preferredOpeningRouteId,
         int? preferredOpeningChoiceSlotIndex,
-        string preferredRewardRouteGroupId)
+        string preferredRewardRouteGroupId,
+        SeedSearchEnvironment environment = SeedSearchEnvironment.Compatible)
     {
-        _predictorContext.Seed = seed?.Trim() ?? string.Empty;
-        _predictorContext.CharacterKey = characterKey.Serialized;
-        _predictorContext.Ascension = Math.Clamp(ascension, SeedPredictionInputLimits.MinimumAscension, SeedPredictionInputLimits.MaximumAscension);
-        _predictorContext.PlayersCount = Math.Clamp(playersCount, SeedPredictionInputLimits.MinimumPlayers, SeedPredictionInputLimits.MaximumPlayers);
-        _predictorContext.PlayerSlotIndex = Math.Clamp(playerSlotIndex, 0, Math.Max(0, _predictorContext.PlayersCount - 1));
+        var context = EditablePredictor(environment);
+        context.Seed = seed?.Trim() ?? string.Empty;
+        context.CharacterKey = characterKey.Serialized;
+        context.Ascension = Math.Clamp(ascension, SeedPredictionInputLimits.MinimumAscension, SeedPredictionInputLimits.MaximumAscension);
+        context.PlayersCount = Math.Clamp(playersCount, SeedPredictionInputLimits.MinimumPlayers, SeedPredictionInputLimits.MaximumPlayers);
+        context.PlayerSlotIndex = Math.Clamp(playerSlotIndex, 0, Math.Max(0, context.PlayersCount - 1));
         // Last-known Predictor display context only. A subsequent analysis still
         // captures fresh immutable Runtime Authority before prediction.
-        _predictorContext.AllCharacterCardPoolsUnlocked = allCharacterCardPoolsUnlocked;
-        _predictorContext.TezcataraHasBasicStrike = conditions.TezcataraHasBasicStrike;
-        _predictorContext.NonupeipeSwiftEnchantableAtLeast4 = conditions.NonupeipeSwiftEnchantableAtLeast4;
-        _predictorContext.TanxInstinctEnchantableAtLeast3 = conditions.TanxInstinctEnchantableAtLeast3;
-        _predictorContext.PaelGoopyDefendCardsAtLeast3 = conditions.PaelGoopyDefendCardsAtLeast3;
-        _predictorContext.PaelAllowLegionNoEventPet = conditions.PaelAllowLegionNoEventPet;
-        _predictorContext.PaelRemovableCardsAtLeast5 = conditions.PaelRemovableCardsAtLeast5;
-        _predictorContext.OrobasArchaicToothConditionMet = conditions.OrobasArchaicToothConditionMet;
-        _predictorContext.OrobasTouchOfOrobasConditionMet = conditions.OrobasTouchOfOrobasConditionMet;
-        _predictorContext.DarvAllowPandorasBoxRelicSet = conditions.DarvAllowPandorasBoxRelicSet;
-        _predictorContext.PreferredOpeningRouteId = preferredOpeningRouteId?.Trim() ?? string.Empty;
-        _predictorContext.PreferredOpeningChoiceSlotIndex = preferredOpeningChoiceSlotIndex ?? -1;
-        _predictorContext.PreferredRewardRouteGroupId = preferredRewardRouteGroupId?.Trim() ?? string.Empty;
+        context.AllCharacterCardPoolsUnlocked = allCharacterCardPoolsUnlocked;
+        context.TezcataraHasBasicStrike = conditions.TezcataraHasBasicStrike;
+        context.NonupeipeSwiftEnchantableAtLeast4 = conditions.NonupeipeSwiftEnchantableAtLeast4;
+        context.TanxInstinctEnchantableAtLeast3 = conditions.TanxInstinctEnchantableAtLeast3;
+        context.PaelGoopyDefendCardsAtLeast3 = conditions.PaelGoopyDefendCardsAtLeast3;
+        context.PaelAllowLegionNoEventPet = conditions.PaelAllowLegionNoEventPet;
+        context.PaelRemovableCardsAtLeast5 = conditions.PaelRemovableCardsAtLeast5;
+        context.OrobasArchaicToothConditionMet = conditions.OrobasArchaicToothConditionMet;
+        context.OrobasTouchOfOrobasConditionMet = conditions.OrobasTouchOfOrobasConditionMet;
+        context.DarvAllowPandorasBoxRelicSet = conditions.DarvAllowPandorasBoxRelicSet;
+        context.PreferredOpeningRouteId = preferredOpeningRouteId?.Trim() ?? string.Empty;
+        context.PreferredOpeningChoiceSlotIndex = preferredOpeningChoiceSlotIndex ?? -1;
+        context.PreferredRewardRouteGroupId = preferredRewardRouteGroupId?.Trim() ?? string.Empty;
         MarkPredictorContextDirty();
     }
 
-    internal void SavePredictorParty(SeedLibraryContext party, string seed, bool active)
+    internal void SavePredictorParty(SeedLibraryContext party, string seed, bool active,
+        SeedSearchEnvironment environment = SeedSearchEnvironment.Compatible)
     {
-        _predictorContext.Party = party;
-        _predictorContext.PartySeed = seed;
-        _predictorContext.PartyActive = active;
+        var context = EditablePredictor(environment);
+        context.Party = party;
+        context.PartySeed = seed;
+        context.PartyActive = active;
         MarkPredictorContextDirty();
     }
 
@@ -320,11 +332,16 @@ internal sealed partial class SearchWorkspace
             _preferences.SearchHistoryRange = MigrateRecordRange(_preferences.SearchHistoryRange);
             _preferences.RecordRangesUseRuleDefault = true;
         }
+        // Retired global switches must not silently bypass validation or reopen
+        // research. Result documents and saved conditions retain their own evidence.
+        _preferences.SkipExactValidation = false;
+        _preferences.ShowDeadSeedResearch = false;
+        _preferences.UseCompatibleSeedHash = false;
         _preferences.Appearance = null;
         _preferences.FontChoice = NormalizeFontChoice(_preferences.FontChoice);
         _preferences.SchemaVersion = SchemaVersion;
-        _preferences.Language = string.Equals(_preferences.Language, "zh", StringComparison.OrdinalIgnoreCase) ? "zh" :
-            string.Equals(_preferences.Language, "en", StringComparison.OrdinalIgnoreCase) ? "en" : string.Empty;
+        _preferences.Language = UiLanguages.Preference(_preferences.Language);
+        _preferences.LanguageOverride = UiLanguages.Preference(_preferences.LanguageOverride);
         _preferences.SearchMode = string.Equals(_preferences.SearchMode, "CPU", StringComparison.OrdinalIgnoreCase) ? "CPU" : "Auto";
         _preferences.GpuRootBatchSize = GpuRootBatchSizes.Normalize(_preferences.GpuRootBatchSize);
         _preferences.MapLossyGpuBatchSize = MapLossyPreferences.GpuBatchSize;
@@ -365,14 +382,20 @@ internal sealed partial class SearchWorkspace
 
     private void NormalizePredictorContext()
     {
-        _predictorContext.SchemaVersion = SchemaVersion;
-        _predictorContext.Ascension = Math.Clamp(_predictorContext.Ascension, SeedPredictionInputLimits.MinimumAscension, SeedPredictionInputLimits.MaximumAscension);
-        _predictorContext.PlayersCount = Math.Clamp(_predictorContext.PlayersCount, SeedPredictionInputLimits.MinimumPlayers, SeedPredictionInputLimits.MaximumPlayers);
-        _predictorContext.PlayerSlotIndex = Math.Clamp(_predictorContext.PlayerSlotIndex, 0, Math.Max(0, _predictorContext.PlayersCount - 1));
-        _predictorContext.Seed ??= string.Empty;
-        _predictorContext.PreferredOpeningRouteId ??= string.Empty;
-        if (_predictorContext.PreferredOpeningChoiceSlotIndex < -1)
-            _predictorContext.PreferredOpeningChoiceSlotIndex = -1;
-        _predictorContext.PreferredRewardRouteGroupId ??= string.Empty;
+        NormalizePredictorContext(_predictorContext);
+        if (_predictorContext.Ordinary is { } ordinary) NormalizePredictorContext(ordinary);
+    }
+
+    private static void NormalizePredictorContext(PredictorContextDocument context)
+    {
+        context.SchemaVersion = SchemaVersion;
+        context.Ascension = Math.Clamp(context.Ascension, SeedPredictionInputLimits.MinimumAscension, SeedPredictionInputLimits.MaximumAscension);
+        context.PlayersCount = Math.Clamp(context.PlayersCount, SeedPredictionInputLimits.MinimumPlayers, SeedPredictionInputLimits.MaximumPlayers);
+        context.PlayerSlotIndex = Math.Clamp(context.PlayerSlotIndex, 0, Math.Max(0, context.PlayersCount - 1));
+        context.Seed ??= string.Empty;
+        context.PreferredOpeningRouteId ??= string.Empty;
+        if (context.PreferredOpeningChoiceSlotIndex < -1)
+            context.PreferredOpeningChoiceSlotIndex = -1;
+        context.PreferredRewardRouteGroupId ??= string.Empty;
     }
 }

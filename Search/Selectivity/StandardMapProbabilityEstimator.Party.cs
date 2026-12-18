@@ -1,101 +1,99 @@
-using System.IO.Compression;
 using RolltheSpire2.Compatibility;
+using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Semantics;
 
 namespace RolltheSpire2.Search.Selectivity;
 
 internal static partial class StandardMapProbabilityEstimator
 {
-    private sealed record PairedMapSample(ulong Begin, ulong[][] Acts);
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<bool, PairedMapSample> PartySamples = new();
+    internal static bool CanCompareThresholds(CompiledSearch compiled, bool projected) =>
+        projected && StandardMapFamily.SupportsRequest(compiled) && compiled.NormalizedQuery.ElitePrefixResearch is null &&
+        compiled.NormalizedQuery.StandardMaps.Any(PairedMapCorpus.CanRelax) &&
+        UsesStandardLayout(compiled.Context) && compiled.Context.Authority.PlayersCount is >= 1 and <= 4 &&
+        (compiled.Context.Authority.PlayersCount > 1 ||
+            compiled.Context.Authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113);
+
+    internal static MapThresholdComparison? CompareThresholds(CompiledSearch compiled)
+    {
+        var query = compiled.NormalizedQuery;
+        bool projected = MapSampleBound.TryProjectDrawings(compiled.Context, query.StandardMapRoutes, out var drawings);
+        if (!CanCompareThresholds(compiled, projected))
+            return null;
+        var input = SearchSelectivityInput.From(compiled);
+        return ReadPairedSample(input, PairedLaw(input))?.CompareThresholds(query.StandardMaps, drawings);
+    }
 
     internal static JointSelectivityResult EstimateParty(SearchSelectivityInput input)
     {
-        var conditions = UnresolvedCounts(input, out bool impossible);
+        if (!StandardMapFamily.SupportsRequest(input.CompiledSearch))
+            return JointSelectivityResult.Unpriced("Probability.StandardMap.ActLayoutUnknown",
+                "The requested Act has no verified standard layout.", "No substitution by Act number.");
+        var conditions = UnresolvedCounts(input, out bool impossible, out bool projected);
         if (impossible) return ImpossibleCounts();
         if (input.CompiledSearch.NormalizedQuery.ElitePrefixResearch is not null)
             return JointSelectivityResult.Unpriced("Probability.ElitePrefixResearch.Unmodeled",
                 "No probability model is provided for the universal first-Elite research predicate.",
                 "The research predicate remains a Production Exact obligation.", ["ElitePrefixResearch:AllPathsPrefixJointMissing"]);
-        if (input.CompiledSearch.NormalizedQuery.StandardMapRoutes.Count > 0)
-            return JointSelectivityResult.Unpriced("Probability.StandardMap.Party.RouteSequenceJointMissing",
-                "The paired scalar corpus does not observe ordered route groups.",
-                "No scalar frequency substituted for the route predicate.", ["M.StandardMap:RouteSequenceJointMissing"]);
-        if (conditions.Length == 0) return JointSelectivityResult.Exact(1,
+        if (projected && conditions.Length == 0) return JointSelectivityResult.Exact(1,
             JointSelectivityCombinationMethod.SingleAuthorityTerm, "Probability.StandardMap.Party.Empty", "No map predicates.", "1");
-        if (!UsesSampledMapRules(input) ||
-            input.Authority.PlayersCount is < 2 or > 4 || !input.Authority.IsVanilla)
+        if (!UsesStandardLayout(input.CompiledSearch.Context) || input.Authority.PlayersCount is < 2 or > 4)
             return JointSelectivityResult.Unpriced("Probability.StandardMap.Party.CorpusContextMismatch",
-                "Paired corpus requires Beta111 vanilla standard multiplayer maps.", "No single-player corpus substitution.");
+                "Paired corpus requires standard multiplayer maps.", "No solo corpus substitution.");
+        if (!projected)
+            return JointSelectivityResult.Unpriced("Probability.StandardMap.Party.RouteSequenceJointMissing",
+                "The paired scalar corpus does not observe mixed route groups.",
+                "No scalar frequency substituted for the route predicate.", ["M.StandardMap:RouteSequenceJointMissing"]);
 
-        var sample = PartySamples.GetOrAdd(input.Ascension > 0, LoadPartySample);
-        int count = sample.Acts[0].Length, hits = 0;
-        // All conditions are evaluated on the same ordinal's three Final signatures.
-        // In particular, local maxima and total objectives are not independent factors.
-        for (int ordinal = 0; ordinal < count; ordinal++)
-        {
-            bool matches = true;
-            foreach (var condition in conditions)
-            {
-                int dimension = FinalDimension(condition.Metric);
-                int value = condition.Scope == 0
-                    ? sample.Acts.Sum(act => (int)(act[ordinal] >> (4 * dimension) & 15))
-                    : (int)(sample.Acts[condition.Scope - 1][ordinal] >> (4 * dimension) & 15);
-                if (condition.Comparison == StandardMapComparison.AtLeast ? value < condition.Value : value > condition.Value)
-                { matches = false; break; }
-            }
-            if (matches) hits++;
-        }
-        string evidence = $"PartyMap.PairedFinal.20260914;begin={sample.Begin};samples={count};hits={hits};swarming={input.Ascension > 0}";
-        string[] assumptions = [evidence, "ProspectiveContiguousCanonicalOrdinals;NoOutcomeSelection;NotUnbiasedGlobalSample",
-            "AllMapPredicates=SameOrdinalJointCount;SharedMapPaidOnce", "MapAndOtherFamilies=AssumedIndependent",
+        return EstimatePaired(input, conditions);
+    }
+
+    private static JointSelectivityResult EstimatePaired(SearchSelectivityInput input,
+        MapSampleBound[] conditions, JointSelectivityResult? baseline = null)
+    {
+        bool party = input.Authority.PlayersCount > 1;
+        string law = PairedLaw(input);
+        string code = party ? "Probability.StandardMap.Party." : "Probability.StandardMap.";
+        var sample = ReadPairedSample(input, law);
+        JointSelectivityResult Missing(string reason, string note, IReadOnlyList<string> assumptions) =>
+            JointSelectivityResult.Partial(code + reason, note, "No empirical zero is an impossibility proof.",
+                baseline?.KnownComponents ?? [], [..baseline?.UnknownComponents ?? [], "M.StandardMap:" + reason],
+                assumptions: assumptions);
+        if (sample is null)
+            return Missing("CorpusUnavailable", "Paired map evidence unavailable.", baseline?.Assumptions ?? []);
+
+        int hits = sample.CountMatches(conditions), count = sample.Count;
+        string evidence = $"Map.PairedFinal.{law};begin={sample.Begin};samples={count};hits={hits}";
+        string[] facts = [evidence, "ContiguousCanonicalOrdinals;NoOutcomeSelection;NotUnbiasedGlobalSample",
+            "AllMapPredicates=SameSeedJointCount;SharedMapPaidOnce;SeparateExtremaMayUseDifferentPaths",
             "EmpiricalFrequencyNotFiniteSeedProof;ZeroHitsNotImpossibility", "StandardPreHookMap;MP2To4ShareLaw"];
-        if (hits == 0) return JointSelectivityResult.Unpriced("Probability.StandardMap.Party.NoObservedHits",
-            evidence, "No observed conjunction in the paired corpus; no zero-probability claim.",
-            ["M.StandardMap:NoObservedHits"], assumptions: assumptions);
+        string[] assumptions = [..baseline?.Assumptions ?? [], ..facts, "MapAndOtherFamilies=AssumedIndependent"];
+        if (hits == 0)
+            return Missing("NoObservedHits", evidence, assumptions) with { MapSample = (0, count) };
+
         double probability = (double)hits / count;
-        var component = new JointSelectivityComponent("M.StandardMap", "Shared map query", "QueryRoot", probability,
-            evidence, JointSelectivityCombinationMethod.SingleAuthorityTerm, SearchSelectivityDependencyClass.StructuralDependence,
-            true, true, "All same-Act and cross-Act conditions share one paired sample.", assumptions);
-        return JointSelectivityResult.Exact(probability, JointSelectivityCombinationMethod.SingleAuthorityTerm,
-            "Probability.StandardMap.Party.PairedEmpirical", evidence, "Joint hits / paired roots; counted once for the party.",
-            components: [component], assumptions: assumptions) with { Confidence = SearchSelectivityConfidence.Low, ExactlyImpossible = false };
+        var component = new JointSelectivityComponent("M.StandardMap", party ? "Shared map query" : "Map query",
+            "QueryRoot", probability, evidence, JointSelectivityCombinationMethod.SingleAuthorityTerm,
+            SearchSelectivityDependencyClass.StructuralDependence, true, true,
+            "Same-Act and cross-Act predicates share one paired sample.", facts);
+        JointSelectivityComponent[] known = [..baseline?.KnownComponents ?? [], component];
+        if (baseline is { Probability: null })
+            return JointSelectivityResult.Partial(code + "RemainderUnknown", evidence,
+                "Other predicates remain unresolved.", known, baseline.UnknownComponents, assumptions: assumptions)
+                with { MapSample = (hits, count) };
+        bool mapOnly = baseline is null or { EvidenceCode: "Joint.NoPredicates" };
+        return JointSelectivityResult.Exact(probability * (baseline?.Probability ?? 1),
+            mapOnly ? JointSelectivityCombinationMethod.SingleAuthorityTerm : JointSelectivityCombinationMethod.IndependentProduct,
+            code + "PairedEmpirical", evidence, mapOnly ? "Joint hits / paired seeds." :
+                "Joint hits / paired seeds × non-map probability, assuming independence.",
+            components: known, assumptions: assumptions, dependencyCoverage: "PairedMapsAcrossActs")
+            with { Confidence = SearchSelectivityConfidence.Low, ExactlyImpossible = false, MapSample = (hits, count) };
     }
 
-    private static int FinalDimension(StandardMapMetric metric) => metric switch
-    {
-        StandardMapMetric.GuaranteedMonster => 0, StandardMapMetric.GuaranteedElite => 1,
-        StandardMapMetric.GuaranteedRest => 2, StandardMapMetric.GuaranteedUnknown => 4,
-        StandardMapMetric.ForcedMonsterPrefix => 5, StandardMapMetric.ReachableMaxMonster => 6,
-        StandardMapMetric.ReachableMaxElite => 7, StandardMapMetric.ReachableMaxRest => 8,
-        StandardMapMetric.ReachableMaxUnknown => 10, _ => throw new ArgumentOutOfRangeException(nameof(metric))
-    };
+    private static string PairedLaw(SearchSelectivityInput input) =>
+        (input.Authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113 ? "113-" : "110-") +
+        (input.Authority.PlayersCount > 1 ? "mp-" : "sp-") + (input.Ascension > 0 ? "swarming" : "a0");
 
-    private static PairedMapSample LoadPartySample(bool swarming)
-    {
-        var signatures = new ulong[3][]; ulong? begin = null; int? count = null;
-        for (int act = 0; act < 3; act++)
-        {
-            string law = new[] { "Overgrowth", "Hive", "Glory" }[act] + (swarming ? "-swarming" : "-a0");
-            using var source = typeof(StandardMapProbabilityEstimator).Assembly.GetManifestResourceStream(
-                "RolltheSpire2.MapEvidence.MP-" + law + ".signatures.gz") ?? throw new InvalidDataException("PartyMapCorpusMissing:" + law);
-            using var gzip = new GZipStream(source, CompressionMode.Decompress);
-            using var reader = new BinaryReader(gzip);
-            if (reader.ReadInt32() != 0x4d505331 || !reader.ReadBoolean() || reader.ReadString() != law)
-                throw new InvalidDataException("PartyMapCorpusContext:" + law);
-            ulong start = reader.ReadUInt64(); int n = reader.ReadInt32();
-            if (n != 65536 || start != 1146000000000UL || begin.HasValue && (begin != start || count != n))
-                throw new InvalidDataException("PartyMapCorpusPairing:" + law);
-            begin = start; count = n; signatures[act] = new ulong[n];
-            for (int i = 0; i < n; i++)
-            {
-                ulong final = reader.ReadUInt64();
-                if (final >> 44 != 0) throw new InvalidDataException("PartyMapCorpusSignature:" + law);
-                signatures[act][i] = final;
-                _ = reader.ReadByte(); // Historical lossy FastMask is not probability evidence.
-            }
-            if (reader.BaseStream.ReadByte() != -1) throw new InvalidDataException("PartyMapCorpusTrailingBytes:" + law);
-        }
-        return new(begin!.Value, signatures);
-    }
+    private static PairedMapCorpus? ReadPairedSample(SearchSelectivityInput input, string law) =>
+        FamilyAuxiliaryEvidence.Read<PairedMapCorpus?>(nameof(StandardMapProbabilityEstimator),
+            "PairedSample:" + law, () => PairedMapCorpus.Load(law), null, input.CompiledSearch.SemanticFingerprint);
 }

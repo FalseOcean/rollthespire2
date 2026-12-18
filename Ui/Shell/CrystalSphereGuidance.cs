@@ -88,15 +88,7 @@ internal sealed partial class CrystalSphereGuidance : Control
         _player=CrystalSphereLiveCapture.CurrentPlayer(run);
         if(source.Context.Crystal is { } captured && captured.PlayerNetId!=_player.NetId)
             throw new InvalidOperationException("CrystalPlayerMismatch");
-        _prefixes.Add(source);
-        var replay = PredictorRun.FromCrystal(source);
-        foreach (var step in solution.Steps)
-        {
-            if (replay.Submit(replay.Request!, new SelectCrystalTool(step.Tool)) != PredictorInputResult.Accepted ||
-                replay.Submit(replay.Request!, new RevealCrystalCell(step.X, step.Y)) != PredictorInputResult.Accepted)
-                throw new InvalidOperationException("CrystalGuideInvalidWitness");
-            _prefixes.Add(replay.ExportCrystal());
-        }
+        _prefixes.AddRange(PredictorRun.CrystalGuidePrefixes(source, solution.Steps));
         ApplyLanguage(UiLanguagePreferences.LanguageCode);
         _banner = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
         AddChild(_banner);

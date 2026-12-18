@@ -107,7 +107,7 @@ internal static partial class PartyPhase1Checks
             // native room, payment or reveal. The existing verified witness is
             // replayed only once during initialization, just as in production.
             LocalContext.NetId=crystalRun.Players[0].NetId;
-            ((List<EventModel>)typeof(EventSynchronizer).GetField("_events",flags)!.GetValue(sync)!).Add(liveEvent);
+            NativeGameFixture.SetEvents(sync, liveEvent);
             syncProperty.SetValue(RunManager.Instance,sync);
             crystalRun.PushRoom(new EventRoom(ModelDb.Event<MegaCrit.Sts2.Core.Models.Events.CrystalSphere>()));
             string Signature()=>JsonSerializer.Serialize(new { rng=crystalRun.Rng.ToSerializable(),

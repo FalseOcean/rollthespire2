@@ -108,6 +108,7 @@ internal static class CustomRunSearchChecks
                     Conditions = SearchQuery.Empty with { CustomOpeningCardGoals = [new("SPECIALIZED", false, [new(opening[i], 15)])],
                         CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [rewards[i]]) }
                 }).ToArray() } };
+        CheckOpeningCpuTwins(both, Prepare, input);
         var joint = ProductionExactSearchEvaluator.EvaluateCandidate(Prepare(both).Model, input);
         var shelf = SearchQuery.Empty with { RelicShopSequenceConditions =
             [new(1, CombatRewardSequenceOrderMode.Ordered, [new ModelKey("RELIC", "BELT_BUCKLE")])] };
@@ -140,11 +141,27 @@ internal static class CustomRunSearchChecks
                 "first-run uncertainty affects only the ordinary question-room prefilter");
         }
         CheckModifiedFilters(draft, Prepare, runtime.Profile);
+        CheckOpeningCpuSelection(draft, Prepare, input);
         var mixedParty = both.ForNewSearch();
         mixedParty = mixedParty with { Query = mixedParty.Query with { Players = mixedParty.Query.Players.Select(p => p with
             { Conditions = p.Conditions with { RelicShopSequenceConditions = shelf.RelicShopSequenceConditions } }).ToArray() } };
         var mixedRequest = Prepare(mixedParty);
         var mixedBodies = FamilyExecutionCoordinator.CreateRegisteredFamilies(mixedRequest, true, true);
+        foreach (var (hasDevice, hasInt64) in new[] { (false, false), (true, false) })
+        {
+            var openingCpu = FamilyExecutionCoordinator.CreateRegisteredFamilies(mixedRequest, hasDevice, true, hasInt64)
+                .Single(body => body.FamilyId == CustomOpeningCardFilter.Id);
+            Check(!openingCpu.UsesGpu && openingCpu.SmallTailCpuMatcher!(input.RootHash),
+                "Custom opening CPU preserves both native Specialized awards after Draft without an Int64 device");
+            foreach (ulong ordinal in Enumerable.Range(0, 32).Select(i => (ulong)i))
+            {
+                var sample = TrustedRootHashInput.FromCanonicalSeed(runtime.Profile, Beta110SeedCodec.FormatOrdinal(ordinal));
+                var expected = mixedRequest.Model.CompiledSearch.Context.Party!.Players.All(seat =>
+                    CustomOpeningSearch.ForSeat(seat, both.Query.Players[seat.PlayerSlotIndex].Conditions with { CombatCardRewards = null },
+                        both.Query.CustomRun!, sample, true, default).Disposition == SearchDisposition.Match);
+                Check(openingCpu.SmallTailCpuMatcher!(sample.RootHash) == expected, "CPU seat rewards match isolated opening replay");
+            }
+        }
         var specializedPass = mixedBodies.Single(f => f.FamilyId == CustomOpeningCardFilter.Id)
             .ResolveSurvival(new HashSet<string>()).SurvivalProbability;
         double expectedPass = 1;
@@ -190,11 +207,20 @@ internal static class CustomRunSearchChecks
         Check(firstShop is > 0 && wideShop > firstShop && narrowShop is > 0 && narrowShop < wideShop,
             $"native ordinary shop windows: first={firstShop}, wide={wideShop}, narrow={narrowShop}");
         var mapQuery = SearchQuery.Empty with { StandardMaps = [new(1, StandardMapMetric.GuaranteedRest, StandardMapComparison.AtLeast, 2)] };
-        Check(Total(mapQuery) == null, "current layout does not use obsolete map statistics");
+        Check(Total(mapQuery) == 8805d / 49152, "current layout uses the paired solo A0 corpus");
         var mapAndShop = SearchCompiler.Compile(mapQuery with { MerchantRelicConditions = [new(1,1,marbles)] }, soloContext);
         var mapFull = JointSelectivityEstimator.EstimateQuery(SearchSelectivityInput.From(mapAndShop));
-        Check(mapFull.Probability == null && PartialQueryProbability.Estimate(mapAndShop, mapFull) == firstShop,
-            "unknown current map keeps the normal shop probability");
+        Check(mapFull.Probability is { } mapWithShop && Math.Abs(mapWithShop - firstShop!.Value * 8805d / 49152) < 1e-12,
+            "modern paired map probability combines once with the normal shop");
+        var drawn = SearchCompiler.Compile(mapAndShop.NormalizedQuery with { StandardMaps = [],
+            StandardMapRoutes = [new(1, [new([StandardMapRoomType.Elite]), new([StandardMapRoomType.Shop])])] }, soloContext);
+        var partial = JointSelectivityEstimator.EstimateQuery(SearchSelectivityInput.From(drawn));
+        Check(partial.Probability == null && PartialQueryProbability.Estimate(drawn, partial) == firstShop,
+            "an unmodeled drawn route preserves the normal shop probability");
+        var shops = Total(mapAndShop.NormalizedQuery with { StandardMaps = [],
+            StandardMapRoutes = [new(2, [new(Enumerable.Repeat(StandardMapRoomType.Shop, 3).ToArray())])] });
+        Check(shops is { } p && Math.Abs(p - firstShop!.Value * 5574 / 49152) < 1e-12,
+            "three drawn shops are a map observation independent of the first inventory");
         int observed = 0;
         for (int i = 0; i < 4096; i++)
         {
@@ -269,8 +295,115 @@ internal static class CustomRunSearchChecks
         var stale = SearchPreparationCompiler.Compile((combined with { Query = combined.Query with {
             CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [rewards[0]]) } }).Compile(runtime, out _), new(seed, 1, 1, 1));
         Check(!stale.Success && stale.Issue.Contains("VintageReplacesCards"), "stale positive card requirement rejected before scanning");
+        CombatCardExclusionSearchCondition AnyOffered(params ModelKey[] cards) =>
+            new(1, cards) { Mode = CombatCardCollectionMode.AnyOffered };
+        var vintage = combined with { Query = combined.Query with {
+            CustomRun = new("Standard", [new("VINTAGE")]), CombatCardExclusion = AnyOffered(rewards[0]) } };
+        var replaced = SearchPreparationCompiler.Compile(vintage.ForNewSearch().Compile(runtime, out _), new(seed, 1, 1, 1));
+        Check(!replaced.Success && replaced.Issue.Contains("VintageReplacesCards"),
+            "no card in the original generated group is visible after Vintage");
+        foreach (var mode in new[] { CombatCardCollectionMode.Blacklist, CombatCardCollectionMode.Whitelist })
+        {
+            var vacuous = vintage with { Query = vintage.Query with {
+                CombatCardExclusion = vintage.Query.CombatCardExclusion! with { Mode = mode } } };
+            Check(ProductionExactSearchEvaluator.EvaluateCandidate(Prepare(vacuous).Model, input).IsMatch,
+                "no visible Vintage offers continue to satisfy " + mode);
+        }
+        var missing = new ModelKey("CARD", "RT2_MISSING_OFFER");
+        var offered = both with { Query = both.Query with { StandardMaps = [],
+            CustomRun = new("Standard", both.Query.CustomRun!.Modifiers.Where(m => m.Id != "BIG_GAME_HUNTER").ToArray()),
+            Players = both.Query.Players.Select(p => p with { Conditions = p.Conditions with {
+                CombatCardRewards = null, CombatCardExclusion = AnyOffered(rewards[p.Slot], missing) } }).ToArray() } };
+        Check(ProductionExactSearchEvaluator.EvaluateCandidate(Prepare(offered.ForNewSearch()).Model, input).IsMatch,
+            "both seats keep their actual first offer alongside a missing identity and custom opening goals");
+        var wrongSeat = offered with { Query = offered.Query with { Players = offered.Query.Players.Select(p => p.Slot == 0 ? p :
+            p with { Conditions = p.Conditions with { CombatCardExclusion = AnyOffered(rewards[0]) } }).ToArray() } };
+        Check(ProductionExactSearchEvaluator.EvaluateCandidate(Prepare(wrongSeat).Model, input).Evaluation.Disposition == SearchDisposition.NoMatch,
+            "a custom P2 collection cannot claim the actual P1 offer");
         Console.WriteLine($"CUSTOM_RUN_SEARCH_PASS seed={seed}; firstRelic={relic}; potion={positive.Query.CombatPotionRewards!.Slots[0].Requirement}; map=Act1ReachableElite; party={opening[0]}+{rewards[0]}/{opening[1]}+{rewards[1]}; sharedPreset=true");
         return 0;
+    }
+
+    private static void CheckOpeningCpuTwins(WorkbenchSearchDraft partyDraft, Func<WorkbenchSearchDraft, PreparedSearch> prepare,
+        TrustedRootHashInput input)
+    {
+        var twins = partyDraft with { Players = partyDraft.Players!.Select(p => p with { Character = partyDraft.Character }).ToArray() };
+        var party = prepare(twins).Model.CompiledSearch.Context.Party!;
+        var config = twins.Query.CustomRun!;
+        var awards = party.Players.Select(seat =>
+        {
+            var groups = CustomOpeningSearch.Preview(seat, config, input, true).Groups;
+            return new[] { "SPECIALIZED", "ALL_STAR" }.Select(source =>
+            {
+                var group = groups.First(g => g.Source == source);
+                return new CustomOpeningCardGoal(source, false, [new(group.Cards[0].Key, group.Copies)]);
+            }).ToArray();
+        }).ToArray();
+        Check(awards[0][0].Cards[0].Card != awards[1][0].Cards[0].Card, "the same character draws different native Specialized identities by seat");
+        foreach (bool swap in new[] { false, true })
+        {
+            var query = SearchQuery.Empty with { CustomRun = config, Players = twins.Query.Players.Select(p => p with {
+                Conditions = SearchQuery.Empty with { CustomOpeningCardGoals = awards[swap ? 1 - p.Slot : p.Slot] } }).ToArray() };
+            var request = prepare(twins with { Query = query });
+            var cpu = FamilyExecutionCoordinator.CreateRegisteredFamilies(request, false).Single(b => b.FamilyId == CustomOpeningCardFilter.Id);
+            Check(cpu.SmallTailCpuMatcher!(input.RootHash) == !swap &&
+                ProductionExactSearchEvaluator.EvaluateCandidate(request.Model, input).IsMatch == !swap,
+                "both identical characters retain the Specialized and All Star awards on their own reward streams");
+        }
+    }
+
+    private static void CheckOpeningCpuSelection(WorkbenchSearchDraft draft, Func<WorkbenchSearchDraft, PreparedSearch> prepare,
+        TrustedRootHashInput input)
+    {
+        foreach (string source in new[] { "DRAFT", "SEALED_DECK" })
+        {
+            var config = new CustomRunSearchConfig("Standard", [new(source)]);
+            var opening = draft with { Query = SearchQuery.Empty with { CustomRun = config,
+                CustomOpeningCardGoals = [new(source, false, [], MinimumRare: 1)] } };
+            var authority = prepare(opening).Model.Authority;
+            var groups = CustomOpeningSearch.Preview(authority, config, input, true).Groups;
+            // Take a reachable set of ten. Duplicate identities need as many different Draft rounds as their count.
+            var picked = groups.SelectMany(g => g.Cards.Take(g.Picks)).ToArray();
+            Check(picked.Length == 10, source + " native opening draw count");
+            var goals = picked.GroupBy(c => c.Key).Select(g => new CustomOpeningCardMinimum(g.Key, g.Count())).ToArray();
+            var query = opening.Query with { CustomOpeningCardGoals = [new(source, false, goals)] };
+            var model = prepare(opening with { Query = query });
+            var filter = FamilyExecutionCoordinator.CreateRegisteredFamilies(model, false).Single(b => b.FamilyId == CustomOpeningCardFilter.Id);
+            var matches = filter.SmallTailCpuMatcher!;
+            Check(matches(input.RootHash), source + " resolves a positive ten-pick assignment");
+            if (source == "DRAFT")
+            {
+                foreach (var sample in new[] { input, TrustedRootHashInput.FromCanonicalSeed(
+                    RolltheSpire2.Compatibility.Beta111Profile.Instance, "000000000002") })
+                {
+                    var offers = CustomOpeningSearch.Preview(authority, config, sample, true).Groups;
+                    var target = offers[0].Cards[1].Key;
+                    foreach (bool displayed in new[] { false, true })
+                    {
+                        var one = query with { CustomOpeningCardGoals = [new(source, displayed, [new(target, 1)])] };
+                        var check = CustomOpeningSearch.ForSeat(authority, one, config, sample, true, default);
+                        var evidence = check.Evidence.Where(e => e.Code == "CustomRun.OpeningGroup").ToArray();
+                        Check(check.Disposition == SearchDisposition.Match && evidence.Length == offers.Count,
+                            "Draft returns a witness for every round on both seeds");
+                        for (int i = 0; i < offers.Count; i++)
+                        {
+                            var offered = offers[i].Cards;
+                            var expectedPick = i == 0 && !displayed ? target : offered[0].Key;
+                            Check(evidence[i].OrderedOptionKeys!.SequenceEqual(offered.Select(c => c.Key)) &&
+                                evidence[i].AcquisitionOrder!.SequenceEqual([expectedPick]),
+                                "Draft preserves the ordered offer and the first legal pick after the acquisition is satisfied");
+                        }
+                    }
+                }
+            }
+            foreach (ulong ordinal in Enumerable.Range(0, 48).Select(i => (ulong)i))
+            {
+                var sample = TrustedRootHashInput.FromCanonicalSeed(RolltheSpire2.Compatibility.Beta111Profile.Instance,
+                    Beta110SeedCodec.FormatOrdinal(ordinal));
+                bool exact = CustomOpeningSearch.ForSeat(authority, query, config, sample, true, default).Disposition == SearchDisposition.Match;
+                Check(matches(sample.RootHash) == exact, source + " full legal assignment agrees with opening replay");
+            }
+        }
     }
 
     private static void CheckModifiedFilters(WorkbenchSearchDraft draft, Func<WorkbenchSearchDraft, PreparedSearch> prepare,

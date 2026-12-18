@@ -59,9 +59,9 @@ internal static class RelicWorkEstimate
     // Probability that at least one of the issued lanes still needs each draw.
     // In the ordinary bag no required entry may freeze outside FirstN. An
     // ordered Shop survivor must instead have drawn exactly the next identity.
-    internal static double PrefixDraws(int length, int limit, int required, bool orderedShop, int lanes)
+    internal static double PrefixDraws(int length, int limit, int required, bool orderedShop, int lanes, double reach = 1)
     {
-        double reach = 1, draws = 0;
+        double draws = 0;
         for (int i = 0; i < limit; i++)
         {
             draws += lanes == 1 ? reach : 1 - Math.Pow(1 - reach, lanes);
@@ -73,9 +73,10 @@ internal static class RelicWorkEstimate
 
     internal static FamilyPhysicalQuote? Ordinary(RelicFamilyPlan plan,
         FamilyPhysicalQuoteRequest geometry, FamilyExpectedFilteringCostProjection? expected,
-        bool cpu, int workers = 1, bool referenceMatcher = false, int? preparedOrderedShop = null)
+        bool cpu, int workers = 1, bool referenceMatcher = false, int? preparedOrderedShop = null,
+        RelicShopPosition? shopPosition = null)
     {
-        double shuffle = 0, tracked = 0;
+        double shuffle = 0, tracked = 0, activeOrdinarySteps = 0;
         int last = Math.Min(plan.LastRequiredBucket, plan.Pool.BucketCount - 1);
         for (int bucket = 0; bucket <= last; bucket++)
         {
@@ -83,7 +84,10 @@ internal static class RelicWorkEstimate
             shuffle += steps;
             int lane = plan.Pool.BucketKinds[bucket] - 1;
             if (plan.Pool.BucketScopes[bucket] == 1 && lane >= 0 && lane < 3)
+            {
                 tracked += steps * plan.TrackedCountsByLane[lane];
+                if (plan.TrackedCountsByLane[lane] != 0) activeOrdinarySteps += steps;
+            }
         }
         double probes = plan.Predicates.Sum(p => (double)p.AnyCount + p.AllCount + p.BanCount);
         double shopDepth = plan.ShopPredicates.Select(p => (double)p.Count)
@@ -125,6 +129,22 @@ internal static class RelicWorkEstimate
             ns = (geometry.CompactInput ? CompactTrackedBase : .09) + .006 * (last + 1) + .018 * issued;
             workClass = directShop ? "R.OrderedShopDraws" : "R.RequiredPrefixMask";
             basis = FormattableString.Invariant($"ParentDraws={last + 1};ChildForks=1;IssuedPrefixDraws32={issued:G9};NoPerEntryPermutation;Reference=ModernPrefix4060");
+        }
+        else if (shopPosition is not null)
+        {
+            double waveReach = 1 - Math.Pow(1 - shopPosition.Survival, 32);
+            int parentDraws = shopPosition.Bucket + 1;
+            double ordinaryNs = tracked > 0 ? waveReach * (.006 * (last + 1) + .00254 * activeOrdinarySteps + .0101 * tracked) : 0;
+            if (shopPosition.Prefix is { } prefix)
+            {
+                parentDraws = Math.Max(shopPosition.Bucket, prefix.Bucket) + 1;
+                double issued = PrefixDraws(prefix.Length, prefix.Length - prefix.Depth,
+                    System.Numerics.BitOperations.PopCount(prefix.Mask), false, 32, shopPosition.Survival);
+                ordinaryNs = .018 * issued;
+            }
+            ns = (geometry.CompactInput ? CompactTrackedBase : .09) + .006 * parentDraws + .018 * shopPosition.Depth + ordinaryNs;
+            workClass = shopPosition.Prefix is null ? "R.SingleShopPosition" : "R.ShopPositionAndRequiredPrefix";
+            basis = FormattableString.Invariant($"ParentDraws={parentDraws};ShopPositionDraws={shopPosition.Depth};OrdinaryWaveReach={waveReach:G9};Reference=ModernPrefix4060");
         }
         var quote = FamilyCoarsePricing.Gpu("R.Relic", workClass, ns, RelicFamilyGpuExecutor.Capacity, geometry, basis, 390);
         // Retain the existing compact underfill envelope separately from the

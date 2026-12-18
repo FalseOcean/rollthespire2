@@ -27,12 +27,13 @@ internal sealed partial class WorkspaceShell
 
     private void BuildFontSettings(VBoxContainer controls)
     {
-        _fontChoice = new() { Name = "SettingsFontChoice", CustomMinimumSize = new(360, 44), FitToLongestItem = false };
+        _fontChoice = new() { Name = "SettingsFontChoice", CustomMinimumSize = new(310, 44), FitToLongestItem = false };
         foreach (var choice in FontChoices) _fontChoice.AddItem(choice);
         _fontChoice.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
-        MainPanelTheme.ApplyOptionButton(_fontChoice); _fontChoice.AddThemeFontSizeOverride("font_size", 18);
+        StyleSettingChoice(_fontChoice);
         controls.AddChild(_fontChoice);
         _fontFeedback = SettingsLabel("settings.font.sample", 18, wrap: true);
+        _fontFeedback.CustomMinimumSize = new(310, 0);
         controls.AddChild(_fontFeedback);
         _fontChoice.ItemSelected += index =>
         {

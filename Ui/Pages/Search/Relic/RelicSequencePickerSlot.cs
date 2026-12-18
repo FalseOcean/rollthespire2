@@ -14,7 +14,6 @@ internal sealed partial class RelicSequencePickerSlot : Button
     private const float IconSize = 42f;
 
     private readonly IGameIconResolver _icons;
-    private readonly AnchoredTooltipHost _tooltipHost;
     private readonly TextureRect _icon;
     private readonly Label _missing;
     private readonly Label _name;
@@ -22,12 +21,9 @@ internal sealed partial class RelicSequencePickerSlot : Button
     private ModelKey? _selectedKey;
     private string _emptyText = string.Empty;
 
-    public RelicSequencePickerSlot(
-        IGameIconResolver icons,
-        AnchoredTooltipHost tooltipHost)
+    public RelicSequencePickerSlot(IGameIconResolver icons)
     {
         _icons = icons;
-        _tooltipHost = tooltipHost;
         CustomMinimumSize = new Vector2(SlotWidth, SlotHeight);
         SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
         SizeFlagsVertical = Control.SizeFlags.ShrinkCenter;
@@ -89,9 +85,6 @@ internal sealed partial class RelicSequencePickerSlot : Button
         margin.AddChild(row);
         AddChild(margin);
 
-        MouseEntered += ShowTooltip;
-        MouseExited += () => _tooltipHost.Dismiss(this);
-        TreeExiting += () => _tooltipHost.Dismiss(this);
         RefreshVisual();
     }
 
@@ -108,7 +101,6 @@ internal sealed partial class RelicSequencePickerSlot : Button
 
     public void SetSelection(ModelKey? key, bool notify)
     {
-        _tooltipHost.Dismiss(this);
         _selectedKey = key is { IsValid: true } ? key : null;
         RefreshVisual();
         if (notify)
@@ -126,6 +118,7 @@ internal sealed partial class RelicSequencePickerSlot : Button
             _missing.Text = "＋";
             _missing.Visible = true;
             _name.Text = _emptyText;
+            UiTooltip.Set(this, string.Empty);
             return;
         }
 
@@ -137,17 +130,6 @@ internal sealed partial class RelicSequencePickerSlot : Button
         _missing.Text = descriptor.Texture is null ? "?" : string.Empty;
         _missing.Visible = descriptor.Texture is null;
         _name.Text = displayName;
-    }
-
-    private void ShowTooltip()
-    {
-        if (!_selectedKey.HasValue)
-        {
-            return;
-        }
-
-        ModelKey key = _selectedKey.Value;
-        string displayName = _names?.Resolve(key, GameContentKind.Relic) ?? key.Entry;
-        _tooltipHost.ShowFor(this, key, displayName);
+        UiTooltip.BindItem(this, key, GameContentKind.Relic, displayName);
     }
 }

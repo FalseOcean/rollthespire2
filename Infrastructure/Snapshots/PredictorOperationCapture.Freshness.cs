@@ -57,8 +57,8 @@ internal static partial class PredictorOperationCapture
             var native = MegaCrit.Sts2.Core.Models.ModelDb.GetById<MegaCrit.Sts2.Core.Models.CardPoolModel>(
                 new(pool.Key.Category, pool.Key.Entry));
             if (!native.IsCanonical || native.GetType().Assembly != typeof(MegaCrit.Sts2.Core.Models.CardModel).Assembly) return null;
-            var cards = captured ? pool.Cards : native.GetUnlockedCards(player.UnlockState,
-                ((IRunState)run).CardMultiplayerConstraint).Select(Key).ToImmutableArray();
+            var cards = captured ? pool.Cards : CardFactoryPools.ForRun(run, native.GetUnlockedCards(player.UnlockState,
+                ((IRunState)run).CardMultiplayerConstraint)).Select(Key).ToImmutableArray();
             if (!captured && timing != null) timing.DirectPoolReads++;
             pools.Add(new(pool.Key, ContentId(native), cards));
         }
@@ -111,7 +111,8 @@ internal static partial class PredictorOperationCapture
         RuntimeSnapshotThreadGuard.RequireMainThread();
         var player = LocalContext.GetMe(run) ?? throw new InvalidOperationException("OperationLocalPlayerMissing");
         return OperationStamp(NativeStamp(run, player, root, semanticProfile == RngSemanticProfileId.Modern113),
-            CaptureScene(run, player, catalog, root, semanticProfile, shopEntryId), ReadKaleidoscopeSources(run, player));
+            CaptureScene(run, player, catalog, root, semanticProfile, shopEntryId), ReadKaleidoscopeSources(run, player),
+            ActiveBonesPool(run, player));
     }
 
     // A cheap observation check for the active Neow hover, not a replacement for
@@ -122,6 +123,7 @@ internal static partial class PredictorOperationCapture
         RuntimeSnapshotThreadGuard.RequireMainThread();
         var player = LocalContext.GetMe(run) ?? throw new InvalidOperationException("OperationLocalPlayerMissing");
         return OperationStamp(NativeStamp(run, player, root, captureSort: TryNonCombatGeneration(player) is not null),
-            PredictorOperationAncientCapture.Capture(run, neow, catalog, root), ReadKaleidoscopeSources(run, player));
+            PredictorOperationAncientCapture.Capture(run, neow, catalog, root), ReadKaleidoscopeSources(run, player),
+            ActiveBonesPool(run, player));
     }
 }

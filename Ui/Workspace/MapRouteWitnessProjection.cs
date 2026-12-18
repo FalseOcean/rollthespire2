@@ -49,6 +49,9 @@ internal static class MapRouteWitnessProjection
         var used = new HashSet<MapPosition>();
         foreach (string group in witness.OutcomeId.Split('|'))
         {
+            // Exact preserves empty authored groups for alignment. They
+            // consume no rooms and cannot serve as the entire witness.
+            if (group == "[]") continue;
             if (group.Length < 3 || group[0] != '[' || group[^1] != ']')
                 throw new FormatException("MapWitness.GroupFormatInvalid");
             var positions = Positions(group[1..^1]);
@@ -57,7 +60,28 @@ internal static class MapRouteWitnessProjection
                 throw new FormatException("MapWitness.GroupOutsideRouteOrReused");
             last = indices.Max();
         }
+        if (used.Count == 0) throw new FormatException("MapWitness.GroupFormatInvalid");
         return path;
+    }
+
+    internal static bool MatchesPlanningMap(MapPrediction witness, MapPrediction planning)
+    {
+        // Search represents the first Act's standard map with Overgrowth.
+        // Underdocks can use those coordinates if its actual planning graph agrees.
+        bool sameAct = witness.Act == planning.Act || witness.ActIndex == 0 &&
+            witness.Act == new ModelKey("ACT", "OVERGROWTH") && planning.Act == new ModelKey("ACT", "UNDERDOCKS");
+        if (!sameAct || !string.Equals(witness.Seed, planning.Seed, StringComparison.OrdinalIgnoreCase) ||
+            witness.ActIndex != planning.ActIndex || witness.Columns != planning.Columns ||
+            witness.Points.Count != planning.Points.Count)
+            return false;
+
+        static IEnumerable<MapPosition> Ordered(IEnumerable<MapPosition> positions) =>
+            positions.OrderBy(position => position.Row).ThenBy(position => position.Column);
+
+        var planningPoints = planning.Points.ToDictionary(point => point.Position);
+        return witness.Points.All(point => planningPoints.TryGetValue(point.Position, out var current) &&
+            point.Type == current.Type && point.CanBeModified == current.CanBeModified &&
+            Ordered(point.Children).SequenceEqual(Ordered(current.Children)));
     }
 
     private static MapPosition[] Positions(string value) => value.Split('>').Select(part =>

@@ -94,8 +94,12 @@ internal static class EventOpportunityPersistenceChecks
         var dollJoint = Compile(conditions[2], conditions[3]);
         Check(EventResultProbabilityEstimator.EstimateBlock(SearchSelectivityInput.From(dollJoint), dollJoint.NormalizedQuery.EventResultConditions, out _) is null,
             "alternative doll branches do not multiply shared stream marginals");
-        Check(EventResultProbabilityEstimator.EstimateSingle(SearchSelectivityInput.From(Compile(crystal)), crystal).Probability is null,
-            "crystal solver has no invented probability");
+        var restoredCrystal = JsonSerializer.Deserialize<EventResultSearchCondition>(JsonSerializer.Serialize(crystal, json), json)!;
+        var six = EventResultProbabilityEstimator.EstimateSingle(SearchSelectivityInput.From(Compile(restoredCrystal)), restoredCrystal);
+        // Six flips, common and rare groups, uncommon relic, no named card.
+        // This is the calibrated joint frequency, not a solver's proof of a match.
+        Check(six.EvidenceCode == CrystalSphereProbability.Estimated && six.Probability == 0.998999,
+            "restored crystal branch selects the calibrated common + one menu + uncommon relic model");
         var three = crystal with { CrystalDivinations = 3 };
         Check(EventResultProbabilityEstimator.EstimateSingle(SearchSelectivityInput.From(Compile(three)), three).Probability == 0,
             "three moves cannot uncover 4x4 relic");

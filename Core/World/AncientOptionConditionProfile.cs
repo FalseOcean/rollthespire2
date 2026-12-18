@@ -46,11 +46,18 @@ public sealed record AncientOptionConditionProfile(
     ];
 
     private static readonly IReadOnlyDictionary<ModelKey, OptionPremise> ByKey = Premises.ToDictionary(p => p.Key);
-    private static readonly ILookup<string, ModelKey> ByAncient = Premises.ToLookup(p => p.Ancient, p => p.Key, StringComparer.Ordinal);
 
     public static IReadOnlyList<ModelKey> AuthoredOptionKeys { get; } =
         Array.AsReadOnly(Premises.Where(p => p.Key.Entry != "PANDORAS_BOX").Select(p => p.Key).ToArray());
+    // Only arrival-state assumptions have alternate menus. Pandora is fixed by the run.
+    private static readonly ILookup<string, ModelKey> ByAncient =
+        AuthoredOptionKeys.ToLookup(key => ByKey[key].Ancient, StringComparer.Ordinal);
     internal static IEnumerable<ModelKey> OptionsForAncient(ModelKey ancient) => ByAncient[ancient.Entry];
+
+    // Vanilla trading excludes starter relics. Keep a previously disabled Touch
+    // visible so a saved assumption can be inspected and restored.
+    internal bool ShowArrivalOption(ModelKey key, bool vanilla) =>
+        key.Entry != "TOUCH_OF_OROBAS" || !vanilla || !OrobasTouchOfOrobasConditionMet;
 
     public static AncientOptionConditionProfile BroadDefault { get; } = new(
         TezcataraHasBasicStrike: true,

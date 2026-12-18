@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text.Json;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Predictability;
 using RolltheSpire2.Search.Runtime;
@@ -63,6 +62,9 @@ internal sealed record FamilySearchEtaProjectionV1(
     IReadOnlyList<string> MissingEvidence)
 {
     internal string ExactTimingImplementationRevision { get; init; } = "";
+    // Carry confidence from the same frozen query that supplied the probability.
+    // Display metadata only. Cost and ordering do not depend on it.
+    internal bool HasReliableQueryProbability { get; init; }
     internal double? FirstResultSearchMeanMs { get; init; }
     internal double? FirstResultSearchP99Ms { get; init; }
     internal double? TargetSearchMeanMs { get; init; }
@@ -121,6 +123,11 @@ internal static class FamilySearchEtaProjectorV1
         IReadOnlyList<FamilyEtaStageProjection> Stages,
         IReadOnlyList<string> MissingEvidence);
 
+    internal static bool IsReliableQueryProbability(JointSelectivityResult joint) =>
+        joint is { JointlyPriced: true, PartiallyPriced: false, ExactlyImpossible: false,
+            UnknownComponents.Count: 0, Probability: > 0 and < 1,
+            Confidence: SearchSelectivityConfidence.Medium or SearchSelectivityConfidence.High };
+
     internal static FamilySearchEtaProjectionV1 Project(
         SearchEtaInput request,
         FamilyExecutionPlan plan,
@@ -131,7 +138,10 @@ internal static class FamilySearchEtaProjectorV1
         ArgumentNullException.ThrowIfNull(plan);
         return FamilyAuxiliaryEvidence.Read(nameof(FamilySearchEtaProjectorV1), "Project",
             () => ProjectCore(request, plan, livePerformanceByPhysicalRevision, liveExactMsPerAttempt) with
-            { ExactTimingImplementationRevision = request.ExactTimingImplementationRevision },
+            {
+                ExactTimingImplementationRevision = request.ExactTimingImplementationRevision,
+                HasReliableQueryProbability = IsReliableQueryProbability(request.QueryProbability)
+            },
             Build(FamilySearchEtaStatus.Unavailable, null, "EtaProjectionFailed", plan,
                 Math.Max(1, request.TargetMatchCount), request.ScanCount,
                 null, null, null, null, null, null, null, null, null, null, null, [], ["EtaProjectionFailed"]),
@@ -180,30 +190,21 @@ internal static class FamilySearchEtaProjectorV1
                 null, null, [], missing);
         }
 
-        if (!TryCeil(SearchPredictabilityMath.ExpectedRootsToFirst(probability), out long firstMeanRoots) ||
-            !TryRootsForAtLeastOneConfidence(probability, FirstResultP99Confidence, out long firstP99Roots) ||
-            !TryCeil(Math.Min(request.ScanCount, SearchPredictabilityMath.ExpectedRootsToTarget(probability, targetCount)), out long targetMeanRoots))
-        {
-            missing.Add("QueryProbabilityRootHorizonOverflow");
-            return Build(
-                FamilySearchEtaStatus.Unavailable, probability, joint.EvidenceCode, plan, targetCount, request.ScanCount,
-                null, null, null, null, null, null, scan.SearchMs,
-                probability * request.ScanCount,
-                SearchPredictabilityMath.ProbabilityAtLeastTarget(probability, request.ScanCount, targetCount),
-                null, null, [], missing);
-        }
-
-        HorizonProjection firstMean = ProjectHorizon(
-            firstMeanRoots, request, plan, exactTiming, exactFamily,
+        // A percentile may exceed Int64 even when the mean fits. The bounded
+        // target still has a valid price in either case.
+        bool hasMean = TryCeil(SearchPredictabilityMath.ExpectedRootsToFirst(probability), out long firstMeanRoots);
+        bool hasP99 = TryRootsForAtLeastOneConfidence(probability, FirstResultP99Confidence, out long firstP99Roots);
+        if (!hasMean || !hasP99) missing.Add("QueryProbabilityRootHorizonOverflow");
+        double expected = SearchPredictabilityMath.ExpectedRootsToTarget(probability, targetCount);
+        long targetMeanRoots = expected >= request.ScanCount ? request.ScanCount :
+            TryCeil(expected, out var bounded) ? bounded : request.ScanCount;
+        HorizonProjection Price(long roots) => ProjectHorizon(roots, request, plan, exactTiming, exactFamily,
             livePerformanceByPhysicalRevision, liveExactMsPerAttempt);
-        HorizonProjection firstP99 = ProjectHorizon(
-            firstP99Roots, request, plan, exactTiming, exactFamily,
-            livePerformanceByPhysicalRevision, liveExactMsPerAttempt);
-        HorizonProjection target = ProjectHorizon(
-            Math.Min(targetMeanRoots, request.ScanCount), request, plan, exactTiming, exactFamily,
-            livePerformanceByPhysicalRevision, liveExactMsPerAttempt);
-        missing.AddRange(firstMean.MissingEvidence);
-        missing.AddRange(firstP99.MissingEvidence);
+        var firstMean = hasMean ? Price(firstMeanRoots) : null;
+        var firstP99 = hasP99 ? Price(firstP99Roots) : null;
+        var target = Price(targetMeanRoots);
+        if (firstMean is not null) missing.AddRange(firstMean.MissingEvidence);
+        if (firstP99 is not null) missing.AddRange(firstP99.MissingEvidence);
         missing.AddRange(target.MissingEvidence);
         string[] distinctMissing = Distinct(missing);
         bool searchReady = SearchTime(target).HasValue && SearchTime(firstMean).HasValue && SearchTime(firstP99).HasValue;
@@ -214,8 +215,8 @@ internal static class FamilySearchEtaProjectorV1
                 ? FamilySearchEtaStatus.Unavailable : FamilySearchEtaStatus.Calibrating;
         return Build(
             status, probability, joint.EvidenceCode, plan, targetCount, request.ScanCount,
-            firstMeanRoots, firstP99Roots, targetMeanRoots,
-            firstMean.SearchMs, firstP99.SearchMs, target.SearchMs, scan.SearchMs,
+            hasMean ? firstMeanRoots : null, hasP99 ? firstP99Roots : null, targetMeanRoots,
+            firstMean?.SearchMs, firstP99?.SearchMs, target.SearchMs, scan.SearchMs,
             probability * request.ScanCount,
             SearchPredictabilityMath.ProbabilityAtLeastTarget(probability, request.ScanCount, targetCount),
             target.FamilyPipelineMs, target.ExactTailMs, target.Stages, distinctMissing) with
@@ -226,7 +227,7 @@ internal static class FamilySearchEtaProjectorV1
         };
     }
 
-    private static double? SearchTime(HorizonProjection horizon) => horizon.SearchMs;
+    private static double? SearchTime(HorizonProjection? horizon) => horizon?.SearchMs;
 
     private sealed class StageTotal(FamilyExecutionPlanStage stage, double? survival)
     {
@@ -269,9 +270,28 @@ internal static class FamilySearchEtaProjectorV1
             ? transport.EstimationStages.Count : 0;
         var costSnapshot = FamilyAuxiliaryEvidence.Read<GpuCostSnapshot?>(nameof(FamilySearchEtaProjectorV1),
             "TimingCostSnapshot", GpuCostCalibration.Capture, null);
-        var totals = selectedStages.Select(stage => new StageTotal(stage,
-            stage.Survival ?? (selectedStages.Count == 1 ? plan.EstimatedTerminalSurvival : null))).ToArray();
         bool earlyExact = plan.AllowSmallCandidateExact && !request.SkipExactValidation;
+        var serial = plan.Stages.Count == 1 && plan.Stages[0].Family.IsPrivateTransport ? plan.Stages[0].Family : null;
+        var physical = earlyExact && serial?.AllowsBoundedCpuTail == true && privatePrefixStages == selectedStages.Count
+            ? selectedStages.Select(stage => stage.Family).ToArray() : [];
+        var survivalByStage = selectedStages.Select(stage =>
+            stage.Survival ?? (selectedStages.Count == 1 ? plan.EstimatedTerminalSurvival : null)).ToArray();
+        // E tests a necessary subset of T. Charge the reduced input to T,
+        // preserving the old joint terminal probability exactly in the model.
+        double? prefixRate = null;
+        if (serial?.PrecheckedDraws is { } prefix && survivalByStage.Length >= 2 &&
+            survivalByStage[0] is double eRate && survivalByStage[1] is >= 0 and <= 1)
+        {
+            double tRate = survivalByStage[1]!.Value;
+            double rate = Math.Max(tRate, prefix.EstimateReplayFraction());
+            if (rate is > 0 and < 1)
+            {
+                prefixRate = rate;
+                survivalByStage[0] = eRate * rate;
+                survivalByStage[1] = tRate / rate;
+            }
+        }
+        var totals = selectedStages.Select((stage, index) => new StageTotal(stage, survivalByStage[index])).ToArray();
 
         // At most two fragment shapes: repeated full root windows and one real
         // tail. The <=8 decision uses each window's modeled mean, not the whole
@@ -281,21 +301,24 @@ internal static class FamilySearchEtaProjectorV1
             if (rootPopulation <= 0 || repetitions <= 0) return;
             double population = rootPopulation, inputFraction = 1d;
             var passedCoverage = new HashSet<string>(StringComparer.Ordinal);
-            bool handoff = false;
+            bool handoff = false, cpuTail = false;
             for (int index = 0; index < selectedStages.Count; index++)
             {
                 FamilyExecutionPlanStage stage = selectedStages[index];
                 bool privateReference = index < privatePrefixStages;
                 StageTotal total = totals[index];
                 string fragment = $"RootFragment={rootPopulation};Windows={repetitions:G17};";
-                handoff |= earlyExact && population is > 0 and <= SmallCandidateExactPolicy.MaximumCandidates;
+                if (index < 2 && prefixRate.HasValue) fragment += $"EventTransformPrefixRate={prefixRate:G17};";
+                if (!handoff && !cpuTail && index < physical.Length)
+                    cpuTail = SmallCandidateExactPolicy.EstimateCpuTail(serial!.PhysicalBodies, physical, index, population);
+                handoff |= !cpuTail && earlyExact && population is > 0 and <= SmallCandidateExactPolicy.MaximumCandidates;
                 if (population == 0 || handoff)
                 {
                     total.Evidence.Add(fragment + (population == 0 ? "EmptyStageNotInvoked" :
                         $"ExpectedPopulationEarlyExactApproximation;ExpectedCandidates={population:G17};ActualRuntimeCountOwnsHandoff"));
                     continue;
                 }
-                double? projectedSurvival = stage.Survival ?? (selectedStages.Count == 1 ? plan.EstimatedTerminalSurvival : null);
+                double? projectedSurvival = survivalByStage[index];
                 if (projectedSurvival is not double survival || !double.IsFinite(survival) || survival is < 0 or > 1)
                 {
                     missing.Add("FamilySurvivalUnavailable:" + stage.Family.FamilyId);
@@ -306,7 +329,16 @@ internal static class FamilySearchEtaProjectorV1
                 double output = population * survival;
                 double? time;
                 string costEvidence;
-                if (livePerformanceByPhysicalRevision is not null && livePerformanceByPhysicalRevision.TryGetValue(
+                double? cpuPrice = cpuTail
+                    ? SmallCandidateExactPolicy.CpuNanoseconds(serial!.PhysicalBodies, stage.Coverage, population)
+                    : null;
+                if (cpuPrice is double cpuNs)
+                {
+                    time = population * cpuNs / 1e6;
+                    total.Source = FamilyPerformanceEvidenceSource.Reference;
+                    costEvidence = $"BoundedCpuTailEstimate;OneWorkerCompactReference;NsPerInput={cpuNs:G17};ActualHeaderOwnsHandoff";
+                }
+                else if (livePerformanceByPhysicalRevision is not null && livePerformanceByPhysicalRevision.TryGetValue(
                         stage.Performance.PhysicalImplementationRevision, out double liveReference) &&
                     liveReference > 0d && double.IsFinite(liveReference))
                 {
@@ -343,7 +375,9 @@ internal static class FamilySearchEtaProjectorV1
                 }
                 total.Inputs += repetitions * population;
                 total.Outputs += repetitions * output;
-                total.Evidence.Add(fragment + (privateReference
+                if (cpuTail && cpuPrice is null)
+                    fragment += "CpuTailRateMissing;RetainedOriginalStageReference;";
+                total.Evidence.Add(fragment + (privateReference && !cpuTail
                     ? "SelectedFamilyComputationWithSeparatePrivateTransferEnvelope;PrivateTransportOverheadNotMeasured;NoPrivateChainQuote;" : "") + costEvidence);
                 population = output;
                 inputFraction *= survival;
@@ -453,6 +487,11 @@ internal static class FamilyExactTimingDomains
 {
     internal static string ImplementationRevision(SearchModel request)
     {
+        if (request.CompiledSearch.NormalizedQuery.Players.Any(p => p.Conditions.MerchantRelicConditions.Count > 0))
+            return "ProductionExact.MerchantRelic.PartyPristine113.v1";
+        if (request.CompiledSearch.NormalizedQuery.MerchantPotionConditions is not null ||
+            request.CompiledSearch.NormalizedQuery.Players.Any(p => p.Conditions.MerchantPotionConditions is not null))
+            return "ProductionExact.MerchantPotion.NormalShop.v1";
         if (request.CompiledSearch.NormalizedQuery.MerchantRelicConditions.Count > 0)
             return "ProductionExact.MerchantRelic.Pristine113.v1";
         if (request.CompiledSearch.NormalizedQuery.FishingRodDrawResearch)
@@ -478,18 +517,19 @@ internal static class FamilyExactTimingDomains
     {
         if ((query.StandardMaps.Count == 0 && query.StandardMapRoutes.Count == 0 && query.ElitePrefixResearch is null) || query.Players.Count is not (0 or 2 or 3 or 4) ||
             query.Players.Any(p => !p.Offers.IsEmpty || p.SelectedOption is not null || p.Results.Count > 0 ||
-                JsonSerializer.Serialize(p.Conditions) != JsonSerializer.Serialize(SearchQuery.Empty))) return false;
+                !p.Conditions.HasEmptyShape())) return false;
         SearchQuery withoutMap = query with { StandardMaps = [], StandardMapRoutes = [], ElitePrefixResearch = null, Players = [] };
-        return JsonSerializer.Serialize(withoutMap) == JsonSerializer.Serialize(SearchQuery.Empty);
+        return withoutMap.HasEmptyShape();
     }
 
     internal static bool HasQueryWork(SearchQuery query)
     {
         // A seat and its eligibility premises alone do not measure normal Exact work.
         // Inspect the complete query so personal and map-only predicates are retained.
+        if (query.Players.Count == 0) return !query.HasEmptyShape();
         return query.Players.Any(p => !p.Offers.IsEmpty || p.SelectedOption is not null ||
                 p.Results.Count > 0 || HasQueryWork(p.Conditions)) ||
-            JsonSerializer.Serialize(query with { Players = [] }) != JsonSerializer.Serialize(SearchQuery.Empty);
+            !(query with { Players = [] }).HasEmptyShape();
     }
 
     internal static SearchVerificationFamily Resolve(SearchModel request)

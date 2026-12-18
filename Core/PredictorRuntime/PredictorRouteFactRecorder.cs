@@ -89,7 +89,7 @@ internal sealed class PredictorRouteFactRecorder
         ImmutableArray<PredictorKnowledgeFactId> unresolvedReadFactIds = default,
         string? derivation = null, Func<T, string>? safeFormatter = null)
     {
-        var dependencies = Import(causes).AddRange(Empty(unresolvedReadFactIds)).Distinct().ToImmutableArray();
+        var dependencies = Combine(Import(causes), unresolvedReadFactIds);
         var status = dependencies.IsEmpty ? PredictorKnowledgeStatus.Known : PredictorKnowledgeStatus.Unknown;
         string? display = dependencies.IsEmpty ? safeFormatter == null ? Scalar(value) : safeFormatter(value) : null;
         return Record(propertyKey, nodeId, phase, status, display, [], dependencies, origin,
@@ -115,7 +115,7 @@ internal sealed class PredictorRouteFactRecorder
         ImmutableArray<PredictorKnowledgeFactId> allReadFactIds = default,
         ImmutableArray<PredictorKnowledgeFactId> unresolvedReadFactIds = default, string? derivation = null) =>
         Record(propertyKey, nodeId, phase, PredictorKnowledgeStatus.Partial, safeDisplayValue, Empty(provenDetails),
-            Import(causes).AddRange(Empty(unresolvedReadFactIds)).Distinct().ToImmutableArray(), origin,
+            Combine(Import(causes), unresolvedReadFactIds), origin,
             operation, allReadFactIds, derivation);
 
     internal PredictorKnowledgeFactId RecordUnknown(string propertyKey, string nodeId,
@@ -128,9 +128,14 @@ internal sealed class PredictorRouteFactRecorder
         if (status is not (PredictorKnowledgeStatus.Unknown or PredictorKnowledgeStatus.NotObserved))
             throw new ArgumentException("PredictorRouteFactUnknownStatusInvalid", nameof(status));
         return Record(propertyKey, nodeId, phase, status, null, [],
-            Import(causes).AddRange(Empty(unresolvedReadFactIds)).Distinct().ToImmutableArray(), origin,
+            Combine(Import(causes), unresolvedReadFactIds), origin,
             operation, allReadFactIds, null);
     }
+
+    // The trace normalizes reads once at publication, retaining first-use order.
+    private static ImmutableArray<PredictorKnowledgeFactId> Combine(
+        ImmutableArray<PredictorKnowledgeFactId> first, ImmutableArray<PredictorKnowledgeFactId> next) =>
+        first.IsDefaultOrEmpty ? Empty(next) : next.IsDefaultOrEmpty ? first : first.AddRange(next);
 
     private PredictorKnowledgeFactId Record(string propertyKey, string nodeId, PredictorRouteFactPhase phase,
         PredictorKnowledgeStatus status, string? display, ImmutableArray<PredictorKnowledgeDetail> details,
@@ -138,7 +143,7 @@ internal sealed class PredictorRouteFactRecorder
         string operation, ImmutableArray<PredictorKnowledgeFactId> allReads, string? derivation)
     {
         if (!Enum.IsDefined(phase)) throw new ArgumentOutOfRangeException(nameof(phase));
-        var reads = Empty(allReads).AddRange(dependencies).Distinct().ToImmutableArray();
+        var reads = Combine(allReads, dependencies);
         var id = _evidence.Trace.Record(operation, nodeId, phase.ToString(), reads,
             new PredictorKnowledgeWrite(propertyKey, status, origin, display,
                 UnresolvedReadFactIds: dependencies, Derivation: derivation, ProvenDetails: details))[0];

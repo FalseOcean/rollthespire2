@@ -35,8 +35,15 @@ internal static class ScopedTransformationDistribution
 
     internal static Estimate For(SearchModel model, TransformationAggregateCondition condition)
     {
-        if (!(condition.IsBones ? ScopedTransformationPools.SupportsBonesDistribution(model, condition) :
-                ScopedTransformationPools.Supports(model, condition))) return new(null, Missing);
+        // The same seed can have several reward-compatible openings. Their
+        // transformation windows overlap, so a single-window marginal cannot
+        // price the probability of finding a common witness.
+        if (TransformationAggregateCondition.UsesRewardOpening(model))
+            return new(null, "ScopedTransformations.SharedRewardOpeningJointUnavailable");
+        bool supported = condition.IsAncientOnly ? ScopedTransformationPools.SupportsAncientOnly(model, condition) :
+            condition.IsBones ? ScopedTransformationPools.SupportsBonesDistribution(model, condition) :
+                ScopedTransformationPools.Supports(model, condition);
+        if (!supported) return new(null, Missing);
         // Keep the linear one-counter calculation for deep same-card searches.
         if (!condition.IsBones && ScopedTransformationCountPlan.TryCreate(model)?.EstimateWork() is { } count)
             return new(count.Survival, ScopedTransformationCountPlan.WorkEstimate.Evidence);
@@ -223,7 +230,8 @@ internal static class ScopedTransformationDistribution
         }
         if (countAncient)
         {
-            if (TransformationRelicProjector.Capture(effects, assumeAuthoredBasics: true) is not { } projector) return null;
+            if (TransformationRelicProjector.Capture(effects, assumeAuthoredBasics: true,
+                multiplayer: model.Authority.PlayersCount > 1) is not { } projector) return null;
             var pool = projector.OrderedCandidates.ToArray().Select(c => new Card(c.CardKey, c.Rarity == EffectCardRarity.Rare));
             blocks.Add(new(ancientSource, pool.ToArray(), condition.AncientOpportunityCount));
         }

@@ -422,11 +422,19 @@ internal sealed partial class PredictorRun
         if (mayLoseHp && (run.Working.PotionSlots.Any(p => p?.Key.Entry == "FAIRY_IN_A_BOTTLE") ||
             !CausesFor(dependencies, PredictorCombatDomain.PotionInventory).IsEmpty))
             domains |= PredictorCombatDomain.PotionInventory;
+        var tail = RouteRelicMembershipCauses(run, dependencies, "LIZARD_TAIL")
+            .AddRange(RouteRelicStateCauses(run, dependencies, "LIZARD_TAIL"));
         if (mayLoseHp && (run.Working.Relics.Any(r => !r.Melted && r.Key.Entry == "LIZARD_TAIL" && !r.LizardTailUsed) ||
-            !CausesFor(dependencies, PredictorCombatDomain.Relics).IsEmpty))
+            !tail.IsEmpty))
             domains |= PredictorCombatDomain.Relics;
+        // LizardTail.AfterPreventingDeath changes WasUsed. The relic stays in
+        // the inventory, and no relic bag or other relic's state is changed.
         AddDependency(dependencies, new(RouteCause("EventHealthOutcomePending", run.Working.Position.NodeId, domains,
-            mayLoseHp ? CausesFor(dependencies, PredictorCombatDomain.PotionInventory | PredictorCombatDomain.Relics) : [],
-            PredictorRouteCauseEvidence.Key("event-health", run._eventKey?.Serialized ?? "", run._inputs.Length.ToString()))));
+            mayLoseHp ? CausesFor(dependencies, PredictorCombatDomain.PotionInventory).AddRange(tail) : [],
+            PredictorRouteCauseEvidence.Key("event-health", run._eventKey?.Serialized ?? "", run._inputs.Length.ToString())))
+        {
+            ChangedRelicEntries = [], ChangedRelicStateEntries = (domains & PredictorCombatDomain.Relics) != 0 ? ["LIZARD_TAIL"] : [],
+            ChangesPersonalRelicBag = false, ChangesSharedRelicBag = false
+        });
     }
 }

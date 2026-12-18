@@ -139,9 +139,9 @@ internal sealed partial class QueryWorkbenchFrame
             _p.SetActive(_researchTabButtons[i], (int)_researchPage == i, horizontalPadding: 8);
     }
 
-    private void PositionDomainEditor(Control editor, bool research)
+    private void PositionDomainEditor(Control editor, bool research, bool ownHeader = false)
     {
-        float top = WorkspaceLayout.HeaderHeight + (research ? ResearchTabsHeight : 0);
+        float top = research ? WorkspaceLayout.HeaderHeight + ResearchTabsHeight : ownHeader ? WorkspaceLayout.HeaderHeight : EditorTop;
         editor.Position = new(CenterLeft + ColumnInset, top);
         editor.Size = new(CenterWidth - ColumnInset * 2, DockTop - top - ColumnInset);
     }
@@ -157,15 +157,6 @@ internal sealed partial class QueryWorkbenchFrame
         var content = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         content.AddThemeConstantOverride("separation", 14);
         panel.AddChild(content);
-        var settings = _p.CompactButton(_text.Get("query.dead_seed.settings"), 36, 16);
-        settings.Name = "OpenDeadSeedResearchSettings";
-        settings.ClipText = false;
-        settings.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
-        settings.TooltipText = "";
-        settings.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
-        settings.Pressed += () => Navigate?.Invoke("settings:search");
-        content.AddChild(settings);
-
         var names = RuntimeGameContentNameResolver.Create(_language);
         string Names(IEnumerable<ModelKey> keys, GameContentKind kind) => string.Join(" · ", keys.Select(key => names.Resolve(key, kind)));
         string OfferLine(string key, IReadOnlyList<ModelKey> keys) =>
@@ -210,7 +201,7 @@ internal sealed partial class QueryWorkbenchFrame
             string text = _text.Format("query.ancient.act", queue.Act) + " · " + kind + " · " + range;
             if (queue.VariantKey is { } variant) text += " · " + names.Resolve(variant, GameContentKind.Act);
             Line(queue.AllowedKeys.Count == 0 ? _text.Format("query.dead_seed.inactive_detail", text) :
-                text + " · " + Names(queue.AllowedKeys, GameContentKind.Encounter));
+                text + " · " + Names(queue.AllowedKeys, queue.Kind == EncounterQueueKind.TrainEvent ? GameContentKind.Event : GameContentKind.Encounter));
         }
     }
 }

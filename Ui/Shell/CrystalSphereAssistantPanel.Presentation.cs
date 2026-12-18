@@ -1,6 +1,7 @@
 using Godot;
 using MegaCrit.Sts2.Core.Models;
 using RolltheSpire2.Core.PredictorRuntime;
+using RolltheSpire2.Ui.Tooltips;
 
 namespace RolltheSpire2.Ui.Shell;
 
@@ -145,7 +146,13 @@ internal sealed partial class CrystalSphereAssistantPanel
             tile.Modulate=requested.Pending || requested.Stale?new Color(1,1,1,.45f):Colors.White;
             if(tile.GetNodeOrNull<TextureRect>("CrystalSacrificeBadge") is { } wing) wing.Visible=requested.Sacrifice;
             var button=tile as Button??tile.GetChildren().OfType<Button>().FirstOrDefault();
-            if(button!=null) { button.Disabled=requested.Stale;button.TooltipText=NameOf(option)+(requested.Pending?"\n"+T("focus_hint"):""); }
+            if (button is not null)
+            {
+                button.Disabled = requested.Stale;
+                string note = requested.Pending ? T("focus_hint") : "";
+                if (option.Key.IsValid) UiTooltip.BindItem(button, option.Key, ContentKind(option), NameOf(option), note);
+                else UiTooltip.Set(button, requested.Pending ? NameOf(option) + "\n" + note : NameOf(option));
+            }
             _presentedOptionViews[option]=requested;ShowOptionView(option,tile,requested);applied++;
         }
         if(_optionGroupsDirty || _renderedGroupContentRevision!=_contentRevision)
@@ -166,6 +173,8 @@ internal sealed partial class CrystalSphereAssistantPanel
     {
         if(_results==null) return;
         bool allowed=Calculation.Snapshot==null || Calculation.Stale || _presentationSceneValidated;
+        _compareEntries.Disabled=!_presentationSceneValidated || Calculation.Stale;
+        _entryComparison.Visible=_presentationSceneValidated && Calculation.Comparison!=null && !Calculation.Stale;
         _results.Visible=allowed && !_presentationInvalidated;
         _targetRow.Visible=allowed && !_presentationInvalidated;
         _rewardScroll.Visible=allowed && !_presentationInvalidated && _visibleOptionViews.Count>0;

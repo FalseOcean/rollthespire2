@@ -8,6 +8,18 @@ internal static class StandardOpeningRelicEligibility
 {
     internal static readonly ModelKey LastingCandy = new("RELIC", "LASTING_CANDY");
 
+    // Standard early-run RelicModel.IsAllowedInternal. Filtering happens on
+    // draw, after shuffling. The shop filter is an additional predicate.
+    internal static bool? AllowsEarly(ModelKey key, int players, bool? candy, bool unknownRule = false)
+    {
+        if (unknownRule) return null;
+        if (key == LastingCandy) return candy;
+        if (key == BaseGameModelKeys.Relics.MassiveScroll) return players > 1;
+        if (key == BaseGameModelKeys.Relics.SilverCrucible || key == BaseGameModelKeys.Relics.WingedBoots)
+            return players == 1;
+        return true;
+    }
+
     internal static bool? AllowsCapsuleDrop(Core.Effects.Snapshots.NeowEffectRelicSnapshot relic, RuntimeContextAuthoritySnapshot authority)
     {
         if (!string.IsNullOrWhiteSpace(relic.SourceModId) || !string.Equals(relic.SourceAssembly, "sts2", StringComparison.OrdinalIgnoreCase))

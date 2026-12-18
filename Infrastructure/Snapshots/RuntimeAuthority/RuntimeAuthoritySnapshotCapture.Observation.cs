@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Core.Authority.Runtime;
 
 namespace RolltheSpire2.Infrastructure.Snapshots.RuntimeAuthority;
@@ -12,10 +13,10 @@ internal sealed class RuntimeAuthorityObservationCursor : IDisposable
     private RuntimeAuthorityObservedInputs? _result;
     private bool _disposed;
 
-    internal RuntimeAuthorityObservationCursor(string gameVersion)
+    internal RuntimeAuthorityObservationCursor(string gameVersion, UnlockState? recordedProgress = null)
     {
         _gameVersion = gameVersion ?? string.Empty;
-        _steps = RuntimeAuthoritySnapshotCapture.ObserveInputs(_gameVersion, value => _result = value).GetEnumerator();
+        _steps = RuntimeAuthoritySnapshotCapture.ObserveInputs(_gameVersion, value => _result = value, recordedProgress).GetEnumerator();
     }
 
     public bool IsCompleted => _result is not null;
@@ -142,7 +143,8 @@ internal static partial class RuntimeAuthoritySnapshotCapture
 {
     internal static string CompactObservationError(string value) => Compact(value);
 
-    internal static IEnumerable<object?> ObserveInputs(string gameVersion, Action<RuntimeAuthorityObservedInputs> completed)
+    internal static IEnumerable<object?> ObserveInputs(string gameVersion, Action<RuntimeAuthorityObservedInputs> completed,
+        UnlockState? recordedProgress = null)
     {
         var issues = new List<string>();
         Assembly? assembly = AppDomain.CurrentDomain.GetAssemblies().FirstOrDefault(value =>
@@ -172,7 +174,8 @@ internal static partial class RuntimeAuthoritySnapshotCapture
         foreach (var step in ObserveEvents(assembly, modelDb, acts, semantic.Add)) yield return step;
         foreach (var step in ObserveBosses(acts, semantic.Add)) yield return step;
         yield return null;
-        object? currentUnlock = TryCaptureCurrentUnlockState(assembly, out string currentEvidence);
+        string currentEvidence = "SavedSearch.CapturedLocalProfile";
+        object? currentUnlock = recordedProgress ?? TryCaptureCurrentUnlockState(assembly, out currentEvidence);
         yield return null;
         object? allUnlock = TryCaptureAllUnlockState(assembly, out string allEvidence);
         var authority = new List<RuntimeUnlockAuthorityDomainSnapshot>();

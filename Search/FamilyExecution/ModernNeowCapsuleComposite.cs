@@ -9,14 +9,17 @@ internal sealed record ModernNeowCapsuleComposite(ModernCapsuleGpuPlan Capsule, 
     internal const string Revision = ".ModernCapsuleLocalSameRoute.20261114.v1";
     private const string Neow = "N.Neow";
 
+    internal static bool IsMeasuredDevice(Runtime.SearchPerformanceDeviceIdentity compute) =>
+        string.Equals(compute.RenderingBackend, "d3d12", StringComparison.OrdinalIgnoreCase) &&
+        compute.GpuIdentity.EndsWith("RTX 4060 Laptop GPU", StringComparison.OrdinalIgnoreCase);
+
     internal static bool PreferMeasuredWholeSearch(SearchModel model, NeowReplayPlan n, FilterBodyDescription unit,
         FamilyGpuInitializationSnapshot device)
     {
-        // Only the tested solo/native pair and the measured renderer use the
+        // Only the tested solo/native pair and the measured compute device use the
         // complete allocation. Other shapes can still explicitly select it.
         if (!device.GpuEligible || !string.Equals(device.RenderingBackend, "d3d12", StringComparison.OrdinalIgnoreCase) ||
-            device.EnvironmentKey.Split('|') is not [_, var deviceName, _] ||
-            !deviceName.EndsWith("RTX 4060 Laptop GPU", StringComparison.OrdinalIgnoreCase) ||
+            !IsMeasuredDevice(Runtime.SearchPerformanceProfileFoundation.CaptureKnownDeviceIdentity()) ||
             model.CharacterKey != BaseGameModelKeys.Characters.Ironclad || model.Ascension != 10 ||
             model.Authority.AllCharacterCardPoolsUnlocked != true ||
             !unit.PhysicalRevision.Contains(".TrackedRanks.NativeFloat64", StringComparison.Ordinal) ||

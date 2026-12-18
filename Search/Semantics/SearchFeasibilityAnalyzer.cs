@@ -5,6 +5,7 @@ using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Events;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Relics;
+using RolltheSpire2.Core.Rewards;
 using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Search.Contracts;
 
@@ -33,6 +34,24 @@ internal static class SearchFeasibilityAnalyzer
 
         if (DarvConflict(compiled) is { } darvProof)
             return SearchFeasibilityResult.Impossible(darvProof);
+
+        if (CustomRunPredicates.Unsupported(compiled.NormalizedQuery.CustomRun) is null)
+        {
+            foreach (var seat in compiled.PlayerSearches.Prepend(compiled))
+            {
+                if (seat.NormalizedQuery.MerchantPotionConditions is not { } rows) continue;
+                if (MerchantPotionQueryEvaluator.MissingTarget(rows, seat.Context.Authority) is { } key)
+                    return SearchFeasibilityResult.Impossible(new(SearchImpossibilityReasonCode.MerchantPotionTargetUnavailable,
+                        RelatedKey: key, Diagnostic: "MerchantPotion.PoolDoesNotContainTarget"));
+                if (rows.Count <= 3) continue;
+                for (int start = 1; start <= 5; start++)
+                for (int end = start; end <= 5; end++)
+                    if (rows.Where(r => r.FirstMerchant >= start && r.LastMerchant <= end)
+                            .Select(r => r.TargetPotionKey).Distinct().Count() > 3 * (end - start + 1))
+                        return SearchFeasibilityResult.Impossible(new(SearchImpossibilityReasonCode.MerchantPotionWindowFull,
+                            Diagnostic: "MerchantPotion.TooManyRequiredBottles"));
+            }
+        }
 
         if (CustomRunPredicates.RequiresCustomFilters(compiled.NormalizedQuery)) return SearchFeasibilityResult.Possible;
         if (CrystalRelicConflict(compiled) is { } crystalProof)
@@ -598,7 +617,8 @@ internal static class SearchFeasibilityAnalyzer
             bool anyBranchPossible = false;
             foreach (VariantScopedBossBranch branch in actGroup)
             {
-                if (!selection.EligibleActsInSourceOrder.Contains(branch.VariantKey, ModelKeyComparer.Instance))
+                if (selection.Replacement is { } forced ? forced != branch.VariantKey :
+                    !selection.EligibleActsInSourceOrder.Contains(branch.VariantKey, ModelKeyComparer.Instance))
                     continue;
 
                 Beta109ActGenerationSnapshot? variant = generation.OrderedActCatalog.FirstOrDefault(item =>
@@ -643,6 +663,8 @@ internal static class SearchFeasibilityAnalyzer
             .ToArray();
         if (pool.Length == 0) return false;
 
+        if (variant.JourneyPair) return MatchesPositionFilter(variant.Bosses[0], branch.FirstBoss) &&
+            (!branch.IncludesSecondBoss || MatchesPositionFilter(variant.Bosses[1], branch.SecondBoss));
         int bossCount = variant.Act == 3 && ascension >= 10 ? 2 : 1;
         if (branch.IncludesSecondBoss && bossCount < 2)
             return false;
@@ -673,27 +695,67 @@ internal static class SearchFeasibilityAnalyzer
         return true;
     }
 
-    private static bool TryProveCombatRewardIdentityImpossible(
+    // When an earlier seat cannot continue, no shared cursor is available. In
+    // ordinary modern play this can change the rolls but not which identities
+    // a seat can roll. The two pool-expanding relics are shop/ancient, outside
+    // the opening capsules. Lasting Candy uses a subset of the same card pool.
+    private static bool HasIndependentPartyPools(CompiledSearch compiled, OrderedPartyAuthority party,
+        NeowEffectAuthoritySnapshot effects)
+    {
+        var owner = compiled.Context.Authority;
+        if (compiled.Context.AppliedCustomRun?.ChangesRules == true ||
+            owner.VersionResolution is not { SemanticProfileId: RngSemanticProfileId.Modern113, IsAuditedCompatible: true } ||
+            !owner.IsBeta111NeowIdentityAuthorityExact || owner.CapturedNeowOffers is not null ||
+            party.World.Beta109Generation is not { IsMultiplayer: true, NoUnknownHooksOrModifiers: true } ||
+            party.Players.Any(p => !p.Character.IsKnownVanilla || p.UsesBestEffortModel ||
+                p.NoRunModifiers != true || p.UsesStandardOpeningAssumption ||
+                !SourceAuthorityRules.SupportsExactIdentity(p.SourceAuthority)) ||
+            effects is not { CapturedProfileId: RuntimeProfileId.Beta111, CustomCharacterCardPools: null, StartingRelics: { } starters })
+            return false;
+        return starters.All(key => VanillaRelicRewardEffects.TryGet(owner.ProfileId, key, out var relic,
+            owner.VersionResolution.SemanticProfileId) && relic.IsHeldNeutralForNormalCombatReward);
+    }
+
+    // Every modeled normal battle has at least one card. A nonempty legacy
+    // potion identity filter also requires a drop, even for a ban-only row.
+    private static bool ExcludesRewardPool(ModelKeySetFilter filter, HashSet<ModelKey> pool)
+    {
+        if (filter.IsEmpty) return false;
+        bool Allowed(ModelKey key) => pool.Contains(key) && !filter.Ban.Contains(key, ModelKeyComparer.Instance);
+        return pool.IsSubsetOf(filter.Ban) || filter.All.Any(key => !Allowed(key)) ||
+            filter.Any.Count > 0 && !filter.Any.Any(Allowed);
+    }
+
+    internal static bool TryProveCombatRewardIdentityImpossible(
         CompiledSearch compiled,
-        out SearchImpossibilityProof? proof)
+        out SearchImpossibilityProof? proof, OrderedPartyAuthority? unresolvedParty = null)
     {
         proof = null;
         NeowEffectAuthoritySnapshot? authority = compiled.Context.Authority.EffectAuthority;
         if (authority is null) return false;
 
-        CombatCardRewardSequenceSearchCondition? cards = compiled.NormalizedQuery.CombatCardRewards;
-        if (cards is { IsEmpty: false } && authority.HasExactCharacterRewardPool)
+        var query = compiled.NormalizedQuery;
+        var cards = query.CombatCardRewards;
+        var potions = query.CombatPotionRewards;
+        var collection = unresolvedParty is null ? null : query.CombatCardExclusion;
+        var legacy = unresolvedParty is null ? [] : query.LegacyCombatRewardConstraints;
+        bool checkCards = (cards is { IsEmpty: false } || collection is { IsEmpty: false } ||
+            legacy.Any(row => !row.Cards.IsEmpty)) && authority.HasExactCharacterRewardPool;
+        bool checkPotions = (potions is { IsEmpty: false } || legacy.Any(row => !row.Potions.IsEmpty)) && authority.HasExactPotions;
+        if (!checkCards && !checkPotions) return false;
+        if (unresolvedParty is not null && !HasIndependentPartyPools(compiled, unresolvedParty, authority)) return false;
+        var pools = NormalCombatRewardSequencePredictor.BuildPoolInputs(authority, compiled.Context.Authority.PlayersCount > 1);
+        if (checkCards && (unresolvedParty is null || authority.HasExactCharacterRewardIdentityPool &&
+            authority.CardRewardHooksNoOpExact && pools.Cards.Count >= 3 &&
+            pools.Cards.All(card => card.CardKey.IsValid && card.CardKey.Category == BaseGameModelKeys.Categories.Card) &&
+            NormalCombatRewardSequencePredictor.ValidateCardPool(compiled.Context.ProfileId, pools.Cards) is null))
         {
-            HashSet<ModelKey> legal = authority.CharacterRewardPool!
-                .Where(card => compiled.Context.Authority.PlayersCount > 1 || !card.IsMultiplayerOnly)
-                .Where(card => card.EligibleForPostCombatRewardByPoolMembership)
-                .Where(card => card.IsUnlockedInCapturedPool)
-                .Where(card => card.Rarity is EffectCardRarity.Common or EffectCardRarity.Uncommon or EffectCardRarity.Rare)
+            HashSet<ModelKey> legal = pools.Cards
                 .Select(card => card.CardKey)
                 .Where(key => key.IsValid)
                 .ToHashSet(ModelKeyComparer.Instance);
 
-            for (int index = 0; index < cards.Count; index++)
+            for (int index = 0; cards is not null && index < cards.Count; index++)
             {
                 ModelKey? target = cards.Slots[index];
                 if (target.HasValue && !legal.Contains(target.Value))
@@ -706,19 +768,36 @@ internal static class SearchFeasibilityAnalyzer
                     return true;
                 }
             }
+            // Hitting a ban or leaving a whitelist is provable from every
+            // possible offer. An AnyOffered miss needs the complete saved set.
+            bool blocked = collection is { IsEmpty: false } && collection.Mode switch
+            {
+                CombatCardCollectionMode.Blacklist => legal.IsSubsetOf(collection.CardKeys),
+                CombatCardCollectionMode.Whitelist => !legal.Overlaps(collection.CardKeys),
+                CombatCardCollectionMode.AnyOffered => !legal.Overlaps(collection.CardKeys) &&
+                    compiled.Context.Authority.AvailableCardIdentities is { } identities && !collection.HasUnresolvedMembers(identities),
+                _ => false
+            };
+            if (blocked || legacy.Any(row => ExcludesRewardPool(row.Cards, legal)))
+            {
+                proof = new(SearchImpossibilityReasonCode.CombatCardTargetUnavailable,
+                    Diagnostic: "ExactRuntimeCharacterRewardPoolExcludesCondition");
+                return true;
+            }
         }
 
-        CombatPotionRewardSequenceSearchCondition? potions = compiled.NormalizedQuery.CombatPotionRewards;
-        if (potions is { IsEmpty: false } && authority.HasExactPotions)
+        if (checkPotions && (unresolvedParty is null ||
+            authority.PotionProcurementHooksNoOpExact && pools.Potions.Count > 0 &&
+            pools.Potions.All(potion => potion.PotionKey.IsValid && potion.PotionKey.Category == BaseGameModelKeys.Categories.Potion &&
+                string.IsNullOrWhiteSpace(potion.SourceModId) && (string.IsNullOrWhiteSpace(potion.SourceAssembly) || potion.SourceAssembly == "sts2")) &&
+            NormalCombatRewardSequencePredictor.ValidatePotionPool(pools.Potions) is null))
         {
-            HashSet<ModelKey> legal = authority.PotionPool!
-                .Where(potion => compiled.Context.Authority.PlayersCount > 1 || !potion.IsMultiplayerOnly)
-                .Where(potion => potion.Rarity is EffectPotionRarity.Common or EffectPotionRarity.Uncommon or EffectPotionRarity.Rare)
+            HashSet<ModelKey> legal = pools.Potions
                 .Select(potion => potion.PotionKey)
                 .Where(key => key.IsValid)
                 .ToHashSet(ModelKeyComparer.Instance);
 
-            for (int index = 0; index < potions.Count; index++)
+            for (int index = 0; potions is not null && index < potions.Count; index++)
             {
                 CombatPotionRewardSlotSearchCondition slot = potions.Slots[index];
                 if (slot.Requirement == CombatPotionSlotRequirement.DropSpecific &&
@@ -732,6 +811,12 @@ internal static class SearchFeasibilityAnalyzer
                         Diagnostic: "ExactRuntimePotionPoolDoesNotContainTarget");
                     return true;
                 }
+            }
+            if (legacy.Any(row => ExcludesRewardPool(row.Potions, legal)))
+            {
+                proof = new(SearchImpossibilityReasonCode.CombatPotionTargetUnavailable,
+                    Diagnostic: "ExactRuntimePotionPoolExcludesCondition");
+                return true;
             }
         }
 
@@ -756,7 +841,9 @@ internal enum SearchImpossibilityReasonCode : byte
     IncludeExcludeConflict = 12,
     OpeningRouteResultParentMismatch = 13,
     CapsuleRelicQueueConflict = 14,
-    CrystalRelicRequiresFourMoves = 15
+    CrystalRelicRequiresFourMoves = 15,
+    MerchantPotionTargetUnavailable = 16,
+    MerchantPotionWindowFull = 17
 }
 
 internal sealed record SearchImpossibilityProof(

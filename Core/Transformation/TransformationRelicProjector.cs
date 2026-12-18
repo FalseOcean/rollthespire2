@@ -15,8 +15,7 @@ internal sealed record OpeningTransformationContinuation(int? StreamOffset, int?
     // with the RNG profile; the actual relic pools still come from the capture.
     internal static bool HasNativeCapsuleCursor(RuntimeContextAuthoritySnapshot authority)
     {
-        if (authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113 ||
-            authority.PlayersCount != 1) return false;
+        if (authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113) return false;
         var effects = authority.EffectAuthority;
         bool native(NeowEffectRelicSnapshot relic) =>
             relic.Rarity is not (EffectRelicRarity.Common or EffectRelicRarity.Uncommon or EffectRelicRarity.Rare) ||
@@ -53,11 +52,14 @@ internal sealed class TransformationRelicProjector
     private TransformationRelicProjector(NeowEffectCardSnapshot[] orderedCandidates) =>
         _orderedCandidates = orderedCandidates;
 
-    internal static TransformationRelicProjector? Capture(NeowEffectAuthoritySnapshot? authority, bool assumeAuthoredBasics = false)
+    internal static TransformationRelicProjector? Capture(NeowEffectAuthoritySnapshot? authority,
+        bool assumeAuthoredBasics = false, bool multiplayer = false)
     {
         if (authority is not { HasExactTransformPool: true }) return null;
+        // GetUnlockedCards has already applied this seat's unlocks and excluded
+        // solo-only cards in a party. Keep multiplayer cards in their original positions.
         var candidates = authority.TransformPool!
-            .Where(card => card.IsUnlockedInCapturedPool && !card.IsMultiplayerOnly &&
+            .Where(card => card.IsUnlockedInCapturedPool && (multiplayer || !card.IsMultiplayerOnly) &&
                 card.Rarity is EffectCardRarity.Common or EffectCardRarity.Uncommon or EffectCardRarity.Rare)
             .OrderBy(card => card.PoolOrder)
             .ToArray();

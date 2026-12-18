@@ -21,6 +21,9 @@ namespace RolltheSpire2.Ui.Pages.Search.Editors;
 
 internal sealed partial class AncientSearchEditor : Control
 {
+    internal RolltheSpire2.Ui.Workspace.SearchWorkspace? HintPreferences { get; init; }
+    internal bool Professional { get; set; }
+
     private readonly SearchEditorLayout _presentation = new();
     private readonly ModRuntimeSnapshot _runtime;
     private readonly WorkspacePalette _p = WorkspacePalette.MainPanel;
@@ -28,8 +31,6 @@ internal sealed partial class AncientSearchEditor : Control
     private readonly Control _guideHost = new() { MouseFilter = MouseFilterEnum.Ignore };
     private readonly ScrollContainer _scroll = new() { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
     private readonly Control _content = new();
-    private readonly AnchoredTooltipHost _eligibilityTooltip = new(new RuntimeRelicTooltipResolver(),
-        new RuntimePotionTooltipResolver(), new RuntimeCardTooltipResolver());
     private readonly Dictionary<int, SeatDraft> _drafts = [];
     private readonly Dictionary<int, SeatDraft> _partyDrafts = [];
     private readonly Dictionary<int, List<ModelKey>>[] _partyIdentities =
@@ -65,6 +66,7 @@ internal sealed partial class AncientSearchEditor : Control
     private sealed class SeatDraft
     {
         public string Context = string.Empty;
+        public bool Vanilla;
         public string Problem = string.Empty;
         public AncientSearchUiCatalog? Catalog;
         public NeowSearchUiCatalog? NeowCatalog;
@@ -88,7 +90,7 @@ internal sealed partial class AncientSearchEditor : Control
         public AncientOptionConditionProfile Eligibility = AncientOptionConditionProfile.BroadDefault;
         public Dictionary<int, List<AncientDraft>> Acts => Current.Acts;
         public bool NeowAdvanced;
-        public bool NeowStateExplicit;
+        public bool NeowStateExplicit, NeowUsesPlayerOffers;
         public bool NeowEmptyWhitelist;
         public int NeowRelation;
         public List<ModelKey> NeowBasic { get; } = [];
@@ -103,22 +105,6 @@ internal sealed partial class AncientSearchEditor : Control
         AddChild(_guideHost);
         AddChild(_scroll);
         _scroll.AddChild(_content);
-        AddChild(_eligibilityTooltip);
-        VisibilityChanged += () => { if (!IsVisibleInTree()) DismissEligibilityTooltip(); };
-    }
-
-    public void AttachOverlay(Control shell)
-    {
-        DismissEligibilityTooltip();
-        _eligibilityTooltip.Reparent(shell);
-        _eligibilityTooltip.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-    }
-
-    public override void _ExitTree() => DismissEligibilityTooltip();
-
-    private void DismissEligibilityTooltip(Control? anchor = null)
-    {
-        if (GodotObject.IsInstanceValid(_eligibilityTooltip)) _eligibilityTooltip.Dismiss(anchor);
     }
 
     public event Action? GuideRequested;
@@ -127,20 +113,29 @@ internal sealed partial class AncientSearchEditor : Control
 
     internal void SetNeowResearchPage(bool enabled) => _showNeowResearch = enabled;
 
-    internal void StashPartySeat(int slot, List<Action> restore) =>
-        WorkbenchConditionReset.StashSeat(_partyDrafts, slot, restore);
+    internal void SyncPartyMode()
+    {
+        foreach (SeatDraft draft in _partyDrafts.Values) draft.Advanced = _partyAdvanced;
+    }
+
+    internal void RegisterDrafts(WorkbenchDraftTable table) =>
+        table.Register(table.Party ? _partyDrafts : _drafts, draft => new
+        {
+            draft.Eligibility, draft.LastAdvancedMode, draft.Modes, draft.NeowAdvanced, draft.NeowStateExplicit, draft.NeowUsesPlayerOffers,
+            draft.NeowEmptyWhitelist, draft.NeowRelation, draft.NeowBasic, draft.NeowRelations,
+            Mode = table.Party ? (_partyAdvanced ? draft.LastAdvancedMode : 0) : draft.Mode,
+            Transformations = ExportTransformationEditorState(draft)
+        });
 
     public void Refresh(string language, IUiTextProvider text, ModelKey character, int ascension,
         int players, int seat, SerializableUnlockState? unlocks = null, bool render = true,
         Core.Authority.RuntimeContextAuthoritySnapshot? partyAuthority = null, EditorRefreshContext? sharedContext = null)
     {
-        DismissEligibilityTooltip();
         _text = text;
         _names = RuntimeGameContentNameResolver.Create(language);
         _multiplayer = players > 1;
         _seat = seat;
         var drafts = players > 1 ? _partyDrafts : _drafts;
-        foreach (int removedSeat in drafts.Keys.Where(index => index >= players).ToArray()) drafts.Remove(removedSeat);
         if (!drafts.TryGetValue(seat, out var draft)) drafts[seat] = draft = new SeatDraft();
         _draft = draft;
         if (_multiplayer) _draft.Advanced = _partyAdvanced;
@@ -148,10 +143,11 @@ internal sealed partial class AncientSearchEditor : Control
         string unlockKey = sharedContext?.Key ?? (players == 1
             ? System.Text.Json.JsonSerializer.Serialize(SaveManager.Instance.GenerateUnlockStateFromProgress().ToSerializable())
             : unlocks is null ? "unread" : System.Text.Json.JsonSerializer.Serialize(unlocks));
-        string context = $"{character}/{ascension}/{players}/{seat}/{unlockKey}/{partyAuthority?.WorldSnapshotFingerprint}/{partyAuthority?.CatalogFingerprint}";
+        string context = $"{character}/{ascension}/{players}/{seat}/{unlockKey}/{partyAuthority?.IsVanilla}/{partyAuthority?.WorldSnapshotFingerprint}/{partyAuthority?.CatalogFingerprint}";
         if (_draft.Context != context)
         {
             _draft.Context = context;
+            _draft.Vanilla = partyAuthority?.IsVanilla == true;
             _draft.Catalog = null;
             _draft.NeowCatalog = null;
             _draft.Problem = string.Empty;
@@ -189,6 +185,7 @@ internal sealed partial class AncientSearchEditor : Control
         var authority = RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(_runtime.Profile, seed,
             CharacterIdentity.FromKey(character), ascension, _runtime.Detection.DisplayVersion, players, seat,
             explicitUnlockState: unlocks);
+        _draft.Vanilla = authority.IsVanilla;
         _draft.Catalog = AncientSearchUiCatalog.FromAuthority(_runtime.Profile.ProfileId, character, authority.WorldAuthority);
         _draft.NeowCatalog = NeowSearchUiCatalog.FromAuthority(authority);
     }
@@ -196,7 +193,6 @@ internal sealed partial class AncientSearchEditor : Control
     private void Render()
     {
         _presentation.Begin();
-        DismissEligibilityTooltip();
         Clear(_guideHost);
         Clear(_content);
         if (_showNeowResearch)
@@ -233,7 +229,7 @@ internal sealed partial class AncientSearchEditor : Control
         float modeWidth = (width - 16 - modeGap * 2) / 3;
         string[] modes = ["default", "option_any", "option_group"];
         string[] names = ["Basic", "Any", "Group"];
-        for (int i = 0; i < modes.Length; i++)
+        for (int i = 0; Professional && i < modes.Length; i++)
         {
             int mode = i;
             var button = ModeButton(settings, _text.Get("query.ancient.mode." + modes[i]), 8 + i * (modeWidth + modeGap),
@@ -242,16 +238,17 @@ internal sealed partial class AncientSearchEditor : Control
             button.AddThemeFontSizeOverride("font_size", 14);
             button.Disabled = i == 2 && _multiplayer && _partyIdentities[1].Any(pair => pair.Value.Count > 1 &&
                 _draft.Modes[2].Acts[pair.Key].Any(row => pair.Value.Contains(row.Ancient, ModelKeyComparer.Instance) && row.Options.Count > 0));
-            if (button.Disabled) SearchTooltip.Set(button, _text.Get("query.ancient.party.group_requires_one"));
+            if (button.Disabled) UiTooltip.Set(button, _text.Get("query.ancient.party.group_requires_one"));
         }
-        float hintTop = modesTop + 44;
+        float hintTop = modesTop + (Professional ? 44 : 0);
         string hintKey = _draft.Mode switch
         {
             1 => "query.ancient.mode.any_hint",
             2 => "query.ancient.mode.group_hint",
             _ => "query.ancient.mode.basic_hint"
         };
-        var hint = Text(settings, _text.Get(hintKey), 8, hintTop, width - 16, 14, true);
+        var hint = Text(settings, !Professional && _draft.Advanced
+            ? _text.Get("workflow.pro_active") + " · " + _text.Get(hintKey) : _text.Get(hintKey) + (Professional ? "  " + _text.Get("query.ancient.mode.memory") : ""), 8, hintTop, width - 16, 14, true);
         hint.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         hint.Size = new(width - 16, Math.Max(24, hint.GetMinimumSize().Y));
         settings.Size = new(width, hintTop + hint.Size.Y + 4);
@@ -275,23 +272,20 @@ internal sealed partial class AncientSearchEditor : Control
             _draft.EligibilityExpanded, 36);
         toggle.Name = "AncientEligibilityToggle";
         toggle.AddThemeFontSizeOverride("font_size", 14);
-        SearchTooltip.Set(toggle, _text.Get("query.ancient.eligibility.hint"));
         if (!_draft.EligibilityExpanded) return top + 36;
 
-        IReadOnlyList<ModelKey> options = AncientOptionConditionProfile.AuthoredOptionKeys;
+        IReadOnlyList<ModelKey> options = AncientOptionConditionProfile.AuthoredOptionKeys
+            .Where(key => _draft.Eligibility.ShowArrivalOption(key, _draft.Vanilla)).ToArray();
         for (int index = 0; index < options.Count; index++)
         {
             ModelKey option = options[index];
             _draft.Eligibility.TryGetOptionEligibility(option, out bool eligible);
             Button choice = AddRelicChoice(content, option, index, 8, top + 44, options.Count, eligible,
                 () => ToggleEligibility(option, eligible), dimmed: !eligible, queryCondition: false);
-            SearchTooltip.Set(choice, string.Empty);
-            choice.MouseEntered += () => _eligibilityTooltip.ShowStructuredText(choice,
-                _names.Resolve(option, GameContentKind.Relic),
+            string title = _names.Resolve(option, GameContentKind.Relic);
+            UiTooltip.BindPreview(choice, title, () => new(title,
                 _text.Get(eligible ? "query.ancient.eligibility.met" : "query.ancient.eligibility.not_met"),
-                EligibilityDescription(option));
-            choice.MouseExited += () => DismissEligibilityTooltip(choice);
-            choice.TreeExiting += () => DismissEligibilityTooltip(choice);
+                EligibilityDescription(option)));
         }
         return top + 88;
     }
@@ -318,22 +312,35 @@ internal sealed partial class AncientSearchEditor : Control
     private VBoxContainer FamilyGuide(Control host, float width)
     {
         string[] details = _multiplayer
-            ? [_text.Get("query.ancient.guide.usage"), _text.Get("query.ancient.guide.multiplayer"),
+            ? [_text.Get(Professional || _draft.Advanced ? "query.ancient.guide.usage" : "query.simple.ancient"), _text.Get("query.ancient.guide.multiplayer"),
                 _text.Get("query.ancient.guide.premise")]
-            : [_text.Get("query.ancient.guide.usage"), _text.Get("query.ancient.guide.premise")];
-        return SearchEditorGuide.Build(host, _p, width,
-            _text.Get("query.ancient.guide.title"), _text.Get("query.ancient.guide.summary"),
+            : [_text.Get(Professional || _draft.Advanced ? "query.ancient.guide.usage" : "query.simple.ancient"), _text.Get("query.ancient.guide.premise")];
+        return SearchEditorGuide.Build(_text, HintPreferences, host, _p, width,
+            _text.Get("query.ancient.guide.title"), "hint.search.ancient",
             details, _guideExpanded,
             () => { _guideExpanded = !_guideExpanded; Render(); },
             () => GuideRequested?.Invoke());
     }
 
+    private float _thirdActTop;
+
+    internal void RevealAct(int act)
+    {
+        if (act is not (2 or 3) || _showNeowResearch) return;
+        if (_draft.Advanced && _draft.SelectedAct != act)
+        {
+            _draft.SelectedAct = act;
+            Render();
+        }
+        int offset = !_draft.Advanced && act == 3 ? (int)_thirdActTop : 0;
+        _scroll.SetDeferred(ScrollContainer.PropertyName.ScrollVertical, offset);
+    }
+
     private float RenderSimple(Control content, float width, float top)
     {
         float y = top;
-        foreach (int act in new[] { 2, 3 })
-            y = RenderAct(content, act, width, y, false, 1, true);
-        return y;
+        _thirdActTop = RenderAct(content, 2, width, y, false, 1, true);
+        return RenderAct(content, 3, width, _thirdActTop, false, 1, true);
     }
 
     private float RenderAdvanced(Control content, float width, float top)
@@ -464,7 +471,7 @@ internal sealed partial class AncientSearchEditor : Control
             : ModeButton(content, string.Empty, x + index % columns * (width + gap), y + index / columns * (height + gap), width, action, selected, height);
         button.Disabled = disabled;
         if (queryCondition) _p.ApplyCandidateSurface(button, selected);
-        SearchTooltip.Set(button, _names.Resolve(key, GameContentKind.Relic));
+        UiTooltip.BindItem(button, key, GameContentKind.Relic, _names.Resolve(key, GameContentKind.Relic));
         button.Modulate = dimmed ? new Color(1f, 1f, 1f, .38f) : Colors.White;
         if (large || comfortable)
         {
@@ -599,14 +606,14 @@ internal sealed partial class AncientSearchEditor : Control
             if (mode == 0)
             {
                 _partyAdvanced = false;
-                foreach (SeatDraft draft in _partyDrafts.Values) draft.Advanced = false;
+                SyncPartyMode();
             }
             else
             {
                 if (!_partyAdvanced)
                 {
                     _partyAdvanced = true;
-                    foreach (SeatDraft draft in _partyDrafts.Values) draft.Advanced = true;
+                    SyncPartyMode();
                 }
                 _draft.Mode = mode;
                 _draft.LastAdvancedMode = mode;

@@ -21,8 +21,13 @@ using MegaCrit.Sts2.Core.Saves.Runs;
 using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Compatibility;
+using RolltheSpire2.Core.Authority;
+using RolltheSpire2.Core.Events;
+using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.PredictorRuntime;
+using RolltheSpire2.Core.World.Beta109;
+using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Presentation.Localization;
@@ -69,7 +74,7 @@ internal static class PredictorLiveCaptureChecks
                 return;
             }
             var player = Player.CreateForNewRun<Ironclad>(UnlockState.all, 1);
-            var native = RunState.CreateForTest([player], baseline.Working.Acts
+            var native = NativeGameFixture.CreateRun([player], acts: baseline.Working.Acts
                 .Select(a => ModelDb.GetById<ActModel>(new(a.Key.Category, a.Key.Entry))).ToArray(),
                 seed: baseline.Context.Seed, ascensionLevel: baseline.Context.Ascension);
             LocalContext.NetId = player.NetId;
@@ -122,6 +127,7 @@ internal static class PredictorLiveCaptureChecks
             string fingerprint = PredictorLiveRunCapture.Fingerprint(native, true);
             var captured = PredictorLiveRunCapture.Capture(native, baseline.Context.GameVersion, true);
             var state = captured.State;
+            AfterOpening(native, captured);
             Check(NativeFacts(native) == before && PredictorLiveRunCapture.Fingerprint(native, true) == fingerprint,
                 "capture leaves serialized native inventory, queues, history, maps, odds and all RNG unchanged");
             Check(captured.Fingerprint == fingerprint && captured.CanLeaveCurrentNode, "departure boundary and stable fingerprint");
@@ -236,6 +242,7 @@ internal static class PredictorLiveCaptureChecks
             CompletedLaterAncientRebases(baseline);
             NodeEntryFeaturePreferenceLifecycle(baseline);
             BingBongSkipState(native, baseline.Context.GameVersion);
+            UpgradedEventDagger(native, baseline.Context.GameVersion);
             Console.WriteLine($"RUNTIME_LIVE_CAPTURE_PASS checks={_checks};native=true;actualInventory=true;actualRng=true;actualQueues=true;noGameMutation=true");
         }
         finally
@@ -248,6 +255,62 @@ internal static class PredictorLiveCaptureChecks
     private sealed class SkipSetFixture(object? value)
     {
         public readonly object? _cardsToSkip = value;
+    }
+
+    private static void AfterOpening(RunState native, PredictorLiveRunSnapshot snapshot)
+    {
+        var player = native.Players[0];
+        var context = snapshot.Context;
+        var world = context.AncientAuthority!;
+        var full = RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(context.RuntimeProfile,
+            context.Seed, CharacterIdentity.FromKey(context.Character), context.Ascension, context.GameVersion,
+            predictionGameMode: WorldGameMode.Singleplayer,
+            predictionGameModeAuthority: PredictionGameModeAuthority.ExplicitRequest,
+            explicitUnlockState: player.UnlockState, explicitDiscoveredActs: context.DiscoveredActs)
+            .WorldAuthority!.Beta109Generation!;
+        Check(snapshot.State.OpeningCompleted && EventImmutableEligibilityContext.From(world) ==
+            EventImmutableEligibilityContext.From(full), "A completed opening preserves event admission inputs");
+        var conditions = PredictorRun.AncientConditions(context, snapshot.State);
+        string Offers(Beta109WorldGenerationSnapshot source, int act, ModelKey ancient)
+        {
+            var result = Beta109AncientOptionProvider.PredictEventLocal(source, act, ancient, 0, context.Character, conditions);
+            return JsonSerializer.Serialize(new { result.Precision, result.IssueCode, result.RngCallCount,
+                Offers = result.Options.Select(o => new { o.Ordinal, o.OptionKey, o.OptionPrecision, o.VariantId,
+                    o.IsVisible, o.IsSelectable, o.IsLocked, o.PossibleOptionKeys, Target = o.CharacterTarget?.CharacterKey }) });
+        }
+        var ancients = full.AncientEventContexts.Where(c => c.Act > 1).Select(c => (c.Act, c.AncientKey)).Distinct().ToArray();
+        Check(ancients.Length != 0 && ancients.All(c => Offers(full, c.Act, c.AncientKey) == Offers(world, c.Act, c.AncientKey)),
+            "Live Ancient offers and choice order use actual inventory with or without starting-deck metadata");
+        var bones = ModelDb.Event<Neow>().AllPossibleOptions
+            .Where(o => o.Relic != null && o.Relic is not NeowsBones && o.Relic.IsAllowedAtNeow(player))
+            .Select(o => PredictorLiveRunCapture.Key(o.Relic!)).ToArray();
+        Check(bones.Length >= 2 && context.OpeningEligibleRelics.SequenceEqual(bones),
+            "The actual Bones shuffle source remains available in native order after opening");
+    }
+
+    private static void UpgradedEventDagger(RunState native, string version)
+    {
+        var canonical = ModelDb.AllCards.SingleOrDefault(c => c.Id.Entry == "DINGY_DAGGER");
+        if (canonical == null) return;
+        var player = native.Players[0];
+        var dagger = canonical.ToMutable();
+        native.AddCard(dagger, player);
+        player.Deck.AddInternal(dagger);
+        var instinct = ModelDb.Enchantment<MegaCrit.Sts2.Core.Models.Enchantments.Instinct>();
+        for (int level = 0; level <= 6; level++)
+        {
+            if (level > 0) DetachedCardUpgrade.Apply(dagger);
+            if (level is not (0 or 1 or 3 or 6)) continue;
+            string before = NativeFacts(native);
+            var captured = PredictorLiveRunCapture.Capture(native, version, true);
+            var deck = PredictorDeckKnowledge.Create(captured.Context, captured.State);
+            var projection = deck.Project(PredictorDeckProjectionScope.EnchantableAttack);
+            var target = deck.ReadTarget(PredictorLiveRunCapture.Id(dagger), PredictorDeckProjectionScope.EnchantableAttack);
+            Check(instinct.CanEnchant(dagger) && target?.UpgradeLevel == level &&
+                projection.KnownCount == player.Deck.Cards.Count(instinct.CanEnchant) &&
+                projection.KnownCandidates.Contains(target) && NativeFacts(native) == before,
+                $"Dingy Dagger +{level} remains an eligible Instinct target with its actual level");
+        }
     }
 
     private static void BingBongSkipState(RunState native, string version)
@@ -366,7 +429,7 @@ internal static class PredictorLiveCaptureChecks
         if (nextNode != null && PredictorMapNodeIdentity.TryParse(nextNode.Position.NodeId, out var nextIdentity))
             session.SetPlan(1, nextIdentity.Point, new(nextNode.Position.NodeId) { LeaveRewards = true });
         var otherPlayer = Player.CreateForNewRun<Ironclad>(UnlockState.all, 1);
-        var otherRun = RunState.CreateForTest([otherPlayer], baseline.Working.Acts
+        var otherRun = NativeGameFixture.CreateRun([otherPlayer], acts: baseline.Working.Acts
             .Select(a => ModelDb.GetById<ActModel>(new(a.Key.Category, a.Key.Entry))).ToArray(),
             seed: baseline.Context.Seed, ascensionLevel: baseline.Context.Ascension);
         session.Update(otherRun, baseline.Context.GameVersion, false, new Dictionary<int, PredictorMapRouteDraft>());
@@ -472,7 +535,7 @@ internal static class PredictorLiveCaptureChecks
     private static RunState EntryFixture(PredictorRun baseline, int act)
     {
         var player = Player.CreateForNewRun<Ironclad>(UnlockState.all, 1);
-        var native = RunState.CreateForTest([player], baseline.Working.Acts
+        var native = NativeGameFixture.CreateRun([player], acts: baseline.Working.Acts
             .Select(a => ModelDb.GetById<ActModel>(new(a.Key.Category, a.Key.Entry))).ToArray(),
             seed: baseline.Context.Seed, ascensionLevel: baseline.Context.Ascension);
         typeof(RunManager).GetProperty("State", Members)!.SetValue(RunManager.Instance, native);

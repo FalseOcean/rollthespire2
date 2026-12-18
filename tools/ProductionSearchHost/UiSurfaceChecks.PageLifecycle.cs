@@ -52,6 +52,13 @@ internal static partial class UiSurfaceChecks
             shell._Process(3);
             Check(Field<object?>(shell, "_pageTextPreparation") is null,
                 "a long startup frame delta does not count as idle time on a newly opened view");
+            Check(shell.IntroFocus?.Name == "ChooseSimple" && !store.Preferences.SearchModeIntroSeen,
+                "fresh search opens on the current mode without acknowledging the introduction");
+            var priorNotes = store.ReadNotesVersion("release");
+            shell.IntroFocus!.EmitSignal(BaseButton.SignalName.Pressed);
+            Check(store.Preferences.SearchModeIntroSeen && store.Preferences.ProfessionalInterface == false &&
+                store.ReadNotesVersion("release") == priorNotes && shell.IntroFocus is null,
+                "accepting the default mode persists it without acknowledging the release notes");
             await Frames(3); Observe("first-current-page");
             var detached = new VBoxContainer { Theme = shell.Theme };
             var inheritedToggle = new CheckButton { Text = "分组字体" };
@@ -124,25 +131,20 @@ internal static partial class UiSurfaceChecks
             Check(witnessedMounted && Field<Action?>(shell, "_pageLayoutPreDraw") is null && Field<Action?>(shell, "_pageLayoutPostDraw") is null,
                 "native draw delivers readiness and releases both request-owned callbacks");
             var settings = Field<Control>(shell, "_settingsPage");
-            Call(shell, "SelectSettingsCategory", 2); await Ready();
-            var history = Field<SpinBox>(shell, "_queryHistoryLimit"); history.Value = 7;
+            store.SetQueryHistoryLimit(7);
             Navigate("Feedback"); await Ready();
             var feedback = Field<Control>(shell, "_feedbackPage");
             Call(shell, "OpenSettings"); await Ready();
-            Check(ReferenceEquals(settings, Field<Control>(shell, "_settingsPage")) && history.Value == 7,
+            Check(ReferenceEquals(settings, Field<Control>(shell, "_settingsPage")) && store.Preferences.QueryHistoryLimit == 7,
                 "cross-page reuse preserves the selected history limit");
-            Call(shell, "SelectSettingsCategory", 1); await Frames(2);
             store.SetLanguageOverride("en"); Call(shell, "RefreshLanguage");
             var changedText = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13("en");
             Check(Field<List<(Label Label, string Key)>>(shell, "_settingsLabels").All(item => item.Label.Text == changedText.Get(item.Key)),
                 "language invalidation updates every already-authored label, including queued controls, before resuming construction");
-            Call(shell, "SelectSettingsCategory", 3); await Ready();
-            Check(Field<int>(shell, "_settingsCategory") == 3 &&
-                Field<Button>(shell, "_settingsBack").Text == "Back",
-                "context change and newer category supersede the original delivery");
-            Call(shell, "SelectSettingsCategory", 1); await Ready();
+            await Ready();
+            Check(Field<Button>(shell, "_settingsBack").Text == "Back", "language changes update the retained settings");
             Check(Field<OptionButton>(shell, "_fontChoice").GetItemText(0) == changedText.Get("settings.font.game-sans"),
-                "resumed General construction binds its new-language option text before full delivery");
+                "both columns display the new language");
             Navigate("Seeds");
             Call(shell, "StopPagePreparation");
             Field<HashSet<int>>(shell, "_preparedPageText").Clear();
@@ -160,12 +162,12 @@ internal static partial class UiSurfaceChecks
             {
                 Navigate("Feedback"); await Ready();
                 Call(shell, "OpenSettings"); await Ready();
-                Call(shell, "SelectSettingsCategory", i % 4); await Ready();
                 shell.CleanupForTopLevelClose(); shell.Open(); await Frames(2);
+                Check(shell.IntroFocus is null, "mode choice survives closing and reopening the workbench");
             }
             await Frames(4); Observe("after-eight-reuse-cycles");
             Check(Nodes(shell).Count() == warmNodes && ReferenceEquals(feedback, Field<Control>(shell, "_feedbackPage")) &&
-                ReferenceEquals(initialRuntime, store.Runtime) && history.Value == 7,
+                ReferenceEquals(initialRuntime, store.Runtime) && store.Preferences.QueryHistoryLimit == 7,
                 "repeated navigation and real closes preserve instances, drafts and business owner without node growth");
             GC.Collect(); GC.WaitForPendingFinalizers(); await Frames(4); Observe("after-eight-reuse-cycles-collected");
             Check(Field<Dictionary<int, IEnumerator<object?>>>(shell, "_pageViewBuilds").Count == 0,

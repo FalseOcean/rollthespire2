@@ -40,7 +40,11 @@ internal sealed record PredictorContext(
     // Empty while this dependency has not yet been initialized, never "all unlocked".
     [JsonIgnore]
     internal int SearchPlayerCount { get; init; }
-    internal int PlayerCount => Math.Max(SearchPlayerCount, Crystal?.PlayerCount ?? Operation?.PlayerCount ?? 1);
+    // SearchPlayerCount also selects an identity-only fast path. A live party
+    // needs the actual pool size AND all card reward hooks (including upgrades).
+    [JsonIgnore]
+    internal NextRoomParty? NextRoom { get; init; }
+    internal int PlayerCount => Math.Max(SearchPlayerCount, Crystal?.PlayerCount ?? Operation?.PlayerCount ?? NextRoom?.Count ?? 1);
     public ImmutableArray<PredictorPotionOption> PotionPool { get; init; } = [];
     public PredictorCatalog? Catalog { get; init; }
     public ImmutableArray<ModelKey> OpeningEligibleRelics { get; init; } = [];

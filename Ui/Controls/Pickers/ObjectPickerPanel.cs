@@ -25,7 +25,7 @@ internal sealed partial class ObjectPickerPanel : Control
     { Name = "WorkbenchObjectPicker"; ZIndex = UiZLayers.PickerModal; Visible = false; Theme = MainPanelTheme.Create(); }
 
     public void AttachOverlay(Control shell, Control tooltipScope)
-    { Reparent(shell); SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); SearchTooltip.AttachScope(this, tooltipScope); }
+    { Reparent(shell); SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); UiTooltip.AttachScope(this, tooltipScope); }
 
     public void Open(ObjectPickerRequest request)
     {
@@ -48,27 +48,36 @@ internal sealed partial class ObjectPickerPanel : Control
         bool cards = request.CardContext is not null;
         var cardContext = request.CardContext;
         var filters = new CardPickerFilterState();
-        var colorlessCards = pool.Where(key => cardContext?.IsColorlessPoolMember(key) == true)
-            .ToHashSet(ModelKeyComparer.Instance);
-        var curseCards = pool.Where(key => request.Curses?.Contains(key, ModelKeyComparer.Instance) == true ||
-            cardContext is not null && cardContext.TryGet(key, out CardPickerCandidateMetadata metadata) && metadata.Rarity == EffectCardRarity.Curse)
-            .ToHashSet(ModelKeyComparer.Instance);
-        var ancientCards = pool.Where(key => cardContext is not null && cardContext.TryGet(key, out CardPickerCandidateMetadata metadata) &&
-            metadata.Rarity == EffectCardRarity.Ancient).ToHashSet(ModelKeyComparer.Instance);
         var sourceSets = new Dictionary<string, HashSet<ModelKey>>(StringComparer.Ordinal);
-        if (cardContext is not null)
-            foreach (ModelKey character in cardContext.AvailableCharacterKeys)
-                sourceSets["character:" + character.Serialized] = pool.Where(key =>
-                    cardContext.TryGet(key, out CardPickerCandidateMetadata metadata) && metadata.CharacterKeys.Contains(character, ModelKeyComparer.Instance))
-                    .ToHashSet(ModelKeyComparer.Instance);
-        if (colorlessCards.Count > 0) sourceSets["colorless"] = colorlessCards;
-        if (curseCards.Count > 0) sourceSets["curse"] = curseCards;
-        if (ancientCards.Count > 0) sourceSets["ancient"] = ancientCards;
-        if (cards)
+        void AddSource(string source, ModelKey key)
         {
-            ModelKey[] classified = sourceSets.Values.SelectMany(keys => keys).Distinct(ModelKeyComparer.Instance).ToArray();
-            HashSet<ModelKey> other = pool.Where(key => !classified.Contains(key, ModelKeyComparer.Instance)).ToHashSet(ModelKeyComparer.Instance);
-            if (other.Count > 0) sourceSets["other"] = other;
+            if (!sourceSets.TryGetValue(source, out var keys)) sourceSets[source] = keys = [];
+            keys.Add(key);
+        }
+        var objectRarities = new Dictionary<ModelKey, string>();
+        foreach (var key in pool)
+        {
+            if (cardContext is null)
+            {
+                string rarity = ObjectRarity(key);
+                objectRarities[key] = rarity is "Common" or "Uncommon" or "Rare" or "Ancient" or "Event" or "Shop"
+                    ? rarity : "Other";
+                continue;
+            }
+            bool classified = false;
+            if (cardContext.TryGet(key, out var metadata))
+            {
+                foreach (var character in metadata.CharacterKeys.Where(c => c.IsValid))
+                {
+                    AddSource("character:" + character.Serialized, key);
+                    classified = true;
+                }
+                if (cardContext.IsColorlessPoolMember(key)) { AddSource("colorless", key); classified = true; }
+                if (metadata.Rarity == EffectCardRarity.Ancient) { AddSource("ancient", key); classified = true; }
+            }
+            if (metadata?.Rarity == EffectCardRarity.Curse || request.Curses?.Contains(key) == true)
+            { AddSource("curse", key); classified = true; }
+            if (!classified) AddSource("other", key);
         }
         IReadOnlySet<ModelKey> multiplayerOnlyCards = request.MultiplayerOnlyCards ?? new HashSet<ModelKey>(ModelKeyComparer.Instance);
         int pickerPlayers = request.Players;
@@ -77,13 +86,24 @@ internal sealed partial class ObjectPickerPanel : Control
         string? selectedRarity = null;
         string ObjectRarity(ModelKey key)
         {
+            // Prefer this invocation's snapshot. A visual lookup must not
+            // override a captured shelf or call a foreign rarity implementation.
+            string rarity = request.ObjectRarity(key);
+            if (rarity is not ("Other" or "All" or "")) return rarity;
             try
             {
-                if (key.Category == "RELIC") return ModelDb.GetById<RelicModel>(new ModelId(key.Category, key.Entry)).Rarity.ToString();
-                if (key.Category == "POTION") return ModelDb.GetById<PotionModel>(new ModelId(key.Category, key.Entry)).Rarity.ToString();
+                var id = new ModelId(key.Category, key.Entry);
+                if (key.Category == "RELIC" && ModelDb.GetByIdOrNull<RelicModel>(id) is { } relic &&
+                    relic.GetType().Assembly == typeof(RelicModel).Assembly) return relic.Rarity.ToString();
+                if (key.Category == "POTION" && ModelDb.GetByIdOrNull<PotionModel>(id) is { } potion &&
+                    potion.GetType().Assembly == typeof(PotionModel).Assembly) return potion.Rarity.ToString();
             }
-            catch { }
-            return request.ObjectRarity(key);
+            catch (Exception ex)
+            {
+                Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(ex, "PickerRarityUnavailable", nameof(ObjectPickerPanel),
+                    key.Serialized, "issues.capture_failed", Infrastructure.Diagnostics.RuntimeIssueSeverity.Warning);
+            }
+            return "Other";
         }
         string RarityName(string rarity) => rarity switch
         { "Common" => _text.Get("rarity.common"), "Uncommon" => _text.Get("rarity.uncommon"), "Rare" => _text.Get("rarity.rare"),
@@ -135,11 +155,12 @@ internal sealed partial class ObjectPickerPanel : Control
             nativeTiles.Clear(); nativeViews.Clear();
             Clear(grid);
             grid.Columns = cards ? 5 : 6;
-            foreach (var key in pool.Distinct().Where(k => NameOf(k).Contains(text, StringComparison.OrdinalIgnoreCase))
+            foreach (var key in pool.Distinct().Where(k => NameOf(k).Contains(text, StringComparison.OrdinalIgnoreCase) ||
+                             k.Serialized.Contains(text, StringComparison.OrdinalIgnoreCase))
                          .Where(k => cardContext is null || filters.Matches(cardContext, k))
                          .Where(k => selectedSource is null || sourceSets[selectedSource].Contains(k))
                          .Where(k => !cards || includeMultiplayer || !multiplayerOnlyCards.Contains(k))
-                         .Where(k => selectedRarity is null || ObjectRarity(k) == selectedRarity))
+                         .Where(k => selectedRarity is null || objectRarities[k] == selectedRarity))
             {
                 float tileWidth = cards ? FullCardTileWidth : 146;
                 var b = _p.Button(""); b.CustomMinimumSize = new(tileWidth, cards ? FullCardTileHeight : 140); grid.AddChild(b);
@@ -153,6 +174,7 @@ internal sealed partial class ObjectPickerPanel : Control
                 else
                 {
                     string objectName = NameOf(key);
+                    UiTooltip.BindItem(b, key, Kind(key), objectName);
                     var label = Text(b, objectName, 6, 6, tileWidth - 12, 16);
                     label.HorizontalAlignment = HorizontalAlignment.Center;
                     label.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
@@ -233,17 +255,19 @@ internal sealed partial class ObjectPickerPanel : Control
                     () => sources.Count == 1 || selectedSource == source.Id,
                     sources.Count == 1);
             Heading(_text.Get("picker.card.filter.rarity"));
-            foreach (var rarity in cardContext.AvailableRarities)
+            var rarities = cardContext.AvailableRarities;
+            foreach (var rarity in rarities)
                 Choice(rarity switch { EffectCardRarity.Common => _text.Get("rarity.common"), EffectCardRarity.Uncommon => _text.Get("rarity.uncommon"), _ => _text.Get("rarity.rare") },
                     filterIcons.ResolveRarity(rarity), () => filters.ToggleRarity(rarity),
-                    () => filters.Rarities.Contains(rarity) || cardContext.AvailableRarities.Count == 1,
-                    cardContext.AvailableRarities.Count <= 1);
+                    () => filters.Rarities.Contains(rarity) || rarities.Count == 1,
+                    rarities.Count <= 1);
             Heading(_text.Get("picker.card.filter.type"));
-            foreach (var type in cardContext.AvailableTypes)
+            var types = cardContext.AvailableTypes;
+            foreach (var type in types)
                 Choice(type switch { EffectCardType.Attack => _text.Get("card.type.attack"), EffectCardType.Skill => _text.Get("card.type.skill"), _ => _text.Get("card.type.power") },
                     filterIcons.ResolveType(type), () => filters.ToggleType(type),
-                    () => filters.Types.Contains(type) || cardContext.AvailableTypes.Count == 1,
-                    cardContext.AvailableTypes.Count <= 1);
+                    () => filters.Types.Contains(type) || types.Count == 1,
+                    types.Count <= 1);
             if (pickerPlayers > 1)
             {
             var multiplayer = _p.Button("");
@@ -278,8 +302,8 @@ internal sealed partial class ObjectPickerPanel : Control
             {
                 Heading(_text.Get("picker.object.filter.rarity"));
                 Choice(_text.Get("common.all"), null, () => selectedRarity = null, () => selectedRarity is null);
-                HashSet<string> presentRarities = pool.Select(ObjectRarity).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                foreach (string rarity in new[] { "Common", "Uncommon", "Rare", "Shop", "Ancient", "Event" }.Where(presentRarities.Contains))
+                HashSet<string> presentRarities = objectRarities.Values.ToHashSet(StringComparer.Ordinal);
+                foreach (string rarity in new[] { "Common", "Uncommon", "Rare", "Shop", "Ancient", "Event", "Other" }.Where(presentRarities.Contains))
                     Choice(RarityName(rarity), null, () => selectedRarity = selectedRarity == rarity ? null : rarity,
                         () => selectedRarity == rarity);
             }
@@ -324,5 +348,5 @@ internal sealed partial class ObjectPickerPanel : Control
             Scale = Vector2.One * (size / Math.Max(1f, Math.Max(dimensions.X, dimensions.Y))) });
     }
     public override void _ExitTree()
-    { ClosePicker(); SearchTooltip.DetachScope(this); }
+    { ClosePicker(); UiTooltip.DetachScope(this); }
 }

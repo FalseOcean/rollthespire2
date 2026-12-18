@@ -72,6 +72,7 @@ internal sealed partial class NeowOperationHoverController : Control
     private Request? _request;
     private string _version = "";
     private PredictorOperationSnapshot? _snapshot;
+    internal static readonly bool TraceCardHover = System.Environment.GetEnvironmentVariable("RT2_TRACE_CARD_HOVER") == "1";
     private string? _stamp;
     private PredictorOperationPotionObservation? _potionObservation;
     private HeldRelicOperationResult? _heldRelicProgress;
@@ -80,9 +81,17 @@ internal sealed partial class NeowOperationHoverController : Control
     private PredictorOperationCapture.EventHoverSource? _eventHoverSource;
     private CancellationTokenSource? _cancellation;
     private Task<OperationPreview>? _work;
+    // One detached, successful answer. The native target, ordered selection,
+    // live inputs and display policy must all agree on a later focus.
+    private sealed record PublishedAnswer(Request Request, string Fingerprint, bool Royalties,
+        OperationDemand Demand, OperationPreview Preview);
+    private PublishedAnswer? _lastAnswer;
+    private bool _playRoyalties;
     private NeowOperationOverlay? _view;
     private OperationPreview? _preparedPreview;
     private ulong? _viewLayoutFrame;
+    private sealed record Placement(Rect2 Viewport, Rect2? NativeTip, Vector2 Summary, List<Rect2> Occupied, Vector2 Shift);
+    private Placement? _placement;
     private readonly OperationCardDisplayReuse _cardDisplays = new();
     private double _poll;
     private bool _captureQueued, _showingMainThreadFailure;
@@ -113,9 +122,14 @@ internal sealed partial class NeowOperationHoverController : Control
     {
         RuntimeSnapshotThreadGuard.BindCurrentThread();
         _focusedOwner = new(owner); _focusedVersion = version;
+        Activate(owner, version);
+    }
+
+    private static void Activate(Control owner, string version)
+    {
         if (!InRunFeaturePreferences.OperationPredictionEnabled) return;
         if (!TryCurrent(owner, version, out var run, out var request)) return;
-        if (request?.Kind == Kind.CardTarget) RuntimeLog.Info("operationCardHover=true;stage=base-focus;cardId=" + request.Id);
+        if (TraceCardHover && request?.Kind == Kind.CardTarget) RuntimeLog.Info("operationCardHover=true;stage=base-focus;cardId=" + request.Id);
         if (_active != null && IsInstanceValid(_active) && ReferenceEquals(_active._owner, owner) && _active._request == request) return;
         if (NGame.Instance?.HoverTipsContainer is not { } parent) return;
         var controller = parent.GetNodeOrNull<NeowOperationHoverController>(NodeName);
@@ -147,13 +161,7 @@ internal sealed partial class NeowOperationHoverController : Control
         switch (owner)
         {
             case NEventOptionButton button:
-                if (!button.IsEnabled || button.Event is not { } ev || ev.IsFinished ||
-                    button.Option is not { IsLocked: false, WasChosen: false, IsProceed: false } option ||
-                    ev.Owner?.RunState is not RunState actual || !ReferenceEquals(LocalContext.GetMe(actual), ev.Owner) ||
-                    actual.CurrentRoom is not EventRoom room || !ReferenceEquals(room.LocalMutableEvent, ev) ||
-                    NOverlayStack.Instance?.Peek() != null ||
-                    PredictorOperationCapture.ReadNullable(ev, "_currentOptions") is not IReadOnlyList<MegaCrit.Sts2.Core.Events.EventOption> options ||
-                    !options.Any(o => ReferenceEquals(o, option))) return false;
+                if (!OperationSurfaceHoverCapture.TryEvent(button, out var actual, out var ev, out var option)) return false;
                 if (ev is AncientEventModel)
                 {
                     if (option.Relic == null || option.Relic.Id.Entry is "ROYAL_STAMP" or "PAELS_LEGION" or "PRECARIOUS_SHEARS" ||
@@ -206,6 +214,7 @@ internal sealed partial class NeowOperationHoverController : Control
         if (_owner is NRelicInventoryHolder holder && holder.GetGlobalRect().HasPoint(GetGlobalMousePosition()) &&
             OperationSurfaceHoverCapture.TryHeldRelic(holder, out _, out var held) && held?.Id.Entry == "DELICATE_FROND" &&
             InRunFeaturePreferences.OperationPredictionEnabled &&
+            !InRunFeaturePreferences.CaptureOperationModes().FairOnly &&
             InRunFeaturePreferences.GetOperationMode("relic:DELICATE_FROND") != OperationPredictionMode.Off)
         {
             try
@@ -250,7 +259,7 @@ internal sealed partial class NeowOperationHoverController : Control
                     (NCapstoneContainer.Instance?.InUse == true || NMapScreen.Instance?.IsOpen == true) ||
                 NModalContainer.Instance?.OpenModal != null)
             {
-                if (_request?.Kind == Kind.CardTarget)
+                if (TraceCardHover && _request?.Kind == Kind.CardTarget)
                 {
                     string reason = "OwnerMissing";
                     if (_owner is NCardHolder card) OperationSurfaceHoverCapture.TryCardTarget(card, out _, out _, out reason);
@@ -285,7 +294,7 @@ internal sealed partial class NeowOperationHoverController : Control
                     // inputs: an empty upgrade pool can later gain a target.
                     HideView();
                     _poll = .5;
-                    if (_request?.Kind == Kind.CardTarget) LogTiming("empty");
+                    if (TraceCardHover && _request?.Kind == Kind.CardTarget) LogTiming("empty");
                     return;
                 }
                 long rendering = Stopwatch.GetTimestamp();
@@ -317,7 +326,7 @@ internal sealed partial class NeowOperationHoverController : Control
                     PredictorOperationCapture.ObservationStamp(_run!, _snapshot!.Context.Catalog!, NGame.Instance,
                         _snapshot.Context.VersionResolution.SemanticProfileId, (_snapshot.Scene as PredictorOperationShopScene)?.HoveredEntryId);
                 _timing.PollObservationMs += Elapsed(checking); _timing.PollCount++;
-                if (_request?.Kind == Kind.CardTarget && _timing.PollCount == 1) LogTiming("first-poll");
+                if (TraceCardHover && _request?.Kind == Kind.CardTarget && _timing.PollCount == 1) LogTiming("first-poll");
                 if (current != _stamp) { QueueRefresh(); return; }
             }
             if (_view != null) PositionView();
@@ -367,14 +376,17 @@ internal sealed partial class NeowOperationHoverController : Control
             (demand.PublicSacrificeProgress != null && _snapshot == null || CurrentOperationInputs());
         _timing.PublishCaptureMs = Elapsed(checking);
         if (!fresh) { QueueRefresh(); return; }
-        if (_request?.Kind == Kind.CardTarget && _preparedPreview is { } preview)
+        if (_snapshot != null && _request is { Kind: Kind.Event or Kind.CardTarget } request &&
+            _preparedPreview is { Faults.IsEmpty: true } answer && !answer.Branches.Any(branch => branch.Faulted))
+            _lastAnswer = new(request, _snapshot.Fingerprint, _playRoyalties, _demand!, answer);
+        if (TraceCardHover && _request?.Kind == Kind.CardTarget && _preparedPreview is { } preview)
             RuntimeLog.Info("operationCardHover=true;stage=publication;visibleContent=true;paths=" +
                 preview.Branches.Sum(branch => branch.PathsExamined) + ";faults=" + preview.Faults.Length);
         _preparedPreview = null;
         _poll = _policyPoll = .5;
         long placement = Stopwatch.GetTimestamp();
         PositionView(); _timing.PlacementMs = Elapsed(placement);
-        if (_request?.Kind == Kind.CardTarget || _request?.Source.Entry == "THE_FUTURE_OF_POTIONS") LogTiming("published");
+        if (TraceCardHover && (_request?.Kind == Kind.CardTarget || _request?.Source.Entry == "THE_FUTURE_OF_POTIONS")) LogTiming("published");
     }
 
     private bool CurrentOperationInputs()
@@ -391,6 +403,8 @@ internal sealed partial class NeowOperationHoverController : Control
     private bool TryObserveScopedOperation(PredictorOperationCapture.CaptureTiming? timing, out string? stamp)
     {
         if (_request?.Kind == Kind.ModOperation) stamp = ModOperationObservationStamp();
+        else if (_request is { Kind: Kind.Ancient, Source.Entry: "FUR_COAT" })
+            stamp = FurCoatPreview.Read(_run!, _version)?.Stamp;
         else if (_eventHoverSource is { } source) stamp = PredictorOperationCapture.EventHoverObservationStamp(_run!, source, timing);
         else if (_restDigObservation != null)
         {
@@ -450,6 +464,14 @@ internal sealed partial class NeowOperationHoverController : Control
         }
         var request = _request!;
         long capture = Stopwatch.GetTimestamp();
+        if (request is { Kind: Kind.Ancient, Source.Entry: "FUR_COAT" })
+        {
+            var coat = FurCoatPreview.Read(_run!, _version);
+            if (coat == null) { HideView(); return; }
+            _stamp = coat.Stamp;
+            PrepareView(coat.Summary(request.Source));
+            return;
+        }
         if (request.Kind == Kind.ModOperation)
         {
             if (!CaptureModOperation()) return;
@@ -457,7 +479,8 @@ internal sealed partial class NeowOperationHoverController : Control
         }
         else if (request.Kind == Kind.Potion)
         {
-            _potionObservation = PredictorOperationPotionTargetCapture.CaptureLive(_run!, LocalContext.GetMe(_run!)!.NetId,
+            ulong recipient = request.PotionSource!.Aim?.Recipient ?? LocalContext.GetMe(_run!)!.NetId;
+            _potionObservation = PredictorOperationPotionTargetCapture.CaptureLive(_run!, recipient,
                 _version, request.PotionSource!, _potionObservation, demand.Potion.IncludeOrder);
             _snapshot = null;
             _stamp = _potionObservation.Stamp;
@@ -547,9 +570,15 @@ internal sealed partial class NeowOperationHoverController : Control
         var modSnapshot = _modSnapshot;
         var restDigObservation = _restDigObservation;
         string? fingerprint = modSnapshot?.Fingerprint ?? snapshot?.Fingerprint ?? heldRelicObservation?.Stamp ?? restDigObservation?.Stamp;
-        bool playRoyalties = _owner is NEventOptionButton eventButton &&
+        bool playRoyalties = _playRoyalties = _owner is NEventOptionButton eventButton &&
             RoyaltiesChoices.TryGetValue(eventButton.Option, out var hypothesis) && hypothesis.Played;
-        if (request.Kind == Kind.CardTarget) RuntimeLog.Info("operationCardHover=true;stage=capture;scene=" + snapshot?.Scene.GetType().Name +
+        if (_lastAnswer is { } last && _snapshot != null && last.Request == request &&
+            last.Fingerprint == _snapshot.Fingerprint && last.Royalties == playRoyalties && last.Demand.SamePolicy(demand))
+        {
+            _work = Task.FromResult(last.Preview);
+            return;
+        }
+        if (TraceCardHover && request.Kind == Kind.CardTarget) RuntimeLog.Info("operationCardHover=true;stage=capture;scene=" + snapshot?.Scene.GetType().Name +
             ";selected=" + snapshot?.SelectedCardIds.Length + ";deckCount=" + snapshot?.State.Deck.Length + ";fingerprint=" + snapshot?.Fingerprint);
         _cancellation = new(); var token = _cancellation.Token;
         _work = Task.Run(() =>
@@ -682,17 +711,29 @@ internal sealed partial class NeowOperationHoverController : Control
             if (global.RelicInventory is { } relics)
                 occupied.AddRange(relics.RelicNodes.Where(c => c.IsVisibleInTree()).Select(c => c.GetGlobalRect()));
         }
+        // This view's card groups are immutable after its last face is built.
+        // Keep tracking native motion and delayed text wrapping, but do not
+        // measure every card dock and arrange every node on each idle frame.
+        var summary = _view.SummaryDesiredSize;
+        if (_placement is { } last && last.Viewport == viewport && last.NativeTip == nativeTipRect &&
+            last.Summary == summary && last.Occupied.SequenceEqual(occupied))
+        {
+            if (_nativeTextTip != null && last.Shift != Vector2.Zero) _nativeTextTip.GlobalPosition += last.Shift;
+            return;
+        }
+        _placement = null;
         if (_view.PlanPotionGroupRegions(viewport, anchor, occupied, nativeTipRect, out var groupSummary) is { } potionRegions)
         {
             _view.SetLayout(groupSummary, viewport, potionRegions);
             if (_viewLayoutFrame == Engine.GetProcessFrames()) return;
             _viewLayoutFrame = null;
             _view.Modulate = Colors.White; _view.Show();
+            _placement = new(viewport, nativeTipRect, summary, occupied, Vector2.Zero);
             return;
         }
         var areas = _view.PlanNativeHuntAreas(viewport, anchor, occupied, nativeTipRect) ??
             NeowHoverPlacement.Plan(viewport, anchor, [anchor], occupied,
-            _view.SummaryDesiredSize, _view.CardsDesiredSize, _view.IsBones, _view.CardsSizeForWidth, nativeTipRect, _view.HasHuntTree);
+            summary, _view.CardsDesiredSize, _view.IsBones, _view.CardsSizeForWidth, nativeTipRect, _view.HasHuntTree);
         if (areas.Summary.Size.X <= 0 && areas.Cards.Size.X <= 0) { _view.Hide(); return; }
         _view.SetLayout(areas.Summary, areas.Cards);
         // Wrapped containers need a visible-tree layout pass; hiding the tree
@@ -702,12 +743,14 @@ internal sealed partial class NeowOperationHoverController : Control
         _viewLayoutFrame = null;
         if (_nativeTextTip != null) _nativeTextTip.GlobalPosition += areas.NativeTipShift;
         _view.Modulate = Colors.White; _view.Show();
+        _placement = new(viewport, nativeTipRect, summary, occupied, areas.NativeTipShift);
     }
 
     private void HideView()
     {
         RestoreNativeTip();
         _preparedPreview = null;
+        _placement = null;
         _viewLayoutFrame = null;
         if (_view == null) return;
         if (IsInstanceValid(_view)) { _view.Hide(); _view.ReleaseCardDisplays(); RemoveChild(_view); _view.QueueFree(); }
@@ -728,6 +771,10 @@ internal sealed partial class NeowOperationHoverController : Control
         _view.UseCardDisplays(_cardDisplays);
         if (_request?.Kind == Kind.HeldRelic && _owner is NRelicInventoryHolder { Relic.Model: { } held })
             preview = preview with { Heading = held.Title.GetFormattedText() };
+        if (_request?.PotionSource?.Aim is { } aim && _potionObservation?.Context.Operation is { } op &&
+            _run!.Players[op.PlayerSlot] is { } player && player.NetId == aim.Recipient &&
+            _owner is NPotionHolder { Potion.Model: { } bottle })
+            preview = preview with { Heading = $"P{op.PlayerSlot + 1} · {player.Character.Title.GetFormattedText()} · {bottle.Title.GetFormattedText()}" };
         AddChild(_view); _view.SetPreview(preview);
         _preparedPreview = preview;
         _viewLayoutFrame = _view.SummaryDesiredSize.Y > 0 ? Engine.GetProcessFrames() : null;

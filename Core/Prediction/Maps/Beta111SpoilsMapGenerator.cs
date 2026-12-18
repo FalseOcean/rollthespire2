@@ -82,12 +82,8 @@ internal static partial class Beta111StandardMapGenerator
         var profile = Beta111Profile.Instance;
         if (!ProfileSeedRules.TryCanonicalizePredictionSeed(profile, seed, out string canonical, out string issue))
             throw new ArgumentException(issue, nameof(seed));
-        ActKind kind = act.Entry switch
-        {
-            "OVERGROWTH" => ActKind.Overgrowth, "UNDERDOCKS" => ActKind.Underdocks,
-            "HIVE" => ActKind.Hive, "GLORY" => ActKind.Glory,
-            _ => throw new ArgumentException("Invalid Act", nameof(act))
-        };
+        ActKind kind = StandardMapLayout.Kind(act, actIndex + 1) ??
+            throw new ArgumentException("Invalid Act", nameof(act));
         var context = new ActContext(kind, actIndex, HasSwarmingElites: ascension >= 1,
             HasSecondBoss: secondBoss, IsMultiplayer: multiplayer, RngSemantics: semantics);
         var map = GenerateStandardMap(canonical, context, token, MapReplayMode.PackedSegmentDedup, counts);

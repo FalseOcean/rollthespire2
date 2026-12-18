@@ -1,3 +1,4 @@
+using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Infrastructure.Persistence;
 using Godot;
 using RolltheSpire2.Search.Contracts;
@@ -10,6 +11,8 @@ internal sealed partial class WorkspaceShell
 {
     private Button _seeds = null!;
     private SeedLibraryCanvas? _seedLibrary;
+    private SeedLibraryStore? _seedLibraryStore;
+    private SeedLibraryStore LibraryStore => _seedLibraryStore ??= new(PlayerDataFiles.StateDirectory(_persistenceDirectory));
     private readonly Dictionary<BaseButton, bool> _seedModalBlocked = [];
     private CardCollectionStore? _cardCollections;
 
@@ -32,7 +35,7 @@ internal sealed partial class WorkspaceShell
             catch (Exception ex)
             {
                 _references.ShowLibraryReceipt(LibraryActionIssue(ex, "OpenCollection",
-                    "无法打开牌集编辑器。请重试。", "Could not open the collection editor. Try again."));
+                    JsonUiTextProvider.CreateUi13(_languageCode).Get("shell.library.collection_open_failed")));
             }
         };
         _references.PresetsRequested += () =>
@@ -46,7 +49,7 @@ internal sealed partial class WorkspaceShell
             catch (Exception ex)
             {
                 _references.ShowLibraryReceipt(LibraryActionIssue(ex, "OpenPresets",
-                    "无法打开预设。请重试。", "Could not open search presets. Try again."));
+                    JsonUiTextProvider.CreateUi13(_languageCode).Get("shell.library.presets_open_failed")));
             }
         };
         _references.FavoriteSeedRequested += action =>
@@ -63,16 +66,10 @@ internal sealed partial class WorkspaceShell
     {
         if (_seedLibrary is not null) return;
         PrepareDeferredPage();
-        InitializeSeedLibrary(_persistenceDirectory);
-    }
-
-    private void InitializeSeedLibrary(string userDataDirectory)
-    {
-        var store = new SeedLibraryStore(PlayerDataFiles.StateDirectory(userDataDirectory));
-        _seedLibrary = new(store, _references is null ? null : _persistence, _languageCode, CardCollections,
+        _seedLibrary = new(LibraryStore, _references is null ? null : _persistence, _languageCode, CardCollections,
             _runtime.Detection.NormalizedVersion) { Visible = false };
         // The in-run prediction page can save a favorite without opening Search.
-        _seedLibrary.CaptureManualEnvironment = () => SearchEnvironmentSignatureBuilder.Capture(_runtime);
+        _seedLibrary.CaptureManualEnvironment = mode => SearchEnvironmentSignatureBuilder.Capture(_runtime, mode);
         _content.AddChild(_seedLibrary); _seedLibrary.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _seedLibrary.AttachOverlay(this);
         _seedLibrary.CardCollectionReturnRequested += () => SelectTask(Workspace.Search);
@@ -83,7 +80,7 @@ internal sealed partial class WorkspaceShell
                 // The overlay owns pointer input and a closed keyboard-focus loop.
                 // Search may finish behind it, so do not snapshot/restore mutable
                 // content-button states over the session's newer state.
-                foreach (var button in new[] { _search, _analysis, _currentPrediction, _seeds, _encyclopedia, _status, _notes, _settings, _feedback, _close })
+                foreach (var button in new[] { _search, _analysis, _currentPrediction, _seeds, _encyclopedia, _status, _notes, _settings, _feedback, _close, _simpleMode, _professionalMode })
                 { _seedModalBlocked.TryAdd(button, button.Disabled); button.Disabled = true; }
             }
             else
@@ -98,10 +95,7 @@ internal sealed partial class WorkspaceShell
         {
             try
             {
-                if (_predictor is null) CreatePredictor();
-                _predictorController!.OpenSeedLibraryEntry(entry);
-                SelectTask(Workspace.Analysis);
-                _predictor!.ShowLibraryReceipt(_predictorController.ReopenedWithoutHistoricalOpening ? HistoricalOpeningNotice() : "");
+                OpenRecordedPrediction(controller => controller.OpenSeedLibraryEntry(entry), entry.Context?.SearchEnvironment);
             }
             catch (Exception ex) { _seedLibrary.ShowIssue(SeedLibraryIssue(ex), ex.ToString()); }
         };
@@ -115,22 +109,16 @@ internal sealed partial class WorkspaceShell
                 catch (Exception ex)
                 {
                     _seedLibrary.ShowIssue(LibraryActionIssue(ex, "ApplyPreset",
-                        "未能载入预设。请检查所需的模组和角色。", "Could not load the preset. Check that its required mods and characters are available."), ex.ToString());
+                        JsonUiTextProvider.CreateUi13(_languageCode).Get("shell.library.preset_load_failed")), ex.ToString());
                 }
             };
             _seedLibrary.QueryLoadRequested += (record, title) =>
             {
-                var previousEnvironment = _persistence!.SearchEnvironment;
                 try { _references.LoadQueryHistory(record, title); SelectTask(Workspace.Search); }
                 catch (Exception ex)
                 {
                     string message = LibraryActionIssue(ex, "LoadSearchHistory",
-                        "未能载入这条历史的筛种条件。仍可查看已保存的结果。", "Could not load this search's conditions. You can still view its saved results.");
-                    var currentEnvironment = _persistence.SearchEnvironment;
-                    if (previousEnvironment != currentEnvironment)
-                        message += currentEnvironment == SeedSearchEnvironment.Ordinary
-                            ? (_languageCode == "zh" ? "筛种已切换到普通环境。" : " Search switched to the ordinary environment.")
-                            : (_languageCode == "zh" ? "筛种已切换到兼容环境。" : " Search switched to the compatible environment.");
+                        JsonUiTextProvider.CreateUi13(_languageCode).Get("shell.library.history_load_failed"));
                     _seedLibrary.ShowIssue(message, ex.ToString());
                 }
             };
@@ -140,7 +128,7 @@ internal sealed partial class WorkspaceShell
                 catch (Exception ex)
                 {
                     _seedLibrary.ShowIssue(LibraryActionIssue(ex, "OpenPresetHistory",
-                        "无法打开此预设的历史结果。请重试。", "Could not open this preset's search history. Try again."), ex.ToString());
+                        JsonUiTextProvider.CreateUi13(_languageCode).Get("shell.library.preset_history_failed")), ex.ToString());
                 }
             };
             _seedLibrary.PresetEditRequested += (preset, metadata) =>
@@ -149,24 +137,17 @@ internal sealed partial class WorkspaceShell
                 catch (Exception ex)
                 {
                     _seedLibrary.ShowIssue(LibraryActionIssue(ex, "EditPreset",
-                        "无法打开预设编辑器。请重试。", "Could not open the preset editor. Try again."), ex.ToString());
-                }
-            };
-            _seedLibrary.PresetEnvironmentRequested += preset =>
-            {
-                try { _references.RefreshPresetEnvironment(preset); }
-                catch (Exception ex)
-                {
-                    _seedLibrary.ShowIssue(LibraryActionIssue(ex, "RefreshPresetEnvironment",
-                        "未能更新预设的环境。请重试。", "Could not update the preset's environment. Try again."), ex.ToString());
+                        JsonUiTextProvider.CreateUi13(_languageCode).Get("shell.library.preset_edit_failed")), ex.ToString());
                 }
             };
         }
-        _seedLibrary.HistoryResultsOpenRequested += browse =>
-            OpenResultList(browse, OpenSavedSearchResult);
+        _seedLibrary.HistoryResultsOpenRequested += (browse, source, checkedEnvironment) =>
+            OpenResultList(browse, result => OpenSavedSearchResult(result, null, source,
+                checkedEnvironment is null ? null : SeedLibraryResultProvenance.From(result, result.SourceAssociation)
+                    with { RecordedEnvironment = checkedEnvironment }));
         _seedLibrary.OpenRecheckedFavoriteRequested += (entry, result) =>
         {
-            try { OpenSavedSearchResult(result, entry); }
+            try { OpenSavedSearchResult(result, entry, _seedLibrary.RecheckedQuery(result)); }
             catch (Exception ex) { _seedLibrary.ShowIssue(SeedLibraryIssue(ex), ex.ToString()); }
         };
     }
@@ -184,7 +165,7 @@ internal sealed partial class WorkspaceShell
         catch (Exception ex)
         {
             ShowSeedLibraryReceipt(LibraryActionIssue(ex, "OpenFavoriteEditor",
-                "无法打开收藏编辑器。请重试。", "Could not open the favorite editor. Try again."));
+                JsonUiTextProvider.CreateUi13(_languageCode).Get("shell.library.favorite_edit_failed")));
         }
     }
 
@@ -194,12 +175,12 @@ internal sealed partial class WorkspaceShell
         {
             var context = _predictorController!.CaptureSeedLibraryContext();
             var origin = _predictorController.CaptureResultOrigin(context);
-            FavoriteSeed(_predictor!.LastFacts!.CanonicalSeed, context, origin.Association, origin.Provenance);
+            FavoriteSeed(_predictor!.LastFacts!.CanonicalSeed, origin.Context, origin.Association, origin.Provenance, origin.Draft);
         }
         catch (Exception ex)
         {
             ShowSeedLibraryReceipt(LibraryActionIssue(ex, "CaptureFavorite",
-                "无法读取这次预测的设置，种子还没收藏。请重试。", "Could not read the prediction settings. The seed was not saved. Try again."));
+                JsonUiTextProvider.CreateUi13(_languageCode).Get("shell.library.favorite_capture_failed")));
         }
     }
 
@@ -209,14 +190,16 @@ internal sealed partial class WorkspaceShell
         else if (_workspace == Workspace.Analysis) _predictor?.ShowLibraryReceipt(message);
     }
 
-    private string LibraryActionIssue(Exception error, string stage, string zh, string en)
+    private string LibraryActionIssue(Exception error, string stage, string message)
     {
         RecordLibraryActionIssue(error, stage);
-        return _languageCode == "zh" ? zh : en;
+        return message;
     }
 
     private string SeedLibraryIssue(Exception error)
     {
+        if (error.Message is "query.environment.ordinary_data_unavailable" or "predictor.environment.unavailable")
+            return Presentation.Localization.JsonUiTextProvider.CreateUi13(_languageCode).Get("query.environment.ordinary_data_unavailable");
         RecordLibraryActionIssue(error, "OpenSavedSeed");
         return RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13(_languageCode)
             .Get("issues.saved_seed_context_unavailable");

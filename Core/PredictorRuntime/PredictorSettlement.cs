@@ -346,7 +346,7 @@ internal sealed partial class PredictorRun
             return PredictorInputResult.Accepted;
         }
         if (Phase == PredictorPhase.TransformCards)
-            return input is SelectTransformationCard transform ? ApplyNewLeaf(transform.CardId, cancellationToken) : PredictorInputResult.Invalid;
+            return input is SelectTransformationCard transform ? ApplySelectedTransformation(transform.CardId, cancellationToken) : PredictorInputResult.Invalid;
         if (Phase == PredictorPhase.ChooseBundle)
             return input is ChooseScrollBoxBundle bundle ? SubmitScrollBoxBundle(bundle) : PredictorInputResult.Invalid;
         if (Phase == PredictorPhase.ObtainHealth)

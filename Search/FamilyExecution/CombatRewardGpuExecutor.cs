@@ -44,7 +44,7 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
             throw new InvalidOperationException("C.IntegerRne.PublicTransportOnly");
         _windowCapacity = GpuFilterSubwindow.Capacity(Capacity, privateOutput is not null);
         _rd = rd; _routes = plan.Routes; _privateOutput = privateOutput;
-        _denseCarry8 = plan.UsesDenseCarry8; _observedHot = plan.UsesObservedOpeningHotLoop;
+        _denseCarry8 = plan.UsesDenseCarry8 && privateInput is null; _observedHot = plan.UsesObservedOpeningHotLoop;
         _privateInput=privateInput is not null; _privateInputBuffer=privateInput;
         if (_privateInput && ReferenceEquals(privateInput,privateOutput)) throw new ArgumentException("C.PrivateBuffersAlias");
         // Public transport adds at most one 8 MiB input/output pair. Resident
@@ -59,7 +59,7 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
         {
             Rid[] buffers=[default,Buffer(plan.Meta),Buffer(plan.ObservedBonesIds.Length > 0 ? plan.ObservedBonesIds : [0]),Buffer(plan.Pools),Buffer(plan.Ids),Buffer(plan.ObservedOpeningData.Length > 0 ? plan.ObservedOpeningData : [0]),
                 Buffer(plan.Predicates),Buffer(plan.Targets),default,default,default];
-            string source=plan.ShaderSource(forceGeneric);
+            string source=plan.ShaderSource(forceGeneric, compactOnly: _privateInput);
             if (_privateInput)
             {
                 _prefixHashes = Buffer(NeowPrefixHashCache.SuffixProducts.Words);
@@ -84,7 +84,9 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
                     $"{{ uint slot=output_base+rank; if(slot<{PrefixCapacity}u) header.values[{HeaderWords}u+slot]=ordinal; else output_ordinals.values[slot]=ordinal; }}");
                 source = source.Replace(compactWrite, write, StringComparison.Ordinal);
             }
-            if (_windowCapacity > Capacity)
+            // A one-row grid is also a valid 2D grid. Reuse the same compact
+            // pipeline when adaptive sizing changes only the buffer capacity.
+            if (_windowCapacity > Capacity || _privateInput)
                 source = GpuRootWindow.Shader2D(source).Replace("#version 450", "#version 450\n#define RT2_C_LARGE_WINDOW", StringComparison.Ordinal);
             if (_privateInput)
             {

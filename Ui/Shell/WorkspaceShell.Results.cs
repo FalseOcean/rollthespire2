@@ -40,22 +40,18 @@ internal sealed partial class WorkspaceShell
 
     private void OpenSearchResult(SearchResultAction action)
     {
-        if (action.Live is null) { OpenSavedSearchResult(action.Result); return; }
-        if (action.Draft is { Players.Count: > 0 }) ShowPartyResult(action);
-        else ShowSingleResult(action);
+        // A live row already carries the same detached selection and receipt as
+        // history. The live candidate is needed only if context capture failed.
+        if (action.Result.Context is null && action.Live is not null) ShowUncapturedResult(action);
+        else OpenSavedSearchResult(action.Result, null, action.Draft ?? action.Live?.Start.Draft, action.Provenance);
     }
 
-    private void OpenSavedSearchResult(PersistedSearchResult result) => OpenSavedSearchResult(result, null);
-
-    private void OpenSavedSearchResult(PersistedSearchResult result, SeedLibraryEntry? favorite)
+    private void OpenSavedSearchResult(PersistedSearchResult result, SeedLibraryEntry? favorite,
+        WorkbenchSearchDraft? source, SeedLibraryResultProvenance? provenance = null)
     {
-        if (_predictor is null) CreatePredictor();
-        _predictorController!.OpenSavedSearchResult(result, favorite);
-        SelectTask(Workspace.Analysis);
-        _predictor!.ShowLibraryReceipt(_predictorController.ReopenedWithoutHistoricalOpening ? HistoricalOpeningNotice() : "");
+        OpenRecordedPrediction(controller => controller.OpenSavedSearchResult(result, favorite, source, provenance),
+            result.Context?.SearchEnvironment ?? source?.Environment);
     }
 
-    private string HistoricalOpeningNotice() => _languageCode == "zh"
-        ? "旧记录的开局选择在当前规则下不可用。相关席位已显示当前开局选项。"
-        : "The saved opening is unavailable under current rules. Showing current offers for the affected seats.";
+    private string UnavailableOpeningNotice() => JsonUiTextProvider.CreateUi13(_languageCode).Get("shell.library.opening_unavailable");
 }

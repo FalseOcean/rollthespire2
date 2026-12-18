@@ -42,7 +42,6 @@ internal sealed partial record NeowSearchUiCatalog(
     IReadOnlyList<ModelKey> Potions,
     IReadOnlyDictionary<ModelKey, EffectPotionRarity> PotionRarities,
     IReadOnlyList<ModelKey> Curses,
-    ModelKey? ClawKey,
     bool EffectAuthorityExact,
     string EvidenceCode)
 {
@@ -55,6 +54,9 @@ internal sealed partial record NeowSearchUiCatalog(
     // discovery and best-effort model admission do not grant this authority.
     public IReadOnlySet<NeowCandidatePoolKind> CompleteCandidatePools { get; init; } = new HashSet<NeowCandidatePoolKind>();
     public bool RouteEligibilityComplete { get; init; }
+    // The special draw is a Defect branch. A shared Claw in another
+    // character's pool does not change how Scroll Boxes generates bundles.
+    public bool SupportsTripleClaw => CharacterKey == BaseGameModelKeys.Characters.Defect;
 
     public CardPickerContext CreateCardPickerContext(
         IReadOnlyList<ModelKey> allowed,
@@ -84,7 +86,6 @@ internal sealed partial record NeowSearchUiCatalog(
             Array.Empty<ModelKey>(),
             new Dictionary<ModelKey, EffectPotionRarity>(ModelKeyComparer.Instance),
             Array.Empty<ModelKey>(),
-            null,
             false,
             evidenceCode);
 
@@ -173,6 +174,7 @@ internal sealed partial record NeowSearchUiCatalog(
             .ToDictionary(group => group.Key, group => group.First().Rarity, ModelKeyComparer.Instance);
         ModelKey[] curses = Keys(authority.GeneratedCursePool ?? Array.Empty<ModelKey>());
 
+        var picker = CardPickerMetadataCapture.FromAuthority(authority, characterKey, authority.EffectiveKaleidoscopePools);
         return new NeowSearchUiCatalog(
             profileId,
             characterKey,
@@ -191,15 +193,12 @@ internal sealed partial record NeowSearchUiCatalog(
             potions,
             potionRarities,
             curses,
-            authority.HasExactCharacterRewardPool ? authority.ClawKey : null,
             authority.HasExactFoundation,
             authority.SnapshotFingerprint)
         {
-            CardPickerMetadata = CardPickerMetadataCapture.FromAuthority(authority, characterKey),
+            CardPickerMetadata = picker.Metadata,
             InitialBasicTransformCards = initialBasicTransforms,
-            MultiplayerOnlyCards = (authority.CharacterRewardPool ?? []).Concat(authority.ColorlessRewardPool ?? [])
-                .Concat(authority.TransformPool ?? []).Concat((authority.OtherCharacterPools ?? []).SelectMany(p => p.Cards))
-                .Where(c => c.IsMultiplayerOnly).Select(c => c.CardKey).ToHashSet(ModelKeyComparer.Instance),
+            MultiplayerOnlyCards = picker.MultiplayerOnly,
             MassiveScrollCards = Keys(characterRewardCandidates.Concat(colorlessRewardCandidates)
                 .Where(c => c.IsMultiplayerOnly).Select(c => c.CardKey)),
             CompleteCandidatePools = CompletePools(authority)

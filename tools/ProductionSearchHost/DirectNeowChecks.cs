@@ -137,17 +137,12 @@ internal static class DirectNeowChecks
                 if(bones) Environment.SetEnvironmentVariable("RT2_N_BONES_EXPERIMENT",mode=="default" ? null : mode);
                 object?[] packed=[replay,null,""];
                 if(!(bool)T("NeowFamilyGpuPlan").GetMethod("TryCreate",Flags)!.Invoke(null,packed)!) throw new Exception("DirectNPlan:"+packed[2]);
-                var plan=packed[1]!;
-                var constructor = T("NeowFamilyGpuExecutor").GetConstructors(Flags).Single();
-                object?[] arguments = constructor.GetParameters().Select(p => p.HasDefaultValue ? p.DefaultValue : null).ToArray();
-                arguments[0] = rd; arguments[1] = plan; arguments[2] = 73u;
-                using var executor = (IDisposable)constructor.Invoke(arguments);
-                var execute=executor.GetType().GetMethod("Execute",Flags)!;
+                var plan = (NeowFamilyGpuPlan)packed[1]!;
+                using var executor = new NeowFamilyGpuExecutor(rd, plan, 73u);
                 for(int inputIndex=0;inputIndex<inputs.Count;inputIndex++)
                 {
                     var item=inputs[inputIndex];
-                    object?[] values=[item.Input,CancellationToken.None,null];
-                    var actual=(FamilyCandidateSet)execute.Invoke(executor,values)!;
+                    var actual = executor.Execute(item.Input, CancellationToken.None, out var metrics);
                     ulong[] ordinals=actual.EnumerateLogicalOrdinals().ToArray();
                     if(mode=="baseline") baseline[item.Name]=ordinals;
                     if(mode=="baseline" && (item.Name=="full" || item.Name.StartsWith("interval",StringComparison.Ordinal)) && witnessWindows<8)
@@ -165,13 +160,13 @@ internal static class DirectNeowChecks
                     if(expectedCpu.TryGetValue(item.Name,out var expected) && !ordinals.SequenceEqual(expected)) throw new Exception("DirectNCpuParity:"+mode+":"+item.Name);
                     rows.Add(new{mode,selected=Get(plan,"DirectNestedMode"),shape=item.Name,input=item.Input.Count,output=ordinals.Length,parity=true,
                         digest=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Runtime.InteropServices.MemoryMarshal.AsBytes(ordinals.AsSpan()))),
-                        rotation=GpuRngRotation.Revision,metrics=values[2]});
+                        rotation=GpuRngRotation.Revision,metrics});
                 }
                 using var cancelled=new CancellationTokenSource(); cancelled.Cancel();
-                try { execute.Invoke(executor,[inputs[2].Input,cancelled.Token,null]); throw new Exception("CancelledNExecuted"); }
-                catch(TargetInvocationException ex) when(ex.InnerException is OperationCanceledException) { }
-                object?[] again=[inputs[2].Input,CancellationToken.None,null];
-                if(!((FamilyCandidateSet)execute.Invoke(executor,again)!).EnumerateLogicalOrdinals().SequenceEqual(baseline["tail"])) throw new Exception("CancelReuseParity");
+                try { executor.Execute(inputs[2].Input, cancelled.Token, out _); throw new Exception("CancelledNExecuted"); }
+                catch (OperationCanceledException) { }
+                var again = executor.Execute(inputs[2].Input, CancellationToken.None, out _);
+                if (!again.EnumerateLogicalOrdinals().SequenceEqual(baseline["tail"])) throw new Exception("CancelReuseParity");
             }
         }
         finally {
@@ -266,7 +261,6 @@ internal static class DirectNeowChecks
         var expected = dense.EnumerateLogicalOrdinals().Where(i =>
             cpu(Beta111Profile.Instance.ComputeRootSeed(format(batch.BatchBase + i)))).ToHashSet();
         Type executorType = T("NeowFamilyGpuExecutor");
-        var execute = executorType.GetMethod("Execute", Flags)!;
         var setupProperty = executorType.GetProperty("SetupMs", Flags)!;
         var pipelineField = executorType.GetField("_pipeline", Flags)!;
         var stagesField = executorType.GetField("_stages", Flags)!;
@@ -277,10 +271,7 @@ internal static class DirectNeowChecks
         foreach (bool compactFirst in new[] { true, false })
         {
             string sequence = compactFirst ? "CompactDenseCompact" : "DenseCompact";
-            var constructor = executorType.GetConstructors(Flags).Single();
-            object?[] arguments = constructor.GetParameters().Select(parameter => parameter.HasDefaultValue ? parameter.DefaultValue : null).ToArray();
-            arguments[0] = rd; arguments[1] = plan; arguments[2] = 73u;
-            using var executor = (IDisposable)constructor.Invoke(arguments);
+            using var executor = new NeowFamilyGpuExecutor(rd, (NeowFamilyGpuPlan)plan, 73u);
             int stagedDispatchCount = (int)stagedDispatchCountProperty.GetValue(executor)!;
             if (stagedDispatchCount is not (3 or 4)) throw new InvalidDataException("NInitialization.UnexpectedStageLayout");
             double Setup() => (double)setupProperty.GetValue(executor)!;
@@ -294,8 +285,7 @@ internal static class DirectNeowChecks
             void CheckInput(string step, FamilyCandidateSet input, bool ordinary, int stages, bool setupGrows)
             {
                 double before = Setup();
-                object?[] args = [input, CancellationToken.None, null];
-                var actual = (FamilyCandidateSet)execute.Invoke(executor, args)!;
+                var actual = executor.Execute(input, CancellationToken.None, out var metrics);
                 ulong[] truth = input.EnumerateLogicalOrdinals().Where(expected.Contains).ToArray();
                 if (!actual.EnumerateLogicalOrdinals().SequenceEqual(truth))
                     throw new InvalidDataException("NInitialization.CpuPopulationMismatch:" + sequence + ":" + step);
@@ -304,7 +294,7 @@ internal static class DirectNeowChecks
                 if (setupGrows ? after <= before : after != before)
                     throw new InvalidDataException("NInitialization.SetupAccounting:" + sequence + ":" + step);
                 rows.Add(new { sequence, step, input = input.Count, survivors = actual.Count, ordinary, stages,
-                    setupMs = after, setupAddedMs = after - before, parity = true, metrics = args[2] });
+                    setupMs = after, setupAddedMs = after - before, parity = true, metrics });
             }
             CheckState(false, 0);
             CheckInput("EmptyBeforeInitialization", empty, false, 0, false);
@@ -314,10 +304,10 @@ internal static class DirectNeowChecks
                 cancelled.Cancel();
                 try
                 {
-                    execute.Invoke(executor, [dense, cancelled.Token, null]);
+                    executor.Execute(dense, cancelled.Token, out _);
                     throw new InvalidOperationException("NInitialization.CancellationIgnored");
                 }
-                catch (TargetInvocationException ex) when (ex.InnerException is OperationCanceledException) { }
+                catch (OperationCanceledException) { }
             }
             CheckState(false, 0);
             if (Setup() != beforeCancellation) throw new InvalidDataException("NInitialization.CancelledSetup");

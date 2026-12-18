@@ -3,6 +3,9 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization.Metadata;
+using RolltheSpire2.Core.Prediction;
+using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Authority.Runtime;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.FamilyExecution;
@@ -18,16 +21,20 @@ internal static class SearchContinuationIdentity
     private const string AncientPoolRevision = ":AncientOptionCompleteSharedPool.v1";
     private const string CapsuleOpeningRevision = ":ModernCapsuleOpening.v1:";
     private const string CrystalCardRevision = ":CrystalNamedCardRoutes.v1";
+    private const string RewardOpeningTransformRevision = ":DarvRewardOpening.v1";
+    private const string FixedCompanionRevision = ":FixedBonesContinuation.v1";
+    private const string OpeningFactsRevision = ":OpeningObservations.v1";
 
     // The identities that could have been saved before each correction. A
     // history can only come from one of these successive versions.
-    private enum ScanRules { Released, TrialCase, CombatPools, AncientPool, CapsuleOpening, CrystalCardRoutes }
-    private const ScanRules CurrentRules = ScanRules.CrystalCardRoutes;
-    private static readonly ScanRules[] PreviousRules = [ScanRules.CapsuleOpening, ScanRules.AncientPool, ScanRules.CombatPools, ScanRules.TrialCase, ScanRules.Released];
+    private enum ScanRules { Released, TrialCase, CombatPools, AncientPool, CapsuleOpening, CrystalCardRoutes, RewardOpeningTransform, FixedCompanion, OpeningFacts }
+    private const ScanRules CurrentRules = ScanRules.OpeningFacts;
+    private static readonly ScanRules[] PreviousRules = [ScanRules.FixedCompanion, ScanRules.RewardOpeningTransform, ScanRules.CrystalCardRoutes, ScanRules.CapsuleOpening, ScanRules.AncientPool, ScanRules.CombatPools, ScanRules.TrialCase, ScanRules.Released];
     private sealed record ScanIdentity(string Original, bool RevisesCombatPools, bool RevisesAncientPool, string CapsuleOpening,
-        bool RevisesCrystalCards)
+        bool RevisesCrystalCards, bool RevisesRewardOpeningTransform, bool RevisesFixedCompanion, bool RevisesOpeningFacts)
     {
-        internal bool HasScanRevision => RevisesCombatPools || RevisesAncientPool || CapsuleOpening.Length != 0 || RevisesCrystalCards;
+        internal bool HasScanRevision => RevisesCombatPools || RevisesAncientPool || CapsuleOpening.Length != 0 ||
+            RevisesCrystalCards || RevisesRewardOpeningTransform || RevisesFixedCompanion || RevisesOpeningFacts;
     }
 
     private static readonly ConditionalWeakTable<SearchModel, Lazy<ScanIdentity>> ModelIdentities = new();
@@ -36,7 +43,40 @@ internal static class SearchContinuationIdentity
     private static Lazy<ScanIdentity> IdentityFor(SearchModel model) => ModelIdentities.GetValue(model, static source =>
         new(() => new(For(source.CompiledSearch, source.CombatRewardRoutePolicy), RevisesCombatPools(source),
             AncientOptionFamilyPlan.CouldPreviouslyRejectIncompleteAncientSet(source), CapsuleContinuationRevision.For(source),
-            CrystalSphereSearchSemantics.CouldPreviouslyMissNamedCards(source.CompiledSearch))));
+            CrystalSphereSearchSemantics.CouldPreviouslyMissNamedCards(source.CompiledSearch),
+            // Party T did not exist in older scans. A replaced Neow does not
+            // choose one of the ordinary reward openings either.
+            source.Authority.PlayersCount == 1 && source.CompiledSearch.NormalizedQuery.CustomRun?.Modifiers.Length is not > 0 &&
+                TransformationAggregateCondition.UsesRewardOpening(source),
+            TransformationAggregateCondition.PreviousFixedCompanionIssue(source.CompiledSearch.NormalizedQuery) is not null,
+            RevisesOpeningFacts(source.CompiledSearch))));
+
+    private static bool RevisesOpeningFacts(CompiledSearch compiled)
+    {
+        var query = compiled.NormalizedQuery;
+        if (compiled.Context.Party is { } party)
+        {
+            if (PartyNeowQuery.HasTransactions(query) && party.World.Beta109Generation is not { HasExactPartyRelicBags: true })
+                return true;
+            return compiled.PlayerSearches.Take(party.Players.Count).Any(RevisesOpeningFacts);
+        }
+        var owner = compiled.Context.Authority;
+        if (owner.PlayersCount > 1 && (query.OpeningRoute is not null || query.HasCombatRewardConstraints) &&
+            (!query.LegacyNeow.NeowRelics.IsEmpty || query.NeowOfferWhitelist is not null)) return true;
+        if (owner.EffectAuthority is not { } effects) return false;
+        bool bones = query.OpeningRoute?.RouteRelicKey == BaseGameModelKeys.Relics.NeowsBones;
+        if (bones && (effects.BranchBudget < 2 || !effects.HasExactRelicBagSourcePools &&
+            query.OpeningRouteRelicRequirement?.RequiredRelicKeys.Count == 1) &&
+            (owner.PlayersCount > 1 || query.TransformationAggregate is { IsBones: true })) return true;
+        if (effects.HasExactPotions && effects.HasExactCharacterRewardPool) return false;
+        bool CanTake(ModelKey key) => query.OpeningRoute?.RouteRelicKey == key ||
+            bones && (query.OpeningRouteRelicRequirement?.RequiredRelicKeys is not { Count: 2 } pair || pair.Contains(key));
+        bool coffer = CanTake(BaseGameModelKeys.Relics.LostCoffer);
+        bool tablet = CanTake(BaseGameModelKeys.Relics.HeftyTablet);
+        return query.StructuredOpeningEffects.Any(c => c.SourceRelicKey == BaseGameModelKeys.Relics.LostCoffer ||
+                   c.SourceRelicKey == BaseGameModelKeys.Relics.HeftyTablet && (!effects.HasExactCharacterRewardPool || coffer)) ||
+            query.HasCombatRewardConstraints && (coffer || tablet && !effects.HasExactCharacterRewardPool);
+    }
 
     private static bool RevisesCombatPools(SearchModel model) => model.CompiledSearch.Context.Party is { } party
         ? model.CompiledSearch.PlayerSearches.Take(party.Players.Count).Where(child => child.NormalizedQuery.HasCombatRewardConstraints &&
@@ -73,6 +113,12 @@ internal static class SearchContinuationIdentity
             model += CapsuleOpeningRevision + identity.CapsuleOpening;
         if (rules >= ScanRules.CrystalCardRoutes && identity.RevisesCrystalCards)
             model += CrystalCardRevision;
+        if (rules >= ScanRules.RewardOpeningTransform && identity.RevisesRewardOpeningTransform)
+            model += RewardOpeningTransformRevision;
+        if (rules >= ScanRules.FixedCompanion && identity.RevisesFixedCompanion)
+            model += FixedCompanionRevision;
+        if (rules >= ScanRules.OpeningFacts && identity.RevisesOpeningFacts)
+            model += OpeningFactsRevision;
         // Preserve full-search identities and keep lossy frontiers in their own scope.
         return plan.MapLossy.Enabled ? model + ":MapLossy:" + plan.MapLossy.Identity : model;
     }
@@ -80,15 +126,26 @@ internal static class SearchContinuationIdentity
     internal static bool UsesPreviousScanRules(SearchContinuationSnapshot continuation, PreparedSearch plan)
     {
         var identity = IdentityFor(plan.Model).Value;
-        if (!identity.HasScanRevision) return false;
         string fingerprint = continuation.ContinuationFingerprint;
         // The workspace already matched the archived draft and captured
         // environment. A legacy interval can be replayed without its ledger.
         if (fingerprint.Length == 0)
-            return MatchesMapScope(continuation.MapSearch, plan.MapLossy);
+            return identity.HasScanRevision && MatchesMapScope(continuation.MapSearch, plan.MapLossy);
+        if (fingerprint == For(plan, identity, CurrentRules)) return false;
+        if (identity.HasScanRevision && PreviousRules.Any(rules => fingerprint == For(plan, identity, rules))) return true;
+        if (SearchCompiler.BeforeOpeningBinding(plan.Model.CompiledSearch) is not { } previous) return false;
+        var unbound = identity with { Original = For(previous), RevisesFixedCompanion = false };
+        return PreviousRules.Any(rules => fingerprint == For(plan, unbound, rules));
+    }
 
-        return fingerprint != For(plan, identity, CurrentRules) &&
-            PreviousRules.Any(rules => fingerprint == For(plan, identity, rules));
+    // A ledger is transferable only across this correction with all other
+    // inputs and scan rules identical. Earlier revisions can supply a range
+    // for re-evaluation, but cannot certify delivery or failure ownership.
+    internal static bool MatchesBeforeFixedCompanion(SearchContinuationSnapshot continuation, PreparedSearch plan)
+    {
+        var identity = IdentityFor(plan.Model).Value;
+        return identity.RevisesFixedCompanion && !identity.RevisesOpeningFacts &&
+            continuation.ContinuationFingerprint == For(plan, identity, ScanRules.RewardOpeningTransform);
     }
 
     internal static bool MatchesMapScope(MapSearchProvenance? scan, MapLossyOptions requested) =>
@@ -118,25 +175,63 @@ internal static class SearchContinuationIdentity
                 ["Players"] = new JsonArray(party.Players.Select(p => RuntimePredictionInputIdentity.AuthorityPayload(p, customRun)).ToArray()),
                 [nameof(party.UnlockProvenance)] = JsonSerializer.SerializeToNode(party.UnlockProvenance),
                 [nameof(party.UnlockSources)] = JsonSerializer.SerializeToNode(party.UnlockSources),
-                ["World"] = RuntimePredictionInputIdentity.AuthorityPayload(
-                    context.Authority.WithWorldAuthority(party.World))?["WorldAuthority"]?.DeepClone()
+                ["World"] = RuntimePredictionInputIdentity.WorldPayload(party.World)
             } : null,
             [nameof(compiled.ResolvedRouteSemantics)] = JsonSerializer.SerializeToNode(compiled.ResolvedRouteSemantics),
             [nameof(compiled.RequiresComplexBonesDeckInteractionEvaluation)] = compiled.RequiresComplexBonesDeckInteractionEvaluation,
             ["Policy"] = JsonSerializer.SerializeToNode(policy)
         };
-        var bytes = new ArrayBufferWriter<byte>();
+        if (compiled.NormalizedQuery.MerchantPotionConditions is not null)
+            payload["MerchantPotionStock"] = MerchantPotionQueryEvaluator.StockFingerprint(context.Authority);
+        foreach (var player in compiled.PlayerSearches.Where(p => p.NormalizedQuery.MerchantPotionConditions is not null))
+            payload["MerchantPotionStock:" + player.Context.Authority.PlayerSlotIndex] =
+                MerchantPotionQueryEvaluator.StockFingerprint(player.Context.Authority);
+        using var bytes = new HashBuffer();
         using var writer = new Utf8JsonWriter(bytes);
-        WriteCanonical(writer, payload);
+        RuntimePredictionInputIdentity.WriteCanonical(writer, payload);
         writer.Flush();
-        string identity = "v1:" + Convert.ToHexString(SHA256.HashData(bytes.WrittenSpan));
+        string identity = "v1:" + bytes.Finish();
         return SearchCompiler.UsesRevisedTreasureClaims(context, compiled.NormalizedQuery)
             ? identity + TreasureRelicSearchCondition.ClaimSequenceRevision : identity;
     }
 
+    // Utf8JsonWriter hands over completed chunks on rotation and Flush. Only
+    // the SHA-256 digest survives the call, even for multi-seat and scenario inputs.
+    private sealed class HashBuffer : IBufferWriter<byte>, IDisposable
+    {
+        private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        private byte[] _buffer = new byte[16 * 1024];
+
+        public void Advance(int count) => _hash.AppendData(_buffer.AsSpan(0, count));
+        public Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            if (_buffer.Length < sizeHint) _buffer = new byte[sizeHint];
+            return _buffer;
+        }
+        public Span<byte> GetSpan(int sizeHint = 0) => GetMemory(sizeHint).Span;
+        internal string Finish() => Convert.ToHexString(_hash.GetHashAndReset());
+        public void Dispose() => _hash.Dispose();
+    }
+
+    // Scenario authorities and seat conditions are written below with their
+    // historical projection. Avoid serializing the full captures to discard them.
+    private static readonly JsonSerializerOptions QueryOptions = CreateQueryOptions();
+
+    private static JsonSerializerOptions CreateQueryOptions()
+    {
+        var resolver = new DefaultJsonTypeInfoResolver();
+        resolver.Modifiers.Add(type =>
+        {
+            string? rewritten = type.Type == typeof(MorphicGroveScenario) ? nameof(MorphicGroveScenario.Authority) :
+                type.Type == typeof(PlayerOfferQuery) ? nameof(PlayerOfferQuery.Conditions) : null;
+            if (rewritten is not null) type.Properties.Single(p => p.Name == rewritten).Get = null;
+        });
+        return new JsonSerializerOptions { TypeInfoResolver = resolver };
+    }
+
     private static JsonNode? QueryPayload(SearchQuery query, bool includeTrialRevision)
     {
-        var node = JsonSerializer.SerializeToNode(query)!;
+        var node = JsonSerializer.SerializeToNode(query, QueryOptions)!;
         // This field was added after v1 resume identities shipped. Its absent
         // historical value is an empty condition list; retain every authored row.
         if (query.MerchantRelicConditions.Count == 0) node.AsObject().Remove(nameof(SearchQuery.MerchantRelicConditions));
@@ -177,29 +272,6 @@ internal static class SearchContinuationIdentity
         return node;
     }
 
-    private static void WriteCanonical(Utf8JsonWriter writer, JsonNode? node)
-    {
-        switch (node)
-        {
-            case JsonObject obj:
-                writer.WriteStartObject();
-                foreach (var item in obj.OrderBy(p => p.Key, StringComparer.Ordinal))
-                {
-                    writer.WritePropertyName(item.Key);
-                    WriteCanonical(writer, item.Value);
-                }
-                writer.WriteEndObject();
-                break;
-            case JsonArray array:
-                writer.WriteStartArray();
-                foreach (var item in array) WriteCanonical(writer, item);
-                writer.WriteEndArray();
-                break;
-            case null: writer.WriteNullValue(); break;
-            default: node.WriteTo(writer); break;
-        }
-    }
-
     internal static bool Matches(SearchContinuationSnapshot continuation, PreparedSearch plan,
         string fingerprint) => continuation.ContinuationFingerprint.Length > 0
             ? continuation.ContinuationFingerprint == fingerprint
@@ -208,6 +280,10 @@ internal static class SearchContinuationIdentity
     private static bool LegacyMatches(SearchContinuationSnapshot continuation, PreparedSearch plan) =>
         continuation.SemanticFingerprint == plan.Model.CompiledSearch.SemanticFingerprint &&
         continuation.SnapshotFingerprint == plan.SnapshotFingerprint;
+
+    internal static bool MatchesPending(SearchPendingCandidate pending, SearchContinuationSnapshot source, string fingerprint) =>
+        pending.ContinuationFingerprint.Length > 0 ? pending.ContinuationFingerprint == fingerprint :
+            pending.QueryFingerprint == source.SemanticFingerprint && pending.SnapshotFingerprint == source.SnapshotFingerprint;
 
     internal static bool SameSource(SearchContinuationSnapshot first, SearchContinuationSnapshot second) =>
         first.ContinuationFingerprint.Length > 0 && second.ContinuationFingerprint.Length > 0
@@ -219,5 +295,8 @@ internal static class SearchContinuationIdentity
         fingerprint.Contains(CombatPoolRevision, StringComparison.Ordinal) ||
         fingerprint.Contains(AncientPoolRevision, StringComparison.Ordinal) ||
         fingerprint.Contains(CapsuleOpeningRevision, StringComparison.Ordinal) ||
-        fingerprint.Contains(CrystalCardRevision, StringComparison.Ordinal);
+        fingerprint.Contains(CrystalCardRevision, StringComparison.Ordinal) ||
+        fingerprint.Contains(RewardOpeningTransformRevision, StringComparison.Ordinal) ||
+        fingerprint.Contains(FixedCompanionRevision, StringComparison.Ordinal) ||
+        fingerprint.Contains(OpeningFactsRevision, StringComparison.Ordinal);
 }

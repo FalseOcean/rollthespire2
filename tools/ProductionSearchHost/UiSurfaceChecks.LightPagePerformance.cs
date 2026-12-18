@@ -230,7 +230,7 @@ internal static partial class UiSurfaceChecks
                     }
                 }
             }
-            Patch("RolltheSpire2.Ui.Shell.WorkspaceShell", "DeferPage", "DeferWorkspacePage", "DeferSettingsCategory", "AdvancePageText", "AdvancePageView", "AdvancePageBuildGroups", "TickPagePreparation", "OpenNotes", "RefreshNotes", "RefreshLanguage", "LocalizeSettings", "RefreshSettings", "RefreshFeedback");
+            Patch("RolltheSpire2.Ui.Shell.WorkspaceShell", "DeferPage", "DeferWorkspacePage", "AdvancePageText", "AdvancePageView", "AdvancePageBuildGroups", "TickPagePreparation", "OpenNotes", "RefreshNotes", "RefreshLanguage", "LocalizeSettings", "RefreshSettings", "RefreshFeedback");
             Patch("RolltheSpire2.Ui.Theme.MainPanelFontPreparation", ".ctor", "Advance");
             Patch("RolltheSpire2.Infrastructure.DeveloperNotes.DeveloperNotesDocumentProvider", "Resolve");
             Patch("RolltheSpire2.Ui.Pages.DeveloperNotes.DeveloperNotesPage", "ApplyLocalization", "RenderSelectedChapter", "RestoreReadingPosition", "AdvanceArticleBuild");

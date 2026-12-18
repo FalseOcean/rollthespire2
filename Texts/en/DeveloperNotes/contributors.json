@@ -1,7 +1,7 @@
 {
   "Id": "contributors",
   "Title": "Contributors & acknowledgements",
-  "Summary": "Thank you to the contributors who share ideas, implementations and validation for Roll the Spire 2.",
+  "Summary": "Thank you for sharing your research, code and test results with me.",
   "Blocks": [
     {
       "Type": "Heading",
@@ -13,7 +13,7 @@
     },
     {
       "Type": "Paragraph",
-      "Text": "Shared ideas, implementations and comparison evidence for GPU execution and data transfer, helping improve batch submission, buffer reuse and candidate data transfer."
+      "Text": "James shared his GPU code and benchmarks and walked me through his approach. His work helped RT2 submit work in batches, reuse buffers and transfer candidate seeds more efficiently."
     },
     {
       "Type": "Paragraph",
@@ -29,7 +29,7 @@
     },
     {
       "Type": "Paragraph",
-      "Text": "Shared CPU/GPU filtering and opening-simulation optimizations with validation material, helping improve CPU batch prescreening, computation reuse, reward-pool preparation and candidate-state reuse."
+      "Text": "Egoistic今宵 shared code and test results for faster CPU and GPU filtering and opening simulations. His work helped RT2 screen seeds in batches on the CPU, prepare reward pools and reuse opening calculations and candidate states."
     },
     {
       "Type": "Paragraph",

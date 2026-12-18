@@ -48,6 +48,9 @@ layout(set=0,binding=12,std430) restrict buffer PairSurvivors { uint values[]; }
 #if RT2_PREFIX_HASH_CACHE && N_STAGE == 0
 layout(set=0,binding=13,std430) readonly restrict buffer PrefixHashTable { uint values[]; } prefix_hash_cache;
 uint prefix_hash_cache_value(uint i) { return prefix_hash_cache.values[i]; }
+#elif RT2_PREFIX_HASH_CACHE && N_DIRECT_FIRST_DRAW
+layout(set=0,binding=11,std430) readonly restrict buffer PrefixHashTable { uint values[]; } prefix_hash_cache;
+uint prefix_hash_cache_value(uint i) { return prefix_hash_cache.values[i]; }
 #elif N_DENSE_PREFIX_TABLE
 uint prefix_hash_cache_value(uint i) { return batch.values[8u+i]; }
 #endif
@@ -630,6 +633,12 @@ void append_ordinal(uint ordinal) {
     if(slot<batch.values[5u]) output_ordinals.values[slot]=ordinal;
     else atomicExchange(header.values[3u],1u);
 }
+void append_after_local(uint ordinal, uint64_t root) {
+#ifdef RT2_NE_SHARED_EVENT
+    if (!shared_event_matches(root)) return;
+#endif
+    append_ordinal(ordinal);
+}
 #if N_STAGE == 4
 void main() {
     if (header.values[3u]!=0u) return;
@@ -639,6 +648,9 @@ void main() {
         uint src=(first+lane)*3u;
         uint ordinal=curse_survivors.values[src];
         uint64_t root=make_u64(curse_survivors.values[src+1u],curse_survivors.values[src+2u]);
+#ifdef RT2_NE_SHARED_EVENT
+        if (!shared_event_matches(root)) continue;
+#endif
         if(!internal_final_curse_gate(root)) continue;
         uint slot=atomicAdd(output_ordinals.values[0u],1u);
         if(slot>=batch.values[6u] || slot>=(batch.values[5u]-1u)/3u) {
@@ -677,6 +689,9 @@ void main() {
         uint a,b;
         if (!pair_identity(root,rewards,a,b)) continue;
 #endif
+#if N_TERMINAL_PAIR && defined(RT2_NE_SHARED_EVENT)
+        if (!shared_event_matches(root)) continue;
+#endif
         uint slot=atomicAdd(header.values[7u],1u);
         if(slot>=batch.values[7u]) { atomicExchange(header.values[3u],1u); continue; }
 #if N_TERMINAL_PAIR
@@ -706,12 +721,12 @@ void main() {
         RngState rewards = rng_initialize(root + plan_u64(33u));
         uint a, b;
         if (pair_identity(root, rewards, a, b) && local_matches(root, rewards, a, b))
-            append_ordinal(curse_survivors.values[src]);
+            append_after_local(curse_survivors.values[src],root);
 #elif N_PAIR_ROOT_ONLY
         uint src=(first+lane)*3u;
         uint64_t root=make_u64(pair_survivors.values[src+1u],pair_survivors.values[src+2u]);
         RngState rewards=rng_initialize(root+plan_u64(33u));
-        if(local_matches(root,rewards,plan_value(27u),plan_value(28u))) append_ordinal(pair_survivors.values[src]);
+        if(local_matches(root,rewards,plan_value(27u),plan_value(28u))) append_after_local(pair_survivors.values[src],root);
 #else
         uint src=(first+lane)*12u;
         uint64_t root=make_u64(pair_survivors.values[src+1u],pair_survivors.values[src+2u]);
@@ -721,7 +736,7 @@ void main() {
         rewards.s1=make_u64(pair_survivors.values[src+6u],pair_survivors.values[src+7u]);
         rewards.s2=make_u64(pair_survivors.values[src+8u],pair_survivors.values[src+9u]);
         rewards.s3=make_u64(pair_survivors.values[src+10u],pair_survivors.values[src+11u]);
-        if(local_matches(root,rewards,pair&255u,pair>>8u)) append_ordinal(pair_survivors.values[src]);
+        if(local_matches(root,rewards,pair&255u,pair>>8u)) append_after_local(pair_survivors.values[src],root);
 #endif
 #endif
     }
@@ -746,6 +761,13 @@ void main() {
 #if RT2_N_LEAFY_LOCAL_PREFIX && N_STAGE == 3
     uint64_t local_prefix_hash=uint64_t(0u);
     if(batch.values[4u]==0u && first<count) local_prefix_hash=xxhash64_seed12_prefix(seed_first8);
+#endif
+#if N_DENSE_PREFIX_TABLE && N_STAGE == 3 && N_SMALL_CAPSULE_RARE && N_DIRECT_NESTED == 0 && !NR_CAPSULE
+#define RT2_N_CACHE_RARE_ROOTS
+    // The already-proven rarity prerequisite reads the first Rewards draw.
+    // Keep the passing roots together so a warp does fewer long menu shuffles.
+    uint pending = 0u;
+    uint64_t roots[8];
 #endif
     // Donor dispatch accounting: no globally contended atomic per eight roots.
     if (first==0u) header.values[4u]=count;
@@ -772,6 +794,10 @@ void main() {
                 curse_survivors.values[dst+1u]=uint(root); curse_survivors.values[dst+2u]=uint(root>>32u);
             } else atomicExchange(header.values[3u],1u);
         }
+#elif defined(RT2_N_CACHE_RARE_ROOTS)
+        roots[lane] = root;
+        RngState first_rewards = rng_initialize(root + plan_u64(33u));
+        if (next_float(first_rewards) >= 0.83f) pending |= 1u << lane;
 #else
 #ifdef RT2_NE_SHARED_EVENT
         if (matches(root) && shared_event_matches(root)) append_ordinal(ordinal);
@@ -796,5 +822,12 @@ void main() {
 #endif
         }
     }
+#ifdef RT2_N_CACHE_RARE_ROOTS
+    while (pending != 0u) {
+        uint lane = uint(findLSB(pending));
+        pending &= pending - 1u;
+        if (matches(roots[lane])) append_ordinal(first + lane);
+    }
+#endif
 }
 #endif

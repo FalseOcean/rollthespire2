@@ -19,16 +19,45 @@ internal sealed record SearchStartContext(WorkbenchSearchDraft Draft, PreparedSe
 
 internal sealed record SearchLiveResult(SearchCandidate Candidate, SearchStartContext Start, PersistedSearchResult Observation);
 
-internal sealed class SearchResultBatch(string id, string historyId, WorkbenchSearchDraft? draft,
-    SeedLibraryContext? context, IEnumerable<PersistedSearchResult> results)
+internal sealed class SearchResultBatch
 {
-    internal string Id { get; } = id;
-    internal string HistoryId { get; } = historyId;
-    internal WorkbenchSearchDraft? Draft { get; } = draft;
-    internal SeedLibraryContext? Context { get; } = context;
+    private readonly List<PersistedSearchResult> _rows;
+    private readonly HashSet<string> _seeds;
+    private readonly bool _initialDuplicates;
+
+    internal SearchResultBatch(string id, string historyId, WorkbenchSearchDraft? draft,
+        SeedLibraryContext? context, IEnumerable<PersistedSearchResult> results)
+    {
+        Id = id;
+        HistoryId = historyId;
+        Draft = draft;
+        Context = context;
+        _rows = results.ToList();
+        _seeds = _rows.Select(row => row.Seed).ToHashSet(StringComparer.Ordinal);
+        _initialDuplicates = _rows.Count != _seeds.Count;
+    }
+
+    internal string Id { get; }
+    internal string HistoryId { get; }
+    internal WorkbenchSearchDraft? Draft { get; }
+    internal SeedLibraryContext? Context { get; }
     internal SearchStartContext? Start { get; set; }
-    internal List<PersistedSearchResult> Results { get; } = results.ToList();
+    internal IReadOnlyList<PersistedSearchResult> Results => _rows;
     internal Dictionary<string, SearchLiveResult> LiveResults { get; } = new(StringComparer.Ordinal);
+
+    internal void Accumulate(PersistedSearchResult row)
+    {
+        if (_seeds.Add(row.Seed)) _rows.Add(row);
+        else SearchWorkspace.Accumulate(_rows, row);
+    }
+
+    internal PersistedSearchResult? FindResult(string seed)
+    {
+        // Delivery records the live witness immediately after accumulating the row.
+        // Older documents can contain duplicates; keep their first-row lookup.
+        if (!_initialDuplicates && _rows.Count > 0 && _rows[^1].Seed == seed) return _rows[^1];
+        return _seeds.Contains(seed) ? _rows.FirstOrDefault(row => row.Seed == seed) : null;
+    }
 }
 
 // The order and membership belong to the source list the player opened.

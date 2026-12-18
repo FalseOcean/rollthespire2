@@ -15,7 +15,7 @@ internal static class BonesCapsuleAllocation
 {
     internal const string LocalRevision = "N.Neow.Composite.RCapsule.BonesK.LocalSameRoute.DensePreBones.CanonicalAbi1Ready.20260909.v1" + NeowIdentityOfferFacts.Revision + GpuRngRotation.Revision;
     internal static bool TryCreateDefaultUnit(SearchModel request, FilterExecutionPreferences preferences,
-        IReadOnlyList<FilterBodyDescription> registered, out FilterBodyDescription? unit)
+        IReadOnlyList<FilterBodyDescription> registered, out FilterBodyDescription? unit, NeowReplayPlan? replay = null)
     {
         unit = null;
         string control = System.Environment.GetEnvironmentVariable("RT2_BONES_CAPSULE_BOUNDARY") ?? "";
@@ -26,7 +26,7 @@ internal static class BonesCapsuleAllocation
         // Ordinary Rfull deliberately cannot model the K-first continuation.
         // The coupled body below supplies those two same-route arrivals itself;
         // standalone R being CPU-only is therefore not an availability failure.
-        return TryCreate(request, registered, "local", true, out unit);
+        return TryCreate(request, registered, "local", true, out unit, replay);
     }
 
     internal static bool TrySelect(PreparedSearch request,
@@ -44,12 +44,12 @@ internal static class BonesCapsuleAllocation
     }
 
     private static bool TryCreate(SearchModel request,
-        IReadOnlyList<FilterBodyDescription> registered, string mode, bool defaultSelection, out FilterBodyDescription? unit)
+        IReadOnlyList<FilterBodyDescription> registered, string mode, bool defaultSelection, out FilterBodyDescription? unit, NeowReplayPlan? replay = null)
     {
         unit = null;
         if (mode is not ("private" or "verify" or "mask" or "local" or "recompute" or "verify-mask" or "verify-local" or "verify-recompute"))
             throw new InvalidOperationException("BonesBoundary.UnknownMode");
-        var n = NeowReplayPlan.Compile(request, false);
+        var n = replay ?? NeowReplayPlan.Compile(request, false);
         var effects = request.Evaluation.StructuredNeowEffects.Where(c => !c.IsEmpty).ToArray();
         var capsule = effects.FirstOrDefault(c => c.SourceRelicKey == BaseGameModelKeys.Relics.LargeCapsule);
         var leafy = effects.FirstOrDefault(c => c.SourceRelicKey == BaseGameModelKeys.Relics.LeafyPoultice);

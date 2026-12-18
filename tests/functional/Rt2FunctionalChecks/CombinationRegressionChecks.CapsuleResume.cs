@@ -130,23 +130,23 @@ internal static partial class CombinationRegressionChecks
             store = new(folder.FullName, false);
             var atCursor = Compile(modernContext, watch, store.CurrentNextCursorSeed);
             var restart = store.ResolveSearchStart(draft, atCursor);
-            Check(atCursor.CanonicalStartSeed == Beta110SeedCodec.FormatOrdinal(next) && restart.Plan.CanonicalStartSeed == start &&
-                restart.Continuation is null && restart.InitialContinuation is { NextOrdinal: first } &&
+            Check(atCursor.CanonicalStartSeed == Beta110SeedCodec.FormatOrdinal(next) && restart.Plan.CanonicalStartSeed == atCursor.CanonicalStartSeed &&
+                restart.Continuation is null && restart.InitialContinuation is { NextOrdinal: next } &&
                 SearchContinuationIdentity.UsesPreviousScanRules(old, restart.Plan) &&
                 !SearchContinuationIdentity.UsesPreviousScanRules(restart.InitialContinuation, restart.Plan),
-                "The saved old cutoff reopens at the actual affected entrance and installs a revised identity once");
+                "The new rules preserve the global entrance and install a revised identity");
             var restartedRun = store.PrepareSearchStart(draft, atCursor, null);
             store.BindPreparedResultWorkspace(restartedRun);
             store.FlushAll();
             store = new(folder.FullName, false);
             var durable = store.ResolveSearchStart(draft, atCursor);
-            Check(durable.Continuation is { NextOrdinal: first } && durable.Plan.CanonicalStartSeed == start &&
+            Check(durable.Continuation is null && durable.Plan.CanonicalStartSeed == atCursor.CanonicalStartSeed &&
                 store.RecentQueries.Single().RetainedContinuations.Any(receipt =>
                     receipt.NextOrdinal == next && receipt.PendingCandidates.Single().ExceptionText == pending.ExceptionText),
                 "Reopening keeps the revised frontier and the original pending evidence");
         }
         finally { folder.Delete(recursive: true); }
-        Console.WriteLine($"CAPSULE_OPENING_RESUME_PASS old={next};restart={first};modernParty=true;modEligibility=true;duplicates=true;witness={witness}");
+        Console.WriteLine($"CAPSULE_OPENING_RESUME_PASS next={next};replayed=false;modernParty=true;modEligibility=true;duplicates=true;witness={witness}");
     }
 
 }

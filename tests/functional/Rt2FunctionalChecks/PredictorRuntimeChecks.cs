@@ -34,7 +34,8 @@ internal static class PredictorRuntimeChecks
     private static ModelKey Potion(string name) => new("POTION", name);
     private static PredictorCard Card(string name = "STRIKE_IRONCLAD", EffectCardType type = EffectCardType.Attack) =>
         new(0, new("CARD", name), type, 0, 1, true, 1);
-    private static PredictorState State(params string[] relics) => PredictorSeedState.Create(Context,
+    private static PredictorState State(params string[] relics) => StateFor(Context, relics);
+    private static PredictorState StateFor(PredictorContext context, params string[] relics) => PredictorSeedState.Create(context,
         [Card(), Card(), Card(), Card("BASH"), Card("DEFEND_IRONCLAD", EffectCardType.Skill)], relics.Select(Relic), 99, 2, new(-.05f, .4f));
     private static PredictorReward Item(PredictorRewardKind kind, ModelKey key = default,
         PredictorRewardOrigin origin = PredictorRewardOrigin.Combat) => new(0, kind, origin, key, []);
@@ -318,13 +319,18 @@ internal static class PredictorRuntimeChecks
         {
             harmony.Patch(AccessTools.Method(typeof(RelicModel), nameof(RelicModel.IsAllowed)),
                 prefix: new HarmonyMethod(typeof(PredictorRuntimeChecks), nameof(ReadBagEligibility)));
+            Require(!RolltheSpire2.Infrastructure.Snapshots.RelicEligibilityObservation.KnownRunRule(typeof(BagRelic)),
+                "An inherited eligibility method with an active patch is not the default rule");
             CompareNativeBagOperations();
         }
         finally { harmony.UnpatchAll(harmony.Id); }
+        Require(RolltheSpire2.Infrastructure.Snapshots.RelicEligibilityObservation.KnownRunRule(typeof(BagRelic)),
+            "Removing the patch should restore the inherited rule");
     }
 
     private static void CompareNativeBagOperations()
     {
+        var context = Context with { GameVersion = NativeGameFixture.GameVersionOr(Context.GameVersion) };
         foreach (bool refresh in new[] { false, true })
         for (ulong seed = 0; seed < 12; seed++)
         {
@@ -335,7 +341,8 @@ internal static class PredictorRuntimeChecks
             var rng = new Xoshiro256StarStar(seed);
             var native = new RelicGrabBag(refresh);
             native.Populate(models, nativeRng);
-            var bag = PredictorRelicBag.Populate(models.Select(m => new PredictorBagEntry(Relic(m.Id.Entry), m.Rarity.ToString())), !refresh, rng);
+            var bag = PredictorRelicBag.Populate(models.Select(m => new PredictorBagEntry(Relic(m.Id.Entry), m.Rarity.ToString())),
+                !refresh, rng, context.VersionResolution.SemanticProfileId);
             CheckRng(PredictorStreamState.Capture(PredictorStream.UpFront, rng), nativeRng);
             CompareBag(bag, native);
             for (int i = 0; i < 18; i++)
@@ -510,23 +517,33 @@ internal static class PredictorRuntimeChecks
             return model;
         }).ToArray();
         var nativeFactory = typeof(MegaCrit.Sts2.Core.Factories.PotionFactory).GetMethod("CreateRandomPotions", BindingFlags.Static | BindingFlags.NonPublic)!;
-        var effectPotions = potionPool.Select((p, i) => new NeowEffectPotionSnapshot(p.Key, i,
-            Enum.Parse<EffectPotionRarity>(p.Rarity.ToString()))).ToArray();
-        for (int skip = 0; skip < 16; skip++)
+        // Reuse the same canonical object at a later position, as when
+        // personal and shared pools overlap. Compare all three draws.
+        foreach (bool repeated in new[] { false, true })
         {
-            var actual = State();
-            var rng = actual.Streams.Single(s => s.Stream == PredictorStream.Rewards).Restore();
-            var native = new PlayerRngSet(new RunRngSet(Context.Seed).Seed).Rewards;
-            for (int i = 0; i < skip; i++) { rng.NextFloat(); native.NextFloat(); }
-            actual = actual.WithRng(PredictorStream.Rewards, rng);
-            var expected = ((IEnumerable<PotionModel>)nativeFactory.Invoke(null, [models, 3, native])!).Select(p => p.Id.Entry).ToArray();
-            var generated = PredictorRewardGeneration.GeneratePotions(Context with { PotionPool = potionPool }, ref actual, 3, PredictorStream.Rewards);
-            Require(generated.Select(k => k.Entry).SequenceEqual(expected), "Shared potion rules retain native batch identities and exclusions");
-            CheckRng(actual.Streams.Single(s => s.Stream == PredictorStream.Rewards), native);
-            var excluded = new HashSet<ModelKey>();
-            var effectGenerated = Enumerable.Range(0, 3).Select(_ => NeowRewardGenerator.CreatePotion(rng, effectPotions, excluded)!.PotionKey.Entry).ToArray();
-            Require(effectGenerated.SequenceEqual(expected), "Effect and Predictor potion consumers retain native identities and ordered exclusions");
-            CheckRng(PredictorStreamState.Capture(PredictorStream.Rewards, rng), native);
+            if (repeated)
+            {
+                potionPool = potionPool.Add(potionPool[0]).Add(potionPool[4]);
+                models = [.. models, models[0], models[4]];
+            }
+            var effectPotions = potionPool.Select((p, i) => new NeowEffectPotionSnapshot(p.Key, i,
+                Enum.Parse<EffectPotionRarity>(p.Rarity.ToString()))).ToArray();
+            for (int skip = 0; skip < 16; skip++)
+            {
+                var actual = State();
+                var rng = actual.Streams.Single(s => s.Stream == PredictorStream.Rewards).Restore();
+                var native = new PlayerRngSet(new RunRngSet(Context.Seed).Seed).Rewards;
+                for (int i = 0; i < skip; i++) { rng.NextFloat(); native.NextFloat(); }
+                actual = actual.WithRng(PredictorStream.Rewards, rng);
+                var expected = ((IEnumerable<PotionModel>)nativeFactory.Invoke(null, [models, 3, native])!).Select(p => p.Id.Entry).ToArray();
+                var generated = PredictorRewardGeneration.GeneratePotions(Context with { PotionPool = potionPool }, ref actual, 3, PredictorStream.Rewards);
+                Require(generated.Select(k => k.Entry).SequenceEqual(expected), "Shared potion rules retain native batch identities and exclusions");
+                CheckRng(actual.Streams.Single(s => s.Stream == PredictorStream.Rewards), native);
+                var excluded = new HashSet<int>();
+                var effectGenerated = Enumerable.Range(0, 3).Select(_ => NeowRewardGenerator.CreatePotion(rng, effectPotions, excluded)!.PotionKey.Entry).ToArray();
+                Require(effectGenerated.SequenceEqual(expected), "Effect and Predictor potion consumers retain native identities and ordered exclusions");
+                CheckRng(PredictorStreamState.Capture(PredictorStream.Rewards, rng), native);
+            }
         }
     }
 
@@ -680,19 +697,25 @@ internal static class PredictorRuntimeChecks
     }
     private static void RewardOrderAndNestedChoice()
     {
+        var context = Context with { GameVersion = NativeGameFixture.GameVersionOr(Context.GameVersion) };
         for (int order = 0; order < 2; order++)
         {
-            var run = Open(State(), Item(PredictorRewardKind.Relic, Relic("WHETSTONE")), CardOffer());
+            var run = new PredictorRun(context, StateFor(context));
+            run.EnterRewardNode(new(1, 3, "1:3"), [Item(PredictorRewardKind.Relic, Relic("WHETSTONE")), CardOffer()]);
             if (order == 1) TakeCard(run, 1);
             var before = run.Working;
-            var native = new Rng(new RunRngSet(Context.Seed).Niche.ToSerializable());
+            var streams = new RunRngSet(context.Seed);
+            var personal = typeof(PlayerRngSet).GetProperty("NonCombatGeneration")?.GetValue(new PlayerRngSet(streams.Seed)) as Rng;
+            var native = personal ?? streams.Niche;
+            var stream = personal is null ? PredictorStream.Niche : PredictorStream.NonCombatGeneration;
             var candidates = before.Deck.Select(before.Card).Where(c => c.Type == EffectCardType.Attack).Select(c => new SortCard(c)).ToList();
             candidates.StableShuffle(native);
             Send(run, new TakeReward(run.Rewards[0].Id));
             Require(run.Working.Cards.Where(c => c.UpgradeLevel == 1).Select(c => c.Id).Order().SequenceEqual(candidates.Take(2).Select(c => c.Card.Id).Order()), "Whetstone selected wrong master instances");
-            CheckRng(run.Working.Streams.Single(s => s.Stream == PredictorStream.Niche), native);
+            CheckRng(run.Working.Streams.Single(s => s.Stream == stream), native);
             if (order == 0) TakeCard(run, 1);
-            Require(run.Working.Streams.Single(s => s.Stream == PredictorStream.Niche).Calls == 3 + order, "Card/Whetstone order did not affect candidate RNG consumption");
+            Require(run.Working.Streams.Single(s => s.Stream == stream).Calls == (personal is null ? 3 + order : 1),
+                "Whetstone should shuffle the current candidates with the native parent or child stream");
             Send(run, new LeaveRewards());
         }
         var cage = Open(State(), Item(PredictorRewardKind.Relic, Relic("EMPTY_CAGE"), PredictorRewardOrigin.BonesInternal));

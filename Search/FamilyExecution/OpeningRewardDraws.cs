@@ -1,4 +1,6 @@
 using RolltheSpire2.Compatibility;
+using RolltheSpire2.Core.Effects.Snapshots;
+using RolltheSpire2.Core.Rewards;
 
 namespace RolltheSpire2.Search.FamilyExecution;
 
@@ -47,10 +49,12 @@ internal static class OpeningRewardDraws
         ReadOnlySpan<ushort> used,
         ref Beta110FastRng rng)
     {
-        float roll = rng.NextFloat();
-        ReadOnlySpan<ushort> requested = roll <= 0.1f
-            ? pool.Rare
-            : roll <= 0.35f ? pool.Uncommon : pool.Common;
+        ReadOnlySpan<ushort> requested = PotionRarityRules.Evaluate(rng.NextFloat()) switch
+        {
+            EffectPotionRarity.Rare => pool.Rare,
+            EffectPotionRarity.Uncommon => pool.Uncommon,
+            _ => pool.Common
+        };
         return SelectUnused(requested, used, ref rng);
     }
 

@@ -66,8 +66,7 @@ internal sealed partial class InRunPredictionLauncher : Button
         }
         if (parent.GetNodeOrNull<Node>(name) is not null) return;
         RuntimeSnapshotThreadGuard.BindCurrentThread();
-        string language = preferences.LanguageOverride is "zh" or "en" ? preferences.LanguageOverride
-            : TranslationServer.GetLocale().StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
+        string language = RolltheSpire2.Ui.Settings.UiLanguagePreferences.Resolve(preferences.LanguageOverride);
         var entry = new InRunPredictionLauncher { Name = name, Text = "", _run = run, _runtime = runtime,
             _enabledByPreference = preferences.ShowPrediction, Visible = preferences.ShowPrediction,
             _debugInfo = globalUi?.DebugInfo,

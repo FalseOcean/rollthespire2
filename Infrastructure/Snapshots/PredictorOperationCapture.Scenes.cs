@@ -26,7 +26,24 @@ internal static partial class PredictorOperationCapture
 {
     private static PredictorOperationScene CaptureScene(RunState run, Player player, PredictorCatalog catalog, Node? root, RngSemanticProfileId semanticProfile, long? shopEntryId = null)
     {
-        var inventoryNode = Nodes<NMerchantInventory>(root).LastOrDefault(n => n.Inventory?.Player == player);
+        if (ActiveBlitzTransform(player) is { } picker)
+        {
+            var choices = Read<IReadOnlyList<CardModel>>(picker, "_cards");
+            if (choices.Any(card => !ReferenceEquals(card.Owner, player)))
+                throw new InvalidOperationException("OperationMerchantTransformOwnerMismatch");
+            return new PredictorOperationMerchantTransformScene(choices.Select(Id).ToImmutableArray());
+        }
+        // Look up the native shop directly. Keep the subtree lookup for
+        // custom shop slots and explicit roots. Fake Merchant binds its own
+        // inventory below even before its UI has been opened.
+        NMerchantInventory? inventoryNode = null;
+        if (root is MegaCrit.Sts2.Core.Nodes.NGame or MegaCrit.Sts2.Core.Nodes.NRun &&
+            run.CurrentRoom is MerchantRoom && NMerchantRoom.Instance?.Inventory is { } local &&
+            local.IsInsideTree() && local.Inventory?.Player == player)
+            inventoryNode = local;
+        else if (root is not (MegaCrit.Sts2.Core.Nodes.NGame or MegaCrit.Sts2.Core.Nodes.NRun) ||
+                 shopEntryId != null || run.CurrentRoom is MerchantRoom or EventRoom { LocalMutableEvent: MegaCrit.Sts2.Core.Models.Events.FakeMerchant })
+            inventoryNode = Nodes<NMerchantInventory>(root).LastOrDefault(n => n.Inventory?.Player == player);
         if (inventoryNode?.Inventory is { } inventory) return CaptureLiveShop(run, inventory, catalog, inventoryNode.IsOpen, root, shopEntryId);
         // Crystal's native minigame offers ordinary RewardsSet loot before its
         // event callback returns. That live reward stack owns reroll/sacrifice

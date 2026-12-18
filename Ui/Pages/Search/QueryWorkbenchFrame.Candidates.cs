@@ -29,10 +29,18 @@ internal sealed partial class QueryWorkbenchFrame
         if (_observedManualReceiptRevision == snapshot.ReceiptRevision || snapshot.Receipt is not { } receipt) return;
         _observedManualReceiptRevision = snapshot.ReceiptRevision;
         if (receipt.SaveOnly)
-            ReceiptText(receipt.Accepted ? (_language == "zh" ? "已保存原校验结果；未重复校验。" : "The original validation result was saved without rechecking.")
+            ReceiptText(receipt.Accepted ? _text.Get("workbench.validation.saved_original")
                 : _text.Get("workflow.unsaved_search"));
         else if (!receipt.ObservationReceived) ReceiptText(_text.Get("workflow.unsaved_search"));
         else if (receipt.FailureMessage.Length > 0) ReceiptText(_text.Get("workflow.validation_failed"));
+        else if (receipt.UsedRecordedUnlocks)
+            ReceiptText(receipt.Disposition switch
+            {
+                SearchDisposition.Match => _text.Get("workflow.validation_recorded_match"),
+                SearchDisposition.NoMatch => _text.Get("workflow.validation_recorded_miss"),
+                _ => _text.Format("workflow.validation_recorded_other",
+                    _text.Get(SearchResultValidationDisplay.StatusKey(receipt.Disposition ?? SearchDisposition.NotEvaluatedByPolicy)))
+            });
         else ReceiptText(receipt.IsMatch ? _text.Get("workflow.validation_passed") :
             _text.Get(SearchResultValidationDisplay.StatusKey(receipt.Disposition ?? SearchDisposition.NotEvaluatedByPolicy)));
         if (!receipt.Accepted && receipt.ObservationReceived && !receipt.SaveOnly)

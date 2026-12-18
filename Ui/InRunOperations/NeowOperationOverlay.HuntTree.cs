@@ -88,8 +88,7 @@ internal sealed partial class NeowOperationOverlay
     private static string HuntCounts(ImmutableArray<int> counts)
     {
         if (counts.Length > 1 && counts[^1] - counts[0] == counts.Length - 1) return counts[0] + "–" + counts[^1];
-        string separator = RolltheSpire2.Ui.Settings.UiLanguagePreferences.LanguageCode.StartsWith("zh", StringComparison.OrdinalIgnoreCase)
-            ? "、" : ", ";
+        string separator = UiText.Get("common.list_separator");
         return string.Join(separator, counts);
     }
 

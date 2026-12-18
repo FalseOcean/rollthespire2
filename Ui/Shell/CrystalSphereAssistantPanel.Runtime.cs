@@ -20,10 +20,8 @@ internal sealed partial class CrystalSphereAssistantPanel
     internal void RestoreSession(CrystalPredictionSession.Checkpoint checkpoint)
     {
         InvalidatePresentation();Calculation.RestoreSession(checkpoint);
-        _branch.Clear();
-        foreach(var branch in Calculation.Snapshot!.Branches)
-            _branch.AddItem(T(branch.Mode)+(branch.Mode=="Remaining"?" · "+string.Format(T("remaining"),branch.Snapshot.Remaining):""));
-        _branch.Select(checkpoint.Branch);_avoidCurse.SetPressedNoSignal(checkpoint.AvoidCurse);
+        FillBranches(checkpoint.Snapshot,checkpoint.Branch);
+        _avoidCurse.SetPressedNoSignal(checkpoint.AvoidCurse);
         _includeDriftwood.SetPressedNoSignal(checkpoint.IncludeDriftwood);
         _includeEnchantments.SetPressedNoSignal(checkpoint.IncludeEnchantments);
         _presentationSceneValidated=false;Render();
@@ -36,7 +34,19 @@ internal sealed partial class CrystalSphereAssistantPanel
     }
     internal void Refresh()
     {
-        try { ShowSnapshot(CrystalSphereLiveCapture.Capture(_run,GetTree().Root,_runtime.Detection.DisplayVersion)); }
+        try
+        {
+            var current=CrystalSphereLiveCapture.Capture(_run,GetTree().Root,_runtime.Detection.DisplayVersion);
+            if(!Calculation.Selected.IsEmpty && !Calculation.Stale && AcceptEnteredBoard(current)) return;
+            if(!TryReplan(current,explicitRefresh:true)) ShowSnapshot(current);
+        }
+        catch(InvalidOperationException ex) when(ex.Message=="CrystalSceneBusy" && Calculation.Snapshot!=null && !Calculation.Stale)
+        {
+            // A manual read during a reveal must not disable the automatic
+            // stable-scene check on the next frame.
+            Calculation.Comparison?.Suspend();
+            _presentationSceneValidated=false;Render();
+        }
         catch(InvalidOperationException ex)
         {
             bool expected=ex.Message is "CrystalLocalPlayerMissing" or "CrystalPlayerMismatch" or "CrystalNotCurrentScene" or "CrystalSceneBusy" or "CrystalSceneFinished" or "CrystalSnapshotChanged";
@@ -47,10 +57,21 @@ internal sealed partial class CrystalSphereAssistantPanel
     }
     internal void ShowSnapshot(CrystalSphereLiveSnapshot snapshot, bool startDiscovery=true)
     {
-        _guideStartFailed=false;InvalidatePresentation();_captureFault=null;_branch.Clear();
-        foreach(var branch in snapshot.Branches) _branch.AddItem(T(branch.Mode)+(branch.Mode=="Remaining"?" · "+string.Format(T("remaining"),branch.Snapshot.Remaining):""));
-        _branch.Select(0);Calculation.Begin(snapshot,0,_avoidCurse.ButtonPressed,_includeDriftwood.ButtonPressed,_includeEnchantments.ButtonPressed,startDiscovery);
+        _guideStartFailed=false;InvalidatePresentation();_captureFault=null;
+        int index=snapshot.Entry is { CanPay:false, CanBorrow:true } && snapshot.Branches.Length==2 ? 1 : 0;
+        FillBranches(snapshot,index);
+        Calculation.Begin(snapshot,index,_avoidCurse.ButtonPressed,_includeDriftwood.ButtonPressed,_includeEnchantments.ButtonPressed,startDiscovery);
         _presentationSceneValidated=false;Render();
+    }
+    private void FillBranches(CrystalSphereLiveSnapshot snapshot,int selected)
+    {
+        _branch.Clear();
+        foreach(var branch in snapshot.Branches)
+        {
+            _branch.AddItem(T(branch.Mode)+(branch.Mode=="Remaining"?" · "+string.Format(T("remaining"),branch.Snapshot.Remaining):""));
+            _branch.SetItemDisabled(_branch.ItemCount-1,snapshot.Entry?.Available(branch.Mode)==false);
+        }
+        _branch.Select(selected);
     }
     private void BeginBranch() => BeginBranch(true);
     private void BeginBranch(bool start)
@@ -72,10 +93,12 @@ internal sealed partial class CrystalSphereAssistantPanel
     { Calculation.ApplyUpdate(update);if(render) Render(); }
     private void UsePlan()
     {
-        if(Calculation.Snapshot==null || Calculation.Projection.SelectedPlan is not { } plan) return;
+        if(Calculation.Snapshot==null || !Calculation.EntryAvailable || Calculation.Projection.SelectedPlan is not { } plan) return;
         try
         {
-            if(!EnsureCurrentScene()) return;
+            // Observation can replace the entire query if a click landed
+            // after the last poll. Never attach its old witness to a new board.
+            if(Calculation.Stale || !EnsureCurrentScene() || !ReferenceEquals(plan,Calculation.Projection.SelectedPlan)) return;
             _guideStartFailed=false;
             GuideRequested?.Invoke(Calculation.Snapshot,Mode,plan);
         }
@@ -85,15 +108,28 @@ internal sealed partial class CrystalSphereAssistantPanel
     // its exact frozen solver/cache, while removing the no-longer-legal branch.
     internal bool AcceptEnteredBoard(CrystalSphereLiveSnapshot current)
     {
-        if(Calculation.Snapshot==null || Mode is not ("Three" or "Six") || current.Seed!=Calculation.Snapshot.Seed ||
-            current.Branches.Length!=1 || current.Branches[0].Mode!="Remaining") return false;
+        if(Calculation.Snapshot==null || Mode is not ("Three" or "Six") ||
+            !Calculation.Snapshot.SameSeatAndEvent(Calculation.Branch,current)) return false;
         var expected=Source;var actual=current.Branches[0].Snapshot;
-        if(expected.Context.Character!=actual.Context.Character || expected.State.Position!=actual.State.Position ||
-            expected.Context.Crystal?.PlayerNetId!=actual.Context.Crystal?.PlayerNetId ||
-            !CrystalSphereGuidance.Matches(expected,actual,false,RequiresNiche())) return false;
-        Calculation.AcceptEnteredBoard(Calculation.Snapshot with { Fingerprint=current.Fingerprint,Branches=[("Remaining",expected)] });
+        if(!CrystalSphereGuidance.Matches(expected,actual,false,RequiresNiche()))
+        {
+            // A player may pay the other displayed option directly in vanilla.
+            // Only that option's own frozen board and proof can be adopted.
+            if(Calculation.Comparison is not { Available:true } other ||
+                !CrystalSphereGuidance.Matches(other.Source,actual,false,RequiresNiche(other.Source)) ||
+                !Calculation.SwitchComparedEntry(keepComparing:false)) return false;
+            expected=Source;InvalidatePresentation();_guideStartFailed=false;
+        }
+        Calculation.AcceptEnteredBoard(current with { Branches=[("Remaining",expected)] });
         _branch.Clear();_branch.AddItem(T("Remaining")+" · "+string.Format(T("remaining"),expected.Remaining));_branch.Select(0);
         Render();return true;
+    }
+    private bool TryReplan(CrystalSphereLiveSnapshot current,bool explicitRefresh)
+    {
+        if(!Calculation.TryReplan(current,explicitRefresh)) return false;
+        _guideStartFailed=false;_captureFault=null;InvalidatePresentation();
+        _branch.Clear();_branch.AddItem(T("Remaining")+" · "+string.Format(T("remaining"),Source.Remaining));_branch.Select(0);
+        _presentationSceneValidated=true;Render();return true;
     }
     private bool EnsureCurrentScene()
     {
@@ -108,16 +144,18 @@ internal sealed partial class CrystalSphereAssistantPanel
                     CrystalSphereLiveCapture.RngState(PredictorStream.Niche,_run.Rng.Niche)) return true;
                 Invalidate();return false;
             }
-            if(AcceptEnteredBoard(CrystalSphereLiveCapture.Capture(_run,GetTree().Root,_runtime.Detection.DisplayVersion))) return true;
+            var current=CrystalSphereLiveCapture.Capture(_run,GetTree().Root,_runtime.Detection.DisplayVersion);
+            if(AcceptEnteredBoard(current) || TryReplan(current,explicitRefresh:false)) return true;
         }
         // Native payment/reveal animations may temporarily lack a capturable
         // board. Wait for the stable state instead of retiring the plan.
-        catch(InvalidOperationException ex) when(ex.Message=="CrystalSceneBusy") { return false; }
+        catch(InvalidOperationException ex) when(ex.Message=="CrystalSceneBusy") { Calculation.Comparison?.Suspend();return false; }
         catch { }
         Invalidate();return false;
     }
     private void Invalidate() { InvalidatePresentation();Calculation.Invalidate();Render(); }
-    private bool RequiresNiche()=>Calculation.Selected.Any(g=>g.Enchantment!=null) && CrystalRewardOption.UsesNicheEnchantments(Source);
+    private bool RequiresNiche(PredictorCrystalSnapshot? source=null)=>Calculation.Selected.Any(g=>g.Enchantment!=null) &&
+        CrystalRewardOption.UsesNicheEnchantments(source??Source);
     public override void _Notification(int what)
     {
         if(what!=NotificationVisibilityChanged || !IsInsideTree()) return;
@@ -147,7 +185,7 @@ internal sealed partial class CrystalSphereAssistantPanel
     }
     public override void _ExitTree()
     {
-        RolltheSpire2.Ui.Tooltips.SearchTooltip.DetachScope(this);
+        RolltheSpire2.Ui.Tooltips.UiTooltip.DetachScope(this);
         _exited=true;Calculation.Dispose();ClearPresentationWork();
     }
 }

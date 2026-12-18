@@ -26,6 +26,7 @@ internal sealed record NeowFamilyGpuPlan(uint[] Meta, uint[] PoolMeta, uint[] Ca
     internal bool BonesDrawUnobserved { get; init; }
     internal NeowPartyDirectDraw? PartyDirectDraw { get; init; }
     internal NeowEventFirstDrawGate? EventFirstDraw { get; init; }
+    internal TransformationCountPrefix? TransformCountPrefix { get; init; }
     internal int CapsuleNicheMetaOffset { get; init; } = -1;
     internal NeowEntryIdentityMode EntryIdentityMode { get; init; }
     internal byte EntryIdentityTarget { get; init; } = 255;
@@ -52,13 +53,16 @@ internal sealed record NeowFamilyGpuPlan(uint[] Meta, uint[] PoolMeta, uint[] Ca
     internal bool UsesStagedDense => Meta[66] != 0;
     internal bool UsesSingleBonesCheckpoint => Meta[66] == 2 && !IsMultiplayer;
     internal const string SingleBonesCheckpointRevision = ".SingleBonesIdentityCheckpoint.20261205.v1";
-    internal const string DirectFirstDrawRevision = ".DirectFirstDraw.20261119.v1";
+    internal const string DirectFirstDrawRevision = ".DirectFirstDraw.20261213.v2";
     internal const string DenseDirectPrefixRevision = ".DenseBatchPrefix34x4.20261120.v1";
     internal const string DirectFirstDrawVariable = "RT2_N_DIRECT_FIRST_DRAW";
     internal bool DensePrefixRequested { get; init; } = !string.Equals(
         Environment.GetEnvironmentVariable("RT2_N_DENSE_PREFIX_TABLE"), "off", StringComparison.OrdinalIgnoreCase);
     internal bool UsePartyDensePrefix => DensePrefixRequested && IsMultiplayer && !UsesStagedDense &&
         NumericalVariant == NeowGpuNumericalVariant.NativeFloat64;
+    internal bool DenseRareCapsule => DensePrefixRequested && !IsMultiplayer && UsesChildShuffle && !UsesStagedDense &&
+        !HasBonesConstraint && DirectNestedMode == 0 && JointTransformMetaOffset < 0 && EventFirstDraw is null &&
+        Meta[NeowCapsuleRarityGate.GpuMetadataIndex] != 0;
     internal bool UseDirectFirstDraw => DirectFirstDrawRequested && TryCompileTerminalCurseGate(out _);
     private bool UsesOrdinarySoloMenuStage => !IsMultiplayer && UsesChildShuffle && !UsesStagedDense &&
         DirectNestedMode == 0 && !HasLocalResults && !UsesLeafyPreGate && ModernTransformGate is null &&

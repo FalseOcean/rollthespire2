@@ -398,12 +398,19 @@ internal static class FamilyCanonicalCostChecks
             "GPU numeric plan gets the same authored operation-vector suffix without invoking GPU");
         CheckMeasuredNeowTransportEvidence(gpuN, authoredOwner, context, Check);
         CheckMeasuredTransformationTransportEvidence(gpuN, context, Check);
-        foreach (string initialCoverage in new[] { InitialRoomsInvocation.TreasureCoverage, InitialRoomsInvocation.UnknownCoverage })
-        {
-            var passed = new HashSet<string>(StringComparer.Ordinal) { "R.Relic", initialCoverage };
-            Check(!gpuN.ResolveSurvival(passed).IsResolved && gpuN.ResolveExpectedFilteringCost(passed)?.IsResolved == false,
-                "new initial-room passed population never borrows the legacy R conditional denominator: " + initialCoverage);
-        }
+        var relicOnly = new HashSet<string>(StringComparer.Ordinal) { "R.Relic" };
+        var treasure = new HashSet<string>(relicOnly) { InitialRoomsInvocation.TreasureCoverage };
+        Check(!gpuN.ResolveSurvival(treasure).IsResolved && gpuN.ResolveExpectedFilteringCost(treasure)?.IsResolved == false,
+            "Treasure shares the Capsule bag, so the conditional probability and work remain unknown");
+        var questionRooms = new HashSet<string>(relicOnly) { InitialRoomsInvocation.UnknownCoverage };
+        var prior = gpuN.ResolveSurvival(relicOnly);
+        var priorWork = gpuN.ResolveExpectedFilteringCost(relicOnly);
+        var conditioned = gpuN.ResolveSurvival(questionRooms);
+        var conditionedWork = gpuN.ResolveExpectedFilteringCost(questionRooms);
+        Check(prior.IsResolved && conditioned.SurvivalProbability == prior.SurvivalProbability &&
+            priorWork is not null && conditionedWork is not null && conditionedWork.FinalSurvival == priorWork.FinalSurvival &&
+            conditionedWork.ExpectedFilteringWorkUnitsPerInput == priorWork.ExpectedFilteringWorkUnitsPerInput,
+            "Question rooms keep the R conditional probability and work under the declared independent room-stream assumption");
         CheckCompleteCallCurves(Check);
         CheckIntegratedConsumers(Check);
         Console.WriteLine($"FamilyCanonicalCost checks={checks};PASS");
@@ -524,6 +531,11 @@ internal static class FamilyCanonicalCostChecks
         Action<bool, string> check)
     {
         const int roots = 1 << 24;
+        // This comparison exercises the real neutral opening witness. Guaranteed
+        // unchanged solo card rewards use a smaller numerical plan without that work.
+        context = context with { Authority = context.Authority.WithEffectAuthority(
+            context.Authority.EffectAuthority! with { CardRewardHooksNoOpExact = false })
+        };
         var references = curves.Where(c => c.Key.ExecutionClass == "GPU" &&
             c.TrainingCases.Contains("r43t-c-six-terminal")).ToArray();
         check(references.Length == 2, "retained solo C source has both public Dense and Compact references");

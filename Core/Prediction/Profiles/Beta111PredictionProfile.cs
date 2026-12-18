@@ -34,9 +34,17 @@ public sealed class Beta111PredictionProfile : ISeedPredictionProfile
         if (!ProfileSeedRules.TryCanonicalizePredictionSeed(Beta111Profile.Instance, request.OriginalSeed, out string canonicalSeed, out string issue))
             return SeedPredictionFacts.Invalid(detection.DisplayVersion, ProfileId, PredictorId, request, issue);
         var input = TrustedRootHashInput.FromCanonicalSeed(Beta111Profile.Instance, canonicalSeed);
-        var observed = ObserveCore(request, detection, input, analysis: true,
-            captureTransformationContinuation: request.PlayersCount == 1);
-        return Supplement(observed, request.Domains);
+        var observed = ObserveCore(request, detection, input, analysis: true);
+        var displayed = Supplement(observed, request.Domains);
+        if (displayed.Neow is { Choices.Count: > 0 } &&
+            request.Authority.CapturedNeowOffers is { PossibleExtraOffers.IsDefaultOrEmpty: false })
+        {
+            var reasons = displayed.ModelAssumptions.ToDictionary();
+            const SeedPredictionDomainSelection domain = SeedPredictionDomainSelection.Neow;
+            reasons[domain] = reasons.TryGetValue(domain, out var prior) ? prior + "|AdditionalNeowOptions" : "AdditionalNeowOptions";
+            displayed = displayed with { ModelAssumptions = reasons };
+        }
+        return displayed;
 
         SeedPredictionFacts Supplement(SeedPredictionFacts facts, SeedPredictionDomainSelection group)
         {
@@ -48,8 +56,7 @@ public sealed class Beta111PredictionProfile : ISeedPredictionProfile
                 var domains = SeedPredictionDomainSelection.None;
                 foreach (var domain in assumptions.Keys) domains |= requested & domain;
                 if (domains == SeedPredictionDomainSelection.None) return facts;
-                var estimate = ObserveCore(request.ForModelReplay(modeled, domains), detection, input, analysis: true,
-                    captureTransformationContinuation: request.PlayersCount == 1);
+                var estimate = ObserveCore(request.ForModelReplay(modeled, domains), detection, input, analysis: true);
                 return SeedAnalysisModelResults.Combine(facts, estimate, assumptions, modeled.WorldAuthority);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -85,7 +92,7 @@ public sealed class Beta111PredictionProfile : ISeedPredictionProfile
 
     private SeedPredictionFacts ObserveCore(SeedPredictionRequest request, GameVersionDetection detection, TrustedRootHashInput input,
         IReadOnlyList<NeowChoiceResult>? preparedOpeningChoices = null, Beta111NeowIdentityReuse? identityReuse = null,
-        bool captureTransformationContinuation = false, bool analysis = false)
+        bool analysis = false)
     {
         if (!ContextMatches(request, detection))
             return Fail(request, detection, input.SeedIdentity, PredictionWarningCode.InvalidRequestContext, SeedPredictionInputStatus.Unknown);
@@ -127,8 +134,9 @@ public sealed class Beta111PredictionProfile : ISeedPredictionProfile
         else if (requiresNeowIdentity && !request.Authority.HasExactModernNeowIdentityInputs && !request.Authority.UsesStandardOpeningAssumption)
         {
             neowStatus = SeedDomainEvaluationStatus.Unknown;
-            neowIssueCode = "SnapshotAuthorityIncomplete";
-            warnings.Add(new PredictionWarning(PredictionWarningCode.SnapshotAuthorityIncomplete));
+            neowIssueCode = request.Authority.CapturedNeowOffers?.MenuGeneratorRewritten == true
+                ? "NeowMenuGeneratorRewritten" : "SnapshotAuthorityIncomplete";
+            warnings.Add(new PredictionWarning(PredictionWarningCode.SnapshotAuthorityIncomplete, EvidenceCode: neowIssueCode));
         }
 
         if (requiresNeowIdentity && neowStatus == SeedDomainEvaluationStatus.Evaluated)
@@ -161,7 +169,8 @@ public sealed class Beta111PredictionProfile : ISeedPredictionProfile
                             {
                                 projection = Beta111NeowEffectProjector.ProjectFromRootHash(key, identityPrecision,
                                     request.Authority, input.RootHash, request.EnableComplexBonesDeckInteractions,
-                                    captureTransformationContinuation);
+                                    captureTransformationContinuation: analysis || request.CaptureTransformationContinuation,
+                                    projectedBag: request.ProjectedRelicBag);
                             }
                             catch (Exception ex) when (analysis && ex is not OperationCanceledException)
                             {

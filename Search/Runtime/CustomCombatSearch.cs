@@ -5,91 +5,124 @@ using RolltheSpire2.Search.Semantics;
 
 namespace RolltheSpire2.Search.Runtime;
 
+internal readonly record struct CustomCombatInputs(string? CardIssue, bool HasPotionPool, bool HasBag, bool StandardPotionDraw = false);
+
+// An interrupted reward has no usable continuation. Keep the facts observed
+// before the gap available to both the search matcher and the analysis page.
+internal readonly record struct CustomBattle(PredictorGeneratedRewards Generated, bool DropsPotion, string? Issue, bool UnknownPotion = false)
+{
+    internal CombatRewardOffer Offer()
+    {
+        var offer = CombatRewardOffer.From(Generated.Rewards);
+        if (UnknownPotion) offer = offer with { Dropped = true, Potions = null };
+        return Issue is null ? offer : offer with
+        {
+            CardsComplete = false, Relics = null, Dropped = DropsPotion,
+            Potions = DropsPotion && offer.Dropped != true ? null : offer.Potions
+        };
+    }
+}
+
 internal static class CustomCombatSearch
 {
-    private sealed record Battle(ModelKey[] Cards, ModelKey[] Potions, ModelKey[] Relics, int Gold);
-
     internal static int BattleCount(SearchQuery query) => new[] { query.CombatCardRewards?.Count ?? 0, query.CombatRelicRewards?.Count ?? 0,
             query.CombatPotionRewards?.Count ?? 0, query.CombatCardExclusion?.BattleCount ?? 0,
             query.LegacyCombatRewardConstraints.Select(c => c.BattleOrdinal == 0 ? 3 : c.BattleOrdinal).DefaultIfEmpty().Max() }.Max();
 
+    internal static CustomBattle NextBattle(PredictorContext context, PredictorState state, int ordinal, CustomCombatInputs inputs,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        var tutorial = PredictorRun.IsTutorialIronclad(context) ? PredictorRun.TutorialMonsterPlans(ordinal) : null;
+        var plans = tutorial?.ToList();
+        if (plans == null)
+        {
+            plans = [context.Ascension >= 3 ? new(PredictorRewardKind.Gold, 7, 15) : new(PredictorRewardKind.Gold, 10, 20)];
+            PredictorRewardGeneration.AddEncounterDrops(ref state, plans, PredictorCombatKind.Monster);
+        }
+        // Standard custom modifiers and the admitted starters preserve the potion gate.
+        // Tutorial offers have fixed identities. Vintage replaces a populated card
+        // group later, so an unknown replacement cannot alter earlier gold/potions.
+        bool drops = plans.Any(p => p.Kind == PredictorRewardKind.Potion);
+        string? issue = null;
+        bool unknownPotion = tutorial is null && drops && inputs.StandardPotionDraw;
+        if (tutorial is null && drops && !inputs.HasPotionPool && !unknownPotion)
+        {
+            issue = "CustomRun.PotionPoolIncomplete";
+            plans.RemoveAll(p => p.Kind == PredictorRewardKind.Potion);
+        }
+        if (tutorial is null) issue ??= inputs.CardIssue;
+        if (!inputs.HasBag) issue ??= "CustomRun.PersonalRelicBagUnavailable";
+        if (issue is not null) plans.RemoveAll(p => p.Kind == PredictorRewardKind.Card);
+        return new(PredictorRewardGeneration.Generate(context, state, plans, PredictorCombatKind.Monster, token,
+            unknownMonsterPotionOptions: unknownPotion), drops, issue, unknownPotion);
+    }
+
     internal static SearchQueryEvaluation Evaluate(SearchQuery query, PredictorContext context,
-        PredictorState afterOpening, CancellationToken token, IReadOnlyList<ModelKey>? cardIdentities = null)
+        PredictorState afterOpening, CustomCombatInputs inputs, CancellationToken token, IReadOnlyList<ModelKey>? cardIdentities, int player)
     {
         int count = BattleCount(query);
         if (count == 0) return SearchQueryEvaluation.Match();
-        var battles = new Battle[count];
+        var battles = new CombatRewardOffer[count];
         var state = afterOpening;
+        string? issue = null;
+        int complete = 0;
         for (int index = 0; index < count; index++)
         {
-            token.ThrowIfCancellationRequested();
-            var tutorial = PredictorRun.IsTutorialIronclad(context) ? PredictorRun.TutorialMonsterPlans(index + 1) : null;
-            var plans = tutorial?.ToList();
-            if (plans == null)
+            var battle = NextBattle(context, state, index + 1, inputs, token);
+            battles[index] = battle.Offer();
+            if (battle.Issue is not null)
             {
-                plans = [context.Ascension >= 3 ? new(PredictorRewardKind.Gold, 7, 15) : new(PredictorRewardKind.Gold, 10, 20)];
-                PredictorRewardGeneration.AddEncounterDrops(ref state, plans, PredictorCombatKind.Monster);
+                issue = battle.Issue;
+                break;
             }
-            var generated = PredictorRewardGeneration.Generate(context, state, plans, PredictorCombatKind.Monster, token);
-            state = generated.State;
-            ModelKey[] Keys(PredictorRewardKind kind) => generated.Rewards.Where(r => r.Kind == kind).Select(r => r.Key).ToArray();
-            battles[index] = new(generated.Rewards.Where(r => r.Kind == PredictorRewardKind.Card).SelectMany(r =>
-                r.SearchFixedCardKeys.IsDefault ? r.Cards.Select(c => c.Key) : r.SearchFixedCardKeys).ToArray(), Keys(PredictorRewardKind.Potion), Keys(PredictorRewardKind.Relic),
-                generated.Rewards.Sum(r => r.GoldAmount));
+            state = battle.Generated.State;
+            complete++;
         }
-        if (query.CombatCardRewards is { } cards && !MatchSlots(battles, cards.Count, cards.OrderMode,
-            cards.Slots, key => key.HasValue, (key, b) => b.Cards.Contains(key!.Value)))
+        var window = new CombatRewardWindow(battles);
+        bool pending = false;
+        bool Rejected(SearchDisposition status)
+        {
+            pending |= status == SearchDisposition.Unknown;
+            return status == SearchDisposition.NoMatch;
+        }
+        var hits = new CombatRewardHitBuilder(player);
+        CombatRewardAssignment cardAssignment = default, relicAssignment = default, potionAssignment = default;
+        if (query.CombatCardRewards is { } cards && Rejected((cardAssignment = window.Cards(cards)).Disposition))
             return SearchQueryEvaluation.NoMatch("CombatCardRewardSequenceRejected");
-        if (query.CombatRelicRewards is { } relics && !MatchSlots(battles, relics.Count, relics.OrderMode,
-            relics.Slots, key => key.HasValue, (key, b) => b.Relics.Contains(key!.Value)))
+        if (query.CombatRelicRewards is { } relics && Rejected((relicAssignment = window.Relics(relics)).Disposition))
             return SearchQueryEvaluation.NoMatch("CombatRelicRewardSequenceRejected");
-        if (query.CombatPotionRewards is { } pots && !MatchSlots(battles, pots.Count, pots.OrderMode,
-            pots.Slots, p => !p.IsNeutral, (p, b) => p.Requirement switch {
-                CombatPotionSlotRequirement.NoDrop => b.Potions.Length == 0,
-                CombatPotionSlotRequirement.DropAny => b.Potions.Length > 0,
-                CombatPotionSlotRequirement.DropSpecific => p.PotionKey is { } k && b.Potions.Contains(k),
-                _ => true }))
+        if (query.CombatPotionRewards is { } pots && Rejected((potionAssignment = window.Potions(pots)).Disposition))
             return SearchQueryEvaluation.NoMatch("CombatPotionRewardSequenceRejected");
-        if (query.CombatCardExclusion is { } excluded && battles.Take(excluded.BattleCount).SelectMany(b => b.Cards)
-            .Any(key => excluded.CardKeys.Contains(key) == (excluded.Mode == CombatCardCollectionMode.Blacklist)))
-            return SearchQueryEvaluation.NoMatch("CombatCardCollection.Rejected");
-        foreach (var condition in query.LegacyCombatRewardConstraints)
+        foreach (var row in query.LegacyCombatRewardConstraints)
         {
-            var window = condition.BattleOrdinal == 0 ? battles.Take(3) : battles.Skip(condition.BattleOrdinal - 1).Take(1);
-            if (!window.Any(b => Fits(condition.Cards, b.Cards) && Fits(condition.Potions, b.Potions) &&
-                (condition.MinimumGold == null || b.Gold >= condition.MinimumGold) &&
-                (condition.MaximumGold == null || b.Gold <= condition.MaximumGold) &&
-                (condition.PotionRequirement != NormalCombatPotionRequirement.MustDrop || b.Potions.Length > 0) &&
-                (condition.PotionRequirement != NormalCombatPotionRequirement.MustNotDrop || b.Potions.Length == 0)))
-                return SearchQueryEvaluation.NoMatch("CustomRun.CombatRewardRejected");
+            var status = window.Legacy(row, out int battle);
+            if (Rejected(status)) return SearchQueryEvaluation.NoMatch("CustomRun.CombatRewardRejected");
+            if (status == SearchDisposition.Match) hits.Legacy(row, battle, window[battle]);
         }
-        if (query.CombatCardExclusion is { } collection && !context.Modifiers.Any(m => m.Key.Entry == "VINTAGE"))
+        if (query.CombatCardExclusion is { } collection)
         {
-            if (cardIdentities == null) return SearchQueryEvaluation.Unknown("CombatCardExclusion.IdentityAuthorityUnavailable");
-            if (collection.Mode == CombatCardCollectionMode.Blacklist && collection.CardKeys.Any(k => !cardIdentities.Contains(k)))
-                return SearchQueryEvaluation.Unknown("CombatCardExclusion.MemberUnavailable");
+            var result = CombatCardExclusionMatcher.EvaluateGenerated(collection, battles.Select(b => b.Cards ?? []),
+                cardIdentities, context.Modifiers.Any(m => m.Key.Entry == "VINTAGE"));
+            if (result.Disposition != SearchDisposition.Match)
+                return result.Disposition == SearchDisposition.Unknown && issue is not null
+                    ? SearchQueryEvaluation.Unknown(issue) : result;
+            if (result.Evidence.FirstOrDefault() is { Code: "CombatCardCollection.AnyOffered", RelatedKey: { } member, Ordinal: { } at })
+                hits.Card(at, member, window[at]);
         }
-        return SearchQueryEvaluation.Match(battles.Select((b, i) => new SearchMatchEvidence("CustomRun.CombatReward",
-            OrderedOptionKeys: [.. b.Cards, .. b.Potions, .. b.Relics], Ordinal: i + 1)).ToArray());
-    }
-
-    private static bool Fits(ModelKeySetFilter set, ModelKey[] keys) =>
-        (set.Any.Count == 0 || set.Any.Any(keys.Contains)) && set.All.All(keys.Contains) && !set.Ban.Any(keys.Contains);
-
-    private static bool MatchSlots<T>(Battle[] battles, int count, CombatRewardSequenceOrderMode mode,
-        IReadOnlyList<T> slots, Func<T, bool> active, Func<T, Battle, bool> matches)
-    {
-        bool Assign(int slot, int used)
+        if (pending) return SearchQueryEvaluation.Unknown(issue ?? "CustomRun.CombatRewardNotReliablyEvaluated");
+        if (cardAssignment.Battles is { Length: > 0 }) hits.Cards(query.CombatCardRewards!, cardAssignment, window);
+        if (relicAssignment.Battles is { Length: > 0 }) hits.Relics(query.CombatRelicRewards!, relicAssignment);
+        if (potionAssignment.Battles is { Length: > 0 }) hits.Potions(query.CombatPotionRewards!, potionAssignment, window);
+        var evidence = new List<SearchMatchEvidence>();
+        for (int i = 0; i < complete; i++)
         {
-            if (slot == count) return true;
-            if (!active(slots[slot])) return Assign(slot + 1, used);
-            if (mode == CombatRewardSequenceOrderMode.Ordered)
-                return matches(slots[slot], battles[slot]) && Assign(slot + 1, used);
-            for (int i = 0; i < count; i++)
-                if ((used & (1 << i)) == 0 && matches(slots[slot], battles[i]) && Assign(slot + 1, used | (1 << i)))
-                    return true;
-            return false;
+            var b = battles[i];
+            if (b.Potions is null) continue; // Record individual hits, never a truncated panel as complete.
+            evidence.Add(new("CustomRun.CombatReward", OrderedOptionKeys: [.. b.Cards!, .. b.Potions, .. b.Relics!], Ordinal: i + 1));
         }
-        return Assign(0, 0);
+        if (hits.Finish() is { } assigned)
+            evidence.Add(new("CustomRun.CombatRewardMatched") { RewardHits = assigned });
+        return SearchQueryEvaluation.Match(evidence);
     }
 }

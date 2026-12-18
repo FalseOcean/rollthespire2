@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using Godot;
@@ -6,6 +5,7 @@ using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Infrastructure.Diagnostics;
 using RolltheSpire2.Infrastructure.Persistence;
+using RolltheSpire2.Presentation.Localization;
 
 namespace RolltheSpire2.Ui.Shell;
 
@@ -16,6 +16,8 @@ internal sealed partial class WorkspaceShell
     private Button _feedback = null!;
     private Control _feedbackPage = null!;
     private Button _feedbackExport = null!, _feedbackFolder = null!, _feedbackCopy = null!;
+    private Button? _feedbackRecover;
+    private Label _feedbackOrigin = null!;
     private Button _feedbackIssue = null!, _feedbackCopyIssue = null!;
     private Label _feedbackStatus = null!, _feedbackFileName = null!, _feedbackFileSize = null!, _feedbackWarnings = null!;
     private Label _feedbackExportReceipt = null!, _feedbackSubmitReceipt = null!, _feedbackVersionReceipt = null!;
@@ -26,15 +28,76 @@ internal sealed partial class WorkspaceShell
     private readonly List<(Button Button, string Key)> _feedbackButtons = [];
     private Task<FeedbackBundleResult>? _feedbackTask;
     private FeedbackBundleResult? _feedbackResult;
+    private Task<FeedbackBundleRecoveryResult>? _feedbackRecovery;
+    private RecoveredFeedbackBundle? _feedbackPrevious;
+    private (Task<FileStream?> Check, Action Use)? _feedbackAttachmentAction;
+    private string? FeedbackPath => _feedbackResult?.Path ?? _feedbackPrevious?.Path;
     private string _feedbackExportMessage = "", _feedbackSubmitMessage = "", _feedbackVersionMessage = "";
     private bool _feedbackShowGitHubLimit;
     private string _feedbackAfterExport = "";
 
+    private void ClearFeedbackSelection()
+    {
+        _feedbackRecovery = null;
+        CancelFeedbackAttachmentAction();
+        _feedbackPrevious = null;
+        _feedbackResult = null;
+        _feedbackExportMessage = _feedbackSubmitMessage = "";
+        _feedbackShowGitHubLimit = false;
+    }
+
+    private bool CheckFeedbackSelection()
+    {
+        if (FeedbackPath is not { } path) return true;
+        if (!PlayerDataFiles.CanShowFolder && _feedbackPrevious is null) return true;
+        try
+        {
+            if (Path.GetDirectoryName(path) == Path.Combine(PlayerDataFiles.DataRoot, "feedback")) return true;
+        }
+        catch (Exception ex) { RecordFeedbackReadFailure(ex, "CheckAccount"); }
+        ClearFeedbackSelection();
+        _feedbackExportMessage = "feedback.account_changed";
+        return false;
+    }
+
+    private void CheckFeedbackAttachment(string path, Action use)
+    {
+        if (_feedbackAttachmentAction is not null) return;
+        var attachment = _feedbackResult?.Attachment ?? _feedbackPrevious?.Attachment;
+        _feedbackExportMessage = _feedbackSubmitMessage = "";
+        _feedbackShowGitHubLimit = false;
+        _feedbackAttachmentAction = (Task.Run(() => attachment?.OpenMatching(path)), use);
+        RefreshFeedback();
+    }
+
+    private void CancelFeedbackAttachmentAction()
+    {
+        if (_feedbackAttachmentAction is not { } action) return;
+        _feedbackAttachmentAction = null;
+        // A page exit or a new export can drop the request before the worker returns its file.
+        _ = action.Check.ContinueWith(static check =>
+        {
+            if (check.IsCompletedSuccessfully) check.Result?.Dispose();
+            else _ = check.Exception;
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private void CopyFeedbackPath()
+    {
+        if (!CheckFeedbackSelection() || FeedbackPath is not { } path) { RefreshFeedback(); return; }
+        CheckFeedbackAttachment(path, () =>
+        {
+            DisplayServer.ClipboardSet(path);
+            _feedbackExportMessage = "feedback.copied";
+        });
+    }
+
     private void StartFeedbackExport()
     {
         if (_feedbackTask is not null) return;
-        _feedbackExportMessage = _feedbackSubmitMessage = "";
-        _feedbackShowGitHubLimit = false;
+        // Retire the attachment and any pending read before capture. A failed
+        // capture or ZIP write must never leave an earlier report selected.
+        ClearFeedbackSelection();
         try
         {
             FeedbackBundleRequest request = CaptureFeedbackRequest();
@@ -57,14 +120,46 @@ internal sealed partial class WorkspaceShell
         RefreshFeedback();
     }
 
+    private void RecoverFeedbackBundle()
+    {
+        if (!PlayerDataFiles.CanShowFolder || _feedbackTask is not null || _feedbackRecovery is not null ||
+            FeedbackPath is not null) return;
+        ClearFeedbackSelection();
+        try
+        {
+            string root = PlayerDataFiles.DataRoot;
+            _feedbackRecovery = Task.Run(() =>
+            {
+                try { return FeedbackBundleRecovery.ReadLatest(root); }
+                catch (Exception ex)
+                {
+                    RecordFeedbackReadFailure(ex, "ReadArchive");
+                    return new FeedbackBundleRecoveryResult(FeedbackBundleRecoveryStatus.Unavailable);
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            RecordFeedbackReadFailure(ex, "ResolveAccount");
+            _feedbackExportMessage = "feedback.previous.failed";
+        }
+        RefreshFeedback();
+    }
+
+    private static void RecordFeedbackReadFailure(Exception ex, string stage) =>
+        RuntimeIssueLedger.Current.Record(ex, "FeedbackArchiveRecoveryFailed", "WorkspaceShell.Feedback",
+            stage, "runtime.issue.feedback_metadata_failed", RuntimeIssueSeverity.Warning);
+
     // Copy existing UI and gameplay observations on the main thread before starting the ZIP worker.
     private FeedbackBundleRequest CaptureFeedbackRequest()
     {
         var warnings = new List<string>();
+        var assembly = _runtime.AssemblyEvidence;
         var environment = new Dictionary<string, object?> { ["CapturedUtc"] = DateTime.UtcNow,
-            ["Rt2Build"] = typeof(WorkspaceShell).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion,
-            ["Rt2LoadedAssemblySha256"] = _runtime.AssemblyEvidence.IsExact ? _runtime.AssemblyEvidence.Sha256 : null,
-            ["Rt2HashIssue"] = _runtime.AssemblyEvidence.FailureReason,
+            ["Rt2Build"] = assembly.Build.Length > 0 ? assembly.Build : null,
+            ["Rt2LoadedModuleId"] = assembly.LoadedModuleId != Guid.Empty ? assembly.LoadedModuleId.ToString("D") : null,
+            ["Rt2StartupFileSha256"] = assembly.HasStartupFileHash ? assembly.StartupFileSha256 : null,
+            ["Rt2HashIssue"] = assembly.FailureReason,
             ["GameVersion"] = _runtime.Detection.DisplayVersion, ["Profile"] = _runtime.Profile.ProfileId.ToString(),
             ["OS"] = RuntimeInformation.OSDescription, ["Architecture"] = RuntimeInformation.ProcessArchitecture.ToString(),
             ["DotNet"] = RuntimeInformation.FrameworkDescription, ["SearchRunning"] = _references?.HasActiveSearch == true };
@@ -102,6 +197,7 @@ internal sealed partial class WorkspaceShell
         string? editor = Optional("CurrentEditor", () => _references is null ? null :
             JsonSerializer.Serialize(_references.CaptureDraft().WithoutCapturedAuthority()));
         string? search = Optional("SearchEvidence", () => _persistence?.CaptureSearchFeedbackJson());
+        string? seedCheck = _persistence?.CaptureSeedCheckFeedbackJson(warnings);
         string? analysis = Optional("AnalysisEvidence", () => _predictor?.CaptureFeedbackEvidence() is { } view
             ? JsonSerializer.Serialize(view) : null);
         string? play = Optional("PlayEvidence", () =>
@@ -137,6 +233,7 @@ internal sealed partial class WorkspaceShell
         return new(Path.Combine(PlayerDataFiles.DataRoot, "feedback"), RuntimeLog.LogDirectory,
             RuntimeLog.CurrentLogPath, godotLog, JsonSerializer.Serialize(environment, new JsonSerializerOptions { WriteIndented = true }),
             editor, paths, warnings) { SearchEvidenceJson = search, AnalysisEvidenceJson = analysis, PlayEvidenceJson = play,
+                SeedCheckEvidenceJson = seedCheck,
                 UsesGameLogApi = usesGameLogApi, GameLogText = gameLogText, GodotFileLoggingEnabled = godotFileLoggingEnabled,
                 PredictionInputs = _persistence is null ? [] : [_persistence.SearchInputsForExport(),
                     _persistence.AnalysisInputs.ForExport(_predictorController?.LastAttemptedRequestId ?? _predictor?.LastRequest?.RequestId.Serialized)] };
@@ -145,9 +242,42 @@ internal sealed partial class WorkspaceShell
     // Polling keeps every Godot operation on the main thread, including after a tab switch.
     private void PollFeedbackExport()
     {
+        if (_feedbackAttachmentAction is { Check.IsCompleted: true } action)
+        {
+            _feedbackAttachmentAction = null;
+            FileStream? file = null;
+            try { file = action.Check.GetAwaiter().GetResult(); }
+            catch (Exception ex) { RecordFeedbackReadFailure(ex, "VerifyAttachment"); }
+            using (file)
+            {
+                if (CheckFeedbackSelection())
+                {
+                    if (file is not null) action.Use();
+                    else
+                    {
+                        ClearFeedbackSelection();
+                        _feedbackExportMessage = "feedback.attachment_unavailable";
+                    }
+                }
+            }
+            RefreshFeedback();
+            return;
+        }
+        if (_feedbackRecovery is { IsCompletedSuccessfully: true } read)
+        {
+            _feedbackRecovery = null;
+            var outcome = read.Result;
+            if (outcome is { Status: FeedbackBundleRecoveryStatus.Recovered, Bundle: { } previous })
+                _feedbackPrevious = previous;
+            else
+                _feedbackExportMessage = outcome.Status == FeedbackBundleRecoveryStatus.NotFound
+                    ? "feedback.previous.missing" : "feedback.previous.failed";
+            RefreshFeedback();
+            return;
+        }
         if (_feedbackTask is not { IsCompleted: true } task) return;
         _feedbackTask = null;
-        string action = _feedbackAfterExport; _feedbackAfterExport = "";
+        string afterExport = _feedbackAfterExport; _feedbackAfterExport = "";
         try { _feedbackResult = task.GetAwaiter().GetResult(); }
         catch (Exception ex)
         {
@@ -155,7 +285,7 @@ internal sealed partial class WorkspaceShell
             RefreshFeedback();
             return;
         }
-        if (action.Length > 0) RequestFeedbackIssue(action);
+        if (afterExport.Length > 0) RequestFeedbackIssue(afterExport);
         else if (PlayerDataFiles.CanShowFolder) OpenFeedbackFolder();
         else RefreshFeedback();
     }
@@ -168,7 +298,7 @@ internal sealed partial class WorkspaceShell
     }
     private void OpenFeedbackFolder()
     {
-        if (_feedbackResult is null) return;
+        if (!CheckFeedbackSelection() || FeedbackPath is null) { RefreshFeedback(); return; }
         _feedbackExportMessage = PlayerDataFiles.TryShowFolder() ? "feedback.folder_location" : "feedback.open_failed";
         RefreshFeedback();
     }
@@ -186,26 +316,41 @@ internal sealed partial class WorkspaceShell
 
     private void RequestFeedbackIssue(string action)
     {
-        if (_feedbackTask is not null) return;
+        if (_feedbackTask is not null || _feedbackRecovery is not null) return;
+        if (!CheckFeedbackSelection()) { RefreshFeedback(); return; }
         if (action == "github" && !GameModHelper.CanOpenLink)
         {
             CopyFeedbackIssueLink();
             RefreshFeedback();
             return;
         }
-        if (_feedbackResult is not { } result)
+        if (FeedbackPath is not { } path)
         {
             _feedbackAfterExport = action;
             StartFeedbackExport();
             return;
         }
-        // The result owns both languages from the exported snapshot. Never recapture the editor here.
-        FeedbackIssueText issue = _languageCode == "zh" ? result.ChineseIssue : result.EnglishIssue;
-        _feedbackShowGitHubLimit = action == "github" && result.Oversized;
+        CheckFeedbackAttachment(path, () => SubmitFeedbackIssue(action));
+    }
+
+    private void SubmitFeedbackIssue(string action)
+    {
+        // Historical ZIPs store the bodies, but not the issue title. Never
+        // attach today's build number or editor state to an earlier export.
+        FeedbackIssueText issue;
+        if (_feedbackPrevious is { } previous)
+            issue = new(JsonUiTextProvider.CreateUi13(_languageCode).Get("feedback.previous.title"),
+                previous.Body(_languageCode));
+        else
+        {
+            var result = _feedbackResult!;
+            issue = result.Issue(_languageCode);
+        }
+        _feedbackShowGitHubLimit = action == "github" && (_feedbackResult?.Oversized == true || _feedbackPrevious?.Oversized == true);
         if (action == "copy")
         {
             DisplayServer.ClipboardSet(issue.Body);
-            _feedbackSubmitMessage = "feedback.issue_copied"; RefreshFeedback();
+            _feedbackSubmitMessage = "feedback.issue_copied";
             return;
         }
         string? url = FeedbackIssueTemplate.PrefillUrl(issue);
@@ -221,7 +366,6 @@ internal sealed partial class WorkspaceShell
             }
             else CopyFeedbackIssueLink();
         }
-        RefreshFeedback();
     }
 
     private void CopyFeedbackIssueLink()

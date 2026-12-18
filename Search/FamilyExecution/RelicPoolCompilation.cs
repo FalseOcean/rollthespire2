@@ -162,12 +162,12 @@ internal static class RelicPoolCompilation
         bool supportedSeedBranch =
             generation.RunSeedHashKind == Beta109RunSeedHashKind.ModernXxHash64 &&
             generation.OldSeedBranchStatus == Beta109OldSeedBranchStatus.NewSeedHashed;
-        bool partyAuthority = generation.HasExactPartyRelicBags && generation.ModeFactsExact && generation.IsMultiplayerExact &&
+        bool partyAuthority = generation.HasPersonalRelicShuffleInputs() && generation.ModeFactsExact && generation.IsMultiplayerExact &&
             authority.PlayersCount == generation.PlayerCount && authority.PlayerSlotIndex == generation.PersonalPlayerSlot &&
             generation.PersonalPlayerSlot >= 0 && generation.PersonalPlayerSlot < generation.PlayerCount &&
             generation.PartyRelicBuckets.Take(generation.PersonalPlayerSlot).SelectMany(b => b).All(IsBucketExact);
         if (!(sourceAuthorityUsable || authority.UsesBestEffortModel) || !(singleplayerAuthority || partyAuthority) || !supportedSeedBranch ||
-            !generation.DirectSourceAudited || !generation.NoUnknownHooksOrModifiers && !authority.UsesBestEffortModel)
+            !generation.DirectSourceAudited || !generation.HasOrdinaryRelicRun() && !authority.UsesBestEffortModel)
         {
             snapshot = Missing("UnsupportedRelicRuntimeAuthorityOrHooks");
             issue = snapshot.AuthorityIssue;
@@ -255,7 +255,8 @@ internal static class RelicPoolCompilation
 
         short shopIndex = laneBucketIndexes[3];
         if (shopIndex >= 0 &&
-            !generation.PlayerRelicBuckets[shopIndex - prefixBuckets.Length].HasExactShopEligibility)
+            generation.PlayerRelicBuckets[shopIndex - prefixBuckets.Length].OrderedEntries.Any(entry =>
+                !entry.ShopEligibilityExact || entry.IsAllowedInShops && entry.UnmodeledRunEligibility))
             laneBucketIndexes[3] = CompiledRelicPoolSnapshot.UnreadableLane;
         Beta110RelicPoolAuthorityKind authorityKind = generation.IsVanilla && generation.NoUnknownHooksOrModifiers
             ? Beta110RelicPoolAuthorityKind.StandardRuntimeSnapshot

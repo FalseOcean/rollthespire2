@@ -12,6 +12,7 @@ internal sealed record BossMapVariantDefinition(
     bool IdentityAvailable,
     string EvidenceCode)
 {
+    internal bool JourneyPair { get; init; }
     internal IReadOnlyDictionary<EncounterQueueKind, IReadOnlyList<ModelKey>> EncounterPools { get; init; } = new Dictionary<EncounterQueueKind, IReadOnlyList<ModelKey>>();
 }
 
@@ -52,10 +53,13 @@ internal sealed record BossMapSearchUiCatalog(
         variants = variants.Select(variant =>
         {
             var act = world.Beta109Generation?.OrderedActCatalog.FirstOrDefault(a => a.Act == variant.Act && a.ActKey == variant.ActKey);
-            return variant with { EncounterPools = new Dictionary<EncounterQueueKind, IReadOnlyList<ModelKey>>
+            return variant with { JourneyPair = act?.JourneyPair == true, EncounterPools = new Dictionary<EncounterQueueKind, IReadOnlyList<ModelKey>>
             {
                 [EncounterQueueKind.Weak] = act?.WeakEncounters.Select(e => e.EncounterKey).ToArray() ?? [],
                 [EncounterQueueKind.Strong] = act?.RegularEncounters.Select(e => e.EncounterKey).ToArray() ?? [],
+                [EncounterQueueKind.TrainNormal] = act?.Train?.Normal.Select(m => m.Key).ToArray() ?? [],
+                [EncounterQueueKind.TrainElite] = act?.Train?.Elite.Select(m => m.Key).ToArray() ?? [],
+                [EncounterQueueKind.TrainEvent] = act?.Train?.Events.Select(m => m.Key).ToArray() ?? [],
                 [EncounterQueueKind.Elite] = act?.EliteEncounters.Select(e => e.EncounterKey).ToArray() ?? []
             } };
         }).ToArray();
@@ -66,7 +70,7 @@ internal sealed record BossMapSearchUiCatalog(
             .Select(group => new BossMapActSectionDefinition(
                 group.Key,
                 group.ToArray(),
-                group.Key == 3 && ascension >= DoubleBossAscension))
+                group.Key == 3 && (ascension >= DoubleBossAscension || group.Any(v => v.JourneyPair))))
             .ToArray();
 
         return new BossMapSearchUiCatalog(
@@ -88,7 +92,7 @@ internal sealed record BossMapSearchUiCatalog(
         var output = new List<BossMapVariantDefinition>();
         foreach (Beta109ActSelectionGroupSnapshot group in world.ActSelectionGroups.OrderBy(item => item.Act))
         {
-            IReadOnlyList<ModelKey> keys = group.EligibleActsInSourceOrder.Count > 0
+            IReadOnlyList<ModelKey> keys = group.Replacement is { } forced ? [forced] : group.EligibleActsInSourceOrder.Count > 0
                 ? group.EligibleActsInSourceOrder
                 : world.OrderedActCatalog
                     .Where(act => act.Act == group.Act)

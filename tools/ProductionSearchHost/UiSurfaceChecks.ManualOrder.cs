@@ -22,27 +22,17 @@ internal static partial class UiSurfaceChecks
         void Call(string name, params object?[] values) => typeof(QueryWorkbenchFrame).GetMethod(name, flags)!.Invoke(frame, values);
         void Require(bool value, string why) { if (!value) throw new InvalidOperationException("ManualOrderUi: " + why); }
         shell.Open(); await AwaitPageReady(root, shell);
-        if (shell.FindChild("ConfirmSearchEnvironment", true, false) is Button confirm)
-            confirm.EmitSignal(Button.SignalName.Pressed);
+        ((Button)shell.FindChild("FilterPro", true, false)).EmitSignal(Button.SignalName.Pressed);
         frame.SetProcess(false); Call("SuspendProbabilityPreview");
         var preset = persistence.Presets.GetAll().First(p => p.Source == SearchPresetSource.BuiltIn);
         string ShareCurrentConditions() => SearchPresetShare.Encode(preset with { Workbench = frame.CaptureDraft() });
         string share = ShareCurrentConditions();
-        Require(frame.FindChild("RunCompatibleSeedHash", true, false) is null, "hash settings live in the main panel");
+        Require(frame.FindChild("RunCompatibleSeedHash", true, false) is null, "no manual hash selector");
         ((Button)typeof(WorkspaceShell).GetField("_settings", flags)!.GetValue(shell)!).EmitSignal(Button.SignalName.Pressed);
         await AwaitPageReady(root, shell);
-        ((Button)shell.FindChild("SettingsCategory2", true, false)).EmitSignal(Button.SignalName.Pressed);
-        await AwaitPageReady(root, shell);
-        var hashToggle = (CheckButton)shell.FindChild("SettingsCompatibleSeedHash", true, false);
-        Require(hashToggle.IsVisibleInTree() && !hashToggle.ButtonPressed && !persistence.Preferences.UseCompatibleSeedHash,
-            "new profiles default to automatic hash selection in top-right settings");
-        foreach (bool enabled in new[] { true, false })
-        {
-            hashToggle.ButtonPressed = enabled;
-            var reloaded = new SearchWorkspace(Path.Combine(output, "ui-state"), false);
-            Require(reloaded.Preferences.UseCompatibleSeedHash == enabled && ShareCurrentConditions() == share,
-                "local hash preference survives reopening without changing the shared conditions");
-        }
+        Require(shell.FindChild("SettingsCompatibleSeedHash", true, false) is null &&
+            !persistence.Preferences.UseCompatibleSeedHash && ShareCurrentConditions() == share,
+            "automatic hash selection does not alter the shared conditions");
         ((Button)shell.FindChild("SettingsBack", true, false)).EmitSignal(Button.SignalName.Pressed);
         await AwaitPageReady(root, shell);
         frame.SetProcess(false); Call("SuspendProbabilityPreview");
@@ -101,8 +91,12 @@ internal static partial class UiSurfaceChecks
                     moveDown.GetThemeFont("font").GetStringSize(moveDown.Text, fontSize: moveDown.GetThemeFontSize("font_size")).X,
                 "family title has a visible text area and move buttons fit/" + language);
             var live = (GridContainer)Field("_liveReadings");
-            Require(live.GetParent() == (Control)Field("_runtimeSurface") && live.Columns == 3,
-                "live readings belong to the central runtime column");
+            var speedPanel = (Control)Field("_scanSpeedPanel");
+            Require(live.GetParent() == (Control)Field("_runtimeSurface") && live.Columns == 4 &&
+                live.GetChildCount() == 4 && speedPanel.Visible && speedPanel.GetParent() == live,
+                "all four live readings stay together above the results/" + language);
+            Require(((Control)Field("_estimateStatistics")).GetParent().Name == "SearchInformationRail",
+                "the preview quote is outside the scroll area/" + language);
             using var image = root.GetViewport().GetTexture().GetImage(); image.SavePng(Path.Combine(output, "manual-order-" + language + ".png"));
             typeof(QueryWorkbenchFrame).GetField("_showResults", flags)!.SetValue(frame, true);
             Call("LockForRun", false); Call("UpdateRuntimeVisibility");

@@ -82,12 +82,14 @@ internal static class ObjectPickerContextChecks
             var slots = (Dictionary<string, ModelKey?>)editorType.GetProperty("_slots", members)!.GetValue(editor)!;
             slots[$"{Key("MASSIVE_SCROLL")}/multiplayer/0"] = multi.MassiveScrollCards[0];
             slots[$"{Key("LEAFY_POULTICE")}/transforms/0"] = solo.TransformCards[0];
+            string beforeRefresh = System.Text.Json.JsonSerializer.Serialize(editor.ExportEditorState());
             editor.Refresh("en", character, 9, 1, 0, UnlockState.all.ToSerializable(), render: false);
             Check(editor.ExportEditorState().Source == Key("MASSIVE_SCROLL"), "Solo catalog refresh retains the authored multiplayer-only source");
             Check(bones.SequenceEqual(new[] { Key("MASSIVE_SCROLL"), Key("LEAFY_POULTICE") }), "Catalog refresh retains unavailable and available Bones source drafts");
             Check(slots.Count == 2 && slots[$"{Key("MASSIVE_SCROLL")}/multiplayer/0"] == multi.MassiveScrollCards[0] &&
                 slots[$"{Key("LEAFY_POULTICE")}/transforms/0"] == solo.TransformCards[0], "Catalog refresh preserves both nested targets exactly");
-            Check((int)editorType.GetField("_removed", members)!.GetValue(editor)! == 0, "Catalog refresh reports no discarded conditions");
+            Check(beforeRefresh == System.Text.Json.JsonSerializer.Serialize(editor.ExportEditorState()),
+                "Catalog refresh retains the complete authored Neow draft");
             editorType.GetProperty("_catalog", members)!.SetValue(editor, solo);
             IReadOnlyList<ModelKey> Candidates(ModelKey source, string component, int index, IReadOnlyList<ModelKey> pool) =>
                 (IReadOnlyList<ModelKey>)editorType.GetMethod("SlotCandidates", members)!.Invoke(editor, new object[] { source, component, index, pool })!;
@@ -252,7 +254,10 @@ internal static class ObjectPickerContextChecks
             Check(combatUi.ResidualCandidates(1).Contains(rp) && !combatUi.ResidualCandidates(1).Contains(ra), "Explicit Candy admits only B2 Rare Power");
             cs[1] = rp;
             ns.Clear(); RefreshC();
-            Check(cs[1] == rp && !combatUi.HasImpossibleCardSelection && combatUi.CardFeasibilityNotice.Contains("unverified"),
+            Check(cs[1] == rp && !combatUi.HasImpossibleCardSelection &&
+                combatUi.ResidualCandidates(1).Contains(rp) && combatUi.ResidualCandidates(1).Contains(ra) &&
+                textUi.TryGet("issues.opening_card_availability_unconfirmed", out var unknownOpening) &&
+                !string.IsNullOrWhiteSpace(unknownOpening) && combatUi.CardFeasibilityNotice == unknownOpening,
                 "Unspecified Capsule contents retain target with unknown feasibility");
             editorType.GetProperty("_source", members)!.SetValue(neowUi, Key("LEAFY_POULTICE")); RefreshC();
             Check(cs[1] == rp && combatUi.HasImpossibleCardSelection && combatUi.CardFeasibilityNotice.Contains("kept"),

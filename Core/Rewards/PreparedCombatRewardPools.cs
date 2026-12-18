@@ -1,7 +1,9 @@
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Threading;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Effects.Snapshots;
+using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.World.Snapshots;
 
 namespace RolltheSpire2.Core.Rewards;
@@ -25,7 +27,7 @@ internal sealed class PreparedCombatRewardPools
         IReadOnlyList<NeowEffectPotionSnapshot> potions)
     {
         _profile = profile; _multiplayer = multiplayer; OwnedAuthority = owned;
-        Cards = Array.AsReadOnly(cards.ToArray());
+        Cards = new PreparedCombatCardPool(cards);
         Potions = Array.AsReadOnly(potions.ToArray());
         CardPoolFingerprint = NormalCombatRewardSequencePredictor.BuildCardPoolFingerprint(Cards);
         PotionPoolFingerprint = NormalCombatRewardSequencePredictor.BuildPotionPoolFingerprint(Potions);
@@ -36,7 +38,7 @@ internal sealed class PreparedCombatRewardPools
     {
         if (profile is not (RuntimeProfileId.Beta110 or RuntimeProfileId.Beta111) || authority is null ||
             authority.CapturedProfileId != profile || !authority.HasExactFoundation ||
-            !authority.CharacterRewardPoolExact || !authority.PotionPoolExact ||
+            !CombatRewardPoolRules.HasCardIdentities(authority) || !authority.PotionPoolExact ||
             authority.CharacterRewardPool is null || authority.PotionPool is null) return null;
         // IReadOnlyList may wrap a caller-owned array. Own both raw snapshots so
         // later seed-dependent authority reprojections retain immutable inputs.
@@ -55,6 +57,30 @@ internal sealed class PreparedCombatRewardPools
         (world?.Beta109Generation?.IsMultiplayer == true) == _multiplayer &&
         ReferenceEquals(authority.CharacterRewardPool, OwnedAuthority.CharacterRewardPool) &&
         ReferenceEquals(authority.PotionPool, OwnedAuthority.PotionPool);
+}
+
+// These pools have unique card keys and are already in the game's selection order.
+internal sealed class PreparedCombatCardPool : ReadOnlyCollection<NeowEffectCardSnapshot>
+{
+    private readonly Dictionary<EffectCardRarity, NeowEffectCardSnapshot[]> _byRarity;
+    private readonly Dictionary<ModelKey, EffectCardRarity> _rarities;
+
+    internal PreparedCombatCardPool(IReadOnlyList<NeowEffectCardSnapshot> cards) : base(cards.ToArray())
+    {
+        _byRarity = this.GroupBy(card => card.Rarity).ToDictionary(group => group.Key, group => group.ToArray());
+        _rarities = this.ToDictionary(card => card.CardKey, card => card.Rarity);
+    }
+
+    internal IReadOnlyList<NeowEffectCardSnapshot> Available(EffectCardRarity rarity, HashSet<ModelKey> selected)
+    {
+        if (!_byRarity.TryGetValue(rarity, out var ordered)) return [];
+        foreach (var key in selected)
+        {
+            if (_rarities.TryGetValue(key, out var excludedRarity) && excludedRarity == rarity)
+                return ordered.Where(card => !selected.Contains(card.CardKey)).ToArray();
+        }
+        return ordered;
+    }
 }
 
 internal sealed record CombatRewardPoolPreparationEvidence(bool Enabled, long PreparationAttempts,

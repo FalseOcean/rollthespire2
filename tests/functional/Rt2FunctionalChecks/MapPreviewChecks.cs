@@ -162,6 +162,7 @@ internal static class MapPreviewChecks
                     $"{Id(node)}:{node.FinalRow},{node.FinalCol}:{node.PointType}:{node.CanBeModified}:" +
                     string.Join(";", node.Parents.Select(Id)) + "->" + string.Join(";", node.Children.Select(Id))));
         }
+        foreach (var semantics in new[] { RngSemanticProfileId.Modern110, RngSemanticProfileId.Modern113 })
         foreach (ActKind act in Enum.GetValues<ActKind>())
         foreach (bool multiplayer in new[] { false, true })
         foreach (bool swarming in new[] { false, true })
@@ -170,19 +171,21 @@ internal static class MapPreviewChecks
         {
             int index = act switch { ActKind.Hive => 1, ActKind.Glory => 2, _ => 0 };
             var context = new ActContext(act, index, multiplayer, swarming,
-                act == ActKind.Glory && (ordinal & 1) != 0, replaceTreasure);
+                act == ActKind.Glory && (ordinal & 1) != 0, replaceTreasure, semantics);
             string seed = VisibleSeedCandidateCodec.FormatOrdinal(Beta111Profile.Instance, ordinal);
             var reference = Beta111StandardMapGenerator.GenerateStandardMap(seed, context, mode: MapReplayMode.Reference);
             var packed = Beta111StandardMapGenerator.GenerateStandardMap(seed, context, mode: MapReplayMode.PackedSegmentDedup);
             var graph = Beta111StandardMapGenerator.GenerateStandardMap(seed, context);
+            MapFullIntegrationChecks.CheckCurrentGraph(reference);
             string expected = Snapshot(reference);
             if (expected != Snapshot(packed) || expected != Snapshot(graph) ||
                 MapBasisScalars.Evaluate(reference) != MapBasisScalars.Evaluate(graph))
                 throw new Exception($"Graph segment discovery parity {seed}/{context}");
             checks++;
         }
+        MapFullIntegrationChecks.CheckCurrentLifecycle();
         Console.WriteLine($"MAP_GRAPH_DISCOVERY_PARITY checks={checks};authority=ReferenceAndPackedFullGraphs;" +
-            "includes=RngCallsRawAndFinalCoordinatesTypesModifiabilityParentChildAndStartOrder;contexts=SP/MP/AllActs/Swarming/DoubleBoss/ReplaceTreasure");
+            "includes=RngCallsRawAndFinalCoordinatesTypesModifiabilityParentChildAndStartOrder;contexts=SP/MP/AllActs/Swarming/DoubleBoss/ReplaceTreasure/ParentAndChildShuffle");
         return checks;
     }
     private static int CheckSearchReplay()

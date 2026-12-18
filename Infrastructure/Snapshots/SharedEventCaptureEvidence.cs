@@ -54,6 +54,7 @@ internal sealed class SharedEventCaptureEvidence(Assembly gameAssembly)
         try
         {
             var patchEntries = new List<PatchEntry>();
+            var methods = new LoadedPatchMethods();
             int patchCount = 0;
             string? patchEvidenceFailure = null;
             try
@@ -85,7 +86,11 @@ internal sealed class SharedEventCaptureEvidence(Assembly gameAssembly)
                         {
                             patchCount++;
                             if (patchEntries.Count == PatchLimit) continue;
-                            MethodInfo method = patch.PatchMethod;
+                            if (methods.Find(patch) is not { } method)
+                            {
+                                patchEvidenceFailure ??= "PatchMethodUnresolved";
+                                continue;
+                            }
                             patchEntries.Add(new(MethodName(target), kind, Limit(patch.owner) ?? "",
                                 MethodName(method), Limit(method.Module.Assembly.GetName().Name) ?? "",
                                 method.Module.ModuleVersionId, patch.index, patch.priority,

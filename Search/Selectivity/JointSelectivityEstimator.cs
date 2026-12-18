@@ -48,9 +48,15 @@ internal static class JointSelectivityEstimator
                 available.UnknownComponents.Concat(executable.Causes).ToArray(), assumptions: available.Assumptions);
         }
         var query = plan.CompiledSearch.NormalizedQuery;
+        if (query.MerchantPotionConditions is not null && plan.CompiledSearch.Status != QueryNormalizationStatus.Impossible)
+        {
+            var baseline = EstimateQuery(SearchSelectivityInput.From(SearchCompiler.CompilePlayer(
+                query with { MerchantPotionConditions = null }, plan.CompiledSearch.Context)));
+            return MerchantPotionProbability.Compose(plan, baseline);
+        }
         if (query.MerchantRelicConditions.Count > 0 && plan.CompiledSearch.Status != QueryNormalizationStatus.Impossible)
         {
-            var baseline = EstimateQuery(SearchSelectivityInput.From(SearchCompiler.Compile(
+            var baseline = EstimateQuery(SearchSelectivityInput.From(SearchCompiler.CompilePlayer(
                 query with { MerchantRelicConditions = [] }, plan.CompiledSearch.Context)));
             return MerchantRelicProbability.Compose(plan, baseline);
         }

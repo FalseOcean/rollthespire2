@@ -134,7 +134,8 @@ internal static class PredictorRouteLivePolicyChecks
     internal static void RunDependencyScopeBoundaries(PredictorRun captured)
     {
         PredictorRun Scoped(MapPointType[] rooms, ImmutableArray<PredictorRelic> held = default,
-            string? quest = null, string[]? gifts = null, bool unknownDeck = false, bool cloneAttack = false)
+            string? quest = null, string[]? gifts = null, bool unknownDeck = false, bool cloneAttack = false,
+            bool theft = false)
         {
             const int act = 2;
             var points = rooms.Prepend(MapPointType.Ancient).Append(MapPointType.Boss)
@@ -150,7 +151,10 @@ internal static class PredictorRouteLivePolicyChecks
                 VisitedEvents = [], UnknownOdds = new(0, -1, 0, 0),
                 SharedBag = new(false, [], [new("Rare", (gifts ?? []).Select(R).ToImmutableArray())], []),
                 Acts = source.Acts.Select(a => a.Act == act ? a with
-                { RawEvents = [new("EVENT", "HUNGRY_FOR_MUSHROOMS")], EventCursor = 0 } : a).ToImmutableArray()
+                {
+                    RawEvents = [new("EVENT", "HUNGRY_FOR_MUSHROOMS")], EventCursor = 0,
+                    NormalEncounters = theft ? [new("ENCOUNTER", "THIEVING_HOPPER_WEAK")] : a.NormalEncounters
+                } : a).ToImmutableArray()
             };
             state = state with { NextInstanceId = Math.Max(state.NextInstanceId,
                 state.Relics.Select(item => item.Id).DefaultIfEmpty(0).Max() + 1) };
@@ -184,6 +188,32 @@ internal static class PredictorRouteLivePolicyChecks
             [], count: 2);
         Check(missingQuest.Nodes.Length == 1 && missingQuest.PendingCauses.Any(c => c.Code == "UnknownRoomDowsingPending"),
             "A genuinely unobserved quest membership/counter still prevents a speculative question-mark entry");
+        var stolen = Scoped([MapPointType.RestSite, MapPointType.Monster, MapPointType.Shop],
+            [new(20000, R("LORDS_PARASOL"), 1)], theft: true);
+        var visit = Preview(stolen, []);
+        string shopId = visit.Nodes.Last().Position.NodeId;
+        var merchant = new PredictorPlannedNode(shopId) { AssumePriorPotionDropsSkippedAtShop = true };
+        var pending = Preview(stolen, [merchant]).Nodes.Last();
+        var sources = PredictorRouteCauseEvidence.OriginalCauses(pending.Shop?.PendingCauses ?? []);
+        Check(sources.Any(c => c.Code == "StolenCardIdentity") && !sources.Any(c => c.Code == "RestDefaultTargetPending"),
+            "automatic shop removal reads the stolen identities independently of an earlier Smith target: " +
+            string.Join(",", sources.Select(c => c.Code)));
+        var theftPlan = new PredictorPlannedNode(visit.Nodes[1].Position.NodeId)
+            { Combat = new() { StolenCards = new([]) } };
+        var resolved = Preview(stolen, [theftPlan, merchant]).Nodes.Last();
+        Check(resolved.Shop is { RemovalCards.Length: > 0 } active && active.RemovalCards.Any(card => card.IsKnown) &&
+            active.PendingCauses.Any(c => c.Code == "ShopRemovalChoice"), "no theft exposes removal without an earlier Smith target");
+
+        // Provide the Ancient gift through the fixture's controlled relic pool
+        // to isolate the obtain handler from the offering RNG.
+        var cookie = Scoped([MapPointType.Treasure, MapPointType.Monster, MapPointType.Unknown],
+            quest: "DOWSING", gifts: ["YUMMY_COOKIE"], theft: true);
+        var cookiePreview = Preview(cookie, [Treasure(cookie, true)]);
+        var questCauses = PredictorRouteCauseEvidence.OriginalCauses(cookiePreview.TerminalBoundary?.PendingCauses ?? []);
+        Check(cookiePreview.Nodes[0].OptionalObtainInputs.Any(input => input.Choice.Source == R("YUMMY_COOKIE")) &&
+            questCauses.Any(c => c.Code == "StolenCardIdentity") && !questCauses.Any(c => c.Code == "RouteObtainTargetPending"),
+            "a stolen Dowsing may change the next question mark, while Cookie upgrades cannot: " +
+            string.Join(",", questCauses.Select(c => c.Code)));
 
         var tent = Scoped([MapPointType.RestSite, MapPointType.Unknown, MapPointType.Shop],
             [new(20000, R("MINIATURE_TENT"), 1), new(20001, R("GIRYA"), 1)]);

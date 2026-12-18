@@ -69,6 +69,12 @@ internal static class PredictorSettlementEffects
             if (card.Enchantment is { } enchantment && operation.IgnoresBehavior(enchantment))
                 card = card with { Enchantment = null, EnchantmentAmount = 0 };
         }
+        if (context?.NextRoom is { } room)
+        {
+            if (card.Key.Category == "CARD" && room.ExternalInventory.Contains(card.Key)) return;
+            if (card.Enchantment is { } effect && room.ExternalInventory.Contains(effect))
+                card = card with { Enchantment = null, EnchantmentAmount = 0 };
+        }
         var omitted = context?.DrawingUnmodeledExternalSources ?? [];
         if (card.Enchantment is { } externalEnchantment && omitted.Contains(externalEnchantment))
             card = card with { Enchantment = null, EnchantmentAmount = 0 };
@@ -95,23 +101,32 @@ internal static class PredictorSettlementEffects
             // Their combat/pet hooks do not change local reward or obtain RNG;
             // captured rest options already include Restore/Evolve. Local event
             // battles are Monster rooms, so Bath Robes' Boss-entry heal cannot
-            // run here. Player-side pet creation also skips the enemy HP draw.
+            // run here or in either top-bar encounter. Player-side pet creation
+            // also skips the enemy HP draw.
             // Keep this separate from acquisition: Byrdine.AfterObtained must
             // transform Byrd Swoop, and future routes need additional state.
-            if (context?.Operation != null && relic.Key.Category == "RELIC" && relic.Key.Entry is
+            if ((context?.Operation != null || context?.NextRoom != null) && relic.Key.Category == "RELIC" && relic.Key.Entry is
                 ("WUPPY" or "BATH_ROBES" or "BYRDINE")) continue;
+            if (relic.Key.Category == "RELIC" && context?.NextRoom?.ExternalInventory.Contains(relic.Key) == true) continue;
             RequireImplementedRelic(relic.Key, crystalBestEffort, context);
         }
         foreach (long id in state.Deck) RequireImplementedCard(state.Card(id), crystalBestEffort, context);
     }
 
-    internal static PredictorState TakeGold(PredictorState state, int gold)
+    internal static int GoldAfterModifiers(PredictorState state, int gold)
     {
         decimal amount = gold;
-        foreach (var relic in state.Relics.Where(r => !r.Melted))
-            amount = relic.Key.Entry switch { "BOWLER_HAT" => amount * 1.25m, "ECTOPLASM" => 0, _ => amount };
+        foreach (var relic in state.Relics)
+            if (!relic.Melted)
+                amount = relic.Key.Entry switch { "BOWLER_HAT" => amount * 1.25m, "ECTOPLASM" => 0, _ => amount };
+        return (int)amount;
+    }
+
+    internal static PredictorState TakeGold(PredictorState state, int gold)
+    {
+        int amount = GoldAfterModifiers(state, gold);
         if (amount <= 0) return state;
-        state = state with { GoldBudget = checked(state.GoldBudget + (int)amount) };
+        state = state with { GoldBudget = checked(state.GoldBudget + amount) };
         foreach (var relic in state.Relics.Where(r => !r.Melted && r.Key.Entry == "DRAGON_FRUIT"))
             state = state with { CurrentHealthEffects = state.CurrentHealthEffects.Add(new(relic.Key, relic.Id, 1, 1)) };
         return state;

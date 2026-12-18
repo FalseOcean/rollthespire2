@@ -10,6 +10,9 @@ namespace RolltheSpire2.Search.FamilyExecution;
 // not a dependency on R execution or R-owned observations.
 internal sealed class WorldFamilyReplay
 {
+    private readonly WorldCpuEncounterReplay?[] _encounters;
+    internal bool HasCompactEncounterReplay => Array.Exists(_encounters, replay => replay is not null);
+    internal bool UsesCompactEncounterReplay(int index) => _encounters[index] is not null;
     internal Beta110WorldFastPlan Plan { get; }
     internal uint[] BucketLengths { get; }
     internal bool VariantFilterMigrated { get; }
@@ -71,10 +74,8 @@ internal sealed class WorldFamilyReplay
         var generation = world?.Beta109Generation;
         if (generation is null) return [];
         return ReachableEncounterActs(request).Where(act => request.CompiledSearch.NormalizedQuery.EncounterQueues.Any(q => q.Act == act.Act) &&
-            act.ActKey.Entry == "OVERGROWTH" && (!generation.TestModeFactExact || generation.TestModeIsOff) &&
-            (world!.EncounterNumberOfRuns is null || world.EncounterNumberOfRuns == 0 &&
-                (generation.Profile != Compatibility.RuntimeProfileId.Beta111 || !generation.TestModeFactExact || !generation.ModeFactsExact ||
-                 generation.GameMode != WorldGameMode.Singleplayer)))
+            generation.IsDiscoveryQueue(act) && (world!.EncounterNumberOfRuns is null ||
+                world.EncounterNumberOfRuns == 0 && !generation.UsesFirstRunQueue(act, 0)))
             .Select(act => $"EncounterQueue:Act{act.Act}:{act.ActKey.Serialized}:EncounterDiscoveryContextMissing:ProductionExactOnly")
             .Distinct(StringComparer.Ordinal).ToArray();
     }
@@ -124,6 +125,8 @@ internal sealed class WorldFamilyReplay
             RequiredFarthestStage = Plan.MaxRequiredAct == 0 ? "ActVariant" :
             Plan.RequiresSecondBoss ? "SecondBoss" : finalActs.Any(a => a.HasAncientIdentityPredicate) ? "AncientIdentity" :
             finalActs.Any(a => a.HasBossPredicate) ? "BossIdentity" : finalActs.Any(a => a.HasEncounterPredicate) ? "EncounterQueue" : "EventEffectiveCandidate" };
+        _encounters = Plan.Acts.Select(act => act.Act < Plan.MaxRequiredAct || act.HasBossPredicate ||
+            act.HasAncientPredicate || Plan.RequiresSecondBoss ? WorldCpuEncounterReplay.TryCreate(act) : null).ToArray();
         var generation = request.Authority.WorldAuthority!.Beta109Generation!;
         if (Plan.MaxRequiredAct > 0) ValidateRelicAuthority(request);
         BucketLengths = Plan.MaxRequiredAct == 0 ? [] : generation.HasCountedChildRelicShuffles
@@ -151,7 +154,7 @@ internal sealed class WorldFamilyReplay
         foreach (uint length in BucketLengths)
             if (Plan.UsesChildShuffle) rng.ConsumeShuffleSeed();
             else rng.ConsumeUnstableShuffle(checked((int)length));
-        return Beta110WorldFastStage.EvaluateForFamily(root, rng.CaptureCheckpoint(), Plan).Decision !=
+        return Beta110WorldFastStage.EvaluateForFamily(root, rng.CaptureCheckpoint(), Plan, _encounters).Decision !=
             Beta110FastDecision.CandidateReject;
     }
 

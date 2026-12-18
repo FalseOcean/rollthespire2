@@ -92,6 +92,12 @@ internal sealed class BuiltInSearchPresetProvider
                     SearchPresetSource.BuiltIn,
                     json);
 
+                if (chineseTexts is not null && englishTexts is not null)
+                    preset = preset with
+                    {
+                        BuiltInTitle = preset.BuiltInTitle?.WithTranslations("seed_presets", preset.Id, "title"),
+                        BuiltInDescription = preset.BuiltInDescription?.WithTranslations("seed_presets", preset.Id, "description")
+                    };
                 if (!ids.Add(preset.Id))
                 {
                     RuntimeLog.Warn(

@@ -18,11 +18,20 @@ internal static class CustomRunPredicates
         HasCustomTargets(q) || q.Players.Any(p => HasCustomTargets(p.Conditions));
     private static bool HasCustomTargets(SearchQuery q) => q.CustomOpeningCardGoals is { Length: > 0 } || q.CombatRelicRewards != null;
 
+    // Standard modifier simulations and their fast paths use this narrower
+    // test. Admission of a complete query also considers Dread's initial facts.
     internal static string? Unsupported(CustomRunSearchConfig? config) =>
         config == null ? null : !string.Equals(config.BaseMode, "Standard", StringComparison.OrdinalIgnoreCase)
             ? "CustomRun.UnsupportedMode:" + config.BaseMode
             : config.Modifiers.FirstOrDefault(m => !PredictorSeedState.KnownModifier(m.Id)) is { } unknown
                 ? "CustomRun.UnsupportedModifier:" + unknown.Id : null;
+
+    internal static SearchQueryEvaluation? Admission(CompiledSearch compiled)
+    {
+        var config = compiled.NormalizedQuery.CustomRun;
+        if (DreadSearchRules.IsDread(config)) return DreadSearchRules.Check(compiled);
+        return Unsupported(config) is { } issue ? SearchQueryEvaluation.Unsupported(issue) : null;
+    }
 
     internal static void Validate(SearchQuery q)
     {
@@ -56,7 +65,8 @@ internal static class CustomRunPredicates
                 return "CustomRun.OpeningSourceUnavailable";
             if (seat.CombatRelicRewards != null && config?.Has("VINTAGE") != true)
                 return "CustomRun.CombatRelicsRequireVintage";
-            if (config?.Has("VINTAGE") == true && seat.CombatCardRewards is { IsEmpty: false })
+            if (config?.Has("VINTAGE") == true && (seat.CombatCardRewards is { IsEmpty: false } ||
+                seat.CombatCardExclusion is { IsEmpty: false, Mode: CombatCardCollectionMode.AnyOffered }))
                 return "CustomRun.VintageReplacesCards";
             if (replacesNeow && (seat.OpeningRoute != null || seat.OpeningRouteRelicRequirement != null ||
                 seat.StructuredOpeningEffects.Count > 0 || seat.LegacyNeow.NeowRelics.Any.Count > 0 ||

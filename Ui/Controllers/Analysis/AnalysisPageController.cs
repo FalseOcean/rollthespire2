@@ -16,6 +16,8 @@ using RolltheSpire2.Core.World;
 using RolltheSpire2.Core.World.Beta109;
 using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Pages.Analysis;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Shell;
@@ -47,7 +49,7 @@ internal sealed partial class AnalysisPageController
                 request.TrustedRootHashInput, request.NeowEffectRoots,
                 request.PartyOpeningChoices, PartySelections = partySelections, CustomRun = _page.OpeningConfiguration };
             var input = new FeedbackPredictionInputs("SeedAnalysis", id, parameters,
-                request.Authority, party, environment ?? RuntimeAuthorityEnvironment.Current.Authority);
+                request.Authority, party, environment ?? _page.OrdinaryData?.RuntimeAuthority ?? RuntimeAuthorityEnvironment.Current.Authority);
             _persistence.AnalysisInputs.Record(id, input.Encode);
             _lastFeedbackInputs = input;
             _feedbackPartySelections = partySelections;
@@ -60,13 +62,17 @@ internal sealed partial class AnalysisPageController
         ModRuntimeSnapshot runtime,
         IRuntimePredictionDiagnosticSink diagnosticSink,
         SearchWorkspace persistence,
-        Action<GlobalStatusKind, string, string> setGlobalStatus)
+        Action<GlobalStatusKind, string, string> setGlobalStatus,
+        SeedSearchEnvironment? initialEnvironment = null)
     {
         _page = page;
         _runtime = runtime;
         _diagnosticSink = diagnosticSink ?? throw new ArgumentNullException(nameof(diagnosticSink));
         _persistence = persistence ?? throw new ArgumentNullException(nameof(persistence));
+        _page.HintPreferences = _persistence;
+        _page.HasPartyPickup = HasPartyPickup;
         _setGlobalStatus = setGlobalStatus;
+        InitializeEnvironment(initialEnvironment ?? persistence.SearchEnvironment);
         _page.AnalyzeRequested += Analyze;
         _page.RandomSeedRequested += GenerateRandomSeed;
         _page.PredictorContextChanged += PersistPredictorContext;
@@ -117,7 +123,7 @@ internal sealed partial class AnalysisPageController
                     ? p with { AncientPremises = draft.AncientOptionConditions } : p).ToArray()
             } };
         }
-        if (_capturedRunInformation is not null || _usingCustomLobby)
+        if (_capturedRunInformation is not null || _usingCustomLobby || OrdinaryIssue(draft) is not null)
         {
             RefreshResultOrigin();
             return;
@@ -132,7 +138,8 @@ internal sealed partial class AnalysisPageController
             draft.AncientOptionConditions,
             preferredOpeningRouteId,
             preferredOpeningChoiceSlotIndex,
-            preferredRewardRouteGroupId);
+            preferredRewardRouteGroupId,
+            _page.EnvironmentMode);
         PersistPartyConfiguration();
         RefreshResultOrigin();
     }
@@ -143,7 +150,15 @@ internal sealed partial class AnalysisPageController
     {
         _libraryPredictionIssue = "";
         DetachLiveRunPredictionWhenInputsChange(draft);
-        _page.SetSearchRunConfiguration(_partyDraft is null ? _librarySoloCustomRun : _partyDraft.Query.CustomRun);
+        if (OrdinaryIssue(draft) is { } issue)
+        {
+            _libraryPredictionIssue = issue;
+            _page.ShowAnalysisFailure(issue);
+            return;
+        }
+        _page.SetSearchRunConfiguration(_partyDraft is null ? _librarySoloCustomRun : _partyDraft.Query.CustomRun,
+            fromSearch: !_usingCustomLobby);
+        draft = draft with { AncientOptionConditions = _page.ResolveAncientPremises(draft.AncientOptionConditions) };
         PreparePartySelection(draft);
         PersistPredictorContext(
             draft,
@@ -156,18 +171,25 @@ internal sealed partial class AnalysisPageController
         {
             if (_partyDraft is not null) { AnalyzeParty(draft); return; }
             CharacterIdentity character = CharacterIdentity.FromKey(draft.CharacterKey);
-            RuntimeContextAuthoritySnapshot authority = RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(
-                _runtime.Profile,
-                draft.RawSeed,
-                character,
-                draft.Ascension,
-                _runtime.Detection.DisplayVersion,
-                draft.PlayersCount,
-                draft.PlayerSlotIndex,
-                predictionGameMode: draft.PlayersCount > 1 ? WorldGameMode.Multiplayer : WorldGameMode.Singleplayer,
-                predictionGameModeAuthority: PredictionGameModeAuthority.ExplicitRequest,
-                explicitUnlockState: CapturePredictionUnlocks());
-            authority = BindOpeningCardPools(authority, _lastPredictionUnlocks!);
+            RuntimeContextAuthoritySnapshot authority;
+            if (_page.OrdinaryData is { } ordinary)
+            {
+                authority = ordinary.Solo(draft.CharacterKey, draft.Ascension);
+                _lastPredictionUnlocks = ordinary.FullUnlocks();
+                _librarySoloUnlockSource = "AssumedFullyUnlocked";
+            }
+            else
+            {
+                authority = RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(
+                    _runtime.Profile, draft.RawSeed, character, draft.Ascension, _runtime.Detection.DisplayVersion,
+                    draft.PlayersCount, draft.PlayerSlotIndex,
+                    predictionGameMode: draft.PlayersCount > 1 ? WorldGameMode.Multiplayer : WorldGameMode.Singleplayer,
+                    predictionGameModeAuthority: PredictionGameModeAuthority.ExplicitRequest,
+                    explicitUnlockState: CapturePredictionUnlocks());
+                authority = BindOpeningCardPools(authority, _lastPredictionUnlocks!);
+            }
+            if (_page.UseDreadWorld(draft.Ascension, [authority], [_librarySoloUnlockSource]))
+                authority = CustomWorldRules.Project(authority, []);
 
             if (!SeedPredictionRequest.TryCreate(
                     draft.RawSeed,
@@ -209,6 +231,7 @@ internal sealed partial class AnalysisPageController
 
             request = request!.WithComplexBonesDeckInteractions(
                 _searchOpeningSeed == draft.RawSeed && _searchOpeningQuery.StructuredOpeningEffects.Count > 0);
+            request = BindSearchTargets(request);
             RecordInputs(request);
             SeedPredictionFacts facts = RuntimeProfileRegistry.Observe(_runtime.Detection, request!);
             SeedPredictionDocument document = SeedPredictionDocument.FromFacts(facts);
@@ -241,6 +264,12 @@ internal sealed partial class AnalysisPageController
             }
 
             LogAnalysisDetails(request, facts, document);
+        }
+        catch (InvalidOperationException ex) when (_canRetryOpening && ex.Message == UnavailableOpening)
+        {
+            // The caller can retry the missing seat without reporting an
+            // ordinary mismatch as a prediction crash.
+            _libraryPredictionIssue = ex.Message;
         }
         catch (Exception ex)
         {

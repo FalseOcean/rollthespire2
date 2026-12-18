@@ -60,17 +60,19 @@ internal static class ModRuntime
                     "RT2 will attempt compatible prediction/search using captured authority; game-version validation remains pending.");
             }
             RuntimeLog.Info($"Readable log: {RuntimeLog.CurrentLogPath}");
-            RuntimeLog.Info($"rt2BuildIdentity={typeof(ModRuntime).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false).OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion}");
+            RuntimeLog.Info($"rt2BuildIdentity={assemblyEvidence.Build}");
+            RuntimeLog.Info($"rt2LoadedModuleId={assemblyEvidence.LoadedModuleId:D}");
             RuntimeLog.GlobalSummary("RT2 loaded", startup: true);
             RuntimeLog.Info($"versionEvidence={detection.Evidence}");
             if (!detection.IsExact) RuntimeLog.Warn($"versionDetectionFailed={detection.FailureReason}");
-            // Stable historical log-parser keys; the current CLR/build identity is AssemblyEvidence.
-            RuntimeLog.Info($"rewriteAssemblyPath={assemblyEvidence.AssemblyPath}");
-            RuntimeLog.Info($"rewriteAssemblySha256={(assemblyEvidence.IsExact ? assemblyEvidence.Sha256 : "unavailable")}");
-            RuntimeLog.Info($"rewriteAssemblyHashExact={assemblyEvidence.IsExact.ToString().ToLowerInvariant()}");
-            if (!assemblyEvidence.IsExact)
+            // Historical parser keys are retained. Their hash covers a matching startup file.
+            RuntimeLog.Info($"rewriteAssemblyPath={(assemblyEvidence.AssemblyPath.Length > 0 ? "<RT2_DLL>" : "unavailable")}");
+            RuntimeLog.Info($"rewriteAssemblySha256={(assemblyEvidence.HasStartupFileHash ? assemblyEvidence.StartupFileSha256 : "unavailable")}");
+            RuntimeLog.Info($"rewriteAssemblyHashExact={assemblyEvidence.HasStartupFileHash.ToString().ToLowerInvariant()}");
+            RuntimeLog.Info("rt2AssemblyHashScope=StartupFileMatchingLoadedModule");
+            if (!assemblyEvidence.HasStartupFileHash)
             {
-                RuntimeLog.Error($"mod assembly hash evidence unavailable: {assemblyEvidence.FailureReason}");
+                RuntimeLog.Info($"RT2 startup file hash unavailable: {assemblyEvidence.FailureReason}");
             }
 
             InstallPatchOwner("MainMenu", harmony => MainMenuPatchInstaller.Install(harmony));
@@ -125,6 +127,6 @@ internal sealed record ModRuntimeSnapshot(
         UnsupportedProfile.Instance,
         RuntimeVersionResolution.Unsupported(string.Empty, "not-initialized"),
         SeedRngVectorVerification.NotRun,
-        new AssemblyEvidence(string.Empty, string.Empty, false, "Not initialized."),
+        AssemblyEvidence.NotInitialized,
         "Not initialized.");
 }

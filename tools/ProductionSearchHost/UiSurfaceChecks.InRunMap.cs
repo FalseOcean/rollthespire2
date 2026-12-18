@@ -36,6 +36,9 @@ using RolltheSpire2.Ui.Settings;
 
 internal static partial class UiSurfaceChecks
 {
+    // Native RNG states, map ink and their coordinates use public fields.
+    // Property-only serialization made different line sets compare as {}.
+    private static readonly JsonSerializerOptions MapSignatureOptions = new() { IncludeFields = true };
     private static Vector2? _inRunMapFixtureNativeStart;
     private static void InRunMapSupplyNativeStart(ref Vector2 position)
     {
@@ -51,17 +54,22 @@ internal static partial class UiSurfaceChecks
     {
         var args = OS.GetCmdlineUserArgs();
         bool productReviewOnly = args.Contains("--product-review-ui");
-        if (productReviewOnly)
+        bool analysisRouteOnly = args.Contains("--analysis-route-in-run-ui");
+        if (productReviewOnly || analysisRouteOnly)
         {
             string gamePack = args[Array.IndexOf(args, "--game-pck") + 1];
             var detected = GameVersionDetector.DetectFromCandidates(
                 [Path.Combine(Path.GetDirectoryName(gamePack)!, "release_info.json")]);
             if (detected.IsExact) runtime = runtime with { Detection = detected, Profile = RuntimeProfileRegistry.Select(detected) };
         }
-        Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(typeof(NMapScreen).Assembly);
+        // The combined workflow already registered these before opening the
+        // analysis workspace, which can preload native scenes.
+        if (!analysisRouteOnly) Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(typeof(NMapScreen).Assembly);
         Directory.CreateDirectory(output);
-        File.WriteAllText(Path.Combine(output, productReviewOnly ? "product-review-wait-checks.json" :
-            OS.GetCmdlineUserArgs().Contains("--event-overview-relics-ui") ? "event-overview-relics-result.json" : "in-run-map-result.json"),
+        File.WriteAllText(Path.Combine(output, analysisRouteOnly ? "analysis-route-in-run.json" :
+            productReviewOnly ? "product-review-wait-checks.json" :
+            args.Contains("--card-collection-overview-ui") ? "card-collection-overview-result.json" :
+            args.Contains("--event-overview-relics-ui") ? "event-overview-relics-result.json" : "in-run-map-result.json"),
             "{\"passed\":false,\"state\":\"running\"}");
         root.GetWindow().Size = new(1680, 1080);
         RenderingServer.SetDefaultClearColor(new Color("161b20"));
@@ -80,15 +88,20 @@ internal static partial class UiSurfaceChecks
         if (fixtureDebugAction) InputMap.AddAction("debug_hide_top_bar");
         TestMode.IsOn = true;
         var player = Player.CreateForNewRun<Ironclad>(UnlockState.all, 1);
-        var run = RunState.CreateForTest([player], seed: "000000067C0S", ascensionLevel: 10);
+        var run = analysisRouteOnly
+            ? RunState.CreateForTest([player], acts: [ModelDb.GetById<ActModel>(new("ACT", "UNDERDOCKS")),
+                ModelDb.GetById<ActModel>(new("ACT", "HIVE")), ModelDb.GetById<ActModel>(new("ACT", "GLORY"))],
+                seed: "000000000000", ascensionLevel: 1)
+            : RunState.CreateForTest([player], seed: "000000067C0S", ascensionLevel: 10);
         RunManager.Instance.SetUpTest(run, new NetSingleplayerGameService(), false);
         RunManager.Instance.GenerateRooms();
-        foreach (var act in run.Acts)
-        {
-            act.SetBossEncounter(ModelDb.Encounter<KaiserCrabBoss>());
-            act.SetSecondBossEncounter(null);
-        }
-        run.Map = StandardActMap.CreateFor(run, false);
+        if (!analysisRouteOnly)
+            foreach (var act in run.Acts)
+            {
+                act.SetBossEncounter(ModelDb.Encounter<KaiserCrabBoss>());
+                act.SetSecondBossEncounter(null);
+            }
+        run.Map = analysisRouteOnly ? run.Act.CreateMap(run, false) : StandardActMap.CreateFor(run, false);
         run.AddVisitedMapCoord(run.Map.StartingMapPoint.coord);
         // This isolated UI fixture represents departure from the actual first
         // Ancient. Native total floor/history must match its visited coordinate
@@ -222,7 +235,7 @@ internal static partial class UiSurfaceChecks
             odds = run.Odds.ToSerializable(), extra = run.ExtraFields.ToSerializable(),
             room = run.BaseRoom == null ? null : new { run.BaseRoom.RoomType, run.BaseRoom.ModelId, run.BaseRoom.IsPreFinished },
             players = run.Players.Select(p => p.ToSerializable())
-        });
+        }, MapSignatureOptions);
         string before = Signature();
         var graphReference = run.Map;
         var nativePoints = screen.GetNode<Control>("TheMap/Points").GetChildren().OfType<NMapPoint>()
@@ -349,6 +362,16 @@ internal static partial class UiSurfaceChecks
         {
             if (!StartupPatchInstallation.Install(productHarmony, "InRunMapPrediction", group => InRunMapPredictionPatch.Install(group)))
                 throw new InvalidOperationException("FixturePatchGroupUnavailable:InRunMapPrediction");
+            // Some native event cards have only packaged beta art. Use the
+            // detached-model fallback that the installed mod gives to NCard.
+            if (!StartupPatchInstallation.Install(productHarmony, "NativeCardPortraits", RolltheSpire2.Ui.Icons.NativeCardPortraits.Install))
+                throw new InvalidOperationException("FixturePatchGroupUnavailable:NativeCardPortraits");
+            if (analysisRouteOnly)
+            {
+                await CheckAnalysisRouteInRun(root, output, run, screen, panel, Signature, (path, button) => Stroke(path.Select(At).ToArray(), button),
+                    Transition, Check, () => checks);
+                return;
+            }
             if (productReviewOnly)
             {
                 var room = run.BaseRoom as EventRoom;
@@ -491,7 +514,9 @@ internal static partial class UiSurfaceChecks
                 "native TopBar root covers viewport, reproducing the former exclusion defect");
             Check(panel.FindChild("PredictionToggle", true, false) == null && panel.GetChildren().All(child =>
                     child is Label && (child.Name == "ForecastStatus" || child.Name == "OverviewCardCollectionIssue") ||
-                    child is OptionButton && child.Name == "OverviewCardCollectionPicker") &&
+                    child is OptionButton && child.Name == "OverviewCardCollectionPicker" ||
+                    child is Button { Visible: false } && (child.Name == "OverviewCardLocations" || child.Name == "OverviewReturnToSource" ||
+                        child.Name == "PinRouteCards" || child.Name == "CompareRouteCards" || child.Name == "AnalysisRouteMenu")) &&
                 !((Control)Field(panel, "_forecastStatus")).Visible,
                 "explicitly enabled map allows the collection picker without resident mode/status chrome before Settings;children=" +
                 string.Join(',', panel.GetChildren().Select(child => child.Name + ":" + child.GetClass())) +
@@ -570,6 +595,13 @@ internal static partial class UiSurfaceChecks
             {
                 await RunDrawingForecastUi(root, output, screen, panel, run, runtime.Detection.NormalizedVersion, a, b, Signature, Check);
                 Check(Signature() == before, "drawing forecast inputs leave native run and RNG unchanged");
+                if (OS.GetCmdlineUserArgs().Contains("--drawing-foldouts-ui"))
+                {
+                    File.WriteAllText(Path.Combine(output, "drawing-foldouts-ui-result.json"), JsonSerializer.Serialize(new
+                    { passed = true, checks, nativeRunAndRngUnchanged = true }));
+                    GD.Print($"DRAWING_FOLDOUTS_UI_PASS checks={checks};nativeRunAndRngUnchanged=true");
+                    return;
+                }
                 if (OS.GetCmdlineUserArgs().Contains("--drawing-dependencies-ui")) return;
                 if (OS.GetCmdlineUserArgs().Contains("--drawing-overblocks-ui")) return;
                 if (OS.GetCmdlineUserArgs().Contains("--drawing-card-operations-ui")) return;
@@ -611,6 +643,11 @@ internal static partial class UiSurfaceChecks
             await Stroke([At(a)], MouseButton.Middle);
             Check(panel.DisplayedDraft.Selected.SequenceEqual([b]) && panel.DisplayedDraft.ReadyPrefix.IsEmpty,
                 "native local eraser removes only its narrow hit and retains future intent");
+            var gapStatus = (Label)panel.FindChild("ForecastStatus", true, false);
+            var mapText = (RolltheSpire2.Presentation.Localization.IUiTextProvider)DiagnosticField(panel, "_text");
+            string gap = mapText.Format("predictor.map.missing_floor", run.TotalFloor + 1);
+            Check(gapStatus.IsVisibleInTree() && gapStatus.Text.Contains(gap),
+                $"an erased first step identifies the missing floor; expected={gap}; actual={gapStatus.Text}");
             var erased = panel.DisplayedDraft.Selected;
             panel.OnMapChanged(); await Frame();
             Check(panel.DisplayedDraft.Selected.SequenceEqual(erased),
@@ -618,6 +655,13 @@ internal static partial class UiSurfaceChecks
             await Stroke([At(a)]);
             Check(panel.PredictionEnabled && panel.DisplayedDraft.Selected.SequenceEqual([a, b]),
                 "default-enabled prediction observes newly authored native local strokes");
+            Check(!gapStatus.Text.Contains(gap), "filling the gap removes its instruction immediately");
+            var canvas = new Rect2(0, 0, 800, 540);
+            var anchor = new Rect2(280, 40, 60, 60);
+            var neighbor = new Rect2(375, 30, 70, 70);
+            var summaryBox = InRunMapPredictionPanel.PlaceOverview(canvas, anchor, new(180, 90), [anchor, neighbor]);
+            Check(canvas.Encloses(summaryBox) && !anchor.Intersects(summaryBox) && !neighbor.Intersects(summaryBox),
+                "an overview switches sides when its usual side would cover the neighboring map point");
             var shared = first;
             var prefix = new List<MapPosition> { a };
             while (shared.Children.Count == 1)

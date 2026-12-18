@@ -7,6 +7,7 @@ internal readonly record struct EventResultFamilyGpuMetrics(int Input, int Outpu
     double ReadbackMs, double SortMs, double CanonicalMs, double DispatchSyncMs = 0)
 {
     internal int SubmissionGroups { get; init; }
+    internal FamilyCandidateSet? SmallOutput { get; init; }
     internal int HeaderReadCalls { get; init; }
 }
 internal sealed class EventResultFamilyGpuExecutor : IDisposable
@@ -22,18 +23,20 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
     private readonly Rid _pipeline, _headerBank, _prefixTable;
     private readonly int _owner = System.Environment.CurrentManagedThreadId;
     private bool _disposed;
-    private readonly bool _privateInput, _privateOutput;
+    private readonly bool _privateInput, _privateOutput, _denseTiles;
     private readonly int _outputCapacity;
     internal int Capacity { get; }
     internal string Device { get; }
     internal double SetupMs { get; }
     internal long WorkspaceBytes { get; }
     internal EventResultFamilyGpuExecutor(RenderingDevice rd, EventResultFamilyPlan plan,
-        PrivateOrdinalBuffer? privateInput = null, PrivateOrdinalBuffer? privateOutput = null)
+        PrivateOrdinalBuffer? privateInput = null, PrivateOrdinalBuffer? privateOutput = null,
+        TransformationCountPrefix? precheck = null)
     {
         if (plan.NumericalVariant != GpuNumericalVariant.NativeFloat64 && (privateInput is not null || privateOutput is not null))
             throw new InvalidOperationException("E.IntegerRne.PrivateTransportNotValidated");
         _privateInput = privateInput is not null; _privateOutput = privateOutput is not null;
+        _denseTiles = !_privateInput && plan.UsesTransformIntervals;
         if (_privateInput && ReferenceEquals(privateInput, privateOutput)) throw new ArgumentException("E.PrivateBuffersAlias");
         _rd = rd; Capacity = GpuFilterSubwindow.Capacity(plan.Capacity, _privateOutput); _outputCapacity = privateOutput?.ElementCapacity ?? Capacity; var watch = Stopwatch.StartNew();
         Rid Add(Rid r) { _owned.Add(r); return r; }
@@ -41,10 +44,26 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
         try
         {
             var buffers = new Rid[7];
-            buffers[6] = _prefixTable = Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd, PrefixTableBytes));
-            for (int i = 0; i < plan.Buffers.Length; i++) buffers[i + 1] = Data(plan.Buffers[i]);
+            buffers[6] = _prefixTable = _denseTiles ? Data(NeowPrefixHashCache.SuffixProducts.Words) :
+                Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd, PrefixTableBytes));
+            // Append the independent stream offset and rank intervals to the
+            // existing colors buffer. All target ranks remain request data.
+            for (int i = 0; i < plan.Buffers.Length; i++)
+                buffers[i + 1] = Data(i == 1 && precheck is not null ? [..plan.Buffers[i], ..precheck.Words] : plan.Buffers[i]);
 
             string source = plan.ShaderSource();
+            if (precheck is not null)
+            {
+                if (!_denseTiles || !_privateOutput) throw new InvalidOperationException("E.TransformPrefixRequiresDensePrivate");
+                string gate = precheck.Shader(plan.Buffers[1].Length, "colorful_pool_buffer.ids");
+                source = GpuIntegerNumerics.ReplaceUnique(source, "bool evaluate_event_results(uint64_t root) {",
+                    gate + "\nbool event_pair_matches(uint64_t root) {", "ET");
+                const string lookup = "uint prefix_hash_cache_value(uint index) {";
+                source = GpuIntegerNumerics.ReplaceUnique(source, lookup,
+                    "bool evaluate_event_results(uint64_t root) { return event_pair_matches(root) && may_supply_prefix(root); }\n" + lookup, "ET");
+            }
+            if (_denseTiles)
+                source = GpuSeedOrdinalPrefix.WithDenseTiles(source, "void main(){", "evaluate_event_results(root)", "E");
             if (Capacity > plan.Capacity) source = GpuRootWindow.Shader2D(source);
             if (_privateInput)
             {
@@ -62,13 +81,14 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
                 buffers[0] = _batch[slot] = Data(new uint[8]);
                 buffers[3] = _input[slot] = privateInput?.Buffer ?? Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd,
                     _privateOutput ? sizeof(uint) : Capacity * sizeof(uint)));
-                buffers[4] = _header[slot] = _privateOutput && slot > 0 ? _header[0] : Data(Header());
+                buffers[4] = _header[slot] = _privateOutput && slot > 0 ? _header[0] : Data(_privateOutput ? new uint[8 + SmallCandidateExactPolicy.MaximumCpuTail] : Header());
                 buffers[5] = _output[slot] = privateOutput?.Buffer ?? Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd, Capacity * 4));
                 _uniforms[slot] = Add(FamilyGpuComputeUtility.CreateUniformSet(rd, shader, buffers, "E.EventResult"));
             }
             _headerBank = _privateOutput ? default : Data(new uint[GroupingK * 8]);
-            WorkspaceBytes = GroupingK * 32L + (_privateOutput ? 32L : GroupingK * 64L) +
-                (_privateInput ? 0 : GroupingK * (_privateOutput ? 4L : Capacity * 4L)) + (_privateOutput ? 0 : GroupingK * Capacity * 4L) + plan.Buffers.Sum(b => Math.Max(4, b.Length * 4L)) + PrefixTableBytes;
+            WorkspaceBytes = GroupingK * 32L + (_privateOutput ? 32L + 4L * SmallCandidateExactPolicy.MaximumCpuTail : GroupingK * 64L) +
+                (_privateInput ? 0 : GroupingK * (_privateOutput ? 4L : Capacity * 4L)) + (_privateOutput ? 0 : GroupingK * Capacity * 4L) + plan.Buffers.Sum(b => Math.Max(4, b.Length * 4L)) +
+                (_denseTiles ? NeowPrefixHashCache.SuffixProducts.Words.Length * 4L : PrefixTableBytes);
             Device = rd.GetDeviceName(); SetupMs = watch.Elapsed.TotalMilliseconds;
         }
         catch (Exception failure)
@@ -104,6 +124,8 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
         int dispatches = 0, groups = 0, headerCalls = 0; long bytes = 0;
         double read = 0, submitSync = 0, widen = 0;
         int privateCount = 0;
+        int prefix = _privateOutput ? Math.Min(Math.Min(inputCount, _outputCapacity), SmallCandidateExactPolicy.MaximumCpuTail) : 0;
+        FamilyCandidateSet? smallOutput = null;
         bool resident = _privateOutput;
         bool usePrefix = GpuSeedOrdinalPrefix.TryUpload(_rd, _prefixTable, input.Batch, inputCount, GpuRootWindow.Maximum);
         if (resident) FamilyGpuComputeUtility.Update(_rd, _header[0], Header(), "E.EventResult.PrivateHeader");
@@ -138,7 +160,10 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
                     if (resident && slot > 0) _rd.ComputeListAddBarrier(list);
                     _rd.ComputeListBindUniformSet(list, _uniforms[slot], 0);
                     int count = Math.Min(Capacity, inputCount - offset - slot * Capacity);
-                    GpuRootWindow.Dispatch(_rd, list, (uint)((count + 63) / 64));
+                    uint groupsX = _denseTiles && input.IsDense && usePrefix
+                        ? GpuSeedOrdinalPrefix.TileGroups(input.Batch.BatchBase + (ulong)(offset + slot * Capacity), count)
+                        : (uint)((count + 63) / 64);
+                    GpuRootWindow.Dispatch(_rd, list, groupsX);
                     dispatches++;
                 }
             }
@@ -162,7 +187,8 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
             // Report record/end/copy failures after draining the group. Pending
             // likewise retains scheduling failures until after Sync.
             var pending = recordingFailure is null && (!resident || processed == inputCount)
-                ? FamilyGpuReadback.Queue(_rd, resident || slots == 1 ? _header[0] : _headerBank, 0, (uint)(resident ? 32 : slots * 32), "E.EventResult.Header") : null;
+                ? FamilyGpuReadback.QueueWithPrefix(_rd, resident || slots == 1 ? _header[0] : _headerBank,
+                    (uint)(resident ? 32 : slots * 32), _output[0], prefix, "E.EventResult.Header") : null;
             try { FamilyGpuComputeUtility.SubmitAndSync(_rd, "E.EventResult"); }
             catch (Exception syncFailure) when (recordingFailure is not null)
             {
@@ -184,7 +210,7 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
             if (resident && processed < inputCount) { offset = processed; continue; }
             double start = watch.Elapsed.TotalMilliseconds;
             var headers = FamilyGpuComputeUtility.UInt32Span(headerData!);
-            if (headers.Length != (resident ? 8 : slots * 8)) throw new InvalidDataException("E.EventResult.HeaderBankLength");
+            if (headers.Length != (resident ? 8 + prefix : slots * 8)) throw new InvalidDataException("E.EventResult.HeaderBankLength");
             for (int slot = 0; slot < (resident ? 1 : slots); slot++)
             {
                 int h = slot * 8, expected = resident ? inputCount : Math.Min(Capacity, inputCount - offset - slot * Capacity);
@@ -192,9 +218,16 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
                     headers[h + 3] != 0 || headers[h + 4] != expected || headers[h + 2] > expected)
                     throw new InvalidDataException($"E.EventResult.HeaderFault:batch={input.Batch.BatchBase};offset={offset + slot * Capacity};header={string.Join(',', headers.ToArray())}");
             }
-            headerCalls++; bytes += resident ? 32 : slots * 32L;
+            headerCalls++; bytes += headerData!.Length;
             read += watch.Elapsed.TotalMilliseconds - start;
-            if (resident) { privateCount = checked((int)headers[2]); offset = processed; continue; }
+            if (resident)
+            {
+                privateCount = checked((int)headers[2]);
+                if (privateCount > 0 && privateCount <= prefix)
+                    smallOutput = PrivateOrdinalBuffer.FromGpuOrdinals(input.Batch, headers.Slice(8, privateCount));
+                offset = processed;
+                continue;
+            }
             for (int slot = 0; slot < slots; slot++)
             {
                 token.ThrowIfCancellationRequested();
@@ -214,7 +247,7 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
         {
             token.ThrowIfCancellationRequested();
             metrics = new(inputCount, privateCount, dispatches, bytes, read, 0, watch.Elapsed.TotalMilliseconds, submitSync)
-                { SubmissionGroups = groups, HeaderReadCalls = headerCalls };
+                { SubmissionGroups = groups, HeaderReadCalls = headerCalls, SmallOutput = smallOutput };
             return null;
         }
         token.ThrowIfCancellationRequested(); double sortStart = watch.Elapsed.TotalMilliseconds;

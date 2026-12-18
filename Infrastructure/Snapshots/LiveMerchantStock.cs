@@ -1,7 +1,8 @@
-using System.Reflection;
+using MegaCrit.Sts2.Core.Factories;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
 using RolltheSpire2.Core.Authority;
+using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Merchant;
 using RolltheSpire2.Core.PredictorRuntime;
@@ -32,17 +33,34 @@ internal sealed record LiveMerchantStock(int Seat, int Floor, Beta109RngStateSna
 
     private static bool? Eligible(ModelKey key, IRunState run)
     {
-        var model = ModelDb.GetById<RelicModel>(new(key.Category, key.Entry));
-        if (!model.IsAllowedInShops) return false;
-        // Avoid executing an external run-dependent predicate against the live game.
-        var type = model.GetType();
-        if (type.Assembly != typeof(RelicModel).Assembly &&
-            type.GetMethod("IsAllowedInternal", BindingFlags.Instance | BindingFlags.NonPublic)?.DeclaringType?.Assembly != typeof(RelicModel).Assembly)
-            return null;
-        return model.IsAllowed(run);
+        var model = ModelDb.GetByIdOrNull<RelicModel>(new(key.Category, key.Entry));
+        if (model == null) return null;
+        bool? shop = RelicEligibilityObservation.ShopFlag(model);
+        if (shop == false) return false;
+        return RelicEligibilityObservation.KnownRunRule(model.GetType()) ? shop & model.IsAllowed(run) : null;
     }
 
-    internal NormalMerchantRelicProjection Project(IRunState run, RuntimeContextAuthoritySnapshot authority, Func<ModelKey, int?> cost)
+    // Read the current seat's personal unlocks and Shops cursor independently
+    // of the relic bag. Purchases with The Courier can move this cursor in-room.
+    internal static NormalMerchantPotionProjection ProjectPotions(IRunState run, RuntimeContextAuthoritySnapshot authority,
+        bool cardStockKnown = true, int merchantCount = NormalMerchantPotionProjector.MerchantCount)
+    {
+        var player = run.Players.ElementAtOrDefault(authority.PlayerSlotIndex);
+        if (player is null) return new([], "MerchantPotionSeatUnavailable");
+        var stock = new List<NeowEffectPotionSnapshot>();
+        foreach (var model in PotionFactory.GetPotionOptions(player))
+        {
+            if (ReflectionNeowEffectSnapshotAdapter.ConvertPotionModel(model, stock.Count, "merchant") is not { } potion)
+                return new([], "MerchantPotionPoolUnobserved");
+            stock.Add(potion);
+        }
+        var rng = player.PlayerRng.Shops.ToSerializable();
+        var shops = Xoshiro256StarStar.FromState(rng.state0, rng.state1, rng.state2, rng.state3, rng.counter);
+        return NormalMerchantPotionProjector.ProjectShelves(authority, shops, stock, merchantCount, cardStockKnown);
+    }
+
+    internal NormalMerchantRelicProjection Project(IRunState run, RuntimeContextAuthoritySnapshot authority, Func<ModelKey, int?> cost,
+        int merchantCount = NormalMerchantRelicProjector.MerchantCount)
     {
         if (Bag.Buckets.IsEmpty && Bag.MultiplayerFallback.IsEmpty && !Bag.HasOriginalCatalog)
             return new([], "NormalMerchantRelicsMissingBagEligibility");
@@ -62,12 +80,12 @@ internal sealed record LiveMerchantStock(int Seat, int Floor, Beta109RngStateSna
             return first ?? new ModelKey("RELIC", "CIRCLET");
         }
         var shops = Xoshiro256StarStar.FromState(Shops.S0, Shops.S1, Shops.S2, Shops.S3, Shops.CallCount);
-        return NormalMerchantRelicProjector.ProjectShelves(authority, shops, NormalMerchantRelicProjector.MerchantCount, Pull, cost, "");
+        return NormalMerchantRelicProjector.ProjectShelves(authority, shops, merchantCount, Pull, cost, "");
     }
 
     // On 0.111 ordinary rarities also consume Rewards. Only the dedicated Shop prefix is independent.
-    internal IReadOnlyList<ModelKey> ExclusivePrefix(IRunState run) =>
+    internal IReadOnlyList<ModelKey> ExclusivePrefix(IRunState run, int merchantCount = NormalMerchantRelicProjector.MerchantCount) =>
         Bag.Buckets.FirstOrDefault(b => b.Rarity == "Shop")?.Entries.Reverse()
             .Select(k => (Key: k, Allowed: Eligible(k, run))).TakeWhile(e => e.Allowed.HasValue)
-            .Where(e => e.Allowed == true).Take(NormalMerchantRelicProjector.MerchantCount).Select(e => e.Key).ToArray() ?? [];
+            .Where(e => e.Allowed == true).Take(merchantCount).Select(e => e.Key).ToArray() ?? [];
 }

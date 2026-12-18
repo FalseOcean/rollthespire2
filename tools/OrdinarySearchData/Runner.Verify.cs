@@ -1,4 +1,6 @@
 using System.Text.Json;
+using MegaCrit.Sts2.Core.Unlocks;
+using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Authority.Runtime;
@@ -92,8 +94,13 @@ public partial class Runner
         }
         if (Exact(solo) != SearchDisposition.Match || Exact(changed) != SearchDisposition.NoMatch)
             throw new InvalidDataException("First shop Exact did not distinguish the captured pools");
-        if (version == "0.114.0") VerifyNativeShop(input.CanonicalSeed, first, alternate.Merchants.Single().UncommonColorless, () =>
+        if (version is "0.114.0" or "0.115.0") VerifyNativeShop(input.CanonicalSeed, first, alternate.Merchants.Single().UncommonColorless, () =>
         {
+            var live = RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(profile, input.CanonicalSeed, solo.Character, 0,
+                version, 1, 0, WorldGameMode.Singleplayer, PredictionGameModeAuthority.ExplicitRequest, UnlockState.all);
+            CheckOrder("patched runtime merchant", pool.Select(c => c.CardKey.Serialized),
+                live.EffectAuthority?.MerchantColorlessOrderedPool?.Select(c => c.CardKey.Serialized));
+            Console.WriteLine($"MerchantPool ordinary={effects.MerchantColorlessOrderedPool!.Count} patchedRuntime={pool.Length}");
             if (Exact(data.Solo(data.Characters[0], 0)) != SearchDisposition.Match)
                 throw new InvalidDataException("Patched live pool affected ordinary search");
         });

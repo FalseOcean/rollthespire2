@@ -17,6 +17,7 @@ internal static class PredictorRouteEventChecks
 
     internal static void Run(PredictorRun captured)
     {
+        LiveEventPriceAndRelicReads(captured);
         PartialDeckOperationChains(captured);
         PartialDeckLeafComposition(captured);
         PartialDeckOperationConsequences(captured);
@@ -323,10 +324,13 @@ internal static class PredictorRouteEventChecks
             var paid = Pure(fees, [quill], 2, PredictorRoutePreviewPolicy.LiveMapDefaults);
             var breathe = LiveOption(paid.Nodes[1], "BREATHING_TECHNIQUES");
             var chain = Pure(fees, [quill, breathe], 3, PredictorRoutePreviewPolicy.LiveMapDefaults);
-            var combat = IndependentCombat(chain, 3, "fixed fees and two explicit Zen receipts");
-            Check(chain.Nodes[0].Event!.GoldBalance == 945 && chain.Nodes[1].Event!.GoldBalance == (lucky ? 925 : 895) &&
-                combat.Cards.Count(card => card.Value.Key.Entry == "ENLIGHTENMENT" && card.IsKnown) == 2,
-                "55+50 gold costs survive and explicit two-card receipt invokes Lucky Fysh exactly twice");
+            var combat = IndependentCombat(chain, 3, "fixed fees and versioned Zen receipts");
+            int copies = captured.Context.UsesNonCombatGeneration ? 1 : 2;
+            int cost = captured.Context.UsesNonCombatGeneration ? 25 : 50;
+            Check(chain.Nodes[0].Event!.GoldBalance == 945 &&
+                chain.Nodes[1].Event!.GoldBalance == 945 - cost + (lucky ? 15 * copies : 0) &&
+                combat.Cards.Count(card => card.Value.Key.Entry == "ENLIGHTENMENT" && card.IsKnown) == copies,
+                "Zen charges the version's fee and invokes Lucky Fysh once per actual receipt");
         }
 
         // F: replacing the two omissions recomputes the suffix from actual input,
@@ -881,6 +885,66 @@ internal static class PredictorRouteEventChecks
                 authored.PendingCauses.Any(cause => cause.Code == "PlannedEventOfferedCardsPending"),
                 "Authored grid execution retains its full payload requirement");
         }
+    }
+
+    private static void LiveEventPriceAndRelicReads(PredictorRun captured)
+    {
+        const PredictorRoutePreviewPolicy live = PredictorRoutePreviewPolicy.LiveMapDefaults;
+        int copies = captured.Context.UsesNonCombatGeneration ? 1 : 2;
+        int cost = captured.Context.UsesNonCombatGeneration ? 25 : 50;
+        int spongeCost = captured.Context.UsesNonCombatGeneration ? 120 : 99;
+        var book = Fixture(captured, "WATERLOGGED_SCRIPTORIUM", followingEvents: ["ZEN_WEAVER"]);
+        var opened = Pure(book, [], policy: live).Nodes[0];
+        var sponge = opened.Event!.EntryOptions.Single(o => o.Key == "PRICKLY_SPONGE");
+        Check(sponge is { Enabled: true } && sponge.Value!.GoldCost == spongeCost &&
+            sponge.ResultPreview is { CardsRequired: 2 } picker && picker.GoldBalance == 1000 - spongeCost,
+            "Sponge previews the correct up-front price before two manual targets.");
+        var selection = Add(LiveOption(opened, "PRICKLY_SPONGE"), new(PredictorEventActionKind.Cards)
+            { DeckCards = book.Working.Deck.Take(2).Select(id => Target(book.Working.Card(id))).ToImmutableArray() });
+        var paid = Pure(book, [selection], 2, live);
+        Check(paid.Nodes.Length == 2 && paid.Nodes[0].Event!.GoldBalance == 1000 - spongeCost &&
+            paid.Nodes[0].Cards.Count(c => c.IsKnown && c.Value.Enchantment?.Entry == "STEADY") == 2,
+            "Scriptorium charges the previewed price once and enchants both selected cards.");
+        var priced = LiveOption(paid.Nodes[1], "BREATHING_TECHNIQUES");
+        var bought = Pure(book, [selection, priced], 2, live).Nodes[1].Event!;
+        Check(bought.GoldBalance == 1000 - spongeCost - cost && bought.AppliedResult?.GeneratedCards.Length == copies,
+            "The following Zen encounter charges the current version's price and delivers the exact receipt count.");
+        var missing = new PredictorCombatPendingCause("SealOfGoldDeduction", "Unobserved combat spending", PredictorCombatDomain.Gold);
+        var zen = Fixture(captured, "ZEN_WEAVER", context: captured.Context with { Live = new(2, true, [missing]) });
+        var unconfirmed = Pure(zen, [], policy: live).Nodes.Single().Event!;
+        Check(unconfirmed.PendingOccurrence?.QueueEvent == E("ZEN_WEAVER") && unconfirmed.SelectedOccurrence == null &&
+            !unconfirmed.Advanced && unconfirmed.GoldBalance == null, "Uncertain gold cannot establish the 125 gold entry requirement.");
+        var plan = Plan(zen, "ZEN_WEAVER");
+        var options = Pure(zen, [plan], policy: live).Nodes.Single().Event!.Options;
+        var breathe = options.Single(o => o.Key == "BREATHING_TECHNIQUES");
+        Check(breathe is { Enabled: true, IsKnown: true } && breathe.Value!.GoldCost == cost &&
+            breathe.ResultPreview is { Advanced: true, GoldBalance: null, GoldChange: null } preview &&
+            preview.GeneratedCards.Length == copies && preview.GeneratedCards.All(c => c.IsKnown && c.Value.Key.Entry == "ENLIGHTENMENT") &&
+            options.Where(o => o != breathe).All(o => o.Enabled == null),
+            "Confirming the event allows the unlocked card receipt without proving payment, balance or paid removals.");
+        var applied = Pure(zen, [Add(plan, new(PredictorEventActionKind.Option) { ExpectedOption = breathe.Value })], 2, live);
+        Check(applied.Nodes.Length == 2 && applied.Nodes[0].Event is { Advanced: true, GoldBalance: null,
+            AppliedResult: { GoldBalance: null, GoldChange: null } result } &&
+            result.GeneratedCards.Length == copies && result.GeneratedCards.All(c => c.IsKnown && c.Value.Key.Entry == "ENLIGHTENMENT") &&
+            StateFact(applied.Nodes[1], "gold.balance", before: true).Status == PredictorKnowledgeStatus.Unknown &&
+            applied.PendingCauses.Any(c => c.Code == missing.Code), "Zen must carry the real gold gap beyond the known card receipt.");
+
+        var tail = Fixture(captured, "THIS_OR_THAT", followingEvents: ["SYMBIOTE"], configure: state => state with
+        {
+            Relics = [new(state.NextInstanceId, new("RELIC", "LIZARD_TAIL"), 1)],
+            NextInstanceId = state.NextInstanceId + 1
+        });
+        var damage = LiveOption(Pure(tail, [], policy: live).Nodes[0], "PLAIN");
+        var next = Pure(tail, [damage], 2, live);
+        Check(next.Nodes.Length == 2 && next.Nodes[1].Event?.Event == E("SYMBIOTE") &&
+            next.PendingCauses.Any(c => c.Code == "EventHealthOutcomePending" && c.AffectedDomains.HasFlag(PredictorCombatDomain.Relics)),
+            "Possible Lizard Tail use remains unresolved without changing Juzu or Compass membership.");
+        var transform = LiveOption(next.Nodes[1], "KILL_WITH_FIRE");
+        var target = tail.Working.Deck.Select(tail.Working.Card).First();
+        transform = Add(transform, new(PredictorEventActionKind.Cards) { DeckCards = [Target(target)] });
+        var chosen = Pure(tail, [damage, transform], 3, live);
+        Check(chosen.Nodes.Length == 3 && chosen.Nodes[1].Event is { Advanced: true, AppliedActions: 2 } &&
+            chosen.Nodes[1].Cards.All(c => c.Value.Id != target.Id), "The transform does not read Lizard Tail charges.");
     }
 
     private static void LiveDefaultHealthScope(PredictorRun captured)

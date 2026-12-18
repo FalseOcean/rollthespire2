@@ -187,11 +187,60 @@ void append_output(uint logical_ordinal) {
 #endif
 }
 
+#if defined(RT2_R_REQUIRED_PREFIX) || defined(RT2_R_SHOP_AND_PREFIX)
+bool keeps_required_prefix(uint bucket, uint mask) {
+    uint depth = predicates.values[2u];
+    for (uint length = bucket_meta.values[bucket].y; length > depth; length--) {
+        uint selected = next_int(length);
+        if (((mask >> selected) & 1u) != 0u) return false;
+        mask |= ((mask >> (length - 1u)) & 1u) << selected;
+    }
+    return true;
+}
+#endif
+
 void process_candidate_with_root(uint logical, uint64_t root) {
     /*__RT2_RFULL_SEQUENCE_BEGIN__*/
     rng_initialize(root + make_u64(0xda243e80u, 0x1a8a7b60u));
 
-#if defined(RT2_R_REQUIRED_PREFIX) || defined(RT2_R_ORDERED_SHOP_DRAWS)
+#ifdef RT2_R_SHOP_POSITION
+    uint shop_bucket = plan_meta.values[28u];
+#ifdef RT2_R_SHOP_AND_PREFIX
+    // Both observations fork once in the original parent bucket order.
+    uint ordinary_bucket = plan_meta.values[32u];
+    uint first = min(shop_bucket, ordinary_bucket), last = max(shop_bucket, ordinary_bucket);
+    for (uint i = 0u; i < first; i++) next_u64();
+    uint64_t first_child = next_u64();
+    for (uint i = first + 1u; i < last; i++) next_u64();
+    uint64_t last_child = next_u64();
+    uint64_t shop_child = first == shop_bucket ? first_child : last_child;
+    uint64_t ordinary_child = first == shop_bucket ? last_child : first_child;
+#else
+    for (uint i = 0u; i < shop_bucket; i++) next_u64();
+    uint64_t shop_child = next_u64();
+#endif
+    rng_initialize(shop_child);
+    uint length = plan_meta.values[29u], position = plan_meta.values[30u], slots = plan_meta.values[31u];
+    for (;;) {
+        uint selected = length > 1u ? next_int(length) : 0u;
+        if (selected == position) {
+            if ((slots & 1u) == 0u) return;
+            break;
+        }
+        slots >>= 1u;
+        if (slots == 0u) return;
+        if (--length == position) position = selected;
+    }
+#ifdef RT2_R_SHOP_AND_PREFIX
+    rng_initialize(ordinary_child);
+    if (!keeps_required_prefix(ordinary_bucket, plan_meta.values[33u])) return;
+#elif !defined(RT2_R_ONLY_SHOP)
+    rng_initialize(root + make_u64(0xda243e80u, 0x1a8a7b60u));
+#endif
+#endif
+#if defined(RT2_R_SHOP_AND_PREFIX) || (defined(RT2_R_SHOP_POSITION) && defined(RT2_R_ONLY_SHOP))
+    // Both prepared rank checks, or the sole shop check, are complete.
+#elif defined(RT2_R_REQUIRED_PREFIX) || defined(RT2_R_ORDERED_SHOP_DRAWS)
     uint bucket = plan_meta.values[1u];
     for (uint i = 0u; i < bucket; i++) next_u64();
     uint64_t child = next_u64();
@@ -203,13 +252,7 @@ void process_candidate_with_root(uint logical, uint64_t root) {
         if (selected != plan_meta.values[29u + draw]) return;
     }
 #else
-    uint mask = plan_meta.values[28u];
-    uint depth = predicates.values[2u];
-    for (uint length = bucket_meta.values[bucket].y; length > depth; length--) {
-        uint selected = next_int(length);
-        if (((mask >> selected) & 1u) != 0u) return;
-        mask |= ((mask >> (length - 1u)) & 1u) << selected;
-    }
+    if (!keeps_required_prefix(bucket, plan_meta.values[28u])) return;
 #endif
 #elif defined(RT2_R_CAPSULE_SHOP_FIRST)
     // Earlier raw buckets each fork one child. Every entry in this Shop bucket
@@ -234,6 +277,9 @@ void process_candidate_with_root(uint logical, uint64_t root) {
         if (scope == 0u) { consume_shuffle(length); continue; }
         if (bucket_index > plan_meta.values[1u]) break;
         uint lane = lane_from_kind(kind);
+#ifdef RT2_R_SHOP_POSITION
+        if (lane == 3u) { consume_shuffle(length); continue; }
+#endif
         uint positive_depth = lane == 0xffffffffu ? 0u : plan_meta.values[8u + lane];
         uint exclusion_depth = lane == 0xffffffffu ? 0u : plan_meta.values[12u + lane];
         uint target_depth = max(positive_depth, exclusion_depth);
@@ -246,7 +292,7 @@ void process_candidate_with_root(uint logical, uint64_t root) {
 #endif
 
         if (lane == 3u) {
-#ifndef RT2_R_ONLY_RANKS
+#if !defined(RT2_R_ONLY_RANKS) && !defined(RT2_R_SHOP_POSITION)
 #ifdef RT2_R_SHOP_FIRST_TAIL
             // A single ordered Shop row has a fixed first target. Its first
             // shuffled tail still points directly into the captured raw pool.

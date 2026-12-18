@@ -1,5 +1,7 @@
+using System.Text.Json;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.PredictorRuntime;
+using RolltheSpire2.Ui.Persistence;
 
 internal static class PredictorMapRouteDraftChecks
 {
@@ -17,7 +19,7 @@ internal static class PredictorMapRouteDraftChecks
         TravelAndSnapshotPurity();
         NativeIncrementalMerge();
         NativeSharedSections();
-        Console.WriteLine("PREDICTOR_MAP_ROUTE_DRAFT_PASS unordered atomic strokes; same-route fragments; explicit prefix; erase pending intent; session undo; factual boundary; map replacement; Boots/Flight; immutable graph; native section priorities; non-undoable reset");
+        Console.WriteLine("PREDICTOR_MAP_ROUTE_DRAFT_PASS unordered atomic strokes; same-route fragments; explicit prefix; erase pending intent; session undo; factual boundary; map replacement; Boots/Flight; immutable graph; native section priorities and persistence; non-undoable reset");
         return 0;
     }
 
@@ -81,6 +83,11 @@ internal static class PredictorMapRouteDraftChecks
 
     private static void ActualProgressAndMapReplacement()
     {
+        var ambiguous = new PredictorMapRouteDraft(Fixture(), Start, new(3));
+        ambiguous.RestoreDrawnPoints([Left1, Right2, Left2, Left3]);
+        Check(!ambiguous.IsCompatible && ambiguous.Selected.Length == 4 &&
+            ambiguous.ReadyPrefix.SequenceEqual([Left1]),
+            "an ambiguous saved row preserves both destinations without predicting either, even with Boots");
         var draft = new PredictorMapRouteDraft(Fixture(), Start);
         draft.ApplyStroke([Left1, Left2, Left3, Boss], PredictorMapStrokeMode.Draw);
         Check(draft.Rebase(Fixture(), Left1).SequenceEqual([Left1]) &&
@@ -122,6 +129,14 @@ internal static class PredictorMapRouteDraftChecks
         var twoBoots = new PredictorMapRouteDraft(Fixture(), Start, new(2));
         Check(twoBoots.ApplyStroke(twoJumps, PredictorMapStrokeMode.Draw) == PredictorMapDraftEditResult.Changed &&
             twoBoots.ReadyPrefix.SequenceEqual(twoJumps), "enough Boots permits both non-edge entries");
+        var projected = new PredictorMapRouteDraft(Fixture(), Start, new(2));
+        projected.ApplyNativeStroke(twoJumps, PredictorMapStrokeMode.Draw);
+        projected.Rebase(Fixture(), Start, default);
+        Check(!projected.IsCompatible && projected.Selected.SequenceEqual(twoJumps) && projected.ReadyPrefix.SequenceEqual([Left1]),
+            "cancelling Boots preserves the original route and the connected first battle");
+        projected.Rebase(Fixture(), Start, new(2));
+        Check(projected.IsCompatible && projected.ReadyPrefix.SequenceEqual(twoJumps),
+            "reselecting Boots resumes the retained route without redrawing");
         var flight = new PredictorMapRouteDraft(Fixture(), Start, new(0, true));
         Check(flight.ApplyStroke(twoJumps, PredictorMapStrokeMode.Draw) == PredictorMapDraftEditResult.Changed,
             "Flight permits non-edges without a remaining Boots admission budget");
@@ -228,5 +243,53 @@ internal static class PredictorMapRouteDraftChecks
             "editing an earlier shared section preserves the independently authored later branch");
         Check(draft.ApplyStroke([left2], PredictorMapStrokeMode.Draw) == PredictorMapDraftEditResult.Invalid,
             "native merge does not weaken strict factual bridge union validation");
+
+        var continuous = new PredictorMapRouteDraft(map, Start);
+        continuous.ApplyNativeStroke([first], PredictorMapStrokeMode.Draw);
+        continuous.ApplyNativeStroke([left5, left6], PredictorMapStrokeMode.Draw);
+        var book = new RouteBook(new(map.Seed, 0, 1, "fixture"));
+        book.StoreNativeDrawing(0, continuous);
+        var restoredBook = JsonSerializer.Deserialize<RouteBook>(JsonSerializer.Serialize(book))!;
+        PredictorMapRouteDraft Restore(RouteBook source, MapPosition previous)
+        {
+            var loadedDraft = new PredictorMapRouteDraft(map, previous);
+            loadedDraft.RestoreDrawnPoints(source.NativeDrawn[0], source.ReadNativeDrawingFragments(0));
+            return loadedDraft;
+        }
+        var loaded = Restore(restoredBook, Start);
+        Check(continuous.ApplyNativeStroke([right5, right6], PredictorMapStrokeMode.Draw) == PredictorMapDraftEditResult.Changed &&
+            continuous.Selected.SequenceEqual([first, right5, right6]), "a later native stroke wins an equal-start branch conflict");
+        Check(loaded.ApplyNativeStroke([right5, right6], PredictorMapStrokeMode.Draw) == PredictorMapDraftEditResult.Changed &&
+            loaded.Selected.SequenceEqual(continuous.Selected), "restoring the route keeps later branch edits equivalent");
+
+        loaded.ApplyNativeStroke([right5], PredictorMapStrokeMode.Erase);
+        book.StoreNativeDrawing(0, loaded);
+        loaded.Rebase(map, first);
+        var afterTravel = Restore(JsonSerializer.Deserialize<RouteBook>(JsonSerializer.Serialize(book))!, first);
+        Check(afterTravel.Selected.SequenceEqual([right6]) && afterTravel.ReadyPrefix.SequenceEqual(loaded.ReadyPrefix) &&
+            afterTravel.ApplyNativeStroke([left5, left6], PredictorMapStrokeMode.Draw) ==
+                loaded.ApplyNativeStroke([left5, left6], PredictorMapStrokeMode.Draw) &&
+            afterTravel.Selected.SequenceEqual(loaded.Selected), "restored fragment priorities follow erasure and factual travel");
+
+        var positions = restoredBook.NativeDrawn[0];
+        var legacy = new RouteBook(restoredBook.Key) { NativeDrawn = new(restoredBook.NativeDrawn) };
+        Check(Restore(JsonSerializer.Deserialize<RouteBook>(JsonSerializer.Serialize(legacy))!, Start).Selected.SequenceEqual(positions),
+            "legacy coordinates restore without optional fragment data");
+        foreach (var invalid in new[] { "[]", "{\"0\":false}", "{\"0\":[{}]}", "{\"0\":[]}" })
+        {
+            using var json = JsonDocument.Parse(invalid);
+            legacy.NativeDrawnFragments = json.RootElement.Clone();
+            var fallback = Restore(JsonSerializer.Deserialize<RouteBook>(JsonSerializer.Serialize(legacy))!, Start);
+            Check(fallback.Selected.SequenceEqual(positions) && fallback.CaptureFragments().Length == 1,
+                "malformed or unmatched fragment data uses the saved coordinates");
+        }
+        restoredBook.NativeDrawn[0] = [first, right5, right6];
+        var replaced = Restore(restoredBook, Start);
+        Check(replaced.Selected.SequenceEqual(restoredBook.NativeDrawn[0]) && replaced.CaptureFragments().Length == 1,
+            "same-row fragments for a different route do not override newer coordinates");
+        book.StoreNativeDrawing(1, continuous);
+        book.ClearNativeDrawing(0);
+        Check(!book.NativeDrawn.ContainsKey(0) && book.ReadNativeDrawingFragments(0) == null &&
+            book.ReadNativeDrawingFragments(1) is { Length: > 0 }, "clearing one act keeps the other act's drawing");
     }
 }

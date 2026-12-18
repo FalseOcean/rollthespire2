@@ -95,8 +95,8 @@ internal static partial class UiSurfaceChecks
                 frame.Refresh("zh", JsonUiTextProvider.CreateUi13("zh"));
                 frame.ShowCurrentSessionResults();
                 var source = frame.FindChildren("*", "Label", true, false).OfType<Label>()
-                    .Single(label => label.IsVisibleInTree() && label.Text.Contains("查询记录 · 0.114.0") ||
-                        label.IsVisibleInTree() && label.Text.Contains("搜索记录 · 0.114.0"));
+                    .Single(label => label.IsVisibleInTree() && (label.Text.Contains($"查询记录 · {recorded.GameVersionIdentity}") ||
+                        label.Text.Contains($"搜索记录 · {recorded.GameVersionIdentity}")));
                 Observe("results", [source], showsDiagnostic: true);
                 frame.Hide();
 

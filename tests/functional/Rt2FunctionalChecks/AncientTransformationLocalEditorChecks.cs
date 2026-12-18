@@ -7,6 +7,7 @@ using RolltheSpire2.Core.World;
 using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Pages.Search.Editors;
 using RolltheSpire2.Ui.Persistence;
@@ -55,7 +56,7 @@ internal static class AncientTransformationLocalEditorChecks
             Action<ModelKey>? choose = null;
             ancient.PickTransformationTarget = callback => choose = callback;
             ancient.TransformTakenOver = (seat, source) => transform.IsTakenOver(seat, source);
-            ancient.AutomaticPandoraCount = source => transform.GetAutomaticPandoraCount(source);
+            ancient.AutomaticPandoraCount = (_, source) => transform.GetAutomaticPandoraCount(source);
             ancient.Refresh("zh", text, BaseGameModelKeys.Characters.Ironclad, 10, 1, 0, render: false, sharedContext: shared);
             ancient.ImportQuery(query, AncientOptionConditionProfile.BroadDefault);
             Refresh();
@@ -149,6 +150,74 @@ internal static class AncientTransformationLocalEditorChecks
             Check(transform.ExportCondition(ancient.ExportQuery(SearchQuery.Empty), ancient.ExportTransformationResults()) is
                 { AncientAct: 2, AncientSource: TransformationAncientSource.PandorasBox } bound && bound.TargetMultiset.SequenceEqual([card]),
                 "An Act 3 Darv alternative does not remove Act 2 local Ancient results from the search");
+
+            // A shared preset carries semantic rows without editor modes. P1
+            // needs the advanced page but P2 has only one option on that page.
+            ModelKey[] characters = [BaseGameModelKeys.Characters.Silent, BaseGameModelKeys.Characters.Ironclad];
+            ModelKey astro = new("RELIC", "ASTROLABE"), darv = new("EVENT", "DARV");
+            ModelKey shield = new("CARD", "DEMONIC_SHIELD"), knife = new("CARD", "KNIFE_TRAP");
+            if (!OrdinarySearchData.TryGet("0.113.1", out var data)) throw new InvalidOperationException("Missing party data");
+            var party = data.Party(characters, 0);
+            void Seat(int seat) => ancient.Refresh("zh", text, characters[seat], 0, 2, seat,
+                data.FullUnlocks(), render: false, partyAuthority: party.Players[seat]);
+            var players = characters.Select((key, slot) => new WorkbenchPlayerDraft(slot, key, null, "AssumedFullyUnlocked")).ToArray();
+            var table = SearchQuery.Empty with
+            {
+                LegacyWorld = SearchQuery.Empty.LegacyWorld with { AncientIdentityFilters = [new(2, new([darv], [], []))] },
+                Players = [new(0, ModelKeySetFilter.Empty) { Conditions = query with { AncientBranches = [new(2, darv, [astro, box], [])] } },
+                    new(1, ModelKeySetFilter.Empty) { Conditions = query }]
+            };
+            ancient.TransformTakenOver = (_, _) => false;
+            ancient.AutomaticPandoraCount = (seat, _) => seat == 0 ? 10 : 9;
+            void Restore(SearchQuery request)
+            {
+                ancient.ImportSharedPartyQuery(request, players: players);
+                foreach (var player in request.Players)
+                {
+                    Seat(player.Slot);
+                    ancient.ImportQuery(player.Conditions, player.AncientPremises);
+                }
+                ancient.ImportSharedPartyQuery(request, players: players);
+            }
+            void Pick(int seat, ModelKey relic, ModelKey target)
+            {
+                Seat(seat);
+                ancient.FocusTransformationSource(2);
+                Control<Control>("AncientTransformationAddTarget_" + relic.Entry).GetChild<Button>(0).EmitSignal(BaseButton.SignalName.Pressed);
+                choose!(target);
+            }
+            Restore(table);
+            Pick(0, astro, knife);
+            Check(ancient.FindChild("AncientTransformationAddTarget_PANDORAS_BOX", true, false) is null,
+                "One owner can require both menu options but can only claim one Darv relic");
+            Pick(1, box, shield);
+            Pick(1, box, shield);
+            Control<MapQuantityInput>("TransformationPandoraCount").Value = 8;
+            Seat(0);
+            var authored = table with { Players = table.Players.Select(p => p with
+                { Conditions = ancient.ExportPartyQuery(p.Slot, SearchQuery.Empty) }).ToArray() };
+            var share = SharedSearchConditions.From(new(characters[0], 0, authored, AncientOptionConditionProfile.BroadDefault)
+                { Mode = WorldGameMode.Multiplayer, Players = players });
+            Restore(share.ToDraft().Query);
+            Seat(0);
+            Check(ancient.ExportPartyQuery(0, SearchQuery.Empty).TransformationAggregate is
+                    { AncientSource: TransformationAncientSource.Astrolabe } star && star.TargetMultiset.SequenceEqual([knife]) &&
+                ancient.ExportPartyQuery(1, SearchQuery.Empty).TransformationAggregate is
+                    { AncientSource: TransformationAncientSource.PandorasBox, PandoraAutomaticCount: 9, PandoraCountOverride: 8 } pandora &&
+                pandora.TargetMultiset.SequenceEqual([shield, shield]), "Share preserves each seat's card copies, source and opportunity count");
+
+            var byReward = SearchQuery.Empty with { AllowAnyCombatRewardOpening = true,
+                CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [new ModelKey("CARD", "ANGER")]) };
+            ancient.PandoraOpening = slot => slot == 1 ? PandoraRewardOpening.For(byReward, party.Players[slot], null) : default;
+            Restore(table);
+            for (int i = 0; i < 11; i++) Pick(1, box, shield);
+            var expanded = ancient.ExportPartyQuery(1, byReward);
+            Check(expanded.TransformationAggregate is { PandoraAutomaticCount: 9, PandoraCountOverride: null, TargetMultiset.Count: 11 } &&
+                !Control<Control>("AncientTransformationAddTarget_PANDORAS_BOX").Visible &&
+                Control<Label>("TransformationPandoraAutomaticStatus").Text == text.Format("query.transform.pandora.by_opening", 11),
+                "The opening can add two actual targets without overwriting the automatic baseline");
+            typeof(RolltheSpire2.Ui.Pages.Search.QueryWorkbenchFrame).GetMethod("ValidateRepresentable",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!.Invoke(null, [expanded, false]);
         }
         finally { ancient.Free(); transform.Free(); }
         Console.WriteLine($"ANCIENT_TRANSFORMATION_LOCAL_EDITOR_CHECKS_OK {checks}");

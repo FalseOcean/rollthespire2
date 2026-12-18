@@ -15,6 +15,17 @@ namespace RolltheSpire2.Ui.Pages.Search;
 
 internal sealed partial class QueryWorkbenchFrame
 {
+    private static void AddScrollContent(ScrollContainer scroll, Control content)
+    {
+        var inset = new MarginContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        var bar = scroll.GetVScrollBar();
+        void UpdateGutter() => inset.AddThemeConstantOverride("margin_right", bar.Visible ? 12 : 0);
+        scroll.AddChild(inset);
+        inset.AddChild(content);
+        bar.VisibilityChanged += UpdateGutter;
+        UpdateGutter();
+    }
+
     private void BuildWorkbenchSections()
     {
         Text(_text.Get("layout.context"), 15, ColumnInset, 0, true, heading: true).Size = new(RailContentWidth, 24);
@@ -24,11 +35,17 @@ internal sealed partial class QueryWorkbenchFrame
         Line(ColumnInset, PresetActionsTop - 42, RailContentWidth, 1);
     }
 
+    private bool Professional => _persistence.ProfessionalInterface;
+
+    internal void RefreshInterface() => Refresh(_language, _text);
+
     public void Refresh(string language, IUiTextProvider text)
     {
         using var observation = _editorInputs.Observe(_runtime);
         CloseModal();
         _language = language; _text = text;
+        _ancientEditor.Professional = _combatEditor.Professional = _eventEditor.Professional =
+            _actInformationEditor.Professional = _relicEditor.Professional = Professional;
         bool firstRefresh = !_restored;
         bool restoredDraft = false;
         if (firstRefresh)
@@ -53,7 +70,7 @@ internal sealed partial class QueryWorkbenchFrame
         }
         SyncSavedResults();
         foreach (var child in GetChildren())
-        { if (child != _objectPicker && child != _searchTooltipLayer && child != _neowEditor && child != _combatEditor && child != _shopEditor && child != _relicEditor && child != _ancientEditor && child != _eventEditor && child != _actInformationEditor && child != _transformationEditor) { RemoveChild(child); child.QueueFree(); } }
+        { if (child != _objectPicker && child != _searchTooltipLayer && child != _neowEditor && child != _combatEditor && child != _shopEditor && child != _relicEditor && child != _ancientEditor && child != _eventEditor && child != _actInformationEditor && child != _transformationEditor && child != _partyTransformations) { RemoveChild(child); child.QueueFree(); } }
         _domainButtons.Clear();
         _domainCountLabels.Clear();
         _researchIdeasPanel = null;
@@ -71,8 +88,8 @@ internal sealed partial class QueryWorkbenchFrame
         var back = _p.CompactButton(_text.Get("preset.title"), AuthoringHeaderHeight); back.Name = "OpenPresets";
         Place(back, ColumnInset, PresetActionsTop, presetWidth, AuthoringHeaderHeight);
         back.Pressed += OpenPresets;
-        var savePreset = _p.CompactButton(_language == "zh" ? "保存预设" : "Save", AuthoringHeaderHeight); savePreset.Name = "SavePreset";
-        SearchTooltip.Set(savePreset, _language == "zh" ? "保存当前条件为预设" : "Save current conditions as a preset");
+        var savePreset = _p.CompactButton(_text.Get("workbench.save"), AuthoringHeaderHeight); savePreset.Name = "SavePreset";
+        UiTooltip.Set(savePreset, _text.Get("workbench.presets.save_help"));
         Place(savePreset, ColumnInset + presetWidth + 8, PresetActionsTop, presetWidth, AuthoringHeaderHeight);
         savePreset.Pressed += () => OpenPresetSave(Components.SearchPresetSaveIntentKind.CreateCurrentQuery, "");
 
@@ -96,36 +113,35 @@ internal sealed partial class QueryWorkbenchFrame
             ("map", "query.domain.map"),
             ("relics", "query.domain.relics")
         ];
+        bool legacyFishing = !_multiplayer && HasFishingRodResearchDraft;
         var domainContent = new Control
         {
             Name = "SearchCategoryNavigation", SizeFlagsHorizontal = SizeFlags.ExpandFill,
-            CustomMinimumSize = new(0, domains.Length * DomainRowHeight + (!_multiplayer ? 2 * DomainRowHeight + 8 : 0)),
+            CustomMinimumSize = new(0, (domains.Length + (legacyFishing ? 2 : 1)) * DomainRowHeight + 8),
             MouseFilter = MouseFilterEnum.Pass
         };
-        _domainScroll.AddChild(domainContent);
+        AddScrollContent(_domainScroll, domainContent);
         for (int i = 0; i < domains.Length; i++)
             Domain(domainContent, domains[i].id, _text.Get(domains[i].key), i * DomainRowHeight);
-        if (!_multiplayer)
+        float compositeTop = domains.Length * DomainRowHeight + 8;
+        var separator = new WorkspaceDivider { Color = _p.Color(_p.Line) };
+        domainContent.AddChild(separator);
+        separator.SetAnchorsPreset(LayoutPreset.TopWide);
+        separator.OffsetTop = compositeTop - 6; separator.OffsetBottom = compositeTop - 5;
+        Domain(domainContent, "transform", _text.Get("query.domain.transform"), compositeTop);
+        if (legacyFishing)
         {
-            float compositeTop = domains.Length * DomainRowHeight + 8;
-            var separator = new ColorRect { Color = _p.Color(_p.Line), MouseFilter = MouseFilterEnum.Ignore };
-            domainContent.AddChild(separator);
-            separator.SetAnchorsPreset(LayoutPreset.TopWide);
-            separator.OffsetTop = compositeTop - 6; separator.OffsetBottom = compositeTop - 5;
-            Domain(domainContent, "transform", _text.Get("query.domain.transform"), compositeTop);
-            Domain(domainContent, ResearchIdeasDomain, _text.Get("query.ideas.title"), compositeTop + DomainRowHeight);
+            Domain(domainContent, ResearchIdeasDomain, _text.Get("query.ideas.fishing_rod.title"), compositeTop + DomainRowHeight);
             BuildResearchIdeas();
         }
         if (firstRefresh) RestoreUiPreferences();
 
         _currentDomain = Text(string.Empty, 14, CenterLeft + 12, CenterTop + 6, true);
         _currentDomain.Size = new Vector2(CenterWidth - 208, 28);
-        _clearCategory = new ClearConditionsButton(_text.Get("workflow.conditions.clear_category"));
-        _clearCategory.Name = "ClearCategoryConditions";
-        _clearCategory.Pressed += ClearCategoryConditions;
-        Place(_clearCategory, CenterLeft + CenterWidth - 184, CenterTop + 2, 176, 32);
-        _neowEditor.Position = new(CenterLeft + ColumnInset, CenterTop + WorkspaceLayout.HeaderHeight);
-        _neowEditor.Size = new(CenterWidth - ColumnInset * 2, DockTop - CenterTop - WorkspaceLayout.HeaderHeight - ColumnInset);
+        _clearCategory = new ClearConditionsButton("ClearCategoryConditions", ClearCategoryConditions, UndoClearConditions);
+        Place(_clearCategory, CenterLeft + CenterWidth - ColumnInset - SearchEditorGuide.ActionInset - SearchEditorGuide.ActionWidth,
+            EditorTop, SearchEditorGuide.ActionWidth, ConditionActionsHeight);
+        PositionDomainEditor(_neowEditor, research: false);
         _combatEditor.Position = _neowEditor.Position;
         _combatEditor.Size = _neowEditor.Size;
         _shopEditor.Position = _neowEditor.Position;
@@ -136,6 +152,8 @@ internal sealed partial class QueryWorkbenchFrame
         _eventEditor.Size = _neowEditor.Size;
         _transformationEditor.Position = _neowEditor.Position;
         _transformationEditor.Size = _neowEditor.Size;
+        _partyTransformations.Position = _neowEditor.Position;
+        _partyTransformations.Size = _neowEditor.Size;
         // Restore already bound every semantic context after importing the draft.
         // Preferences and final sizes above only select which controls to present.
         if (!restoredDraft) RefreshEditorContexts(render: false);
@@ -143,7 +161,6 @@ internal sealed partial class QueryWorkbenchFrame
         ApplyDomainSelection(_selectedDomain);
         UpdateDomainCounts();
 
-        BuildConditionActions();
         BuildProductionDock();
         RefreshRunConfiguration();
         RefreshCustomConditionControls();
@@ -151,7 +168,7 @@ internal sealed partial class QueryWorkbenchFrame
 
     private void Domain(Control parent, string id, string title, float y)
     {
-        var button = _p.CompactButton(title, DomainRowHeight - 4, _language == "zh" ? 18 : 16);
+        var button = _p.CompactButton(title, DomainRowHeight - 4, UiLanguages.Compact(_language) ? 18 : 16);
         SearchCategoryKey category = id switch
         {
             "neow" => SearchCategoryKey.Neow,
@@ -204,8 +221,6 @@ internal sealed partial class QueryWorkbenchFrame
                 MouseFilter = Control.MouseFilterEnum.Ignore
             });
         }
-        button.Disabled = _multiplayer && id == "transform";
-        if (button.Disabled) SearchTooltip.Set(button, _language == "zh" ? "多人不启用 T 复合变牌筛选" : "T aggregate filtering is outside multiplayer scope");
         button.Pressed += () =>
         {
             bool fromResults = _showResults;
@@ -217,10 +232,13 @@ internal sealed partial class QueryWorkbenchFrame
 
     private void SelectDomain(string id)
     {
-        if (!_multiplayer && id == "transform") RefreshTransformationContext();
-        if (!_multiplayer && id == "ancient")
+        if (OrdinarySearchUnavailable) return;
+        // Sources can change on other pages. Rebind on entry and let
+        // ApplyDomainSelection own the single visible render.
+        if (id == "transform") _renderedEditorDomains.Remove("transform");
+        if (id == "ancient")
         {
-            RefreshTransformationContext(render: false);
+            if (!_multiplayer) RefreshTransformationContext(render: false);
             _renderedEditorDomains.Remove("ancient");
         }
         ApplyDomainSelection(id);
@@ -229,7 +247,7 @@ internal sealed partial class QueryWorkbenchFrame
     private void ApplyDomainSelection(string id)
     {
         if (id == ResearchDomain && !ResearchVisible) id = _lastRegularDomain;
-        if (_multiplayer && id is ("transform" or ResearchIdeasDomain)) id = "neow";
+        if (_researchIdeasPanel is null && id == ResearchIdeasDomain) id = "neow";
         RenderEditorDomain(id);
         _selectedDomain = id;
         if (id != ResearchDomain) _lastRegularDomain = id;
@@ -267,24 +285,30 @@ internal sealed partial class QueryWorkbenchFrame
         }
         if (_currentDomain is not null)
         {
-            _currentDomain.Text = !_multiplayer ? "" : id switch
-            {
-                "boss" or "map" => _language == "zh" ? "全队共用条件" : "Shared party conditions",
-                "ancient" => _language == "zh" ? $"身份全队共用 · P{_seat + 1} 的选项" : $"Shared identities · P{_seat + 1}'s options",
-                "events" => _language == "zh" ? $"出现条件全队共用 · P{_seat + 1} 的结果" : $"Shared event queue · P{_seat + 1}’s results",
-                _ => _language == "zh" ? $"正在编辑 P{_seat + 1} 的条件" : $"Editing P{_seat + 1}'s conditions"
-            };
-            if (id == ResearchIdeasDomain) _currentDomain.Text = _text.Get("query.ideas.title");
+            _showingSharedRelics = _relicEditor.IsPartyChestPage;
+            _currentDomain.Text = _multiplayer ? PartyScopeCaption(id) : "";
+            if (id == ResearchIdeasDomain) _currentDomain.Text = _text.Get("query.ideas.fishing_rod.title");
             _currentDomain.Visible = !_showResults;
         }
         UpdateEditorVisibility();
         StyleResearchTabs();
         UpdateResearchNavigation();
+        UpdateConditionActions();
     }
+
+    private bool _showingSharedRelics;
+    private string PartyScopeCaption(string id) => id switch
+    {
+        "boss" or "map" => _text.Get("workbench.shared_party_conditions"),
+        "relics" when _relicEditor.IsPartyChestPage => _text.Get("workbench.shared_party_conditions"),
+        "ancient" => _text.Format("workbench.shared_identities_p_s_options", _seat + 1),
+        "events" => _text.Format("workbench.party.event_scope", _seat + 1),
+        _ => _text.Format("workbench.editing_p_s_conditions", _seat + 1)
+    };
 
     private void UpdateEditorVisibility()
     {
-        string id = _showResults ? "" : _selectedDomain;
+        string id = _showResults || OrdinarySearchUnavailable ? "" : _selectedDomain;
         _neowEditor.Visible = id == "neow";
         _combatEditor.Visible = id == "combat";
         _shopEditor.Visible = id == "shop";
@@ -293,7 +317,8 @@ internal sealed partial class QueryWorkbenchFrame
         _ancientEditor.Visible = id == "ancient" || editResearch && _researchPage == ResearchPage.Neow;
         _eventEditor.Visible = id == "events";
         _actInformationEditor.Visible = id is "boss" or "map" || editResearch && _researchPage != ResearchPage.Neow;
-        _transformationEditor.Visible = id == "transform";
+        _transformationEditor.Visible = !_multiplayer && id == "transform";
+        _partyTransformations.Visible = _multiplayer && id == "transform";
         if (_researchIdeasPanel is not null) _researchIdeasPanel.Visible = id == ResearchIdeasDomain;
         RefreshCustomConditionControls();
     }
@@ -305,7 +330,7 @@ internal sealed partial class QueryWorkbenchFrame
         return label;
     }
     private void Line(float x, float y, float width, float height)
-        => Place(new ColorRect { Color = _p.Color(_p.Line), MouseFilter = MouseFilterEnum.Ignore }, x, y, width, height);
+        => Place(new WorkspaceDivider { Color = _p.Color(_p.Line) }, x, y, width, height);
     private void Place(Control control, float x, float y, float width = 0, float height = 0)
     {
         AddChild(control); control.Position = new Vector2(x, y);

@@ -1,55 +1,76 @@
-using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Rewards;
 using RolltheSpire2.Core.Effects.Snapshots;
+using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Search.Semantics;
 
 namespace RolltheSpire2.Ui.Controls.Pickers;
 
-// Copies filter provenance from a caller-owned captured authority. It does not
-// choose legal candidates; each source supplies its existing candidate list.
-internal static class CardPickerMetadataCapture
+// A key may be offered by several captured pools. Keep one tile and all its
+// sources. This is an authoring view, never the ordered input to a roll.
+internal sealed record CardPickerMetadataCapture(
+    IReadOnlyDictionary<ModelKey, CardPickerCandidateMetadata> Metadata,
+    IReadOnlySet<ModelKey> MultiplayerOnly)
 {
-    public static IReadOnlyDictionary<ModelKey, CardPickerCandidateMetadata> FromAuthority(
-        NeowEffectAuthoritySnapshot authority,
-        ModelKey currentCharacter)
+    internal static CardPickerMetadataCapture FromAuthority(NeowEffectAuthoritySnapshot effects, ModelKey character,
+        IReadOnlyList<CharacterCardPoolSnapshot>? otherPools)
     {
-        var cards = new Dictionary<ModelKey, (NeowEffectCardSnapshot Card, HashSet<ModelKey> Characters)>(ModelKeyComparer.Instance);
-        HashSet<ModelKey> colorlessCards = (authority.ColorlessRewardPool ?? Array.Empty<NeowEffectCardSnapshot>())
-            .Select(card => card.CardKey).ToHashSet(ModelKeyComparer.Instance);
+        var builder = new Builder();
+        builder.Add(effects.CharacterRewardPool, character);
+        builder.Add(effects.TransformPool, character);
+        builder.Add(effects.ColorlessRewardPool, colorless: true);
+        // An effective draw may replace, rather than extend, the raw pool.
+        // Only the caller knows which sources this picker is displaying.
+        foreach (var pool in otherPools ?? []) builder.Add(pool.Cards, pool.CharacterKey);
+        return builder.Finish();
+    }
 
-        static void Add(
-            Dictionary<ModelKey, (NeowEffectCardSnapshot Card, HashSet<ModelKey> Characters)> output,
-            IEnumerable<NeowEffectCardSnapshot> source,
-            ModelKey? character)
+    // Reward-like openings (Draft and Sealed) and battle rewards read the
+    // named additional pools. All Star and Insanity do not request them.
+    internal static CardPickerMetadataCapture Rewards(NeowEffectAuthoritySnapshot effects,
+        ModelKey? character, bool multiplayer, CustomRunSearchConfig? modifiers = null, bool colorless = false)
+    {
+        IEnumerable<NeowEffectCardSnapshot> Eligible(IReadOnlyList<NeowEffectCardSnapshot>? cards) =>
+            CombatRewardPoolRules.Cards(cards ?? [], multiplayer);
+
+        var builder = new Builder();
+        if (colorless) builder.Add(Eligible(effects.ColorlessRewardPool), colorless: true);
+        else
         {
-            foreach (NeowEffectCardSnapshot card in source.Where(card => card.CardKey.IsValid))
+            builder.Add(Eligible(effects.CharacterRewardPool), character);
+            if (modifiers?.Has("CHARACTER_CARDS") == true)
+                foreach (var pool in (effects.OtherCharacterPools ?? []).Concat(effects.CustomCharacterCardPools ?? []))
+                    if (pool.CharacterKey != character && modifiers.Modifiers.Any(m =>
+                        m.Id == "CHARACTER_CARDS" && m.Character == pool.CharacterKey.Entry))
+                        builder.Add(Eligible(pool.Cards), pool.CharacterKey);
+        }
+        return builder.Finish();
+    }
+
+    private sealed class Builder
+    {
+        private readonly Dictionary<ModelKey, CardPickerCandidateMetadata> _cards = [];
+        private readonly HashSet<ModelKey> _multiplayerOnly = [];
+
+        internal void Add(IEnumerable<NeowEffectCardSnapshot>? cards, ModelKey? character = null, bool colorless = false)
+        {
+            if (cards is null) return;
+            foreach (var card in cards)
             {
-                if (!output.TryGetValue(card.CardKey, out var existing))
+                var key = card.CardKey;
+                if (!key.IsValid || key.Category != BaseGameModelKeys.Categories.Card) continue;
+                if (!_cards.TryGetValue(key, out var metadata))
                 {
-                    existing = (card, new HashSet<ModelKey>(ModelKeyComparer.Instance));
+                    metadata = new(key, [], card.Rarity, card.CardType);
+                    if (card.IsMultiplayerOnly) _multiplayerOnly.Add(key);
                 }
-                if (character.HasValue && character.Value.IsValid) existing.Characters.Add(character.Value);
-                output[card.CardKey] = existing;
+                else if (!card.IsMultiplayerOnly) _multiplayerOnly.Remove(key);
+                if (character is { IsValid: true } owner && !metadata.CharacterKeys.Contains(owner))
+                    metadata = metadata with { CharacterKeys = [..metadata.CharacterKeys, owner] };
+                if (colorless) metadata = metadata with { IsColorlessPoolMember = true };
+                _cards[key] = metadata;
             }
         }
 
-        Add(cards, authority.CharacterRewardPool ?? Array.Empty<NeowEffectCardSnapshot>(), currentCharacter);
-        Add(cards, authority.TransformPool ?? Array.Empty<NeowEffectCardSnapshot>(), currentCharacter);
-        Add(cards, authority.ColorlessRewardPool ?? Array.Empty<NeowEffectCardSnapshot>(), null);
-        foreach (var pool in (authority.OtherCharacterPools ?? []).Concat(authority.CustomCharacterCardPools ?? []))
-        {
-            Add(cards, pool.Cards, pool.CharacterKey);
-        }
-
-        return cards.ToDictionary(
-            pair => pair.Key,
-            pair => new CardPickerCandidateMetadata(
-                pair.Key,
-                pair.Value.Characters.OrderBy(key => key.Serialized, StringComparer.Ordinal).ToArray(),
-                pair.Value.Card.Rarity,
-                pair.Value.Card.CardType)
-            {
-                IsColorlessPoolMember = colorlessCards.Contains(pair.Key)
-            },
-            ModelKeyComparer.Instance);
+        internal CardPickerMetadataCapture Finish() => new(_cards, _multiplayerOnly);
     }
-
 }

@@ -30,6 +30,7 @@ internal sealed partial class SearchWorkspaceRuntime
         internal int DeliveryAttempts { get; set; }
         internal SearchStartContext? Start { get; init; }
         internal SearchResultAction? Source { get; init; }
+        internal bool UsedRecordedUnlocks { get; init; }
     }
 
     private readonly List<ManualCandidateValidation> _manualCandidateValidations = [];
@@ -52,9 +53,17 @@ internal sealed partial class SearchWorkspaceRuntime
         }
         var sourceDraft = store.Workspace.QueryHistory.FirstOrDefault(record => record.Id == action.HistoryId)?.Draft;
         var sourceEnvironment = SearchEnvironmentSignatureBuilder.Capture(runtime, sourceDraft?.Environment);
-        if (!store.TryManualValidationSource(seed, out var history, out _, out var issue, action.HistoryId, action.Pending, sourceEnvironment))
-            throw new InvalidOperationException(issue);
         var frozenPlan = action.ValidationPlan ?? action.Live?.Start.Plan;
+        bool usedRecordedUnlocks = false;
+        if (!store.TryManualValidationSource(seed, out var history, out var stored, out var issue, action.HistoryId, action.Pending, sourceEnvironment))
+        {
+            var restored = store.RestoreRecordedSoloValidation(runtime, history, stored, action, sourceEnvironment);
+            if (restored is null) throw new InvalidOperationException(issue);
+            (frozenPlan, sourceEnvironment) = restored.Value;
+            usedRecordedUnlocks = true;
+            if (!store.TryManualValidationSource(seed, out history, out _, out issue, action.HistoryId, action.Pending, sourceEnvironment))
+                throw new InvalidOperationException(issue);
+        }
         var plan = frozenPlan is { } live ? live with { RunOptions = live.RunOptions with { SkipExactValidation = false } }
             : SearchResultProjection.RebuildSavedValidationPlan(runtime, history, action.Result);
         if (!SearchWorkspace.ProvesManualValidationSource(history, action.Result, plan.Model.CompiledSearch))
@@ -77,17 +86,18 @@ internal sealed partial class SearchWorkspaceRuntime
                     $"seed={seed};query={plan.Model.CompiledSearch.SemanticFingerprint};attemptSnapshot={plan.SnapshotFingerprint}"); } catch { }
                 throw;
             }
-        }, tree, action, sourceEnvironment);
+        }, tree, action, sourceEnvironment, usedRecordedUnlocks);
     }
 
     internal ManualCandidateValidation TrackManualCandidateValidation(QueryHistoryEntry history,
         PersistedSearchResult original, PreparedSearch plan, Func<ProductionExactSearchResult> evaluate,
-        SceneTree? tree = null, SearchResultAction? action = null, SearchEnvironmentSignature? sourceEnvironment = null)
+        SceneTree? tree = null, SearchResultAction? action = null, SearchEnvironmentSignature? sourceEnvironment = null,
+        bool usedRecordedUnlocks = false)
     {
         var prepared = store.PrepareManualValidation(history, original, plan, action, sourceEnvironment);
         var task = Task.Run(evaluate);
         var operation = new ManualCandidateValidation(history, prepared.Original, plan, prepared.Continuation, task)
-            { Start = prepared.Start, Source = prepared.Action };
+            { Start = prepared.Start, Source = prepared.Action, UsedRecordedUnlocks = usedRecordedUnlocks };
         _manualCandidateValidations.Add(operation);
         _ = task.ContinueWith(completed => { _ = completed.Exception; }, CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
@@ -117,7 +127,8 @@ internal sealed partial class SearchWorkspaceRuntime
             catch (Exception exception) { store.RecordPresentationFailure(exception, "ManualValidationHandoff", operation.Original.Seed); }
             ProductionExactSearchResult? observation = operation.Result;
             PublishReceipt(new(operation.Original.Seed, operation.ObservationReceived, operation.Accepted, observation?.IsMatch == true,
-                observation?.Evaluation.Disposition, observation?.Evaluation.FailureCode ?? "", operation.Failure?.Message ?? ""));
+                observation?.Evaluation.Disposition, observation?.Evaluation.FailureCode ?? "", operation.Failure?.Message ?? "",
+                UsedRecordedUnlocks: operation.UsedRecordedUnlocks));
             if (operation.Accepted) _manualCandidateValidations.Remove(operation);
             else operation.NextDeliveryAttemptAt = now + (long)Math.Ceiling(SearchWorkspace.WorkspaceDebounceSeconds * Stopwatch.Frequency);
         }

@@ -30,7 +30,7 @@ internal sealed partial class EventSearchEditor
 
     public void AttachOverlay(Control shell)
     {
-        SearchTooltip.AttachScope(_queuePickerOverlay, this);
+        UiTooltip.AttachScope(_queuePickerOverlay, this);
         _queuePickerOverlay.Reparent(shell);
         _queuePickerOverlay.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
     }

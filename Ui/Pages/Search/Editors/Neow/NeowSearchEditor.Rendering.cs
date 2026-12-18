@@ -28,10 +28,9 @@ internal sealed partial class NeowSearchEditor
     {
         _presentation.Begin();
         SearchEditorViewport.ClearPage(_body); _body.Size = Size;
-        if (_removed > 0 || _allocationNotice.Length > 0)
+        if (_allocationNotice.Length > 0)
         {
-            _notice = Text(_body, _allocationNotice.Length > 0 ? _text.Get(_allocationNotice) :
-                _text.Format("query.neow.notice.removed_invalid", _removed), 4, Size.Y - 32, Size.X - 8, 17);
+            _notice = Text(_body, _text.Get(_allocationNotice), 4, Size.Y - 32, Size.X - 8, 17);
             _notice.ZIndex = 10;
         }
         var guide = FamilyGuide(_body, Size.X - 20);
@@ -41,12 +40,29 @@ internal sealed partial class NeowSearchEditor
     }
 
     private VBoxContainer FamilyGuide(Control host, float width) =>
-        SearchEditorGuide.Build(host, _p, width, _text.Get("query.neow.guide.title"),
-            string.Empty,
+        SearchEditorGuide.Build(_text, HintPreferences, host, _p, width, _text.Get("query.neow.guide.title"),
+            ResultTopic(),
             [_text.Get("query.neow.guide.usage"), _text.Get("query.neow.guide.pickup_order"),
+                _source == BaseGameModelKeys.Relics.NeowsBones ? _text.Get("hint.neow.pickup") : string.Empty,
                 _players == 1 ? _text.Get("query.neow.guide.choices") : string.Empty,
                 _text.Get("query.neow.guide.transform_scope")],
             _guideExpanded, () => { _guideExpanded = !_guideExpanded; RenderEditor(); }, () => GuideRequested?.Invoke());
+
+    private string? ResultTopic()
+    {
+        if (_source is not { } source) return null;
+        if (source == BaseGameModelKeys.Relics.NeowsBones)
+        {
+            if (HasCapsulePair || (HasTransformPair && _players == 1)) return "hint.neow.pair";
+            if (_bones.Any(child => NeowEffectCardRegistry.Get(child).Components.Any(c => c.SupportsOrderSelection)))
+                return "hint.neow.groups";
+            return "hint.neow.pickup";
+        }
+        if (source == BaseGameModelKeys.Relics.NewLeaf) return "hint.neow.new_leaf";
+        var components = NeowEffectCardRegistry.Get(source).Components;
+        if (components.Any(c => c.SupportsOrderSelection)) return "hint.neow.groups";
+        return components.Any(c => c.Unordered) ? "hint.neow.outputs" : null;
+    }
 
     // Retained research surface; not reachable from the current N editor.
     private void RenderResultOnlyPrototype()
@@ -111,7 +127,7 @@ internal sealed partial class NeowSearchEditor
                 b.Disabled = !selectedIdentity && (!IdentityAllowed(key) || (_source == bonesKey && _bones.Count >= 2));
                 b.Modulate = b.Disabled ? new Color(1f, 1f, 1f, 0.52f) : Colors.White;
                 Picture(b, key, 4, 4, 40);
-                SearchTooltip.Set(b, NameOf(key)); b.AccessibilityName = NameOf(key);
+                b.AccessibilityName = NameOf(key);
             }
             y += (int)Math.Ceiling(keys.Length / (double)identityColumns) * 52 + (random ? 8 : -4);
         }
@@ -129,10 +145,9 @@ internal sealed partial class NeowSearchEditor
             var order = ModeButton(results, _text.Get(_ordered ? "query.neow.pickup_order.ordered" : "query.neow.pickup_order.any"),
                 resultsWidth - 256, 0, 196, () => SetBonesOrder(!_ordered), _ordered);
             order.Disabled = _bones.Count != 2;
-            SearchTooltip.Set(order, _text.Get(_ordered ? "query.neow.pickup_order.ordered_tooltip" : "query.neow.pickup_order.any_tooltip"));
             var swap = Button(results, "⇄", resultsWidth - 48, 0, 40, SwapBonesOrder);
-            swap.AccessibilityName = _text.Get("common.swap");
-            SearchTooltip.Set(swap, swap.AccessibilityName);
+            swap.AccessibilityName = _text.Get("hint.neow.swap_pickup");
+            UiTooltip.Set(swap, swap.AccessibilityName);
             swap.Disabled = !_ordered || _bones.Count != 2;
 
             const float siblingGap = 20;
@@ -153,10 +168,8 @@ internal sealed partial class NeowSearchEditor
                     else SetCapsuleAllocation(value);
                     RenderAfterEdit();
                 }
-                var separate = ModeButton(results, _text.Get("query.neow.results.separate"), 104, 52, modeWidth, () => SelectAllocation(false), !joint);
-                SearchTooltip.Set(separate, _text.Get("query.neow.results.separate_tooltip"));
+                ModeButton(results, _text.Get("query.neow.results.separate"), 104, 52, modeWidth, () => SelectAllocation(false), !joint);
                 var combined = ModeButton(results, _text.Get("query.neow.results.combined"), 116 + modeWidth, 52, modeWidth, () => SelectAllocation(true), joint);
-                SearchTooltip.Set(combined, _text.Get("query.neow.results.combined_tooltip"));
                 combined.Disabled = HasTransformPair && _players != 1;
             }
             end = outputTop;
@@ -166,7 +179,7 @@ internal sealed partial class NeowSearchEditor
                 Text(results, _text.Format("query.neow.results.benefit", i + 1), x + 8, childTop, childWidth - 16, 14, true);
                 if (i >= _bones.Count)
                 {
-                    Text(results, _language == "zh" ? "不限 · 从左侧选择" : "Any · choose on the left", x + 8, childTop + 30, childWidth - 16, 16, true);
+                    Text(results, _text.Get("editor.any_choose_on_the_left"), x + 8, childTop + 30, childWidth - 16, 16, true);
                     continue;
                 }
                 var child = _bones[i];
@@ -236,9 +249,8 @@ internal sealed partial class NeowSearchEditor
             RenderAfterEdit();
         }, height: iconSize);
         header.AddThemeStyleboxOverride("normal", new StyleBoxEmpty());
-        SearchTooltip.Set(header, _text.Get("query.neow.results.clear_nested"));
         header.AccessibilityName = NameOf(source) + " · " + _text.Get("query.neow.results.clear_nested");
-        Picture(header, source, 0, 0, iconSize);
+        Picture(header, source, 0, 0, iconSize, _text.Get("query.neow.results.clear_nested"));
         Text(header, prefix + NameOf(source), iconSize + 12, (iconSize - 28) / 2, width - iconSize - 12, iconSize >= 40 ? 22 : 18);
     }
 
@@ -274,18 +286,19 @@ internal sealed partial class NeowSearchEditor
         int columns = Math.Max(1, (int)((width + 12) / (ResultObjectWidth + 12)));
         if (source == BaseGameModelKeys.Relics.ScrollBoxes)
         {
-            if (_catalog!.CharacterKey == BaseGameModelKeys.Characters.Defect)
+            if (_catalog!.SupportsTripleClaw || _draft.ScrollOffer == NeowSpecialOfferKind.ScrollBoxesTripleClaw)
             {
                 bool triple = _draft.ScrollOffer == NeowSpecialOfferKind.ScrollBoxesTripleClaw;
                 float modeWidth = (width - 12) / 2;
                 ModeButton(parent, _text.Get("query.neow.scroll.normal_bundle"), x, y, modeWidth,
                     () => { _draft.ScrollOffer = NeowSpecialOfferKind.None; RenderAfterEdit(); }, !triple);
-                Button(parent, _text.Get("query.neow.scroll.triple_claw"), x + modeWidth + 12, y, modeWidth,
+                var special = Button(parent, _text.Get("query.neow.scroll.triple_claw"), x + modeWidth + 12, y, modeWidth,
                     () => { _draft.ScrollOffer = NeowSpecialOfferKind.ScrollBoxesTripleClaw; RenderAfterEdit(); }, triple);
+                special.Disabled = !_catalog.SupportsTripleClaw;
                 y += 48;
                 if (triple)
                 {
-                    var claw = new ModelKey("CARD", "CLAW");
+                    var claw = BaseGameModelKeys.Cards.Claw;
                     for (int i = 0; i < 3; i++)
                     {
                         var view = new Panel { Position = new(x + i % columns * (ResultObjectWidth + 12), y + i / columns * (ResultObjectHeight + 12)),
@@ -310,26 +323,18 @@ internal sealed partial class NeowSearchEditor
             bool ordered = c.SupportsOrderSelection && _draft.KaleidoscopeOrder == KaleidoscopeGroupOrderMode.ExactOrder;
             if (c.SupportsOrderSelection)
             {
-                var order = ModeButton(parent, _text.Get(ordered ? "query.neow.generation_order.exact" : "query.neow.generation_order.any"), x, y, width - 52,
+                ModeButton(parent, _text.Get(ordered ? "query.neow.generation_order.exact" : "query.neow.generation_order.any"), x, y, width - 52,
                     () => { _draft.KaleidoscopeOrder = ordered ? KaleidoscopeGroupOrderMode.AnyOrder : KaleidoscopeGroupOrderMode.ExactOrder; RenderAfterEdit(); }, ordered);
-                SearchTooltip.Set(order, _text.Get(ordered ? "query.neow.generation_order.exact_tooltip" : "query.neow.generation_order.any_tooltip"));
                 var swap = Button(parent, "⇄", x + width - 40, y, 40,
                     () => { SwapKaleidoscopeTargets(); RenderAfterEdit(); });
-                swap.AccessibilityName = _text.Get("common.swap");
-                SearchTooltip.Set(swap, swap.AccessibilityName);
+                swap.AccessibilityName = _text.Get("hint.neow.swap_groups");
+                UiTooltip.Set(swap, swap.AccessibilityName);
                 swap.Disabled = !ordered;
                 y += 48;
             }
             string title = c.OutputKind.ToString() switch { "Relic" => _text.Get("object.relics"), "Potion" => _text.Get("object.potions"), _ => _text.Get("object.cards") };
             if (source == BaseGameModelKeys.Relics.NewLeaf) title = _text.Get("query.neow.results.new_leaf");
-            var heading = Text(parent, title, x, y, width, 18, true);
-            if (source == BaseGameModelKeys.Relics.NewLeaf)
-                SearchTooltip.Set(heading, _text.Get("query.neow.results.new_leaf_tooltip"));
-            else if (c.SupportsOrderSelection)
-                SearchTooltip.Set(heading, _text.Get("query.neow.results.offer_groups_tooltip"));
-            else if (c.Unordered)
-                SearchTooltip.Set(heading, _text.Get("query.neow.results.unordered_tooltip"));
-            heading.MouseFilter = MouseFilterEnum.Pass;
+            Text(parent, title, x, y, width, 18, true);
             y += 32;
             bool objectView = c.OutputKind is NeowStructuredOutputKind.Card or NeowStructuredOutputKind.Relic or NeowStructuredOutputKind.Potion;
             int slotColumns = objectView ? columns : width >= 440 ? 2 : 1;
@@ -473,9 +478,8 @@ internal sealed partial class NeowSearchEditor
             var key = sources[i];
             var b = Button(content, "", i % sourceColumns * stride, y + i / sourceColumns * 64, stride - 10,
                 () => { _bans.Add(key); RenderAfterEdit(); }, height: 54);
-            Picture(b, key, (stride - 52) / 2, 5, 42);
+            Picture(b, key, (stride - 52) / 2, 5, 42, _text.Format("query.neow.result_only.exclude_tooltip", NameOf(key)));
             b.AccessibilityName = _text.Format("query.neow.result_only.exclude_accessibility", NameOf(key));
-            SearchTooltip.Set(b, _text.Format("query.neow.result_only.exclude_tooltip", NameOf(key)));
         }
         if (sources.Length == 0)
         { Text(content, _text.Get("query.neow.result_only.no_sources"), 0, y, width, 17, true); y += 36; }

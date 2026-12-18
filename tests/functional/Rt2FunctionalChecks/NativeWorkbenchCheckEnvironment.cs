@@ -14,6 +14,24 @@ namespace RolltheSpire2.Tests.FastSearch;
 
 internal static class NativeWorkbenchCheckEnvironment
 {
+    internal static void RegisterCardScenes()
+    {
+        if (!Godot.ClassDB.ClassExists("SpineSprite") && OperatingSystem.IsWindows())
+        {
+            var pck = System.Environment.GetEnvironmentVariable("RT2_NATIVE_GAME_PCK")!;
+            var library = Path.Combine(Path.GetDirectoryName(pck)!, "libspine_godot.windows.template_release.x86_64.dll");
+            var extension = Path.Combine(Godot.OS.GetUserDataDir(), "workbench-spine.gdextension");
+            File.WriteAllText(extension, "[configuration]\nentry_symbol = \"spine_godot_library_init\"\ncompatibility_minimum = \"4.1\"\n[libraries]\nwindows.x86_64 = \"" + library.Replace('\\', '/') + "\"\n");
+            Godot.GDExtensionManager.LoadExtension(extension);
+        }
+        Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(typeof(MegaCrit.Sts2.Core.Nodes.Cards.NCard).Assembly);
+        // These checks bypass main-menu startup. Native cards in the pack can
+        // ship only a standalone beta portrait (for example MY_SHINIES).
+        if (!StartupPatchInstallation.Install(new HarmonyLib.Harmony("rt2.tests.workbench.portraits"),
+                "NativeCardPortraits", RolltheSpire2.Ui.Icons.NativeCardPortraits.Install))
+            throw new InvalidOperationException("NativeWorkbenchCheck.CardPortraitPatchUnavailable");
+    }
+
     internal static ModRuntimeSnapshot InitializeFromGamePack(string purpose, string fallbackVersion)
     {
         var pck = Environment.GetEnvironmentVariable("RT2_NATIVE_GAME_PCK");

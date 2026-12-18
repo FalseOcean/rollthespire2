@@ -1,3 +1,4 @@
+using RolltheSpire2.Presentation.Localization;
 using System.Reflection;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Core.Identity;
@@ -19,7 +20,7 @@ internal sealed class RuntimeGameContentNameResolver : IGameContentNameResolver
 
     private RuntimeGameContentNameResolver(string languageCode)
     {
-        LanguageCode = string.Equals(languageCode, "zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
+        LanguageCode = UiLanguages.Normalize(languageCode);
     }
 
     public string LanguageCode { get; }
@@ -41,9 +42,9 @@ internal sealed class RuntimeGameContentNameResolver : IGameContentNameResolver
             : "content-name-invalid-model-key";
         bool runtimeResolved = key.IsValid &&
             TryResolveRuntimeName(key, kind, out runtimeName, out evidence);
-        string resolved = GameContentNameResolutionPolicy.PreferRuntimeLocalizedName(
-            key,
-            runtimeResolved ? runtimeName : null);
+        // TryReadLocalizedName already validated the origin of the text. Rechecking
+        // its spelling alone would discard real localized titles such as TURBO.
+        string resolved = runtimeResolved ? runtimeName! : key.Serialized;
 
         _cache[cacheKey] = resolved;
         if (!runtimeResolved || SearchOperationalLogPolicy.VerboseTraceEnabled)
@@ -160,6 +161,14 @@ internal sealed class RuntimeGameContentNameResolver : IGameContentNameResolver
             if (property is not null && property.GetIndexParameters().Length == 0)
             {
                 object? value = SafeGet(() => property.GetValue(model));
+                if (name == "Title" && value is string title && title == key.Entry &&
+                    model is MegaCrit.Sts2.Core.Models.CardModel card &&
+                    SafeGet(() => card.TitleLocString.Exists() && card.TitleLocString.GetFormattedText() == title))
+                {
+                    displayName = title;
+                    source = "property:Title:confirmed-card-localization";
+                    return true;
+                }
                 if (TryConvertLocalizedValue(value, key, out displayName))
                 {
                     source = "property:" + name;

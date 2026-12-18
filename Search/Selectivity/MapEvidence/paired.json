@@ -1,0 +1,154 @@
+{
+  "schema": "RT2.Maps.1",
+  "exporter": "tests/functional/Rt2FunctionalChecks/PairedMapEvidenceChecks.cs",
+  "sampling": "Contiguous canonical ordinals, end exclusive. No hit selection. One row per seed, all three Acts paired.",
+  "scope": "Standard initial maps through the first Boss. Printed edges, no Hunter, Flight or Spoils Map.",
+  "encoding": "Brotli q9 lgwin22, 3 dictionaries of 11 four-bit Final metrics, sorted triples with prefix deltas, SHA256 trailer.",
+  "dimensions": [
+    "GuaranteedMonster",
+    "GuaranteedElite",
+    "GuaranteedRest",
+    "GuaranteedShop",
+    "GuaranteedUnknown",
+    "ForcedMonsterPrefix",
+    "ReachableMaxMonster",
+    "ReachableMaxElite",
+    "ReachableMaxRest",
+    "ReachableMaxShop",
+    "ReachableMaxUnknown"
+  ],
+  "files": [
+    {
+      "file": "113-sp-a0.paired.br",
+      "bytes": 168917,
+      "sha256": "852A04AC1BD1F1FF9FC96B5F7260E3C4B912842F8B340DA69B3D7287E56A33B6",
+      "rules": "Modern113",
+      "versions": [
+        "0.113.0",
+        "0.113.1",
+        "0.114.0",
+        "0.115.0"
+      ],
+      "source": "Core/Prediction/Maps/BoundedActMap.cs",
+      "sourceMethod": "VisibleSeedCandidateCodec.FormatOrdinal, Beta111Profile.ComputeRootSeed, ReplayRoot, EvaluateFinalScalars",
+      "players": [
+        1
+      ],
+      "swarming": false,
+      "begin": 0,
+      "endExclusive": 49152,
+      "seeds": 49152
+    },
+    {
+      "file": "113-sp-swarming.paired.br",
+      "bytes": 178081,
+      "sha256": "624A84F6B932AB21D3AF6A9B24C2AD971ED38BC3299284A5A814899F23A8CCBD",
+      "rules": "Modern113",
+      "versions": [
+        "0.113.0",
+        "0.113.1",
+        "0.114.0",
+        "0.115.0"
+      ],
+      "source": "Core/Prediction/Maps/BoundedActMap.cs",
+      "sourceMethod": "VisibleSeedCandidateCodec.FormatOrdinal, Beta111Profile.ComputeRootSeed, ReplayRoot, EvaluateFinalScalars",
+      "players": [
+        1
+      ],
+      "swarming": true,
+      "begin": 0,
+      "endExclusive": 49152,
+      "seeds": 49152
+    },
+    {
+      "file": "110-mp-a0.paired.br",
+      "bytes": 204863,
+      "sha256": "13B286C411A93858D685BDDE56BAC0641E26177DE25D1CC58CC6AC8750D3BF21",
+      "rules": "Modern110",
+      "versions": [
+        "0.111.0",
+        "0.111.1",
+        "0.112.0"
+      ],
+      "source": "manifest.json",
+      "sourceMethod": "MPS1 FinalSignatureBits from the three matching Act files",
+      "players": [
+        2,
+        3,
+        4
+      ],
+      "swarming": false,
+      "begin": 1146000000000,
+      "endExclusive": 1146000065536,
+      "seeds": 65536
+    },
+    {
+      "file": "113-mp-a0.paired.br",
+      "bytes": 159508,
+      "sha256": "9DFAD336FACECCB01C2727FA64BC1686A3CB3BFF81F17432A2DDF97D6AA5972A",
+      "rules": "Modern113",
+      "versions": [
+        "0.113.0",
+        "0.113.1",
+        "0.114.0",
+        "0.115.0"
+      ],
+      "source": "Core/Prediction/Maps/BoundedActMap.cs",
+      "sourceMethod": "VisibleSeedCandidateCodec.FormatOrdinal, Beta111Profile.ComputeRootSeed, ReplayRoot, EvaluateFinalScalars",
+      "players": [
+        2,
+        3,
+        4
+      ],
+      "swarming": false,
+      "begin": 0,
+      "endExclusive": 49152,
+      "seeds": 49152
+    },
+    {
+      "file": "110-mp-swarming.paired.br",
+      "bytes": 219566,
+      "sha256": "52F0110783E81E59C3B140722233D272A9F1257A279958237E536D526583956B",
+      "rules": "Modern110",
+      "versions": [
+        "0.111.0",
+        "0.111.1",
+        "0.112.0"
+      ],
+      "source": "manifest.json",
+      "sourceMethod": "MPS1 FinalSignatureBits from the three matching Act files",
+      "players": [
+        2,
+        3,
+        4
+      ],
+      "swarming": true,
+      "begin": 1146000000000,
+      "endExclusive": 1146000065536,
+      "seeds": 65536
+    },
+    {
+      "file": "113-mp-swarming.paired.br",
+      "bytes": 170496,
+      "sha256": "CFB44F9E79A9DF2E82BD24B8F7071D312C6B00F1244076B83DF2F7E5CC051AC3",
+      "rules": "Modern113",
+      "versions": [
+        "0.113.0",
+        "0.113.1",
+        "0.114.0",
+        "0.115.0"
+      ],
+      "source": "Core/Prediction/Maps/BoundedActMap.cs",
+      "sourceMethod": "VisibleSeedCandidateCodec.FormatOrdinal, Beta111Profile.ComputeRootSeed, ReplayRoot, EvaluateFinalScalars",
+      "players": [
+        2,
+        3,
+        4
+      ],
+      "swarming": true,
+      "begin": 0,
+      "endExclusive": 49152,
+      "seeds": 49152
+    }
+  ]
+}

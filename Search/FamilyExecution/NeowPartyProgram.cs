@@ -11,26 +11,36 @@ internal sealed record NeowPartyPlayer(RuntimeContextAuthoritySnapshot Authority
     ModelKeySetFilter[] RichGates, ModelKey[] RequiredOffers, NeowReplayPlan Offers,
     NeowReplayPlan[] Predicates, (ulong Any, ulong All, ulong Ban)[]? Gates)
 {
-    internal ulong? RequiredCurseMask { get; } = CompileCurseMask(Offers, Gates);
+    private readonly (ulong? Mask, bool Complete) _curse = CompileCurseGate(Offers, Predicates, Gates);
+    internal ulong? RequiredCurseMask => _curse.Mask;
+    internal bool OnlyObservesCurseOffer => _curse.Complete;
 
-    private static ulong? CompileCurseMask(NeowReplayPlan plan, (ulong Any, ulong All, ulong Ban)[]? gates)
+    private static (ulong?, bool) CompileCurseGate(NeowReplayPlan plan, NeowReplayPlan[] predicates,
+        (ulong Any, ulong All, ulong Ban)[]? gates)
     {
-        if (gates is null || !plan.Authority.IdentityAuthorityExact) return null;
+        if (gates is null || !plan.Authority.IdentityAuthorityExact) return default;
         ulong curses = 0;
         foreach (var id in plan.Authority.EligibleCurseRelicIds)
         {
-            if (NeowIdentityOfferFacts.IsPositiveCandidate(id)) return null;
+            if (NeowIdentityOfferFacts.IsPositiveCandidate(id)) return default;
             curses |= Beta110FastRelicCatalog.Bit(id);
         }
-        ulong allowed = curses;
+        ulong allowed = curses, mentioned = 0;
         foreach (var gate in gates)
         {
+            mentioned |= gate.Any | gate.All | gate.Ban;
             ulong all = gate.All & curses;
             if (all != 0) allowed &= System.Numerics.BitOperations.IsPow2(all) ? all : 0;
             if (gate.Any != 0 && (gate.Any & ~curses) == 0) allowed &= gate.Any;
             allowed &= ~gate.Ban;
         }
-        return allowed == curses ? null : allowed;
+        if (allowed == curses) return default;
+        foreach (var predicate in predicates)
+        {
+            mentioned |= predicate.TopAny | predicate.TopAll | predicate.TopBan | Beta110FastRelicCatalog.Bit(predicate.Selected);
+            if (predicate.Bones || predicate.RequireBones) mentioned |= Beta110FastRelicCatalog.Bit(Beta110FastRelicCatalog.NeowsBones);
+        }
+        return (allowed, !plan.Bones && (mentioned & ~curses) == 0);
     }
 }
 
@@ -39,6 +49,8 @@ internal sealed class NeowPartyProgram(NeowPartyPlayer[] players, NeowReplayPlan
     private readonly NeowPartyPlayer[] _cpuPlayers = players;
     private readonly NeowReplayPlan[] _cpuPlans = plans;
     private readonly bool _optimize = optimize;
+    internal int CurseOnlySlots { get; } = optimize ? players.Count(p => p.OnlyObservesCurseOffer) : 0;
+    internal bool FirstSlotCurseOnly { get; } = optimize && players.Length != 0 && players[0].OnlyObservesCurseOffer;
     internal bool UsesCurseGate { get; } = optimize && players.Any(player => player.RequiredCurseMask.HasValue);
     internal NeowCpuFourWayPreGate? FourWay { get; } = optimize && players.Length > 0 ? NeowCpuFourWayPreGate.TryCompileParty(players[0]) : null;
     internal double? FirstCurseReach { get; } = optimize && players.Length > 0 && players[0].RequiredCurseMask is { } allowed
@@ -56,6 +68,15 @@ internal sealed class NeowPartyProgram(NeowPartyPlayer[] players, NeowReplayPlan
             {
                 byte curse = NeowPartyReplay.ObserveCurse(root, player.Offers, out var rng);
                 if ((allowed & Beta110FastRelicCatalog.Bit(curse)) == 0) { observation = default; return false; }
+                if (player.OnlyObservesCurseOffer)
+                {
+                    // All gates were decided by this draw. Local predicates can
+                    // still inspect the curse or draw the actual Bones pair, but
+                    // none reads a positive slot or its private NEOW stream.
+                    const byte absent = Beta110FastRelicCatalog.InvalidId;
+                    observation = new(absent, absent, curse, absent, absent, default, true);
+                    return true;
+                }
                 observation = NeowPartyReplay.ObserveAfterCurse(root, player.Offers, curse, rng);
             }
             else observation = NeowPartyReplay.Observe(root, player.Offers);

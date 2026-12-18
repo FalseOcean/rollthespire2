@@ -24,6 +24,11 @@ public static class CardRewardRelicRules
     public static bool EggCanUpgrade(EffectCardType cardType, bool canUpgrade, string relicEntry) =>
         canUpgrade && EggCardType(relicEntry) == cardType;
 
+    // A generated option is not in the deck. Glam rejects statuses, curses
+    // and quests, and it cannot replace another enchantment.
+    internal static bool CanGlamOption(EffectCardType type, bool enchanted) =>
+        !enchanted && type is EffectCardType.Attack or EffectCardType.Skill or EffectCardType.Power;
+
     public static bool SilkenTressApplies(bool isCardReward, bool isUsed) => isCardReward && !isUsed;
 
     public static bool SilverCrucibleApplies(bool isCardReward, int timesUsed, int limit = SilverCrucibleRewardLimit) =>

@@ -63,6 +63,10 @@ internal sealed record RelicSequenceSearchUiCatalog(
     public bool TryResolveLane(ModelKey relicKey, out RelicSequenceKind lane) =>
         LaneByRelic.TryGetValue(relicKey, out lane);
 
+    internal static RelicSequenceSearchUiCatalog? FromSharedBag(WorldAuthoritySnapshot? world) =>
+        world is { CapturedProfileId: RuntimeProfileId.Beta111, Beta109Generation.HasExactPartyRoster: true }
+            ? FromModern(RuntimeProfileId.Beta111, world, shared: true) : null;
+
     private static RelicSequenceSearchUiCatalog FromLegacy(
         RuntimeProfileId profileId,
         WorldAuthoritySnapshot world)
@@ -103,17 +107,20 @@ internal sealed record RelicSequenceSearchUiCatalog(
 
     private static RelicSequenceSearchUiCatalog FromModern(
         RuntimeProfileId profileId,
-        WorldAuthoritySnapshot world)
+        WorldAuthoritySnapshot world, bool shared = false)
     {
         Beta109WorldGenerationSnapshot? modern = world.Beta109Generation;
-        if (modern is null || modern.PlayerRelicBuckets.Count == 0)
+        var buckets = shared ? modern?.SharedRelicBuckets : modern?.PlayerRelicBuckets;
+        if (modern is null || buckets is not { Count: > 0 })
         {
             return Empty(profileId, "relic-sequence-ui-modern-catalog-empty");
         }
 
         var lanes = NewLaneLists();
         var ordinaryShopCandidates = new List<ModelKey>();
-        foreach (Beta109RelicBucketSnapshot bucket in modern.PlayerRelicBuckets)
+        bool omitCandy = modern.RngSemantics == RngSemanticProfileId.Modern113 &&
+            StandardOpeningRelicEligibility.AllowsLastingCandy(world) == false;
+        foreach (Beta109RelicBucketSnapshot bucket in buckets)
         {
             if (!TryMapBucket(bucket.BucketId, out RelicSequenceKind lane))
             {
@@ -131,7 +138,8 @@ internal sealed record RelicSequenceSearchUiCatalog(
                         continue;
                     }
                     AddDistinct(lanes[lane], entry.RelicKey);
-                    if (lane != RelicSequenceKind.Shop && entry.IsAllowedInShops)
+                    if (lane != RelicSequenceKind.Shop && entry.IsAllowedInShops &&
+                        !(omitCandy && entry.RelicKey == StandardOpeningRelicEligibility.LastingCandy))
                         AddDistinct(ordinaryShopCandidates, entry.RelicKey);
                 }
             }
@@ -144,6 +152,9 @@ internal sealed record RelicSequenceSearchUiCatalog(
             }
         }
 
+        if (shared)
+            return Build(profileId, lanes, modern.SharedRelicPoolOrderExact && modern.RelicRarityAuthorityExact,
+                modern.RelicRarityAuthorityExact, "relic-sequence-ui-shared-bag");
         bool exact = modern.RelicInitializationExact &&
                      modern.SharedRelicPoolOrderExact &&
                      modern.CharacterRelicPoolOrderExact &&

@@ -15,7 +15,7 @@ internal static class PredictorShopReadRecordingChecks
     { if (!value) throw new InvalidOperationException(message); }
 
     private static PredictorRun Route(PredictorRun captured, PredictorCombatPendingCause? missing = null,
-        bool combatBeforeShop = false)
+        bool combatBeforeShop = false, string? relic = null, PredictorRelicBag? personalBag = null)
     {
         var context = captured.Context with
         {
@@ -29,7 +29,7 @@ internal static class PredictorShopReadRecordingChecks
         var map = captured.RouteMap(1) with { Points = points };
         var state = captured.Working with
         {
-            OpeningCompleted = true, Relics = [], GoldBudget = 1000,
+            OpeningCompleted = true, Relics = [], GoldBudget = 1000, PersonalBag = personalBag ?? captured.Working.PersonalBag,
             CardShopRemovalsUsed = 0, PotionSlots = [null, null],
             Position = new(1, 1, "shop-read:entry"), Maps = [new(1, map, [points[0].Position])],
             Visits = [new(1, points[0].Position, MapPointType.Ancient, PredictorRoomKind.Opening, null, 1)]
@@ -39,6 +39,7 @@ internal static class PredictorShopReadRecordingChecks
             Acts = state.Acts.SetItem(0, state.Acts[0] with
             { NormalEncounters = [new("ENCOUNTER", "FUZZY_WURM_CRAWLER_WEAK")], NormalCursor = 0 })
         };
+        if (relic != null) state = PredictorSettlementEffects.ObtainRelic(state, new("RELIC", relic));
         var run = new PredictorRun(context, state);
         run.SetRoute(1, points.Select(point => point.Position).ToImmutableArray());
         return run;
@@ -69,6 +70,71 @@ internal static class PredictorShopReadRecordingChecks
             fact.PropertyKey.EndsWith(selection, StringComparison.Ordinal) && fact.DisplayValue == action.ToString() && fact.Origin == origin);
         string prefix = input.PropertyKey[..^selection.Length];
         return facts.Single(fact => fact.PropertyKey == prefix + suffix);
+    }
+
+    internal static void CheckStockInputs(PredictorRun captured)
+    {
+        var baseline = Preview(Route(captured), []).Shop!.Offers;
+        foreach (var (domain, property) in new[]
+        {
+            (PredictorCombatDomain.RewardsRng, "rng.Rewards.state"),
+            (PredictorCombatDomain.ShopsRng, "rng.Shops.state"),
+            (PredictorCombatDomain.CardRarityOdds, "odds.cardRarity"),
+            (PredictorCombatDomain.Odds, "odds.potionDrop")
+        })
+        {
+            var missing = PredictorRouteCauseEvidence.CreateExplicit("ShopCheckMissingInput", "capture:shop",
+                domain, PredictorPendingReasonKind.MissingObservation, "Missing " + property, [property]);
+            var node = Preview(Route(captured, missing), []);
+            foreach (var offer in node.Shop!.Offers)
+            {
+                bool affected = domain switch
+                {
+                    PredictorCombatDomain.RewardsRng => !captured.Context.UsesNonCombatGeneration &&
+                        offer.Slot is < 5 or 7 or 8,
+                    PredictorCombatDomain.ShopsRng => offer.Kind != PredictorShopEntryKind.CardRemoval,
+                    PredictorCombatDomain.CardRarityOdds => offer.Kind == PredictorShopEntryKind.CharacterCard,
+                    _ => false
+                };
+                var proof = node.Diagnostics!.Results.Select(node.Diagnostics.Snapshot.Fact)
+                    .Single(f => f.PropertyKey == "result.shop.stockObservation." + offer.Slot);
+                Check(affected
+                    ? !offer.IsKnown && offer.PendingCauses.Any(c => c.Identity == missing.Identity)
+                    : offer.IsKnown && offer.Value == baseline[offer.Slot].Value &&
+                        !proof.AllReadFactIds.Any(id => node.Diagnostics.Snapshot.Fact(id).PropertyKey == property),
+                    $"Missing {property} disagrees with the inputs of slot {offer.Slot}");
+            }
+            if (domain == PredictorCombatDomain.RewardsRng)
+            {
+                bool modern = captured.Context.UsesNonCombatGeneration;
+                foreach (string? relic in new[] { null, "THE_COURIER" })
+                {
+                    var stock = Preview(Route(captured, relic: relic), []).Shop!.Offers;
+                    var buy = new PredictorPlannedShopAction(PredictorShopActionKind.Buy) { ExpectedOffer = stock[0].Value };
+                    var choice = Preview(Route(captured, missing, relic: relic), [buy]).Shop!;
+                    Check(choice.AppliedActions == (modern ? 1 : 0) &&
+                        (!modern || choice.Offers[0].Value?.Stocked == (relic != null)),
+                        "Authored purchase and Courier refill must follow the displayed stock's stream requirements.");
+                }
+                var forced = Preview(Route(captured, missing, relic: "LORDS_PARASOL", personalBag: PredictorRelicBag.Empty(false)), []);
+                Check(modern ? forced.Shop!.Offers.Take(7).All(o => o.Value?.Stocked == false)
+                        : forced.PendingCauses.Any(c => c.Code == "ShopAutomaticPurchasePending"),
+                    "Parasol must use the same versioned merchant inputs as an authored purchase.");
+                var noExclusive = captured.Working.PersonalBag with
+                { Buckets = captured.Working.PersonalBag.Buckets.Where(b => b.Rarity != "Shop").ToImmutableArray() };
+                var fallback = Preview(Route(captured, missing, personalBag: noExclusive), []);
+                Check(fallback.Shop!.Offers[9].IsKnown == modern,
+                    "An exhausted Shop bucket falls through to relics affected by the first two rolls.");
+                var onlyMembership = noExclusive with
+                { Buckets = noExclusive.Buckets.Add(new("Shop", [new("RELIC", "MEMBERSHIP_CARD")])) };
+                var courier = Preview(Route(captured, missing, relic: "THE_COURIER", personalBag: onlyMembership), []);
+                var exclusive = new PredictorPlannedShopAction(PredictorShopActionKind.Buy)
+                { ExpectedOffer = courier.Shop!.Offers[9].Value };
+                var refilled = Preview(Route(captured, missing, relic: "THE_COURIER", personalBag: onlyMembership), [exclusive]);
+                Check(refilled.Shop!.AppliedActions == 1 && refilled.Shop.Offers[9].IsKnown == modern,
+                    "An independent Shop relic can be bought, but a Courier refill rolls the new rarity.");
+            }
+        }
     }
 
     internal static void Run(PredictorRun captured)
@@ -103,17 +169,53 @@ internal static class PredictorShopReadRecordingChecks
         var removalOffer = baseline.Shop.Offers.Single(offer => offer.Kind == PredictorShopEntryKind.CardRemoval).Value!;
         var run = Route(captured);
         var target = run.Working.Deck.Select(run.Working.Card).First(card => card.Removable);
-        var removed = Preview(run,
+        ImmutableArray<PredictorPlannedShopAction> removal =
         [
             new(PredictorShopActionKind.BeginRemoval) { ExpectedOffer = removalOffer },
             new(PredictorShopActionKind.ChooseRemoval) { Card = new(target.Id, target.Key, target.FloorAdded) }
-        ]);
+        ];
+        var removed = Preview(run, removal);
         Check(removed.Shop!.AppliedActions == 2 &&
             Fact(removed, ".read.removal.target.identity", PredictorShopActionKind.ChooseRemoval).DisplayValue == target.Id + ":" + target.Key.Serialized + ":" + target.FloorAdded &&
             Fact(removed, ".read.removal.target.removable", PredictorShopActionKind.ChooseRemoval).DisplayValue == "True" &&
             Fact(removed, ".read.removal.quotedCost", PredictorShopActionKind.ChooseRemoval).DisplayValue == removalOffer.Cost.ToString(CultureInfo.InvariantCulture) &&
             Fact(removed, ".write.removal.selectedId", PredictorShopActionKind.ChooseRemoval).DisplayValue == target.Id.ToString(CultureInfo.InvariantCulture),
             "Actual removal did not record its specific target, qualification, and accepted quote.");
+
+        // A pending Bone Tea counter masks the aggregate relic state, but
+        // neither price hook reads that counter. Exercise charging both ways.
+        var counter = PredictorRouteCauseEvidence.CreateExplicit("FirstPlayerTurn", "capture:turn",
+            PredictorCombatDomain.Relics, PredictorPendingReasonKind.MissingObservation,
+            "Whether the first player turn occurred is unknown.", ["firstPlayerTurn"]);
+        var scopedBuy = Preview(Route(captured, counter, relic: "BONE_TEA"), [buy]);
+        var price = Fact(scopedBuy, ".read.slot." + card.Slot + ".cost");
+        Check(scopedBuy.Shop!.AppliedActions == 1 && price.DisplayValue == card.Cost.ToString(CultureInfo.InvariantCulture) &&
+            Fact(scopedBuy, ".write.gold.balance").DisplayValue == goldWrite.DisplayValue,
+            "An unrelated relic counter interrupted the purchase or changed the charge.");
+        foreach (string name in new[] { "membershipCard", "courier" })
+        {
+            var discount = Fact(scopedBuy, ".read.relics.shopDiscounts." + name);
+            Check(discount.DisplayValue == "False" && price.AllReadFactIds.Contains(discount.Id) &&
+                discount.AllReadFactIds.Select(scopedBuy.Diagnostics!.Snapshot.Fact).Any(f =>
+                    f.PropertyKey == "relics.orderedInventory" && f.Status == PredictorKnowledgeStatus.Unknown),
+                "The known price must retain its specific discount reads alongside the unresolved inventory.");
+        }
+        var scopedRemoval = Preview(Route(captured, counter, relic: "BONE_TEA"), removal);
+        Check(scopedRemoval.Shop!.AppliedActions == 2 &&
+            Fact(scopedRemoval, ".read.removal.quotedCost", PredictorShopActionKind.ChooseRemoval).DisplayValue ==
+                removalOffer.Cost.ToString(CultureInfo.InvariantCulture) &&
+            Fact(scopedRemoval, ".write.gold.balance", PredictorShopActionKind.ChooseRemoval).DisplayValue ==
+                (1000 - removalOffer.Cost).ToString(CultureInfo.InvariantCulture),
+            "The removal picker must charge the accepted quote despite an unrelated relic counter.");
+
+        var missingRelics = PredictorRouteCauseEvidence.CreateExplicit("ShopCheckMissingRelics", "capture:relics",
+            PredictorCombatDomain.Relics, PredictorPendingReasonKind.MissingObservation,
+            "Active discount relic membership is unknown.", ["relics.orderedInventory"]);
+        var blockedDiscount = Preview(Route(captured, missingRelics), [buy]);
+        var maskedCost = Fact(blockedDiscount, ".read.slot." + card.Slot + ".cost");
+        Check(blockedDiscount.Shop!.AppliedActions == 0 && maskedCost.DisplayValue == null &&
+            blockedDiscount.Diagnostics!.Snapshot.Explain(maskedCost.Id).Roots.Any(root => root.RootKey == missingRelics.Identity),
+            "Unresolved discount membership must mask the price and block the purchase with its original cause.");
 
         var missingGold = PredictorRouteCauseEvidence.CreateExplicit("ShopCheckMissingGold", "capture:gold",
             PredictorCombatDomain.Gold, PredictorPendingReasonKind.MissingObservation,

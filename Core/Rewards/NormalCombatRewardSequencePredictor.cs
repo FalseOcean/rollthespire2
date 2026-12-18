@@ -22,7 +22,6 @@ namespace RolltheSpire2.Core.Rewards;
 public static class NormalCombatRewardSequencePredictor
 {
     private const int CardsPerBattle = CombatRewardRelicRules.DefaultCardOptionCount;
-    private const float PotionOddsStep = 0.1f;
     private const string Beta109RewardAuditSha256 =
         "9e3dc19016f535609a5a751e9983523df9b262c1666a6b405ee4779cdcd906a4";
     private const string Beta110RewardAuditSha256 =
@@ -231,9 +230,12 @@ public static class NormalCombatRewardSequencePredictor
         if (prepared is not null) { cards = prepared.Cards; potions = prepared.Potions; }
         else (cards, potions) = BuildPoolInputs(effectAuthority, worldAuthority);
         string? cardPoolIssue = effectAuthority.CharacterRewardPool is null ? "MissingCharacterRewardPool"
-            : !effectAuthority.CharacterRewardPoolExact ? "CharacterRewardPoolAuthorityIncomplete"
+            : effectAuthority.RewardCardOptionsUnobserved ? "CardFactoryOptionsUnobserved"
+            : !CombatRewardPoolRules.HasCardIdentities(effectAuthority) ? "CharacterRewardPoolAuthorityIncomplete"
             : prepared is null ? ValidateCardPool(profile.ProfileId, cards) : null;
         string? potionPoolIssue = effectAuthority.PotionPool is null ? "MissingPotionPool"
+            : effectAuthority.PotionGap == PotionGenerationGap.Options ? UnknownPotionOptions
+            : effectAuthority.PotionOptionsUnobserved ? "PotionFactoryDrawsUnobserved"
             : !effectAuthority.PotionPoolExact ? "PotionPoolAuthorityIncomplete"
             : prepared is null ? ValidatePotionPool(potions) : null;
 
@@ -248,6 +250,9 @@ public static class NormalCombatRewardSequencePredictor
 
         ContinuationSelection continuationSelection = SelectContinuations(realContinuations, projectionRequest);
         OpeningRewardContinuation[] continuations = continuationSelection.Selected;
+        var starters = StartingCombatRewardRules.Capture(effectAuthority);
+        if (starters.Length != 0)
+            continuations = continuations.Select(route => StartingCombatRewardRules.IncludeHeld(route, starters)).ToArray();
         bool noEligibleSearchRewardRoute =
             projectionRequest.Scope == NormalCombatRewardProjectionScope.SearchExact &&
             continuations.Length == 0;
@@ -261,6 +266,7 @@ public static class NormalCombatRewardSequencePredictor
 
         string cardPoolFingerprint = prepared?.CardPoolFingerprint ?? BuildCardPoolFingerprint(cards);
         string potionPoolFingerprint = prepared?.PotionPoolFingerprint ?? BuildPotionPoolFingerprint(potions);
+        if (effectAuthority.PotionOptionsUnobserved) potionPoolFingerprint += ":" + effectAuthority.PotionGap;
         IGrouping<string, OpeningRewardContinuation>[] grouped = continuations
             .GroupBy(
                 continuation => continuation.RewardsRngState is null
@@ -397,6 +403,7 @@ public static class NormalCombatRewardSequencePredictor
                 new PredictionDiagnostic("reward-rng-stream", "player.rewards"),
                 new PredictionDiagnostic("reward-baseline-policy", NormalCombatRewardBaselinePolicy.OpeningRouteContinuationNoInterveningConsumers.ToString()),
                 new PredictionDiagnostic("reward-starting-act", act.ToString()),
+                new PredictionDiagnostic("reward-starting-biome", actKey.IsValid ? actKey.Serialized : "Unknown"),
                 new PredictionDiagnostic("reward-card-pool-count", cards.Count.ToString()),
                 new PredictionDiagnostic("reward-potion-pool-count", potions.Count.ToString()),
                 new PredictionDiagnostic("reward-projection-scope", projectionRequest.Scope.ToString()),
@@ -509,8 +516,8 @@ public static class NormalCombatRewardSequencePredictor
                     impactPlan.ForcePotionReward
                         ? "potion-drop-gate-forced-legacy"
                         : "potion-drop-gate");
-                potionDropped = impactPlan.ForcePotionReward || potionRoll < potionOdds;
-                potionOdds += potionDropped ? -PotionOddsStep : PotionOddsStep;
+                potionDropped = impactPlan.ForcePotionReward || PotionDropRules.Drops(potionRoll, potionOdds);
+                potionOdds = PotionDropRules.Advance(potionOdds, potionDropped);
             }
 
             int minGold = ascension >= 3 ? 7 : 10;
@@ -553,6 +560,10 @@ public static class NormalCombatRewardSequencePredictor
 
             var potionResult = ProjectPotion(profileId, rewards, trace, battleOrdinal, potionDropped,
                 potions, potionPoolIssue, out string? issue);
+            if (potionDropped && potionPoolIssue == UnknownPotionOptions &&
+                !conditionalAssumptions.Contains(NormalCombatRewardConditionalAssumption.SuccessfulStandardPotionDrawWithUnknownOptions))
+                conditionalAssumptions = [.. conditionalAssumptions,
+                    NormalCombatRewardConditionalAssumption.SuccessfulStandardPotionDrawWithUnknownOptions];
             issue ??= cardPoolIssue;
 
             var cardRewards = new List<NormalCombatRewardCardRewardResult>(
@@ -642,6 +653,8 @@ public static class NormalCombatRewardSequencePredictor
             Evidence(profileId, "route"));
     }
 
+    private const string UnknownPotionOptions = "PotionFactoryOptionsUnobserved";
+
     private static NormalCombatRewardPotionResult ProjectPotion(RuntimeProfileId profileId,
         Xoshiro256StarStar rewards, List<NormalCombatRewardRngTraceEntry> trace, int battleOrdinal, bool dropped,
         IReadOnlyList<NeowEffectPotionSnapshot> potions, string? poolIssue, out string? issue)
@@ -650,6 +663,17 @@ public static class NormalCombatRewardSequencePredictor
         if (!dropped)
             return new(false, null, null, PredictionPrecision.Partial, Evidence(profileId, "potion-none"));
 
+        // Conditional on a successful standard PotionReward. The factory takes
+        // a rarity draw and one NextItem from a nonempty lane. With an opaque
+        // option filter there is no trustworthy bound/index or item identity.
+        // This does not apply when the generator itself has been replaced.
+        if (poolIssue == UnknownPotionOptions)
+        {
+            var rolled = PotionRarityRules.RollWithUnknownOptions(rewards, out float roll);
+            trace.Add(new(trace.Count, battleOrdinal, "potion-rarity", "NextFloat", rewards.CallCount - 1, NumericResult: roll));
+            trace.Add(new(trace.Count, battleOrdinal, "potion-identity", "NextItem(unobserved)", rewards.CallCount));
+            return new(true, null, rolled, PredictionPrecision.Partial, Evidence(profileId, "potion-options-unobserved"));
+        }
         if (poolIssue is not null)
         {
             issue = poolIssue;
@@ -801,19 +825,16 @@ public static class NormalCombatRewardSequencePredictor
             : cards;
         var exclusions = candy && !eligibleCards.Any(c => !selectedThisReward.Contains(c.CardKey))
             ? new HashSet<ModelKey>() : selectedThisReward;
-        EffectCardRarity? selectedRarity = NextAvailableRarity(
+        var candidates = AvailableCards(
             rarityOutcome.Rarity,
             eligibleCards,
             exclusions);
-        if (selectedRarity is null)
+        if (candidates.Count == 0)
         {
             throw new InvalidOperationException(
                 $"CardRewardPoolExhausted:Battle{battleOrdinal}:Reward{rewardOrdinal}:Card{cardOrdinal}:{requiredCardType}");
         }
 
-        List<NeowEffectCardSnapshot> candidates = eligibleCards
-            .Where(card => card.Rarity == selectedRarity.Value && !exclusions.Contains(card.CardKey))
-            .ToList();
         NeowEffectCardSnapshot selectedCard = NextItem(
             rewards,
             candidates,
@@ -828,9 +849,12 @@ public static class NormalCombatRewardSequencePredictor
             trace,
             battleOrdinal,
             $"{stagePrefix}card-{cardOrdinal}{specialSuffix}-upgrade-roll");
-        float baseUpgradeOdds = CalculateBaseUpgradeOdds(selectedCard, act, ascension);
-        NormalCombatCardUpgradeState upgradeState =
-            selectedCard.CanUpgrade && upgradeRoll <= baseUpgradeOdds
+        decimal odds = CardUpgradeRules.Odds(selectedCard.Rarity, act, ascension);
+        // The draw is consumed even when the card's upgrade behavior is unavailable.
+        // Preserve identities and subsequent draws, including the other reward groups.
+        NormalCombatCardUpgradeState upgradeState = !selectedCard.BehaviorMetadataExact
+            ? NormalCombatCardUpgradeState.Unknown
+            : selectedCard.CanUpgrade && CardUpgradeRules.Passes(upgradeRoll, odds)
                 ? NormalCombatCardUpgradeState.Upgraded
                 : NormalCombatCardUpgradeState.NotUpgraded;
 
@@ -840,7 +864,7 @@ public static class NormalCombatRewardSequencePredictor
             selectedCard.Rarity,
             selectedCard.CanUpgrade,
             upgradeRoll,
-            baseUpgradeOdds,
+            selectedCard.CanUpgrade ? (float)odds : 0f,
             upgradeState,
             isFromCombat,
             PredictionPrecision.Partial,
@@ -867,7 +891,7 @@ public static class NormalCombatRewardSequencePredictor
             NormalCombatRewardCardResult card = cards[index];
             IReadOnlyList<RewardImpactSourceKey> eggSources =
                 impactPlan.ForcedUpgradeSources(card.CardType);
-            if (card.IsUpgradable && card.UpgradeState != NormalCombatCardUpgradeState.Upgraded && eggSources.Count > 0)
+            if (card.IsUpgradable && card.UpgradeState == NormalCombatCardUpgradeState.NotUpgraded && eggSources.Count > 0)
             {
                 cards[index] = card with
                 {
@@ -890,6 +914,7 @@ public static class NormalCombatRewardSequencePredictor
             for (int index = 0; index < cards.Count; index++)
             {
                 NormalCombatRewardCardResult card = cards[index];
+                if (!CardRewardRelicRules.CanGlamOption(card.CardType, card.Enchantments.Count > 0)) continue;
                 cards[index] = card with
                 {
                     Enchantments = MergeEnchantments(
@@ -922,7 +947,7 @@ public static class NormalCombatRewardSequencePredictor
             for (int index = 0; index < cards.Count; index++)
             {
                 NormalCombatRewardCardResult card = cards[index];
-                if (!card.IsUpgradable || card.UpgradeState == NormalCombatCardUpgradeState.Upgraded)
+                if (!card.IsUpgradable || card.UpgradeState != NormalCombatCardUpgradeState.NotUpgraded)
                 {
                     continue;
                 }
@@ -1225,10 +1250,16 @@ public static class NormalCombatRewardSequencePredictor
                 issue = "MissingModernStartingActAuthority";
                 return false;
             }
+            // This baseline starts in act one. Its upgrade roll reads CurrentActIndex,
+            // not the selected biome. Never infer a biome or a solo pool from missing evidence.
             if (!Beta109WorldSnapshotProjector.TryGetStartingAct(generation, rootHash, seedIdentity, out actKey))
             {
-                issue = "MissingSelectedActsForRewardProjection";
-                return false;
+                if (!generation.IsMultiplayerExact)
+                {
+                    issue = "MissingSelectedActsForRewardProjection";
+                    return false;
+                }
+                actKey = default;
             }
             act = 1;
             return true;
@@ -1262,20 +1293,14 @@ public static class NormalCombatRewardSequencePredictor
     }
 
     internal static (IReadOnlyList<NeowEffectCardSnapshot> Cards, IReadOnlyList<NeowEffectPotionSnapshot> Potions)
-        BuildPoolInputs(NeowEffectAuthoritySnapshot authority, WorldAuthoritySnapshot? worldAuthority)
+        BuildPoolInputs(NeowEffectAuthoritySnapshot authority, WorldAuthoritySnapshot? worldAuthority) =>
+        BuildPoolInputs(authority, worldAuthority?.Beta109Generation?.IsMultiplayer == true);
+
+    internal static (IReadOnlyList<NeowEffectCardSnapshot> Cards, IReadOnlyList<NeowEffectPotionSnapshot> Potions)
+        BuildPoolInputs(NeowEffectAuthoritySnapshot authority, bool multiplayer)
     {
-        // Post-combat reward-pool membership is distinct from the combat-only
-        // CanBeGeneratedInCombat filter. Keep original ordering and duplicates.
-        return ((authority.CharacterRewardPool ?? [])
-            .Where(card => worldAuthority?.Beta109Generation?.IsMultiplayer == true || !card.IsMultiplayerOnly)
-            .Where(card => card.EligibleForPostCombatRewardByPoolMembership)
-            .Where(card => card.IsUnlockedInCapturedPool)
-            .Where(card => card.Rarity is EffectCardRarity.Common or EffectCardRarity.Uncommon or EffectCardRarity.Rare)
-            .OrderBy(card => card.PoolOrder).ToList(),
-            (authority.PotionPool ?? [])
-            .Where(potion => worldAuthority?.Beta109Generation?.IsMultiplayer == true || !potion.IsMultiplayerOnly)
-            .Where(potion => potion.Rarity is EffectPotionRarity.Common or EffectPotionRarity.Uncommon or EffectPotionRarity.Rare)
-            .OrderBy(potion => potion.PoolOrder).ToList());
+        return (CombatRewardPoolRules.Cards(authority.CharacterRewardPool ?? [], multiplayer).ToList(),
+            CombatRewardPoolRules.Potions(authority.PotionPool ?? [], multiplayer).ToList());
     }
 
     internal static string BuildCardPoolFingerprint(IEnumerable<NeowEffectCardSnapshot> cards) =>
@@ -1293,7 +1318,7 @@ public static class NormalCombatRewardSequencePredictor
         IReadOnlyList<NeowEffectPotionSnapshot> potions) =>
         ValidateCardPool(profileId, cards) ?? ValidatePotionPool(potions);
 
-    private static string? ValidateCardPool(RuntimeProfileId profileId, IReadOnlyList<NeowEffectCardSnapshot> cards)
+    internal static string? ValidateCardPool(RuntimeProfileId profileId, IReadOnlyList<NeowEffectCardSnapshot> cards)
     {
         if (cards.Count == 0) return "CharacterRewardPoolEmpty";
         if (RuntimeProfilePolicies.UsesBeta110SharedAlgorithms(profileId) &&
@@ -1309,10 +1334,10 @@ public static class NormalCombatRewardSequencePredictor
         return null;
     }
 
-    private static string? ValidatePotionPool(IReadOnlyList<NeowEffectPotionSnapshot> potions)
+    internal static string? ValidatePotionPool(IReadOnlyList<NeowEffectPotionSnapshot> potions)
     {
-        if (potions.Select(potion => potion.PotionKey).Distinct().Count() != potions.Count)
-            return "PotionPoolContainsDuplicateModelKeys";
+        if (potions.GroupBy(p => p.PotionKey).Any(group => group.Any(p => p.Rarity != group.First().Rarity)))
+            return "PotionPoolInconsistentRarity";
         if (potions.Select(potion => potion.PoolOrder).Distinct().Count() != potions.Count)
             return "PotionPoolContainsDuplicatePoolOrder";
         return null;
@@ -1336,34 +1361,21 @@ public static class NormalCombatRewardSequencePredictor
             currentOffset);
     }
 
-    private static EffectCardRarity? NextAvailableRarity(
+    private static IReadOnlyList<NeowEffectCardSnapshot> AvailableCards(
         EffectCardRarity rolled,
         IReadOnlyList<NeowEffectCardSnapshot> cards,
-        IReadOnlySet<ModelKey> selected)
+        HashSet<ModelKey> selected)
     {
         EffectCardRarity current = rolled;
         for (int attempt = 0; attempt < 3; attempt++)
         {
-            if (cards.Any(card => card.Rarity == current && !selected.Contains(card.CardKey))) return current;
-            current = current switch
-            {
-                EffectCardRarity.Common => EffectCardRarity.Uncommon,
-                EffectCardRarity.Uncommon => EffectCardRarity.Rare,
-                _ => EffectCardRarity.Common
-            };
+            var available = cards is PreparedCombatCardPool prepared
+                ? prepared.Available(current, selected)
+                : cards.Where(card => card.Rarity == current && !selected.Contains(card.CardKey)).ToList();
+            if (available.Count > 0) return available;
+            current = CardRarityRules.NextEncounterRarity(current);
         }
-        return null;
-    }
-
-    private static float CalculateBaseUpgradeOdds(
-        NeowEffectCardSnapshot card,
-        int act,
-        int ascension)
-    {
-        if (!card.CanUpgrade || card.Rarity == EffectCardRarity.Rare) return 0f;
-        int currentActIndex = Math.Max(0, act - 1);
-        float scaling = ascension >= 7 ? 0.125f : 0.25f;
-        return currentActIndex * scaling;
+        return [];
     }
 
     private static float NextFloat(

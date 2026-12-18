@@ -103,7 +103,7 @@ internal static class CombatPotionDropForecast
                 if (relic is DingyRug or PrismaticGem) options = relic.ModifyCardRewardCreationOptions(player, options);
             foreach (var modifier in run.Modifiers.OfType<CharacterCards>())
                 options = modifier.ModifyCardRewardCreationOptions(player, options);
-            var pool = options.GetPossibleCards(player).Where(c => c.IsAllowedInRun(run)).Distinct().ToList();
+            var pool = CardFactoryPools.ForRun(run, options.GetPossibleCards(player)).Distinct().ToList();
             var choices = new List<CardModel>(3);
             for (int i = 0; i < 3; i++)
             {

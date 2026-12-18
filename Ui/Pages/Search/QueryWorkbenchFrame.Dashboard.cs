@@ -9,23 +9,44 @@ namespace RolltheSpire2.Ui.Pages.Search;
 internal sealed partial class QueryWorkbenchFrame
 {
     private sealed record FamilyEntry(string Id,string Title,double? Probability,string Speed,string Detail,string Source = "",bool JointlyAttributed = false,
-        string ProbabilityNote = "");
+        string ProbabilityNote = "", CompiledSearch? MapThresholdSource = null, bool ExecutionOnly = false, string StageNote = "", ConditionLine[]? Lines = null);
     private readonly List<FamilyEntry> _familyEntries=[];
-    private VBoxContainer? _familyRows, _estimateContent;
+    private VBoxContainer? _conditionReadings, _familyRows, _estimateContent, _executionReadings;
+    private Control? _estimateStatistics;
     private GridContainer? _liveReadings;
     private Label? _liveReadingsHeading;
     private string FamilyTitle(string id) => _text.Get(id switch
     {
+        "U" => "query.event.unknown.title",
+        "Treasure" => "workflow.source.treasure",
         "N/R" => "workflow.family.nr_joint",
         RolltheSpire2.Search.FamilyExecution.CustomOpeningCardFilter.Id => "query.custom.opening_cards",
         MerchantRelicCondition.Domain => "query.shop.ordinary.title",
+        MerchantPotionCondition.Domain => "query.shop.potions.title",
         FishingRodDrawResearch.Id => "query.ideas.fishing_rod.title",
         _ => "workflow.family." + id.ToLowerInvariant()
     });
-    private static string DashboardRarity(double? probability)=>Rarity(probability);
-    private readonly Label?[] _expectationValues = new Label?[3];
+    private Label? _combinedEstimate;
+
+    private void UpdateCombinedEstimate()
+    {
+        if (_combinedEstimate is null) return;
+        var total = _shownEstimate?.Probability;
+        var known = _shownEstimate?.Known;
+        bool partial = total is null && known.HasValue;
+        int conditions = _familyEntries.Count(x => !x.ExecutionOnly);
+        MainPanelTheme.SetColor(_combinedEstimate, "font_color", partial ? "D99783" : _p.Active);
+        _combinedEstimate.Visible = partial || total.HasValue && (conditions > 1 ||
+            conditions == 1 && !_familyEntries.Any(x => !x.ExecutionOnly && x.Probability == total));
+        _combinedEstimate.Text = (total ?? known) is { } value
+            ? _text.Format(partial ? "workflow.combined_partial" : "workflow.combined", Rarity(value, _language))
+            : "";
+    }
+
+    private readonly Label?[] _expectationValues = new Label?[2];
     private Label? _expectationNote, _familyHeading;
     private string _expectationContext = "";
+    private (double? Time, double? Probability, double? Rate, double? Known, string Note, bool Empty)? _shownEstimate;
 
     private void BuildSearchSidebar()
     {
@@ -55,6 +76,13 @@ internal sealed partial class QueryWorkbenchFrame
             unavailable.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             sidebar.AddChild(unavailable);
         }
+        var environment = ContextOptions(0, 0, 144);
+        environment.Reparent(sidebar, false);
+        environment.Name = "RunSearchEnvironment";
+        environment.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        environment.CustomMinimumSize = new(0, 38);
+        Components.SeedSearchEnvironmentControls.Bind(environment, _persistence, _text);
+
         var settingsScroll = new ScrollContainer { Name = "SearchOptionsScroll", Visible = false, FollowFocus = true,
             HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         sidebar.AddChild(settingsScroll);
@@ -64,7 +92,7 @@ internal sealed partial class QueryWorkbenchFrame
         style.ContentMarginLeft = style.ContentMarginRight = 12;
         style.ContentMarginTop = style.ContentMarginBottom = 10;
         card.AddThemeStyleboxOverride("panel", style);
-        settingsScroll.AddChild(card);
+        AddScrollContent(settingsScroll, card);
         var settings = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         settings.AddThemeConstantOverride("separation", 10);
         card.AddChild(settings);
@@ -110,42 +138,67 @@ internal sealed partial class QueryWorkbenchFrame
         _sidebarSettingsEntry = settingsEntry;
         if (settingsWereOpen) settingsEntry.ButtonPressed = true;
         var sidebarContent = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        sidebarContent.AddThemeConstantOverride("separation", 16); scroll.AddChild(sidebarContent);
+        sidebarContent.AddThemeConstantOverride("separation", 16); AddScrollContent(scroll, sidebarContent);
+        _conditionReadings = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _conditionReadings.AddThemeConstantOverride("separation", 10);
+        sidebarContent.AddChild(_conditionReadings);
+        _familyHeading = _p.Label(_text.Get("workflow.current_conditions"), 18, heading: true);
+        var conditionsHeader = new HBoxContainer { Name = "CurrentConditionsHeader" };
+        _conditionReadings.AddChild(conditionsHeader);
+        _familyHeading.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _familyHeading.VerticalAlignment = VerticalAlignment.Center;
+        conditionsHeader.AddChild(_familyHeading);
+        _clearConditions = new ClearConditionsButton("ClearAllConditions", ClearAllConditions, UndoClearConditions)
+        {
+            CustomMinimumSize = new(96, ConditionActionsHeight)
+        };
+        conditionsHeader.AddChild(_clearConditions);
+        UpdateConditionActions();
+        _familyRows = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _familyRows.AddThemeConstantOverride("separation", 14);
+        _combinedEstimate = _p.Label("", 20, heading: true);
+        _combinedEstimate.Name = "CombinedProbability";
+        _combinedEstimate.HorizontalAlignment = HorizontalAlignment.Left;
+        _combinedEstimate.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _conditionReadings.AddChild(_combinedEstimate);
+        _conditionReadings.AddChild(_familyRows);
         sidebarContent.AddChild(new RolltheSpire2.Ui.Components.GpuInitializationPanel(_language, () => HasActiveSearch, compact: true));
-        var content = new VBoxContainer { Name = "SearchEstimateContent", SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        var content = new VBoxContainer { Name = "SearchEstimateContent", Visible = Professional, SizeFlagsHorizontal = SizeFlags.ExpandFill };
         content.AddThemeConstantOverride("separation", 16); sidebarContent.AddChild(content); _estimateContent = content;
-        content.AddChild(_p.Label(_text.Get("layout.estimates"), 17, heading: true));
         var statistics = new PanelContainer { Name = "SearchEstimateStatistics" };
         var statisticsStyle = _p.ContentBox(0);
         statisticsStyle.ContentMarginLeft = statisticsStyle.ContentMarginRight = 12;
         statisticsStyle.ContentMarginTop = statisticsStyle.ContentMarginBottom = 12;
-        statistics.AddThemeStyleboxOverride("panel", statisticsStyle); content.AddChild(statistics);
-        var values = new VBoxContainer(); values.AddThemeConstantOverride("separation", 10); statistics.AddChild(values);
+        statistics.AddThemeStyleboxOverride("panel", statisticsStyle); sidebar.AddChild(statistics);
+        sidebar.MoveChild(statistics, scroll.GetIndex());
+        _estimateStatistics = statistics;
+        statistics.Visible = !_showResults && !settingsEntry.ButtonPressed;
+        settingsEntry.Toggled += open => statistics.Visible = !open && !_showResults;
         var secondaryValues = new HBoxContainer(); secondaryValues.AddThemeConstantOverride("separation", 12);
-        string[] keys = ["workflow.total_rarity", "workflow.expected_speed", "workflow.eta"];
+        string[] keys = ["workflow.expected_speed", "workflow.eta"];
         for (int i = 0; i < keys.Length; i++)
         {
             var row = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
             row.AddThemeConstantOverride("separation", 3);
-            if (i == 0) values.AddChild(row); else secondaryValues.AddChild(row);
+            secondaryValues.AddChild(row);
             var caption = _p.Label(_text.Get(keys[i]), 14, true);
             caption.SizeFlagsHorizontal = SizeFlags.ExpandFill; caption.VerticalAlignment = VerticalAlignment.Center;
             caption.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            SearchTooltip.Set(caption, _text.Get(keys[i] + "_hint")); caption.MouseFilter = MouseFilterEnum.Pass; row.AddChild(caption);
-            var value = _p.Label("—", i == 0 ? 26 : 18);
-            value.Name = "SearchEstimateValue" + i;
+            UiTooltip.Set(caption, _text.Get(keys[i] + "_hint")); caption.MouseFilter = MouseFilterEnum.Pass; row.AddChild(caption);
+            var value = _p.Label("—", 18);
+            value.Name = "SearchEstimateValue" + (i + 1);
             value.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             value.VerticalAlignment = VerticalAlignment.Center;
             value.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             row.AddChild(value); _expectationValues[i] = value;
         }
-        values.AddChild(secondaryValues);
+        statistics.AddChild(secondaryValues);
         _expectationNote = _p.Label("", 14, true); _expectationNote.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        _expectationNote.SizeFlagsHorizontal = SizeFlags.ExpandFill; content.AddChild(_expectationNote);
-        _familyHeading = _p.Label(_text.Get("workflow.family_estimates"), 17);
-        content.AddChild(_familyHeading);
-        _familyRows=new VBoxContainer {SizeFlagsHorizontal=SizeFlags.ExpandFill};
-        _familyRows.AddThemeConstantOverride("separation",14);content.AddChild(_familyRows);
+        _expectationNote.SizeFlagsHorizontal = SizeFlags.ExpandFill; _conditionReadings.AddChild(_expectationNote);
+        _executionReadings = new VBoxContainer { Name = "ExecutionReadings" };
+        _executionReadings.AddThemeConstantOverride("separation", 10);
+        content.AddChild(_executionReadings);
+        _shownEstimate = null;
         PresentExpectations(null, null, null);
         RenderFamilyDashboard();
         UpdateResultNavigation();
@@ -153,47 +206,45 @@ internal sealed partial class QueryWorkbenchFrame
 
     private string OverallRarity(double? probability, double? known)
     {
-        if (probability.HasValue) return Rarity(probability);
+        if (probability.HasValue) return Rarity(probability, _language);
         string unknown = _text.Get("coverage.unknown");
-        return known.HasValue ? Rarity(known) + " + " + unknown : unknown;
+        return known.HasValue ? Rarity(known, _language) + " + " + unknown : unknown;
     }
 
     private void PresentExpectations(double? time, double? probability, double? rate, double? known = null)
     {
         if (_showResults ? _persistence.ResultBatch?.Start?.Plan.RunOptions.SkipExactValidation == true : _persistence.Preferences.SkipExactValidation)
         { time = null; rate = null; }
-        string[] values = [OverallRarity(probability, known), Rate(rate), Duration(time)];
+        bool empty = !_showResults && !_familyEntries.Any(entry => !entry.ExecutionOnly);
+        var next = (time, probability, rate, known, _expectationContext, empty);
+        if (_shownEstimate == next) return;
+        string[] values = empty ? ["—", "—"] : [Rate(rate), AverageText(time, probability, rate,
+            _persistence.Preferences.SkipExactValidation, false)];
         for (int i = 0; i < values.Length; i++)
             if (_expectationValues[i] is { } label) label.Text = values[i];
         if (_expectationNote is not null)
         { _expectationNote.Text = _expectationContext; _expectationNote.Visible = _expectationContext.Length > 0; }
+        _shownEstimate = next;
+        UpdateCombinedEstimate();
     }
     private void RenderFamilyDashboard()
     {
         if(_familyRows is null) return;
-        foreach(var child in _familyRows.GetChildren()){_familyRows.RemoveChild(child);child.QueueFree();}
+        UpdateCombinedEstimate();
+        foreach (var parent in new[] { _familyRows, _executionReadings! })
+            foreach (var child in parent.GetChildren()) { parent.RemoveChild(child); child.QueueFree(); }
         if(_draftCompileIssue.Length>0) {
             var issue=_p.Label(_draftCompileIssue,14,true);issue.AutowrapMode=TextServer.AutowrapMode.WordSmart;
             issue.SizeFlagsHorizontal=SizeFlags.ExpandFill;_familyRows.AddChild(issue);
         }
-        if (_familyEntries.Count == 0 && _draftCompileIssue.Length == 0)
+        if (!_probabilityPending && !_familyEntries.Any(entry => !entry.ExecutionOnly) && _draftCompileIssue.Length == 0)
         {
-            var empty = _p.Label(_probabilityPending
-                ? (_language == "zh" ? "正在更新条件估算…" : "Updating condition estimates…")
-                : _text.Get("workflow.conditions.empty"), 15, true);
+            var empty = _p.Label(_text.Get("workflow.conditions.empty"), 15, true);
             empty.AutowrapMode = TextServer.AutowrapMode.WordSmart; _familyRows.AddChild(empty);
         }
-        var order = _showResults && _runEta is { } run
-            ? run.Plan.ExecutionOrderUnits.Select(FamilyExecutionCoordinator.FamilyOrderKey)
-            : _plannedFamilyOrder;
-        var ranks = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (string unit in order)
+        foreach (var entry in _familyEntries)
         {
-            int position = ranks.Count;
-            foreach (string family in unit.Split('+')) ranks.TryAdd(family.Split('.')[0], position);
-        }
-        foreach(var entry in _familyEntries.OrderBy(e => e.Id.Split('/').Min(id => ranks.GetValueOrDefault(id, int.MaxValue))))
-        {
+            if (entry.ExecutionOnly && !Professional) continue;
             var row = new VBoxContainer
             {
                 Name = "ConditionEstimate_" + entry.Id.Replace('/', '_'),
@@ -202,42 +253,82 @@ internal sealed partial class QueryWorkbenchFrame
                 MouseFilter = MouseFilterEnum.Ignore
             };
             row.AddThemeConstantOverride("separation", 4);
-            _familyRows.AddChild(row);
-            var title = _p.Label(entry.Title, 17);
-            title.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-            title.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            title.VerticalAlignment = VerticalAlignment.Center;
-            title.MouseFilter = MouseFilterEnum.Ignore; row.AddChild(title);
-            // One reading line: probability is primary, the measured backend rate secondary.
-            // Both can wrap within their own width; neither steals width from the family name.
-            var reading = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
-            reading.AddThemeConstantOverride("separation", 12); row.AddChild(reading);
-            bool undisplayed = entry.JointlyAttributed && entry.Probability is null;
-            var rarity = _p.Label(undisplayed ? (_language == "zh" ? "未单列" : "Not itemized") : entry.Probability is null
-                ? (_language == "zh" ? "未知" : "Unknown") : DashboardRarity(entry.Probability), 19);
-            rarity.Name = "FamilyRarity";
-            rarity.VerticalAlignment = VerticalAlignment.Center;
-            rarity.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-            rarity.SizeFlagsStretchRatio = 1.35f;
-            rarity.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            rarity.MouseFilter = MouseFilterEnum.Ignore; reading.AddChild(rarity);
-            var speed = _p.Label(entry.Speed, 14, true);
-            speed.Name = "FamilyCheckSpeed";
-            speed.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-            speed.VerticalAlignment = VerticalAlignment.Center;
-            speed.HorizontalAlignment = HorizontalAlignment.Right;
-            speed.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            speed.MouseFilter = MouseFilterEnum.Ignore; reading.AddChild(speed);
-            if (entry.ProbabilityNote.Length > 0)
+            if (entry.ExecutionOnly && _executionReadings!.GetChildCount() == 0)
+                _executionReadings.AddChild(_p.Label(_text.Get("layout.estimates"), 17, heading: true));
+            (entry.ExecutionOnly ? _executionReadings! : _familyRows).AddChild(row);
+            var reading = new HBoxContainer { MouseFilter = MouseFilterEnum.Pass };
+            reading.AddThemeConstantOverride("separation", 8);
+            row.AddChild(reading);
+            var lines = entry.Lines ?? [];
+            bool hasDetail = lines.Length > 0 || !entry.ExecutionOnly &&
+                entry.Detail.Length > 0 && entry.Detail != _text.Get("workflow.shared") &&
+                entry.Detail != entry.ProbabilityNote && (entry.Id != "E" || entry.ProbabilityNote.Length == 0);
+            void AddLine(Container parent, string value, bool heading, ConditionLine? line = null, int index = 0)
             {
-                var note = _p.Label(entry.ProbabilityNote, 14, true);
+                int size = heading ? 18 : 15;
+                if (!_showResults && line is not null && CanLocate(line))
+                {
+                    var jump = _p.CompactButton(value, 28, size);
+                    jump.Name = "ChangeCondition_" + entry.Id + (index == 0 ? "" : "_" + index);
+                    jump.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+                    jump.Alignment = HorizontalAlignment.Left;
+                    jump.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+                    _p.SetActive(jump, false, horizontalPadding: 0);
+                    MainPanelTheme.ApplyFont(jump, heading);
+                    MainPanelTheme.SetColor(jump, "font_color", heading ? _p.Text : _p.Secondary);
+                    jump.Pressed += () => LocateCondition(line);
+                    parent.AddChild(jump);
+                    return;
+                }
+                var label = _p.Label(value, size, secondary: !heading, heading: heading);
+                label.Name = heading ? "FamilyHeading" : "FamilyCondition";
+                label.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+                label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+                label.VerticalAlignment = VerticalAlignment.Center;
+                label.MouseFilter = MouseFilterEnum.Ignore;
+                parent.AddChild(label);
+            }
+            AddLine(reading, entry.Title, heading: true);
+            if (!entry.ExecutionOnly)
+            {
+                var rarity = _p.Label(entry.Probability is { } probability
+                    ? probability == 0 ? Rarity(0) : _text.Format("workflow.approx", Rarity(probability, _language))
+                    : entry.JointlyAttributed ? _text.Get("workbench.not_itemized")
+                        : _text.Get("coverage.unknown"), 15, true);
+                rarity.Name = "FamilyRarity";
+                rarity.VerticalAlignment = VerticalAlignment.Center;
+                rarity.HorizontalAlignment = HorizontalAlignment.Right;
+                if (entry.Probability.HasValue && _familyEntries.Count(x => !x.ExecutionOnly) == 1)
+                    MainPanelTheme.SetColor(rarity, "font_color", _p.Active);
+                reading.AddChild(rarity);
+            }
+            for (int i = 0; i < lines.Length; i++)
+                AddLine(row, lines[i].Text, false, lines[i], i);
+            if (lines.Length == 0 && hasDetail) AddLine(row, entry.Detail, false);
+            if (Professional && entry.Speed is not ("" or "—"))
+            {
+                var speed = _p.Label(entry.Speed, 14, true);
+                speed.Name = "FamilyCheckSpeed";
+                speed.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+                row.AddChild(speed);
+            }
+            string probabilityNote = entry.ProbabilityNote;
+            if (Professional && entry.StageNote.Length > 0)
+                probabilityNote = probabilityNote.Length == 0 ? entry.StageNote : probabilityNote + "\n" + entry.StageNote;
+            if (probabilityNote.Length > 0)
+            {
+                var note = _p.Label(probabilityNote, 14, true);
                 note.Name = "FamilyProbabilityNote";
                 note.AutowrapMode = TextServer.AutowrapMode.WordSmart;
                 note.MouseFilter = MouseFilterEnum.Ignore; row.AddChild(note);
             }
+            if (Professional && entry.MapThresholdSource is { } mapSource)
+                AddMapThresholdDetails(row, mapSource);
             // These families can combine several editing sources. The other titles
             // already identify their source without repeating it on every row.
-            if (entry.Source.Length > 0 && (entry.Id is "W" or "R" or "T" or "N/R" || entry.JointlyAttributed))
+            bool sourceAlreadyShown = entry.Id == "E" && entry.ProbabilityNote.Length > 0;
+            if (entry.Source.Length > 0 && !sourceAlreadyShown &&
+                (entry.Id is "T" or "N/R" || !hasDetail || entry.JointlyAttributed))
             {
                 var source = _p.Label(entry.Source, 14, true);
                 source.AutowrapMode = TextServer.AutowrapMode.WordSmart;

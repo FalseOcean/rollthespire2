@@ -16,6 +16,7 @@ internal sealed partial class QueryWorkbenchFrame
     private bool _soloLobbyDisconnected;
     private SerializableUnlockState? _soloLobbyUnlocks;
     private bool _followLobby;
+    private int _lobbyBinding;
     private string? _lobbyInputs;
     private int _lobbyLocalSeat = -1;
     private string? _lobbyReadIssue;
@@ -38,6 +39,7 @@ internal sealed partial class QueryWorkbenchFrame
     {
         // This binding is made once per top-level open, including a return to the same lobby.
         bool hadCustomContext = ActiveCustomRun is not null || _soloLobbyUnlocks is not null;
+        _lobbyBinding++;
         _lobbyFollowByEnvironment.Clear();
         _entryLobbyScreen = source;
         SetEntryLobby(lobby);
@@ -134,7 +136,7 @@ internal sealed partial class QueryWorkbenchFrame
         {
             bool solo = LobbyUnlockReadout.IsSingleplayer(lobby);
             if (solo && !CompatibleSearch) return string.Empty;
-            bool fullUnlocks = !CompatibleSearch || _useFullUnlocks;
+            bool fullUnlocks = !CompatibleSearch || _partyDrafts.UseFullUnlocks;
             var players = solo ? lobby.Players.ToArray() : LobbyUnlockReadout.ReadSearchPartyPlayers(lobby, MaximumPreviewPlayers);
             if (players is null) return SetLobbyReadIssue("query.context.lobby_slots_unavailable");
             if (solo)
@@ -149,7 +151,7 @@ internal sealed partial class QueryWorkbenchFrame
                 return SetLobbyReadIssue(CompatibleSearch ? "query.context.lobby_character_unavailable" :
                     "settings.search_environment.vanilla_characters");
             var custom = CompatibleSearch ? LobbyUnlockReadout.SearchConfiguration(lobby) : null;
-            int ascension = CompatibleSearch && lobby.GameMode.ToString() == "Dread" ? 10 : lobby.Ascension;
+            int ascension = CompatibleSearch && lobby.GameMode.ToString() == "Dread" ? DreadSearchRules.Ascension : lobby.Ascension;
             string inputs = JsonSerializer.Serialize(new
             {
                 Ascension = ascension,
@@ -161,6 +163,8 @@ internal sealed partial class QueryWorkbenchFrame
             });
             if (inputs != _lobbyInputs)
             {
+                // A new lobby roster can have identical characters and unlocks.
+                DiscardClearUndo();
                 if (solo)
                 {
                     _soloCharacter = characters[0];
@@ -183,10 +187,9 @@ internal sealed partial class QueryWorkbenchFrame
             if (solo) return _text.Get("query.context.solo_lobby_read_success");
             if (!CompatibleSearch) return _text.Format("query.context.lobby_read_success", players.Length);
             if (fullUnlocks) return _text.Get("query.context.assumed_full");
-            var assumed = Enumerable.Range(0, players.Length).Where(slot => _partyUnlockSources[slot] == "AssumedFullyUnlocked")
-                .Select(slot => $"P{slot + 1}").ToArray();
+            var assumed = LobbyUnlockReadout.SlotsWithSource(_partyUnlockSources.Take(players.Length), LobbyUnlockReadout.AssumedUnreadSlot);
             return assumed.Length == 0 ? _text.Format("query.context.lobby_read_success", players.Length)
-                : _text.Format("query.context.lobby_partial", string.Join(", ", assumed));
+                : _text.Format("query.context.lobby_partial", assumed);
         }
         catch (Exception ex)
         {
@@ -203,7 +206,7 @@ internal sealed partial class QueryWorkbenchFrame
         int localSeat = Array.FindIndex(players, p => p.id == lobby.NetService.NetId);
         bool selectLocalSeat = _lobbyInputs is null || _seat == _lobbyLocalSeat;
         var progress = players.Select((player, slot) => fullUnlocks ? ManualSearchSeatUnlocks(slot) :
-            ReadSeatUnlocks(player.unlockState)).ToArray();
+            LobbyUnlockReadout.ReadSeatUnlocks(player.unlockState)).ToArray();
         _readLobby = lobby;
         _multiplayer = true;
         _partyConfigured = true;

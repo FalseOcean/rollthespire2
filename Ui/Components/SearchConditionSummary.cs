@@ -57,7 +57,6 @@ internal sealed partial class SearchConditionSummary : VBoxContainer
             yield return true;
         }
     }
-    private string Local(string zh, string en) => _text?.LanguageCode.StartsWith("zh") == true ? zh : en;
     private IEnumerable<bool> BuildSemanticSummary(SearchPresetDefinition preset)
     {
         if (_text is null || _names is null) yield break;
@@ -83,18 +82,19 @@ internal sealed partial class SearchConditionSummary : VBoxContainer
     {
         if (draft.Players.Count == 0)
         {
-            foreach (bool step in AddQuerySummary(draft.Query, Local("单人条件", "Solo conditions"), collection: draft.CombatRewardEditor?.ExcludedCollection)) yield return step;
+            foreach (bool step in AddQuerySummary(draft.Query, _text!.Get("summary.solo_conditions"), collection: draft.CombatRewardEditor?.ExcludedCollection)) yield return step;
         }
         else
         {
-            foreach (bool step in AddQuerySummary(draft.Query, Local("整桌共享条件", "Shared party conditions"))) yield return step;
+            foreach (bool step in AddQuerySummary(draft.Query, _text!.Get("summary.shared_party_conditions"))) yield return step;
             foreach (WorkbenchPlayerDraft player in draft.Players)
             {
                 string source = player.UnlockSource switch
                 {
-                    "AssumedFullyUnlocked" => Local("假定全解锁", "Assumed fully unlocked"),
-                    "CapturedLocalProfile" => Local("本机进度", "Local progress"),
-                    "CapturedLobbySlot" or "CurrentContext" => Local("读取当前上下文", "Read current context"),
+                    LobbyUnlockReadout.AssumedUnreadSlot => _text!.Get("summary.progress_unread_assumed_full"),
+                    "AssumedFullyUnlocked" => _text!.Get("summary.assumed_fully_unlocked"),
+                    "CapturedLocalProfile" => _text!.Get("summary.local_progress"),
+                    "CapturedLobbySlot" or "CurrentContext" => _text!.Get("summary.read_current_context"),
                     _ => player.UnlockSource
                 };
                 string title = $"P{player.Slot + 1} · {_names!.Resolve(player.Character, GameContentKind.Character)} · {source}";
@@ -116,9 +116,11 @@ internal sealed partial class SearchConditionSummary : VBoxContainer
         foreach (bool step in AddSummaryCard(title, _conditionText!.QueryLines(query, extra, collection))) yield return step;
     }
 
-    internal static IEnumerable<string> DescribeTransformation(TransformationAggregateCondition transform,
+    internal static IEnumerable<string> DescribeTransformation(SearchQuery query,
         IUiTextProvider text, IGameContentNameResolver names, bool compact = false)
     {
+        if (query.TransformationAggregate is not { } transform) yield break;
+        bool varies = transform.IsAutomaticPandora && PandoraRewardOpening.ForDraft(query).Varies;
         var sourceCounts = transform.SourceCounts();
         bool scoped = transform.ResultRequirements.Count > 0;
         var requirements = scoped ? transform.ResultRequirements :
@@ -140,7 +142,9 @@ internal sealed partial class SearchConditionSummary : VBoxContainer
             if (requirement.Predicate == TransformationAggregatePredicate.ContainsMultisetAndRemainingRare)
             {
                 long capacity = requirement.Sources.Sum(id => (long)sourceCounts.GetValueOrDefault(id));
-                parts.Add(text.Format("query.transform.remaining_rare", capacity - requirement.TargetMultiset.Count));
+                parts.Add(varies && requirement.Sources.Contains(TransformationSearchSource.PandoraId)
+                    ? text.Get("query.transform.remaining_rare_by_opening")
+                    : text.Format("query.transform.remaining_rare", capacity - requirement.TargetMultiset.Count));
             }
             yield return string.Join(" · ", parts);
         }

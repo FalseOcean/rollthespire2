@@ -293,14 +293,14 @@ internal sealed partial class DeveloperNotesPage : MarginContainer, IAppPage, IR
         var chapter = _document?.Chapters.FirstOrDefault(c => c.Id == _selectedChapterId);
         _acknowledgement.Visible = _articleComplete && chapter?.RequiresAcknowledgement == true;
         bool pending = chapter is not null && NeedsAcknowledgement(chapter);
-        _acknowledge.Text = Local("已阅读", "I have read this");
+        _acknowledge.Text = _labels.Get("notes.reader.i_have_read_this");
         _acknowledge.Visible = pending;
         _acknowledge.Disabled = !IsPresentationReady;
         _acknowledgementText.Text = (pending, chapter?.Id) switch
         {
-            (true, DeveloperNotesChapterIds.Release) => Local("请确认已阅读以上更新。", "Please acknowledge the updates above after reading."),
-            (true, _) => Local("阅读后，请确认本篇内容。", "Please acknowledge this chapter after reading."),
-            _ => Local("✓ 已确认阅读", "✓ Reading acknowledged")
+            (true, DeveloperNotesChapterIds.Release) => _labels.Get("notes.reader.acknowledge_release"),
+            (true, _) => _labels.Get("notes.reader.acknowledge_chapter"),
+            _ => _labels.Get("notes.reader.reading_acknowledged")
         };
     }
 
@@ -313,8 +313,8 @@ internal sealed partial class DeveloperNotesPage : MarginContainer, IAppPage, IR
             {
                 _acknowledgement.Hide();
                 _articleNotice.Visible = false;
-                _articleTitle.Text = _uiText?.Get(Ui1TextKey.DeveloperNotesUnavailableTitle) ?? "Developer Notes unavailable";
-                _articleSummary.Text = _uiText?.Get(Ui1TextKey.DeveloperNotesUnavailableMessage) ?? "The bundled notes could not be loaded.";
+                _articleTitle.Text = (_uiText ?? JsonUiTextProvider.Create("en")).Get(Ui1TextKey.DeveloperNotesUnavailableTitle);
+                _articleSummary.Text = (_uiText ?? JsonUiTextProvider.Create("en")).Get(Ui1TextKey.DeveloperNotesUnavailableMessage);
                 _articleSummary.Visible = true;
                 _articleDivider.Visible = true;
                 RebuildReadingNavigation();

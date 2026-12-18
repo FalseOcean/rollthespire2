@@ -21,47 +21,60 @@ internal sealed partial class QueryWorkbenchFrame
         // The saved predicates are the request. Reading the library neither needs an
         // editor transaction nor changes the draft or cursor of an ongoing search.
         var selected = _persistence.SearchEnvironment;
+        var association = new SeedQueryAssociation(queryKey, SeedQueryAssociationKind.UserAssigned);
+        Task<Dictionary<string, PersistedSearchResult>> AllSeeds(SearchDisposition verdict, string issue,
+            SeedLibraryContext? prediction = null) => Task.FromResult(seeds.ToDictionary(seed => seed, seed =>
+                new PersistedSearchResult { Seed = seed, SourceAssociation = association, Context = prediction,
+                    ValidationDisposition = verdict, ValidationIssue = issue }, StringComparer.Ordinal));
         if (selected == SeedSearchEnvironment.Ordinary &&
             (original.Query.CustomRun is { ChangesRules: true } ||
              !OrdinarySearchData.TryGet(_runtime.Detection.NormalizedVersion, out _)))
         {
             string issue = original.Query.CustomRun is { ChangesRules: true }
                 ? "query.environment.requires_compatible" : "query.environment.ordinary_data_unavailable";
-            return Task.FromResult(seeds.ToDictionary(seed => seed, seed => new PersistedSearchResult
-                { Seed = seed, ValidationDisposition = SearchDisposition.Unknown, ValidationIssue = issue }, StringComparer.Ordinal));
+            return AllSeeds(SearchDisposition.Unknown, issue);
         }
         var (content, encounters) = SeedSearchEnvironmentInputs.Catalogs(selected, _runtime);
-        var resolution = SearchPresetCompatibilityResolver.Resolve(original.WithoutEditorSnapshots().ToPresetIntent(),
-            content, encounters, forSeedRecheck: true);
+        var intent = original.WithoutEditorSnapshots().ToPresetIntent();
+        var resolution = SearchPresetCompatibilityResolver.Resolve(intent, content, encounters, forSeedRecheck: true);
         if (!resolution.CanLoad)
         {
-            // An unordered transform pair requires every named output. Only a
-            // complete current card catalogue can prove that one is absent.
-            var missing = resolution.Unresolved.Where(r => r.Reason is "StableIdentityMissingFromCurrentSemanticUniverse"
-                    or "StableIdentityMissingFromCurrentSemanticUniverse:Cards")
-                .Select(r => r.StableIdentity).ToHashSet(StringComparer.Ordinal);
-            var required = missing.Count == 0 ? null : original.Query.StructuredOpeningEffects
-                .Concat(original.Query.Players.SelectMany(p => p.Conditions.StructuredOpeningEffects))
-                .Where(c => !c.IsEmpty && c.Scope == NeowStructuredEffectScope.TransformResults &&
-                    c.OutputKind == NeowStructuredOutputKind.Card &&
-                    (c.Kind, c.OutputKeys.Count) is (NeowStructuredConditionKind.ExactSingle, 1) or
-                        (NeowStructuredConditionKind.ExactUnorderedPair, 1 or 2))
-                .SelectMany(c => c.OutputKeys).Where(k => k.Category == BaseGameModelKeys.Categories.Card)
-                .Select(k => k.Serialized).FirstOrDefault(missing.Contains);
-            var identities = string.Join(", ", resolution.Unresolved.Select(r => r.StableIdentity).Distinct());
-            var issue = required is not null ? "SavedRequiredCardMissing:" + required : resolution.Issue + ":" + identities;
-            return Task.FromResult(seeds.ToDictionary(seed => seed, seed => new PersistedSearchResult { Seed = seed,
-                ValidationDisposition = required is null ? SearchDisposition.Unknown : SearchDisposition.NoMatch,
-                ValidationIssue = issue }, StringComparer.Ordinal));
+            if (resolution.MissingRequiredOutput is not { } key)
+                return AllSeeds(SearchDisposition.Unknown, resolution.Issue + ":" +
+                    string.Join(", ", resolution.Unresolved.Select(r => r.StableIdentity).Distinct()));
+            string issue = (key.Category == BaseGameModelKeys.Categories.Card ? "SavedRequiredCardMissing:" :
+                "SavedRequiredContentMissing:") + key.Serialized;
+            // A retired reward can disprove the search while the same roster and
+            // opening are still usable for a fresh prediction. No Match witness.
+            SeedLibraryContext? prediction = null;
+            try
+            {
+                var current = SeedLibraryContextCapture.ForSearch(BindPresetEnvironment(intent, selected), _runtime);
+                if (SearchPresetCompatibilityResolver.FindUnresolvedIntentReferences(current, content, "SeedLibrary").Count == 0)
+                    prediction = current;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                RuntimeIssueLedger.Current.Record(ex, "HistorySeedRecheck", nameof(QueryWorkbenchFrame),
+                    "MissingOutputPredictionContext", "issues.capture_failed", correlationId: $"savedQuery={queryKey}");
+            }
+            return AllSeeds(SearchDisposition.NoMatch, issue, prediction);
         }
-        var draft = BindPresetEnvironment(resolution.Draft!, selected);
+        return CheckBoundSeeds(BindPresetEnvironment(resolution.Draft!, selected), association, seeds, cancel, "HistorySeedRecheck");
+    }
+
+    // A saved intent is rebound above. A current workbench draft already owns
+    // its roster and unlocks, including a manually assigned local profile seat.
+    private Task<Dictionary<string, PersistedSearchResult>> CheckBoundSeeds(WorkbenchSearchDraft draft,
+        SeedQueryAssociation association, IReadOnlyList<string> seeds, CancellationToken cancel, string operation)
+    {
         var compiled = draft.Compile(_runtime, out _);
         var profile = _runtime.Profile;
         var preparation = SearchPreparationCompiler.Compile(compiled, new(ProfileSeedGenerator.CreateProbeSeed(profile), 1, 1, 1));
         void Report(Exception exception, string stage, string seed = "", string messageKey = "issues.capture_failed")
         {
-            RuntimeIssueLedger.Current.Record(exception, "HistorySeedRecheck", nameof(QueryWorkbenchFrame), stage,
-                messageKey, correlationId: $"savedQuery={queryKey};seed={seed};query={compiled.SemanticFingerprint}");
+            RuntimeIssueLedger.Current.Record(exception, operation, nameof(QueryWorkbenchFrame), stage,
+                messageKey, correlationId: $"savedQuery={association.QueryKey};seed={seed};query={compiled.SemanticFingerprint}");
         }
         SeedLibraryContext? context = null;
         string[] contextWarnings = [];
@@ -104,7 +117,7 @@ internal sealed partial class QueryWorkbenchFrame
                 }
                 // The current verdict belongs to this check. Only the authored conditions
                 // follow the player when opening this result in Analysis and favoriting it.
-                result.SourceAssociation = new(queryKey, SeedQueryAssociationKind.UserAssigned);
+                result.SourceAssociation = association;
                 results.Add(seed, result);
             }
             return results;

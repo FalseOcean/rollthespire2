@@ -25,13 +25,13 @@ internal static class DirectCapsuleAllocation
     // Only this Dense N+R invocation is compared; independent families, scan
     // length, target K and Exact work never participate in the physical choice.
     internal static bool TryCreateDefaultUnit(SearchModel request, FilterExecutionPreferences preferences,
-        IReadOnlyList<FilterBodyDescription> registered, out FilterBodyDescription? unit)
+        IReadOnlyList<FilterBodyDescription> registered, out FilterBodyDescription? unit, NeowReplayPlan? replay = null)
     {
         unit = null;
         var nf = registered.SingleOrDefault(f => f.FamilyId == "N.Neow" && f.UsesGpu && f.Coverage.Count == 1);
         if (nf is null || !registered.Any(f => f.FamilyId == "R.Relic" && f.UsesGpu) ||
             !NeowReplayPlan.HasCapsule(request) || !FamilyPhysicalQuote.HasReferenceBackend()) return false;
-        var n = NeowReplayPlan.Compile(request, false);
+        var n = replay ?? NeowReplayPlan.Compile(request, false);
         if (n.Bones || n.RequireBones || !n.DirectNestedVanilla111 || !request.Authority.CanUseCurrentModel ||
             request.Authority.PlayersCount != 1 || request.Authority.NoRunModifiers != true ||
             request.Authority.AllCharacterCardPoolsUnlocked != true ||

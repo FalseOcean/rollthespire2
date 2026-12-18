@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Godot;
 using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Events;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Rooms;
@@ -9,6 +10,7 @@ using MegaCrit.Sts2.Core.Runs;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Infrastructure.Snapshots;
+using RolltheSpire2.Presentation;
 using RolltheSpire2.Ui.Settings;
 
 namespace RolltheSpire2.Ui.InRunOperations;
@@ -16,6 +18,23 @@ namespace RolltheSpire2.Ui.InRunOperations;
 internal sealed partial class NeowOperationHoverController
 {
     private static readonly ConditionalWeakTable<object, object> QueuedEventPreparations = new();
+
+    internal static void PrepareOptionDisplay(NEventOptionButton button)
+    {
+        try
+        {
+            if (!InRunFeaturePreferences.OperationPredictionEnabled || button.Event is not { } ev ||
+                button.Option is not { IsLocked: false, IsProceed: false } option ||
+                ev is not AncientEventModel && !PredictorOperationEventCapture.Supports(ev)) return;
+            var modes = InRunFeaturePreferences.CaptureOperationModes();
+            string key = option.TextKey[(option.TextKey.LastIndexOf('.') + 1)..];
+            bool combat = modes.Get("extra:event-combat") != OperationPredictionMode.Off;
+            if (!combat && OperationPreviewEligibility.OnlyCombatPreview(ev.Id.Entry, key)) return;
+            if (ev is not AncientEventModel && modes.Get("event:" + ev.Id.Entry) == OperationPredictionMode.Off) return;
+            PredictorOperationCapture.PrepareHoverMetadata();
+        }
+        catch (Exception error) { RuntimeLog.WarnException("operationOptionDisplayPreparationFailed=true", error); }
+    }
 
     internal static async void QueueEventHoverPreparation(Control owner)
     {

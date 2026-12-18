@@ -9,7 +9,7 @@ internal sealed partial class BoundedActMap
     // independent graph evaluator does; neither Start nor Boss contributes a room.
     internal MapOutcomeSignature EvaluateFinalScalars()
     {
-        if (!_complete) throw new InvalidOperationException("Final scalars require a complete replay.");
+        if (!Complete) throw new InvalidOperationException("Final scalars require a complete replay.");
         UInt128 reachesBoss = Bit(_boss);
         _finalSignatures[_boss] = 0;
         Span<int> minima = stackalloc int[6];

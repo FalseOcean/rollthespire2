@@ -307,7 +307,8 @@ internal sealed partial class PredictorRun
                             RouteDeckTargetCauses(run, step.DeckCards, dependencies, knownInstanceIds, deckRead.Scope, deckRead.Execution) : []);
                     // Every event transformation substitutes and restores Niche
                     // around its own RNG, including Conveyor's Jelly Liver.
-                    if (!CausesFor(dependencies, PredictorCombatDomain.Relics).IsEmpty) return Pending("PlannedEventCardHooksPending", CausesFor(dependencies, PredictorCombatDomain.Relics));
+                    var hooks = RouteEventCardHookCauses(run, deckRead, dependencies);
+                    if (!hooks.IsEmpty) return Pending("PlannedEventCardHooksPending", hooks);
                     input = new SelectEventCards(step.DeckCards.Select(c => c.InstanceId).ToImmutableArray());
                 }
                 break;
@@ -582,22 +583,24 @@ internal sealed partial class PredictorRun
     private static (ImmutableArray<long> Candidates, int Requested)? RouteEventPicker(PredictorRun run, string key, string branch)
     {
         var deck = run.Working.Deck;
-        var transforms = PredictorCardChanges.TransformCandidates(run.Context, run.Working);
-        var upgrades = deck.Where(id => run.Working.Card(id).UpgradeLevel < run.Working.Card(id).MaxUpgradeLevel).ToImmutableArray();
-        var removable = deck.Where(id => run.Working.Card(id).Removable).ToImmutableArray();
+        // Most options have no card picker. Only inspect the facts needed by
+        // the selected picker (in particular, only transforms need quest flags).
+        ImmutableArray<long> Transforms() => PredictorCardChanges.TransformCandidates(run.Context, run.Working);
+        ImmutableArray<long> Upgrades() => deck.Where(id => run.Working.Card(id).UpgradeLevel < run.Working.Card(id).MaxUpgradeLevel).ToImmutableArray();
+        ImmutableArray<long> Removable() => deck.Where(id => run.Working.Card(id).Removable).ToImmutableArray();
         return (key, branch) switch
         {
-            ("AROMA_OF_CHAOS", "LET_GO") or ("SYMBIOTE", "KILL_WITH_FIRE") or ("WHISPERING_HOLLOW", "HUG") => (transforms, 1),
-            ("MORPHIC_GROVE", "GROUP") => (transforms, 2),
-            ("TRIAL", "NONDESCRIPT_INNOCENT") => (transforms, 2),
-            ("AROMA_OF_CHAOS", "MAINTAIN_CONTROL") or ("SAPPHIRE_SEED", "EAT") or ("SPIRIT_GRAFTER", "REJECTION") => (upgrades, 1),
-            ("TRIAL", "MERCHANT_INNOCENT") => (upgrades, 2),
+            ("AROMA_OF_CHAOS", "LET_GO") or ("SYMBIOTE", "KILL_WITH_FIRE") or ("WHISPERING_HOLLOW", "HUG") or
+                ("ENDLESS_CONVEYOR", "GRAB_JELLY_LIVER") => (Transforms(), 1),
+            ("MORPHIC_GROVE", "GROUP") or ("TRIAL", "NONDESCRIPT_INNOCENT") => (Transforms(), 2),
+            ("AROMA_OF_CHAOS", "MAINTAIN_CONTROL") or ("SAPPHIRE_SEED", "EAT") or ("SPIRIT_GRAFTER", "REJECTION") => (Upgrades(), 1),
+            ("TRIAL", "MERCHANT_INNOCENT") => (Upgrades(), 2),
             ("SYMBIOTE", "APPROACH") or ("STONE_OF_ALL_TIME", "PUSH") => (run.SymbioteCandidates(), 1),
             ("SAPPHIRE_SEED", "PLANT") or ("FIELD_OF_MAN_SIZED_HOLES", "ENTER_YOUR_HOLE") => (run.SownCandidates(), 1),
             ("ZEN_WEAVER", "EMOTIONAL_AWARENESS" or "ARACHNID_ACUPUNCTURE") =>
-                (removable, Beta111EventOptionRules.ZenWeaver(branch).RemovalCount),
-            ("WELLSPRING", "BATHE") or ("DOORS_OF_LIGHT_AND_DARK", "DARK") => (removable, 1),
-            ("FIELD_OF_MAN_SIZED_HOLES", "RESIST") or ("LUMINOUS_CHOIR", "REACH_INTO_THE_FLESH") => (removable, 2),
+                (Removable(), run.ZenWeaverRule(branch).RemovalCount),
+            ("WELLSPRING", "BATHE") or ("DOORS_OF_LIGHT_AND_DARK", "DARK") => (Removable(), 1),
+            ("FIELD_OF_MAN_SIZED_HOLES", "RESIST") or ("LUMINOUS_CHOIR", "REACH_INTO_THE_FLESH") => (Removable(), 2),
             ("WOOD_CARVINGS", "BIRD") or ("WOOD_CARVINGS", "TORUS") => (run.WoodBasicCandidates(), 1),
             ("WOOD_CARVINGS", "SNAKE") => (run.WoodSnakeCandidates(), 1),
             ("SELF_HELP_BOOK", _) when branch != "NO_OPTIONS" => (run.SelfHelpBookCandidates(branch), 1),
@@ -605,8 +608,7 @@ internal sealed partial class PredictorRun
             ("GRAVE_OF_THE_FORGOTTEN", "CONFRONT") => (run.GraveSoulCandidates(), 1),
             ("WATERLOGGED_SCRIPTORIUM", "TENTACLE_QUILL" or "PRICKLY_SPONGE") =>
                 (deck.Where(id => PredictorObtainSources.CanEnchant(run.Context, run.Working.Card(id))).ToImmutableArray(),
-                    Beta111EventOptionRules.Scriptorium(branch).TargetCount),
-            ("ENDLESS_CONVEYOR", "GRAB_JELLY_LIVER") => (transforms, 1),
+                    run.ScriptoriumRule(branch).TargetCount),
             ("AMALGAMATOR", _) => (deck.Where(id => run.Working.Card(id).Removable &&
                 PredictorCardChanges.Definition(run.Context, run.Working.Card(id).Key) is { Rarity: "Basic" } definition &&
                 (branch == "COMBINE_STRIKES" ? definition.IsStrike : definition.IsDefend)).ToImmutableArray(), 2),

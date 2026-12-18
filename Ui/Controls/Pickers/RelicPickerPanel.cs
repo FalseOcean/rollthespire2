@@ -31,7 +31,6 @@ internal sealed partial class RelicPickerPanel : Control
     private readonly IGameIconResolver _icons;
     private readonly ICharacterPoolIconProvider _characterIcons;
     private readonly ICardPickerFilterIconProvider _cardFilterIcons;
-    private readonly AnchoredTooltipHost _tooltipHost;
     private readonly bool _ownsCharacterIcons;
     private readonly PanelContainer _dialog;
     private readonly Label _title;
@@ -63,8 +62,8 @@ internal sealed partial class RelicPickerPanel : Control
     private bool _allCharactersSelected { get => _cardFilters.AllCharacters; set => _cardFilters.AllCharacters = value; }
     private float _cardTileWidth = RelicPickerTile.CardTileMaxWidth;
 
-    public RelicPickerPanel(IGameIconResolver icons, AnchoredTooltipHost tooltipHost)
-        : this(icons, new NativeCharacterPoolIconProvider(icons), new CardPickerFilterIconProvider(), tooltipHost)
+    public RelicPickerPanel(IGameIconResolver icons)
+        : this(icons, new NativeCharacterPoolIconProvider(icons), new CardPickerFilterIconProvider())
     {
         _ownsCharacterIcons = true;
     }
@@ -72,15 +71,13 @@ internal sealed partial class RelicPickerPanel : Control
     public RelicPickerPanel(
         IGameIconResolver icons,
         ICharacterPoolIconProvider characterIcons,
-        ICardPickerFilterIconProvider cardFilterIcons,
-        AnchoredTooltipHost tooltipHost)
+        ICardPickerFilterIconProvider cardFilterIcons)
     {
         _icons = icons;
         Theme = MainPanelTheme.Create();
         _characterIcons = characterIcons;
         _cardFilterIcons = cardFilterIcons;
         _ownsCharacterIcons = false;
-        _tooltipHost = tooltipHost ?? throw new ArgumentNullException(nameof(tooltipHost));
         Visible = false;
         ZIndex = UiZLayers.PickerModal;
         MouseFilter = MouseFilterEnum.Stop;
@@ -227,7 +224,7 @@ internal sealed partial class RelicPickerPanel : Control
 
     public void Open(RelicPickerRequest request)
     {
-        _tooltipHost.Dismiss();
+        UiTooltip.DismissScope(this);
         if (_text is null || _names is null || request.CandidateModelKeys.Count == 0) return;
 
         _request = request;
@@ -267,7 +264,7 @@ internal sealed partial class RelicPickerPanel : Control
 
     private void CloseCore()
     {
-        _tooltipHost.Dismiss();
+        UiTooltip.DismissScope(this);
         Visible = false;
         _request = null;
         _cardContext = null;
@@ -520,9 +517,7 @@ internal sealed partial class RelicPickerPanel : Control
         };
         MainPanelTheme.ApplyButton(button, selected() ? Ui1ButtonRole.NavigationSelected : Ui1ButtonRole.Ghost);
         button.Pressed += pressed;
-        button.MouseEntered += () => _tooltipHost.ShowText(button, tooltip);
-        button.MouseExited += () => _tooltipHost.Dismiss(button);
-        button.TreeExiting += () => _tooltipHost.Dismiss(button);
+        UiTooltip.Set(button, tooltip);
 
         Texture2D? usableTexture = TryGetUsableTexture(texture);
         var icon = new TextureRect
@@ -614,7 +609,7 @@ internal sealed partial class RelicPickerPanel : Control
 
     private void RebuildGrid()
     {
-        _tooltipHost.Dismiss();
+        UiTooltip.DismissScope(this);
         ClearChildren(_grid);
         if (_request is null) return;
         string query = _search.Text.Trim();
@@ -629,7 +624,6 @@ internal sealed partial class RelicPickerPanel : Control
             var tile = new RelicPickerTile(
                 candidate,
                 _request.ContentKind,
-                _tooltipHost,
                 _cardTileWidth);
             tile.Pressed += () => Commit(candidate.ModelKey);
             _grid.AddChild(tile);

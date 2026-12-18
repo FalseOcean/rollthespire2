@@ -1,6 +1,6 @@
+using RolltheSpire2.Presentation.Localization;
 using System.Collections;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using Godot;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Core.Identity;
@@ -22,22 +22,6 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
     private const BindingFlags PublicInstance = BindingFlags.Public | BindingFlags.Instance;
     private const BindingFlags PublicStatic = BindingFlags.Public | BindingFlags.Static;
     private const string RulesTextFormatPlain = "PlainTextFromOfficialRules";
-
-    private static readonly Regex PairedImageTag = new(
-        @"\[img(?:=[^\]]*)?\].*?\[/img\]",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
-    private static readonly Regex StandaloneImageTag = new(
-        @"\[img(?:=[^\]]*)?\]",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex BreakTag = new(
-        @"\[(?:br|p)\s*/?\]",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex AnyBbCodeTag = new(
-        @"\[(?:/?)[a-z][^\]]*\]",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex ExcessBlankLines = new(
-        @"\n{3,}",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private readonly Assembly? _gameAssembly;
     private readonly RuntimeContentModels? _models;
@@ -185,7 +169,7 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
             string poolEvidence;
             string poolName = ResolvePoolOrCharacterName(card, out poolEvidence);
 
-            (string rulesText, bool exact, string rulesEvidence) = ResolveRulesText(card);
+            (string rulesText, bool exact, string rulesEvidence) = ResolveRulesText(card, out var icons);
             string evidence = JoinEvidence(rulesEvidence, poolEvidence, "KeywordHoverTipRejected");
             if (!exact || !string.IsNullOrWhiteSpace(poolEvidence))
             {
@@ -201,7 +185,7 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
                 rulesText,
                 exact,
                 evidence,
-                exact ? RulesTextFormatPlain : string.Empty);
+                exact ? RulesTextFormatPlain : string.Empty) { Icons = icons };
         }
         catch (Exception ex)
         {
@@ -211,8 +195,9 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
         }
     }
 
-    private (string RulesText, bool Exact, string Evidence) ResolveRulesText(object card)
+    private (string RulesText, bool Exact, string Evidence) ResolveRulesText(object card, out ItemIcon[] icons)
     {
+        icons = [];
         if (_getDescriptionForPile is null || _pileTypeNone is null)
         {
             return (string.Empty, false, "CardRulesTextAbiUnavailable");
@@ -233,7 +218,7 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
         try
         {
             object? value = _getDescriptionForPile.Invoke(card, new[] { _pileTypeNone, null });
-            string plain = ToPlainOfficialRules(value as string ?? string.Empty).Trim();
+            string plain = ItemRules.Plain(value as string ?? string.Empty, out icons, Godot.TranslationServer.GetLocale());
             if (plain.Length == 0)
             {
                 return (string.Empty, false, "CardRulesTextEmpty");
@@ -314,7 +299,7 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
                 // IsColorless is the runtime authority. This display fallback is
                 // deliberately not inferred from a ModelKey, icon or type name.
                 evidence = string.Empty;
-                return IsChineseLocale() ? "无色" : "Colorless";
+                return JsonUiTextProvider.CreateUi13(GameLanguage()).Get("collection.colorless");
             }
         }
         catch
@@ -358,7 +343,7 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
         }
         if (value is string text)
         {
-            return ToPlainOfficialRules(text).Trim();
+            return ItemRules.Plain(text);
         }
 
         MethodInfo? formatted = value.GetType().GetMethod(
@@ -372,7 +357,7 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
             return string.Empty;
         }
 
-        return ToPlainOfficialRules(formatted.Invoke(value, null) as string ?? string.Empty).Trim();
+        return ItemRules.Plain(formatted.Invoke(value, null) as string ?? string.Empty);
     }
 
     private static MethodInfo? FindExactInstanceMethod(
@@ -428,24 +413,6 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
         return true;
     }
 
-    private static string ToPlainOfficialRules(string value)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return string.Empty;
-        }
-
-        string text = value
-            .Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Replace('\r', '\n');
-        text = BreakTag.Replace(text, "\n");
-        text = PairedImageTag.Replace(text, string.Empty);
-        text = StandaloneImageTag.Replace(text, string.Empty);
-        text = AnyBbCodeTag.Replace(text, string.Empty);
-        text = ExcessBlankLines.Replace(text, "\n\n");
-        return text;
-    }
-
     private static string JoinEvidence(params string[] values) => string.Join(
         ";",
         values.Where(value => !string.IsNullOrWhiteSpace(value)).Distinct(StringComparer.Ordinal));
@@ -455,16 +422,16 @@ internal sealed class RuntimeCardTooltipResolver : ICardTooltipResolver
             ? inner.GetType().Name
             : exception.GetType().Name;
 
-    private static bool IsChineseLocale()
+    private static string GameLanguage()
     {
         try
         {
             string locale = TranslationServer.GetLocale();
-            return locale.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+            return UiLanguages.Normalize(locale);
         }
         catch
         {
-            return false;
+            return "en";
         }
     }
 

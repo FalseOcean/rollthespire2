@@ -86,20 +86,26 @@ public static class Beta111EventResultProjector
     public static Beta111EventResultProjection Project(
         ulong rootHash,
         int playerSlotIndex,
-        Beta111EventResultAuthority authority)
+        Beta111EventResultAuthority authority) =>
+        Project(rootHash, playerSlotIndex, authority, EventResultCatalogParts.All, includeColors: true);
+
+    // The search evaluator asks only for the observed event-local outcomes.
+    // Analysis and the reference projection retain the full set above.
+    internal static Beta111EventResultProjection Project(ulong rootHash, int playerSlotIndex,
+        Beta111EventResultAuthority authority, EventResultCatalogParts requested, bool includeColors)
     {
         ArgumentNullException.ThrowIfNull(authority);
         if (!authority.IsBeta111)
             return Beta111EventResultProjection.Unsupported("EventResultV1RequiresBeta111");
         ModelKey grab = default, dive = default;
         ModelKey[] fakeSix = [];
-        bool canGrab = authority.HasCatalog(EventResultCatalogParts.TrashGrab);
-        bool canDive = authority.HasCatalog(EventResultCatalogParts.TrashDive);
-        bool canOffer = authority.HasCatalog(EventResultCatalogParts.FakeMerchant);
+        bool canGrab = requested.HasFlag(EventResultCatalogParts.TrashGrab) && authority.HasCatalog(EventResultCatalogParts.TrashGrab);
+        bool canDive = requested.HasFlag(EventResultCatalogParts.TrashDive) && authority.HasCatalog(EventResultCatalogParts.TrashDive);
+        bool canOffer = requested.HasFlag(EventResultCatalogParts.FakeMerchant) && authority.HasCatalog(EventResultCatalogParts.FakeMerchant);
         if (canGrab || canDive)
         {
             var trashRng = EventRng(rootHash, playerSlotIndex, false, Beta111EventResultCatalog.TrashHeapEventEntry);
-            if (canGrab) grab = Beta111EventRules.TrashHeapGrab(trashRng.Clone());
+            if (canGrab) grab = Beta111EventRules.TrashHeapGrab(canDive ? trashRng.Clone() : trashRng);
             if (canDive) dive = Beta111EventRules.TrashHeapDive(trashRng);
         }
         if (canOffer)
@@ -108,7 +114,7 @@ public static class Beta111EventResultProjector
 
         ModelKey[] colorful = Array.Empty<ModelKey>();
         PredictionPrecision colorfulPrecision = PredictionPrecision.Unknown;
-        if (authority.ColorfulPoolAuthorityExact && authority.OwnerCharacterKey.IsValid)
+        if (includeColors && authority.ColorfulPoolAuthorityExact && authority.OwnerCharacterKey.IsValid)
         {
             colorful = Beta111EventRules.ColorfulOffers(EventRng(rootHash, playerSlotIndex, false,
                 Beta111EventResultCatalog.ColorfulPhilosophersEventEntry),

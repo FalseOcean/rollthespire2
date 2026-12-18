@@ -10,12 +10,16 @@ using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes;
+using MegaCrit.Sts2.Core.Nodes.Screens;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
+using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
 using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using RolltheSpire2.Compatibility;
+using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.PredictorRuntime;
 using static RolltheSpire2.Infrastructure.Snapshots.PredictorLiveRunCapture;
 
@@ -28,6 +32,30 @@ internal static partial class PredictorOperationCapture
     private const BindingFlags Members = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
     private static readonly PropertyInfo? NativeNonCombatGeneration = typeof(PlayerRngSet).GetProperty("NonCombatGeneration");
     private static readonly JsonSerializerOptions Json = CreateJsonOptions();
+    private static int _queuedMetadata;
+
+    // Resolve the heavy DTO contracts once, off the frame that first needs
+    // them. No game objects, pools or RNG are read by this preparation.
+    internal static void PrepareHoverMetadata()
+    {
+        if (Interlocked.Exchange(ref _queuedMetadata, 1) != 0) return;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                Json.MakeReadOnly();
+                Json.GetTypeInfo(typeof(PredictorCatalog));
+                Json.GetTypeInfo(typeof(PredictorContext));
+                Json.GetTypeInfo(typeof(PredictorState));
+                Json.GetTypeInfo(typeof(PredictorOperationEventScene));
+                Json.GetTypeInfo(typeof(MegaCrit.Sts2.Core.Saves.Runs.SerializablePlayer));
+            }
+            catch (Exception error)
+            {
+                RolltheSpire2.Bootstrap.RuntimeLog.WarnException("operationHoverMetadataPreparationFailed=true", error);
+            }
+        });
+    }
 
     private static JsonSerializerOptions CreateJsonOptions()
     {
@@ -68,6 +96,19 @@ internal static partial class PredictorOperationCapture
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
         if (root == null) yield break;
+        // NOverlayStack.Push parents these screens directly, including
+        // suspended reward parents. Peek alone would lose nested obtains.
+        // Explicit subtrees (including standalone screens) still search locally.
+        if (root is NGame or NRun && NOverlayStack.Instance is { } stack && stack.IsInsideTree() &&
+            (typeof(NCardGridSelectionScreen).IsAssignableFrom(typeof(T)) ||
+             typeof(T) == typeof(NChooseACardSelectionScreen) || typeof(T) == typeof(NChooseABundleSelectionScreen) ||
+             typeof(T) == typeof(NRewardsScreen)))
+        {
+            int count = stack.GetChildCount();
+            for (int i = 0; i < count; i++)
+                if (stack.GetChild(i) is T screen && screen.IsInsideTree()) yield return screen;
+            yield break;
+        }
         if (root is T found && found.IsInsideTree()) yield return found;
         foreach (Node child in root.GetChildren())
             foreach (var match in Nodes<T>(child)) yield return match;
@@ -101,9 +142,21 @@ internal static partial class PredictorOperationCapture
         public int FullCaptures, ScopedEventCaptures;
     }
 
+    // Keep only one source of reusable catalog definitions per live run.
+    // Neither a previous result nor its shop target is an input to a new hover.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<RunState, PredictorOperationSnapshot>
+        HoverCatalogSources = new();
+
     internal static PredictorOperationSnapshot Capture(RunState run, string version, Node? root,
         out string observationStamp, CaptureTiming timing, long? shopEntryId = null)
-        => Capture(run, version, root, true, out observationStamp, timing, shopEntryId: shopEntryId);
+    {
+        RuntimeSnapshotThreadGuard.RequireMainThread();
+        HoverCatalogSources.TryGetValue(run, out var prior);
+        var snapshot = Capture(run, version, root, true, out observationStamp, timing, prior,
+            selectionCatalog: true, shopEntryId: shopEntryId);
+        HoverCatalogSources.AddOrUpdate(run, snapshot);
+        return snapshot;
+    }
 
     internal static PredictorOperationSnapshot Capture(RunState run, string version, Node? root, CaptureTiming timing)
         => Capture(run, version, root, false, out _, timing);
@@ -126,6 +179,7 @@ internal static partial class PredictorOperationCapture
         var unlocks = player.UnlockState.ToSerializable();
         var pools = new CrystalSphereCatalogCapture.CapturePools(run, player);
         var kaleidoscope = ReadKaleidoscopeSources(run, player, logFailure: true);
+        var bones = ActiveBonesPool(run, player, pools);
         var levels = new CatalogLevels(previous, timing);
         stage = Stopwatch.GetTimestamp();
         SelectionCardCatalog? observed = null;
@@ -166,7 +220,7 @@ internal static partial class PredictorOperationCapture
             unlocks.EncountersSeen.Select(Key).ToImmutableArray(), run.Acts.Select(Key).ToImmutableArray(), unlocks.NumberOfRuns)
         {
             Catalog = catalog,
-            OpeningEligibleRelics = CaptureBonesPool(run, player, pools),
+            OpeningEligibleRelics = bones ?? CaptureBonesPool(run, player, pools),
             Operation = new(player.NetId, run.Players.ToList().IndexOf(player), run.Players.Count, opaque)
             {
                 EligibleRelics = ModelDb.AllRelics.Where(r => r.GetType().Assembly == typeof(RelicModel).Assembly && r.IsAllowed(run))
@@ -193,7 +247,7 @@ internal static partial class PredictorOperationCapture
         var hoarderIds = hoarder == null ? ImmutableArray<long>.Empty : (HoarderSkipCards(hoarder) ?? [])
             .Select(CardId).ToImmutableArray();
         var scene = CaptureScene(run, player, catalog, root, context.VersionResolution.SemanticProfileId,
-            shopEntryId ?? (previous?.Scene as PredictorOperationShopScene)?.HoveredEntryId);
+            shopEntryId ?? (includeObservationStamp ? null : (previous?.Scene as PredictorOperationShopScene)?.HoveredEntryId));
         if (HasPendingNativeObtain(player) && scene is not PredictorOperationObtainScene &&
             scene is not PredictorOperationShopScene { PendingRelic: not null })
             throw new NotSupportedException("OperationActiveObtainContinuationNotCaptured");
@@ -229,12 +283,12 @@ internal static partial class PredictorOperationCapture
         stage = Stopwatch.GetTimestamp();
         // The complete catalog has already been serialized into CatalogFingerprint.
         // Keep that digest in the context identity without serializing its full
-        // payload a second time. Publication still captures/hashes it anew.
+        // payload a second time. Publication still checks all catalog values.
         string fingerprint = Hash(new { Native = before, Context = context with { Catalog = null }, Operation = context.Operation, State = state, Scene = (object)scene,
             Hp = player.Creature.CurrentHp, MaxHp = player.Creature.MaxHp });
         // These are exactly ObservationStamp's inputs, already read and checked
         // by this capture. Do not traverse/copy the same native scene again.
-        observationStamp = includeObservationStamp ? OperationStamp(before, scene, kaleidoscope) : "";
+        observationStamp = includeObservationStamp ? OperationStamp(before, scene, kaleidoscope, bones) : "";
         if (timing != null)
         {
             timing.HashMs += Stopwatch.GetElapsedTime(stage).TotalMilliseconds;
@@ -247,7 +301,7 @@ internal static partial class PredictorOperationCapture
                 .SelectMany(n => Read<IEnumerable<CardModel>>(n, "_selectedCards")).Select(Id).ToImmutableArray()
         };
         levels.Remember(snapshot, reusedSelectionCatalog);
-        if (observed != null && scene is PredictorOperationEventScene) SelectionCardCatalogs.Add(snapshot, observed);
+        if (observed != null) SelectionCardCatalogs.Add(snapshot, observed);
         return snapshot;
     }
 
@@ -255,7 +309,7 @@ internal static partial class PredictorOperationCapture
         Capture(run, version, root, false, out _, previous: snapshot).Fingerprint == snapshot.Fingerprint;
 
     internal static bool IsCurrent(PredictorOperationSnapshot snapshot, RunState run, string version, Node? root, CaptureTiming timing) =>
-        Capture(run, version, root, false, out _, timing, snapshot).Fingerprint == snapshot.Fingerprint;
+        Capture(run, version, root, false, out _, timing, snapshot, selectionCatalog: true).Fingerprint == snapshot.Fingerprint;
 
     internal static PredictorOperationPotionPools CapturePotionPools(RunState run, Player player, PredictorCatalog catalog,
         CrystalSphereCatalogCapture.CapturePools? pools = null)
@@ -265,7 +319,7 @@ internal static partial class PredictorOperationCapture
         {
             try
             {
-                return read().Select(c => new PredictorOperationPotionCard(Card(c, catalog) with { Id = 0 },
+                return CardFactoryPools.ForRun(run, read()).Select(c => new PredictorOperationPotionCard(Card(c, catalog) with { Id = 0 },
                     c.Rarity.ToString(), c.CanBeGeneratedInCombat, c.MultiplayerConstraint.ToString())
                     { MelodyTags = PredictorOperationPotionTargetCapture.MelodyTags(c) }).ToImmutableArray();
             }
@@ -293,18 +347,30 @@ internal static partial class PredictorOperationCapture
         _ => []
     };
 
-    internal static ImmutableArray<RolltheSpire2.Core.Identity.ModelKey> CaptureBonesPool(RunState run, Player player,
-        CrystalSphereCatalogCapture.CapturePools? pools = null)
+    private static ImmutableArray<ModelKey>? ActiveBonesPool(RunState run, Player player,
+        CrystalSphereCatalogCapture.CapturePools? pools = null) =>
+        run.CurrentRoom is EventRoom { CanonicalEvent: MegaCrit.Sts2.Core.Models.Events.Neow } room &&
+            room.LocalMutableEvent.CurrentOptions.Any(o => o.Relic?.Id.Entry == "NEOWS_BONES")
+            ? ObserveBonesPool(run, player, pools) : null;
+
+    internal static ImmutableArray<ModelKey> ObserveBonesPool(RunState run, Player player,
+        CrystalSphereCatalogCapture.CapturePools? pools)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
-        // Native 0.111 Neow.AllPossibleOptions is CurseOptions, PositiveOptions,
-        // then these six alternatives, in this exact order. Reading the shared
-        // identity assets avoids constructing mutable relic offers or invoking
-        // any custom IsAllowedAtNeow implementation on the real player.
-        var pool = RolltheSpire2.Core.Neow.ModernNeowIdentityRules.CurseCandidates
-            .Concat(RolltheSpire2.Core.Neow.ModernNeowIdentityRules.PositiveCandidates)
-            .Concat(new[] { "LAVA_ROCK", "NEOWS_TALISMAN", "NUTRITIOUS_OYSTER", "POMANDER", "SMALL_CAPSULE", "STONE_HUMIDIFIER" }
-                .Select(e => new RolltheSpire2.Core.Identity.ModelKey("RELIC", e)));
+        // Bones uses the canonical AllPossibleOptions order, including options
+        // excluded from this player's initial three by a top-level conflict.
+        var unresolved = new HashSet<ModelKey>();
+        if (!ReflectionNeowEffectSnapshotAdapter.TryReadNeowOptionRelics(
+            ModelDb.Event<MegaCrit.Sts2.Core.Models.Events.Neow>(), "AllPossibleOptions", true, unresolved, out var pool) ||
+            unresolved.Any(key => key != BaseGameModelKeys.Relics.NeowsBones)) return [];
+        return CaptureBonesPool(run, player, pools, pool);
+    }
+
+    internal static ImmutableArray<ModelKey> CaptureBonesPool(RunState run, Player player,
+        CrystalSphereCatalogCapture.CapturePools? pools = null, IReadOnlyList<ModelKey>? observed = null)
+    {
+        RuntimeSnapshotThreadGuard.RequireMainThread();
+        var pool = observed ?? BaseGameModelKeys.Relics.AllNeow;
         var cards = pools == null
             ? player.Character.CardPool.GetUnlockedCards(player.UnlockState, ((IRunState)run).CardMultiplayerConstraint).ToArray()
             : pools.Read(player.Character.CardPool).ToArray();

@@ -1,5 +1,6 @@
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Events;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Search.Compilation;
 using RolltheSpire2.Search.Contracts;
@@ -12,12 +13,26 @@ internal static class BonesOrderReuseChecks
 {
     internal static int Run()
     {
+        // A disjoint pair consumes two complete ranges before the variant's offset.
+        // The offset is pre-incremented once for the unobserved first SplitMix word.
+        var first = FamilyFirstDraw.Compile("Event", ulong.MaxValue, 4, rank => rank is 0 or 3)!;
+        var variant = FamilyFirstDraw.Compile("Variant", 1, 2, rank => rank == 1)!;
+        var gate = new NeowEventFirstDrawGate(first, variant);
+        uint[] expected =
+        [
+            41, 42, 0x7F4A7C14, 0x9E3779B9, 2,
+            0, 0, 0, 0x80000, 0, 0x180000, 0, 0x200000,
+            0x7F4A7C16, 0x9E3779B9, 1, 0, 0x100000, 0, 0x200000
+        ];
+        if (!gate.AppendTo([41, 42]).SequenceEqual(expected))
+            throw new InvalidDataException("Shared first-draw range layout changed");
         const string version = "0.113.1";
         var hero = BaseGameModelKeys.Characters.Ironclad;
         var authority = Beta110FastSearchFixtureAuthority.CreateBeta111(hero, 10, 0, 1, version);
         var effects = authority.EffectAuthority!;
         var potions = effects.PotionPool!;
         authority = authority.WithEffectAuthority(effects with {
+            EventCatalogParts = effects.EventCatalogParts | EventResultCatalogParts.TrashGrab,
             PotionPool = [..potions, ..potions.Select(p => p with {
                 PotionKey = new("POTION", p.PotionKey.Entry + "_2"), PoolOrder = p.PoolOrder + potions.Count })]
         });
@@ -80,12 +95,42 @@ internal static class BonesOrderReuseChecks
                 !Beta110FastRelicCatalog.TryGetId(required, out var id) || gpu.Bones[gpu.Meta[25]] != id)
                 throw new InvalidDataException($"Open Bones partner for {required}: {issue}");
             var body = new NeowFamily(request.Model, plan).Describe(FilterExecutionPreferences.From(request.RunOptions));
+            if (body.DensePrivateWordsAtBaseWindow != NeowFamilyGpuPlan.CurseCapacity)
+                throw new InvalidDataException("Open Bones must keep every single-partner slot");
             if (GpuRootWindow.MinimumDenseStorageBytes(body, 1 << 26) > GpuRootStorageBudget.Limit ||
                 GpuRootWindow.MinimumDenseStorageBytes(body, 1 << 27) <= GpuRootStorageBudget.Limit)
                 throw new InvalidDataException($"Open Bones partner checkpoint budget for {required}");
         }
+        CheckSharedEvent([]);
+        CheckSharedEvent([curse]);
         Console.WriteLine($"BONES_ORDER_REUSE=PASS cases={cases} rootsPerCase=2048 disabled={disabled}");
         return 0;
+
+        void CheckSharedEvent(NeowStructuredEffectSearchCondition[] conditions)
+        {
+            var query = SearchQuery.Empty with {
+                OpeningRoute = new(Relics.NeowsBones),
+                OpeningRouteRelicRequirement = new(Relics.NeowsBones, [Relics.GoldenPearl, Relics.LostCoffer]),
+                StructuredOpeningEffects = conditions,
+                EventResultConditions = [new(EventResultConditionKind.TrashHeapGrabCard,
+                    new ModelKey("CARD", "ENTRENCH"))]
+            };
+            var request = SearchPreparationCompiler.Compile(SearchCompiler.Compile(query, context),
+                new("000000000000", 1 << 24, 30, 2, UseCompatibleSeedHash: true)).Plan
+                ?? throw new InvalidDataException("Bones event fixture");
+            var units = FamilyExecutionCoordinator.CreateRegisteredFamilies(request, true, true);
+            var n = units.Single(body => body.FamilyId == "N.Neow");
+            var e = units.Single(body => body.FamilyId == EventResultFamily.Id);
+            var fusion = NeowEventFirstDrawGate.TryFusePrefix(request.Model, [n, e]);
+            if (n.NeowFirstDrawSource is not { Plan.UsesStagedDense: true, Options.CompatibleSeedHash: true } ||
+                fusion is null || !fusion.Body.Coverage.SequenceEqual(n.Coverage.Concat(e.Coverage)) ||
+                fusion.Body.DensePrivateWordsAtBaseWindow != n.DensePrivateWordsAtBaseWindow ||
+                fusion.Body.DenseGpuCheckpointBytesAtBaseWindow != n.DenseGpuCheckpointBytesAtBaseWindow ||
+                NeowEventFirstDrawGate.TryFuseOrdered(request.Model, [n, e], fusion, compactInput: true) is not null)
+                throw new InvalidDataException($"Staged Bones first draw: conditions={conditions.Length}, staged={n.NeowFirstDrawSource?.Plan.UsesStagedDense}, " +
+                    $"compat={n.NeowFirstDrawSource?.Options.CompatibleSeedHash}, N={n.NumericRequirements}, E={e.NumericRequirements}, " +
+                    $"draw={e.FirstDraw?.Group}, fusion={fusion?.Body.PhysicalRevision}");
+        }
 
         void Check(ModelKey a, ModelKey b, NeowStructuredEffectSearchCondition[] conditions, bool reuse, bool equal,
             bool pinned = false, bool observesArrival = false, uint groups = 0)
@@ -103,6 +148,19 @@ internal static class BonesOrderReuseChecks
             if (!NeowFamilyGpuPlan.TryCreate(plan, out var gpu, out var issue) || gpu is null ||
                 gpu.ReuseBonesOrder != (reuse && !disabled) || gpu.UsesIndependentBonesOrder(3) != (reuse && !disabled))
                 throw new InvalidDataException($"{label} GPU reuse={gpu?.ReuseBonesOrder}, issue={issue}");
+            if (gpu.UsesStagedDense && !gpu.UsesSingleBonesCheckpoint)
+            {
+                var request = prepared.Plan!;
+                var body = new NeowFamily(request.Model, plan).Describe(FilterExecutionPreferences.From(request.RunOptions));
+                bool borrow = !gpu.UseTerminalPair && NeowGpuOptimizations.Capture().Applicable(gpu, false).CurseFirst;
+                int expected = borrow ? 1 + 3 * NeowFamilyGpuPlan.CurseCapacity : NeowFamilyGpuPlan.PairCapacity;
+                if (body.DensePrivateWordsAtBaseWindow != expected)
+                    throw new InvalidDataException(label + " staged private output must cover all intermediate writes");
+                // The public 64M window still needs 256 MiB of output plus 192 MiB of curse records.
+                if (GpuRootWindow.MinimumDenseStorageBytes(body, 1 << 26) < (448L << 20) ||
+                    GpuRootWindow.MinimumDenseStorageBytes(body, 1 << 27) <= GpuRootStorageBudget.Limit)
+                    throw new InvalidDataException(label + " omitted staged Bones storage");
+            }
             if (!Beta110FastRelicCatalog.TryGetId(a, out var first) || !Beta110FastRelicCatalog.TryGetId(b, out var second))
                 throw new InvalidDataException(label);
             if (observesArrival && (!gpu.UsesSingleBonesArrival ||

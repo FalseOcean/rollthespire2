@@ -35,7 +35,7 @@ internal sealed partial class PredictorRun
                 .Where(card => PredictorCardChanges.Definition(_context, card.Key) is { Rarity: "Basic" } definition &&
                     (definition.IsStrike || definition.IsDefend))).DistinctBy(card => (card.Id, card.Key)).ToArray();
             var catalog = _context.Catalog ?? throw new InvalidOperationException("PredictorCatalogMissing");
-            var definitions = catalog.CardDefinitions.ToDictionary(definition => definition.Prototype.Key);
+            var definitions = catalog.UniqueCardDefinitions();
             // Match Transform's pool/rarity exclusion, including the actual
             // source character. No representative replacement is generated.
             var possible = possibleOriginals.Select(card => card.Key).Distinct().SelectMany(original =>

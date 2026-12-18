@@ -159,7 +159,8 @@ internal static partial class UiSurfaceChecks
         store.ActivateQueryResults(party);
         frame.ShowCurrentSessionResults();
         string? ResultMark() => (frame.FindChild("CurrentSeedCheck", true, false) as Label)?.Text;
-        await WaitUntil(() => ResultMark() == "Ruled out now", "archived result");
+        await WaitUntil(() => ResultMark() is "Ruled out now" ||
+            ResultMark()?.StartsWith("Ruled out now · ", StringComparison.Ordinal) == true, "archived result");
         lobby.Players[1] = Player(1, 2, UnlockState.all);
         await WaitUntil(() => ResultMark() == "Matches now", "result after seat replacement");
         if (saved.Results.Single().ValidationDisposition != SearchDisposition.Unknown)

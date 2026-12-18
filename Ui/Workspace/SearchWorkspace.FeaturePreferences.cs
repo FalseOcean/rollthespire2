@@ -4,8 +4,41 @@ namespace RolltheSpire2.Ui.Workspace;
 
 internal sealed partial class SearchWorkspace
 {
+    internal event Action? HintsChanged;
+
+    internal bool ShowsHint(string key) => !_preferences.HideWorkbenchHints &&
+        _preferences.DismissedWorkbenchHints?.Contains(key) != true;
+
+    internal void DismissHint(string key)
+    {
+        if ((_preferences.DismissedWorkbenchHints ??= []).Add(key)) SaveHints();
+    }
+
+    internal void ShowHints(bool show, bool restore = false)
+    {
+        _preferences.HideWorkbenchHints = !show;
+        if (restore) _preferences.DismissedWorkbenchHints = null;
+        SaveHints();
+    }
+
+    private void SaveHints()
+    {
+        MarkPreferencesDirty();
+        FlushPreferences();
+        HintsChanged?.Invoke();
+    }
+
     private void InitializeFeaturePreferences() => InRunFeaturePreferences.Initialize(_directory, _preferences);
     internal void SyncFeaturePreferences() => InitializeFeaturePreferences();
+
+    internal void SetOperationTier(OperationTier tier)
+    {
+        InitializeFeaturePreferences();
+        InRunFeaturePreferences.SetTier(_directory, tier);
+        InitializeFeaturePreferences();
+        MarkPreferencesDirty();
+        FlushPreferences();
+    }
 
     public void SetOperationPredictionEnabled(bool enabled)
     {

@@ -72,6 +72,11 @@ internal static partial class UiSurfaceChecks
             await Ready(page);
             Check(page.SelectedChapterId == DeveloperNotesChapterIds.Archive && !((Control)acknowledgement).Visible,
                 "the archive opens from the chapter rail without asking for acknowledgement");
+            var archive = document.Chapters.Single(chapter => chapter.Id == DeveloperNotesChapterIds.Archive);
+            var versionTitles = archive.Blocks.Where(block => block.ReleaseVersion is not null).Select(block => block.Text);
+            Check(Field<List<Button>>(page, "_sectionButtons").Select(button => button.Text).SequenceEqual(versionTitles) &&
+                renderer.GetChildren().Count(child => child != acknowledgement) == archive.Blocks.Count,
+                "archive navigation lists only versions while preserving every article block");
             var scroll = Field<ScrollContainer>(page, "_articleScroll");
             surface.Scale = new Vector2(0.75f, 0.75f);
             var archiveHeading = renderer.Sections.First(section => section.Title.Contains("1.4.2", StringComparison.Ordinal));
@@ -81,6 +86,9 @@ internal static partial class UiSurfaceChecks
             float offset = (scroll.GetGlobalTransform().AffineInverse() * archiveHeading.Anchor.GlobalPosition).Y;
             Check(Math.Abs(offset - 12) <= 2, "a version link brings its own heading to the top at non-unit scale");
             surface.Scale = Vector2.One;
+            await Frame();
+            await Frame();
+            root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, "notes-archive-versions.png"));
             scroll.ScrollVertical = 180;
             await Frame();
             int saved = scroll.ScrollVertical;

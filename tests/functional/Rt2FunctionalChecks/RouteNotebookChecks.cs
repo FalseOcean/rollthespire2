@@ -28,10 +28,12 @@ internal static class RouteNotebookChecks
         var restored = new MapRouteNotebook(path).Read(live);
         Check(restored.Spoils == true && restored.Drawn["2/spoils"][0] == new MapPosition(3,0) &&
             restored.NativeDrawn[1][0] == new MapPosition(3,2), "restart restores the plan in the matching run");
+        // Spoils and analysis drawings can be inherited by a fresh room.
+        // Only a room-private drawing proves that its LRU entry survived.
         foreach (string room in new[] { "A","B","C","A","D" })
-            store.Edit(live with { Room = room, Players = 2 }, b => b.Spoils = true);
-        Check(new[]{"A","C","D"}.All(r => store.Read(live with { Room = r, Players = 2 }).Spoils == true) &&
-            store.Read(live with { Room = "B", Players = 2 }).Spoils is null &&
+            store.Edit(live with { Room = room, Players = 2 }, b => b.NativeDrawn[1] = [new(3, 2)]);
+        Check(new[]{"A","C","D"}.All(r => store.Read(live with { Room = r, Players = 2 }).NativeDrawn.ContainsKey(1)) &&
+            store.Read(live with { Room = "B", Players = 2 }).NativeDrawn.Count == 0 &&
             store.Read(live).NativeDrawn.Count == 1, "multiplayer LRU and separate solo slot");
         store.Edit(live with { Room = "new solo" }, b => b.Spoils = true);
         Check(store.Read(live).NativeDrawn.Count == 0, "one singleplayer record");
@@ -49,7 +51,7 @@ internal static class RouteNotebookChecks
             foreach (var level in new[] { 0, 10 })
             {
                 var roster = Enumerable.Range(1, players).Select(i => Player.CreateForNewRun<Ironclad>(UnlockState.all, (ulong)i)).ToArray();
-                var native = RunState.CreateForTest(roster, seed: seed, ascensionLevel: level);
+                var native = NativeGameFixture.CreateRun(roster, seed, ascensionLevel: level);
                 state.SetValue(RunManager.Instance, native);
                 asc.SetValue(RunManager.Instance, NativeGameFixture.StandardAscension(level));
                 native.CurrentActIndex = 1;

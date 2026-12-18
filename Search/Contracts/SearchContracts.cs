@@ -212,16 +212,18 @@ public sealed record RelicSequenceSearchCondition(
     public bool IsEmpty => RangeValue <= 0 || Keys.IsEmpty;
 }
 
-public enum EncounterQueueKind { Weak, Strong, Elite }
+public enum EncounterQueueKind { Weak, Strong, Elite, TrainNormal, TrainElite, TrainEvent }
 
 /// <summary>Initial queue positions, independent of map rooms. Every observed position must belong to AllowedKeys.</summary>
 public sealed record EncounterQueueSearchCondition(int Act, EncounterQueueKind Kind,
     SearchSequenceRangeMode RangeMode, int RangeValue, IReadOnlyList<ModelKey> AllowedKeys)
 {
     public ModelKey? VariantKey { get; init; }
+    internal bool IsTrain => Kind is EncounterQueueKind.TrainNormal or EncounterQueueKind.TrainElite or EncounterQueueKind.TrainEvent;
     public bool IsValid => Act is >= 1 and <= 3 && Enum.IsDefined(Kind) && Enum.IsDefined(RangeMode) &&
         RangeValue > 0 && AllowedKeys is not null && AllowedKeys.Count > 0 &&
-        AllowedKeys.All(k => k.IsValid && k.Category == BaseGameModelKeys.Categories.Encounter) &&
+        (!IsTrain || Act == 3 && (VariantKey == null || VariantKey.Value.Entry == "THINGS_JOURNEY")) &&
+        AllowedKeys.All(k => k.IsValid && k.Category == (Kind == EncounterQueueKind.TrainEvent ? "EVENT" : BaseGameModelKeys.Categories.Encounter)) &&
         (VariantKey is null || VariantKey.Value.IsValid && VariantKey.Value.Category == BaseGameModelKeys.Categories.Act);
 }
 
@@ -233,6 +235,12 @@ public sealed record EventSequenceSearchCondition(
     ModelKeySetFilter Keys)
 {
     public bool IsEmpty => Act is < 1 or > 3 || RangeValue <= 0 || Keys.IsEmpty;
+
+    // Ordinals always refer to the effective queue for the whole act. Restricting
+    // the source never moves a later entry into an earlier slot.
+    internal bool Covers(int ordinal, EventPoolSourceKind source) =>
+        (RangeMode == SearchSequenceRangeMode.FirstN ? ordinal <= RangeValue : ordinal == RangeValue) &&
+        (!Source.HasValue || Source.Value == source);
 }
 
 public enum EventResultConditionKind
@@ -381,10 +389,11 @@ public sealed record RelicShopSequenceSearchCondition(
 public enum CombatCardCollectionMode
 {
     Blacklist = 0,
-    Whitelist = 1
+    Whitelist = 1,
+    AnyOffered = 2
 }
 
-/// <summary>Constrain every initial reward option in the first N combats to an authored identity set.</summary>
+/// <summary>Check the authored set against all initial card offers across the first N normal combats.</summary>
 public sealed record CombatCardExclusionSearchCondition(int BattleCount, IReadOnlyList<ModelKey> CardKeys)
 {
     // Absent in older saved requests: retain their blacklist meaning.
@@ -396,6 +405,11 @@ public sealed record CombatCardExclusionSearchCondition(int BattleCount, IReadOn
     internal bool HasValidShape() => BattleCount is >= 1 and <= 6 && CardKeys is { Count: > 0 } && Enum.IsDefined(Mode);
     internal bool HasValidCardKeys() => CardKeys is not null &&
         CardKeys.All(k => k.IsValid && k.Category == BaseGameModelKeys.Categories.Card);
+
+    // A whitelist checks the observed offers themselves. Blacklist and AnyOffered
+    // need the entire saved set to establish absence when no member was observed.
+    internal bool HasUnresolvedMembers(IReadOnlyList<ModelKey> identities) =>
+        Mode != CombatCardCollectionMode.Whitelist && CardKeys.Except(identities, ModelKeyComparer.Instance).Any();
 }
 
 public sealed record CombatCardRewardSequenceSearchCondition(

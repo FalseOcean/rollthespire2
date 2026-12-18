@@ -80,7 +80,7 @@ internal sealed partial class WorkspaceShell
                 _issuesEntry.AddThemeColorOverride(state, color);
         }
         if (_issuesPanel is null) return;
-        if (_workspace != Workspace.Settings) { CloseIssues(); return; }
+        if (_workspace is not (Workspace.Status or Workspace.Feedback)) { CloseIssues(); return; }
         long revision = RuntimeIssueLedger.Current.Revision;
         if (_issuesRevision == revision && _issuesLanguage == _languageCode) return;
         _issuesRevision = revision;

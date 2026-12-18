@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Prediction;
@@ -43,8 +46,87 @@ internal static class CompatibilityReferenceChecks
         Check(candidateJson.TryGetProperty("Evaluation", out _) && !candidateJson.TryGetProperty("AnalysisRequest", out _), "Candidate carries final evaluation independently of analysis request");
         Check(!candidateJson.TryGetProperty("PredictionRequest", out _), "Internal rename leaked into candidate schema");
         CheckModernPatchPrediction(Check);
+        CheckOrdinaryPools(Check);
         Console.WriteLine($"CompatibilityReference checks={checks};PASS");
         return 0;
+    }
+
+    private static void CheckOrdinaryVariant(RuntimeContextAuthoritySnapshot capture, Action<bool, string> check)
+    {
+        string resource = $"RolltheSpire2.OrdinarySearch.{capture.GameVersion}-{OrdinarySearchData.VariantFile(capture.Character.CharacterKey, false)}.br";
+        using var stream = typeof(OrdinarySearchData).Assembly.GetManifestResourceStream(resource)!;
+        var variants = OrdinarySearchData.Read<OrdinarySearchData.Variants>(stream);
+        var expected = JsonObject.Create(variants.Template)!;
+        var changes = variants.Changes[OrdinarySearchData.VariantKey(1, 0, capture.Ascension)];
+        check(changes.Length > 0, "Ordinary reference exercises changed members");
+        foreach (var change in changes)
+        {
+            JsonNode parent = expected;
+            foreach (string member in change.Path[..^1]) parent = parent[member]!;
+            parent[change.Path[^1]] = JsonNode.Parse(change.Value.GetRawText());
+        }
+        var options = ProductionSearchReplay.JsonOptions;
+        var reference = expected.Deserialize<RuntimeContextAuthoritySnapshot>(options);
+        check(JsonElement.DeepEquals(JsonSerializer.SerializeToElement(reference, options),
+            JsonSerializer.SerializeToElement(capture, options)), "Ordinary seat matches the complete template with its native changes");
+    }
+
+    private static void CheckOrdinaryPools(Action<bool, string> check)
+    {
+        const string version = "0.115.0";
+        var role = BaseGameModelKeys.Characters.Ironclad;
+        if (!OrdinarySearchData.TryGet(version, out var data) || !OrdinarySearchData.TryGet("0.114.0", out var older))
+            throw new InvalidOperationException("Missing ordinary pool fixtures");
+        var first = data.Solo(role, 0);
+        var next = data.Solo(role, 9);
+        var effects = first.EffectAuthority!;
+        var party = data.Party([role, role], 9);
+        var left = party.Players[0].EffectAuthority!;
+        var right = party.Players[1].EffectAuthority!;
+        check(ReferenceEquals(first.CaptureOrigin, first) && ReferenceEquals(next.CaptureOrigin, next),
+            "Restored pools must belong to the original capture");
+        check(ReferenceEquals(effects.CharacterRewardPool, next.EffectAuthority!.TransformPool) &&
+            ReferenceEquals(effects.ColorlessRewardPool, next.EffectAuthority.MerchantColorlessOrderedPool) &&
+            ReferenceEquals(left.OtherCharacterPools, right.OtherCharacterPools), "Native ordered pools should be reused");
+        check(!ReferenceEquals(left.CharacterRewardPool, effects.CharacterRewardPool) &&
+            !ReferenceEquals(older.Solo(role, 0).EffectAuthority!.CharacterRewardPool, effects.CharacterRewardPool),
+            "Keep separate sources for multiplayer and older versions");
+        check(!OrdinarySearchData.TryGet("0.115.1-unknown", out _), "No nearest-version substitution");
+        CheckOrdinaryVariant(next, check);
+
+        // A new native source can change a single projection in its template or one
+        // seat's delta. Preserve the exact positions, missing lists and progress.
+        Stream Open(string file) => typeof(OrdinarySearchData).Assembly.GetManifestResourceStream(
+            $"RolltheSpire2.OrdinarySearch.{version}-{file}.br")!;
+        using var header = Open("header");
+        var isolated = new OrdinarySearchData(OrdinarySearchData.Read<OrdinarySearchData.Header>(header), name =>
+        {
+            using var original = Open(name);
+            var packet = OrdinarySearchData.Read<OrdinarySearchData.Variants>(original);
+            var template = JsonObject.Create(packet.Template)!;
+            var shop = template["EffectAuthority"]!["MerchantColorlessOrderedPool"]!.AsArray();
+            var firstKey = shop[0]!["CardKey"]!.GetValue<string>();
+            shop[0]!["CardKey"] = shop[1]!["CardKey"]!.GetValue<string>();
+            shop[1]!["CardKey"] = firstKey;
+            string key = OrdinarySearchData.VariantKey(2, 1, 9);
+            var unlock = template["SupportEvidence"]!["Unlock"]!["RevealedEpochs"]!.AsArray();
+            packet.Changes[key] = [.. packet.Changes[key],
+                new(["EffectAuthority", "TransformPool"], JsonSerializer.SerializeToElement<object?>(null)),
+                new(["SupportEvidence", "Unlock", "RevealedEpochs"], JsonSerializer.SerializeToElement(unlock.Skip(1)))];
+            var bytes = new MemoryStream();
+            using (var stream = new System.IO.Compression.BrotliStream(bytes, System.IO.Compression.CompressionLevel.Fastest, true))
+                JsonSerializer.Serialize(stream, packet with { Template = JsonSerializer.SerializeToElement(template) });
+            bytes.Position = 0;
+            return bytes;
+        });
+        var changed = isolated.Party([role, role], 9).Players;
+        var changedEffects = changed[0].EffectAuthority!;
+        check(changedEffects.MerchantColorlessOrderedPool![0].CardKey == left.MerchantColorlessOrderedPool![1].CardKey &&
+            changedEffects.ColorlessRewardPool![0].CardKey == left.ColorlessRewardPool![0].CardKey,
+            "Same-size shop reorder was hidden by a reward pool");
+        check(changed[1].EffectAuthority!.TransformPool is null && changedEffects.TransformPool is not null &&
+            changed[1].SupportEvidence.Unlock.RevealedEpochs.Length + 1 == changed[0].SupportEvidence.Unlock.RevealedEpochs.Length,
+            "Personal change borrowed an unavailable pool or another seat's progress");
     }
 
     private static void CheckModernPatchPrediction(Action<bool, string> check)
@@ -53,6 +135,7 @@ internal static class CompatibilityReferenceChecks
         if (!OrdinarySearchData.TryGet("0.113.0", out var ordinary))
             throw new InvalidOperationException("Missing ordinary search data for the reference game version");
         var captured = ordinary.Solo(BaseGameModelKeys.Characters.Ironclad, 10);
+        CheckOrdinaryVariant(captured, check);
         // Hold the item pools fixed so the combined Neow and reward report exercises both evidence sources.
         var world = captured.WorldAuthority!;
         SearchContext Context(string version)

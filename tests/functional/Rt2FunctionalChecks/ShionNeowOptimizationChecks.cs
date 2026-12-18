@@ -90,6 +90,15 @@ internal static class ShionNeowOptimizationChecks
         curseMeta[69] = 1023u ^ curseMeta[68];
         Require(cursePlan.TryCompileTerminalCurseGate(out var knownGate) && knownGate!.Contains(boundaryMantissa),
             "VisibleNeowsSacrificeDirectGate");
+        var directPlan = cursePlan with { DirectFirstDrawRequested = true };
+        Require(NeowGpuOptimizations.Production.Applicable(directPlan, compact: false)
+            is { SuffixProducts: true, FourSuffixTiles: true, LeafyStrikeCheckpoint: false },
+            "TerminalDrawUsesCheckedSuffixTiles");
+        Require(!NeowGpuOptimizations.Production.Applicable(directPlan, compact: true).SuffixProducts,
+            "TerminalCompactKeepsOrdinalDecode");
+        Require((NeowGpuOptimizations.Production with { CompatibleSeedHash = true }).Applicable(directPlan, compact: false)
+            is { SuffixProducts: true, SuffixTiles: false, CompatibleSeedHash: true },
+            "TerminalDrawCompatibleTable");
         curseMeta[69] &= ~(1u << Beta110FastRelicCatalog.NeowsBones);
         Require(!cursePlan.TryCompileTerminalCurseGate(out _), "IncompleteCurseGateMustReplay");
 
@@ -351,6 +360,25 @@ internal static class ShionNeowOptimizationChecks
             var interval = new NeowStaticDrawGateCompiler.Interval(
                 NeowStaticDrawGateCompiler.Boundary(rank, bound), NeowStaticDrawGateCompiler.Boundary(rank + 1, bound));
             var (start, count) = XoshiroDrawHighWord.MayMatchRange(interval.LowerInclusive, interval.UpperExclusive);
+            if (XoshiroDrawHighWord.DecisionRange(interval) is { } decision)
+            {
+                // Invert the draw at both edges and their neighbors on the
+                // 53-bit ring, including ranks zero and bound-1.
+                foreach (ulong edge in new[] { interval.LowerInclusive, interval.UpperExclusive })
+                foreach (long offset in new long[] { -(1L << 35), -2, -1, 0, 1, 2, 1L << 35 })
+                foreach (ulong residue in new[] { 0ul, 2047ul })
+                {
+                    ulong value = unchecked(edge + (ulong)offset) & (NeowStaticDrawGateCompiler.MantissaSpace - 1);
+                    ulong draw = (value << 11) | residue;
+                    ulong state = unchecked(System.Numerics.BitOperations.RotateRight(draw * 0x8e38e38e38e38e39ul, 7) * 0xcccccccccccccccdul);
+                    uint distance = unchecked((uint)(state >> 32) * 5760u - decision.Start);
+                    bool possible = distance < decision.Possible;
+                    bool certain = unchecked(distance - XoshiroDrawHighWord.Margin) < decision.Certain;
+                    bool hit = value >= interval.LowerInclusive && value < interval.UpperExclusive;
+                    require((!certain || hit) && (!hit || possible), "DirectDrawHighWordBounds");
+                }
+            }
+            else require(bound == 1, "FullDrawRangeKeepsTheExactPath");
             foreach (ulong mantissa in new[] { interval.LowerInclusive, interval.UpperExclusive - 1 })
             foreach (ulong tail in new[] { 0ul, 2047ul })
             {

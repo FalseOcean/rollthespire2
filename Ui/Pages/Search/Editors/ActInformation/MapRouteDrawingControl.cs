@@ -17,7 +17,7 @@ internal sealed partial class MapRouteDrawingControl : Control
     private List<MapDrawingNodeSnapshot> _nodes = [];
     private WorkspacePalette _palette = WorkspacePalette.MainPanel;
     private IUiTextProvider _text = JsonUiTextProvider.CreateUi13("zh");
-    private Action? _changed;
+    private Action<MapDrawingNodeSnapshot[]>? _changed;
     private readonly Dictionary<StandardMapRoomType, Rect2> _paletteRects = [];
     private readonly Dictionary<long, Rect2> _nodeRects = [];
     private readonly Dictionary<long, Rect2> _groupRects = [];
@@ -48,7 +48,7 @@ internal sealed partial class MapRouteDrawingControl : Control
     internal IReadOnlyList<string> MissingArtRooms => _missingArtRooms;
 
     internal void Configure(float width, List<MapDrawingNodeSnapshot> nodes, WorkspacePalette palette,
-        IUiTextProvider text, Action changed)
+        IUiTextProvider text, Action<MapDrawingNodeSnapshot[]> changed)
     {
         _nodes = nodes;
         _palette = palette;
@@ -63,6 +63,12 @@ internal sealed partial class MapRouteDrawingControl : Control
         Size = new(width, 1);
         LayoutDrawing(width);
         SetProcessInput(true);
+    }
+
+    internal void RefreshDrawing()
+    {
+        if (_holding) CancelGesture();
+        LayoutDrawing(Size.X);
     }
 
     private void LayoutDrawing(float width)
@@ -161,7 +167,8 @@ internal sealed partial class MapRouteDrawingControl : Control
         }
         else if (_holding && _moved && (_dragRoom is not null || _dragId is not null))
         {
-            if (AxisRect.HasPoint(_pointer))
+            var draggedNode = _nodes.FirstOrDefault(node => node.Id == _dragId);
+            if (AxisRect.HasPoint(_pointer) && (draggedNode is null || !IsInsideCurrentGroup(draggedNode, _pointer)))
             {
                 int insertion = InsertionIndex(_pointer);
                 Rect2 marker = insertion < _nodes.Count
@@ -170,7 +177,7 @@ internal sealed partial class MapRouteDrawingControl : Control
                 DrawLine(new(marker.Position.X - 12, marker.Position.Y - 4),
                     new(marker.Position.X - 12, marker.End.Y + 4), ink, 3);
             }
-            StandardMapRoomType room = _dragRoom ?? _nodes.First(node => node.Id == _dragId).Room;
+            StandardMapRoomType room = _dragRoom ?? draggedNode!.Room;
             Rect2 ghost = new(_pointer + new Vector2(10, -20), new(40, 40));
             DrawStyleBox(_palette.Box(_palette.SelectedSurface, _palette.Selected, 1), ghost);
             if (!_roomArt.ContainsKey(room)) DrawLabel(RoomName(room), ghost, 11, _palette.Color(_palette.Text));
@@ -209,7 +216,7 @@ internal sealed partial class MapRouteDrawingControl : Control
 
     public override void _GuiInput(InputEvent input)
     {
-        if (input is not InputEventMouseButton { Pressed: true } mouse) return;
+        if (_holding || input is not InputEventMouseButton { Pressed: true } mouse) return;
         if (mouse.ButtonIndex == MouseButton.Right)
         {
             long group = _groupRects.FirstOrDefault(pair => pair.Value.HasPoint(mouse.Position)).Key;
@@ -261,6 +268,7 @@ internal sealed partial class MapRouteDrawingControl : Control
         {
             _pointer = GetGlobalTransformWithCanvas().AffineInverse() * mouse.Position;
             _moved |= _pointer.DistanceTo(_press) >= 5;
+            var previous = _nodes.ToArray();
             bool changed = false;
             if (_selecting && _moved) changed = GroupSelection();
             else if (_dragRoom is { } room)
@@ -273,21 +281,10 @@ internal sealed partial class MapRouteDrawingControl : Control
                     changed = true;
                 }
             }
-            else if (_dragId is { } id && _moved)
-            {
-                int old = _nodes.FindIndex(node => node.Id == id);
-                if (old >= 0)
-                {
-                    MapDrawingNodeSnapshot node = _nodes[old];
-                    int insert = InsertionIndex(_pointer);
-                    _nodes.RemoveAt(old);
-                    if (AxisRect.HasPoint(_pointer)) _nodes.Insert(Math.Clamp(insert - (old < insert ? 1 : 0), 0, _nodes.Count), node with { GroupId = 0 });
-                    NormalizeGroups(); changed = true;
-                }
-            }
+            else if (_dragId is { } id && _moved) changed = MoveNode(id, _pointer);
             CancelGesture();
             GetViewport().SetInputAsHandled();
-            if (changed) CommitChange();
+            if (changed) CommitChange(previous);
         }
     }
 
@@ -385,6 +382,25 @@ internal sealed partial class MapRouteDrawingControl : Control
         return point.X < nearest.Rect.GetCenter().X ? nearest.Start : nearest.Start + nearest.Count;
     }
 
+    private bool IsInsideCurrentGroup(MapDrawingNodeSnapshot node, Vector2 point) =>
+        node.GroupId != 0 && _groupRects.TryGetValue(node.GroupId, out var group) && group.HasPoint(point);
+
+    private bool MoveNode(long id, Vector2 point)
+    {
+        int old = _nodes.FindIndex(node => node.Id == id);
+        if (old < 0) return false;
+        var node = _nodes[old];
+        if (IsInsideCurrentGroup(node, point)) return false;
+        bool keep = AxisRect.HasPoint(point);
+        int insert = keep ? InsertionIndex(point) : 0;
+        if (keep && old < insert) insert--;
+        if (keep && node.GroupId == 0 && old == insert) return false;
+        _nodes.RemoveAt(old);
+        if (keep) _nodes.Insert(insert, node with { GroupId = 0 });
+        NormalizeGroups();
+        return true;
+    }
+
     private static float DistanceToRect(Vector2 point, Rect2 rect)
     {
         float dx = Math.Max(rect.Position.X - point.X, Math.Max(0, point.X - rect.End.X));
@@ -400,7 +416,7 @@ internal sealed partial class MapRouteDrawingControl : Control
         var touched = _nodes.Skip(first).Take(last - first + 1).Select(node => node.GroupId).Where(group => group != 0).ToHashSet();
         for (int index = 0; index < _nodes.Count; index++)
             if (touched.Contains(_nodes[index].GroupId)) { first = Math.Min(first, index); last = Math.Max(last, index); }
-        if (first == last) return false;
+        if (first == last || _nodes[first].GroupId != 0 && _nodes[first].GroupId == _nodes[last].GroupId) return false;
         long groupId = _nodes.Select(node => node.GroupId).DefaultIfEmpty(0).Max() + 1;
         for (int index = first; index <= last; index++) _nodes[index] = _nodes[index] with { GroupId = groupId };
         return true;
@@ -410,10 +426,11 @@ internal sealed partial class MapRouteDrawingControl : Control
     {
         int first = _nodes.FindIndex(node => node.GroupId == group);
         if (first < 0) return;
+        var previous = _nodes.ToArray();
         MapDrawingNodeSnapshot[] members = _nodes.Where(node => node.GroupId == group).OrderBy(node => node.AddedOrder).ToArray();
         _nodes.RemoveAll(node => node.GroupId == group);
         _nodes.InsertRange(first, members.Select(node => node with { GroupId = 0 }));
-        CommitChange();
+        CommitChange(previous);
     }
 
     private void NormalizeGroups()
@@ -424,9 +441,9 @@ internal sealed partial class MapRouteDrawingControl : Control
             if (singletons.Contains(_nodes[index].GroupId)) _nodes[index] = _nodes[index] with { GroupId = 0 };
     }
 
-    private void CommitChange()
+    private void CommitChange(MapDrawingNodeSnapshot[] previous)
     {
-        LayoutDrawing(Size.X);
-        _changed?.Invoke();
+        RefreshDrawing();
+        _changed?.Invoke(previous);
     }
 }

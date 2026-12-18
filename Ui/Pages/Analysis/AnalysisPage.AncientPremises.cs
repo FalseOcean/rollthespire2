@@ -2,12 +2,23 @@ using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Presentation.Ui1;
+using RolltheSpire2.Search.Semantics;
 
 namespace RolltheSpire2.Ui.Pages.Analysis;
 
 internal sealed partial class AnalysisPage
 {
     private SeedAncientPremiseVariants? _ancientPremiseVariants;
+
+    // Historical drafts could override Pandora manually. Rebind it on each new
+    // analysis, including when leaving a custom run or changing seats.
+    internal AncientOptionConditionProfile ResolveAncientPremises(AncientOptionConditionProfile saved)
+    {
+        bool clearsDeck = _liveRunPremises is { } live
+            ? live.Modifiers.Any(m => m.Key.Category == "MODIFIER" && CustomRunSearchConfig.ClearsDeck(m.Key.Entry))
+            : OpeningConfiguration?.ClearsStarterDeck == true;
+        return saved with { DarvAllowPandorasBoxRelicSet = !clearsDeck };
+    }
 
     private void PrecomputeAncientPremises(SeedPredictionRequest request, SeedPredictionFacts facts)
     {

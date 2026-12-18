@@ -1,3 +1,5 @@
+using RolltheSpire2.Presentation.Localization;
+using RolltheSpire2.Ui.Components;
 using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Tooltips;
 using Godot;
@@ -9,9 +11,13 @@ namespace RolltheSpire2.Ui.Pages.Search;
 
 internal sealed partial class QueryWorkbenchFrame
 {
-    private Control? _runtimeSurface, _firstEtaPanel, _scanSpeedPanel;
-    private Label? _activeGpuBatch;
+    private Control? _runtimeSurface, _scanSpeedPanel;
+    private Label? _activeGpuBatch, _speedTitle;
     private readonly Label?[] _runValues = new Label?[4];
+    private readonly record struct RunReadings(double? Speed, long Scanned, double Seconds, string Average, bool Running,
+        int? ActiveBatch, bool Limited);
+    private RunReadings? _shownReadings;
+    private SearchMissNote? _missNote;
     private SearchProgressSnapshot? _lastProgress;
     private FamilySearchEtaProjectionV1? _runEta;
     private readonly SearchScanningSpeed _scanningSpeed = new();
@@ -40,6 +46,7 @@ internal sealed partial class QueryWorkbenchFrame
 
     private void BuildRuntimeSurface()
     {
+        _shownReadings = null;
         var runtimeColumn = new VBoxContainer { Name="SearchRuntime", Position=new(CenterLeft+8,CenterTop),
             Size=new(CenterWidth-16,DockTop-CenterTop-12),Visible=_showResults };
         runtimeColumn.AddThemeConstantOverride("separation", 16);
@@ -47,32 +54,33 @@ internal sealed partial class QueryWorkbenchFrame
         AddChild(_runtimeSurface);
         _liveReadingsHeading = _p.Label(_text.Get("layout.runtime"), 17, heading: true);
         _liveReadingsHeading.Name = "SearchLiveHeading"; runtimeColumn.AddChild(_liveReadingsHeading);
-        _liveReadings = new GridContainer { Name = "SearchLiveReadings", Columns = 3, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _liveReadings = new GridContainer { Name = "SearchLiveReadings", Columns = 4, SizeFlagsHorizontal = SizeFlags.ExpandFill };
         _liveReadings.AddThemeConstantOverride("h_separation", 8); _liveReadings.AddThemeConstantOverride("v_separation", 8);
         runtimeColumn.AddChild(_liveReadings);
-        string[] keys=["workflow.current_speed","workflow.scanned","workflow.elapsed","workflow.first_eta"];
+        string[] keys=["workflow.current_speed","workflow.scanned","workflow.elapsed","workflow.eta"];
         for(int i=0;i<keys.Length;i++)
         {
             var panel = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
             if (i == 0) _scanSpeedPanel = panel;
             panel.AddThemeStyleboxOverride("panel", _p.ContentBox(0));
-            if (i < 3) _liveReadings!.AddChild(panel);
-            else { _firstEtaPanel = panel; _estimateContent!.AddChild(panel); }
+            _liveReadings!.AddChild(panel);
+
             var column = new VBoxContainer(); column.AddThemeConstantOverride("separation", 6); panel.AddChild(column);
             var title=_p.Label(_text.Get(keys[i]),14,true);
+            if (i == 0) _speedTitle = title;
             title.ClipText = true; title.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-            SearchTooltip.Set(title, title.Text); title.MouseFilter = MouseFilterEnum.Pass; column.AddChild(title);
-            var value=_p.Label("—",23); value.CustomMinimumSize = new(0, 36);
+            UiTooltip.Set(title, title.Text); title.MouseFilter = MouseFilterEnum.Pass; column.AddChild(title);
+            var value=_p.Label("",i == 3 ? 19 : 21); value.CustomMinimumSize = new(0, 36);
             value.ClipText = true; value.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
             value.MouseFilter = MouseFilterEnum.Pass; column.AddChild(value); _runValues[i]=value;
         }
         _activeGpuBatch = _p.Label("", 16, true);
         _activeGpuBatch.Name = "SearchActiveGpuRootBatchSize";
         runtimeColumn.AddChild(_activeGpuBatch);
-        _resultSurface=new ScrollContainer {SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode=ScrollContainer.ScrollMode.Disabled};
+        _resultSurface = new ScrollContainer { Name = "SearchResultsScroll", SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode=ScrollContainer.ScrollMode.Disabled};
         _runtimeSurface.AddChild(_resultSurface);
         var resultsColumn = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        _resultSurface.AddChild(resultsColumn);
+        AddScrollContent(_resultSurface, resultsColumn);
         _explainIssue = _p.Button(_text.Get("issues.explain_action"));
         _explainIssue.Name = "ExplainSearchIssue";
         _explainIssue.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
@@ -90,6 +98,7 @@ internal sealed partial class QueryWorkbenchFrame
         };
         _resultRows=new VBoxContainer {SizeFlagsHorizontal=SizeFlags.ExpandFill};
         _resultRows.AddThemeConstantOverride("separation",10);resultsColumn.AddChild(_resultRows);
+        _missNote = new SearchMissNote(_p.Label("", 16, true), resultsColumn);
         // Planner diagnostics remain available in logs; omit the advanced UI for now.
         UpdateRuntimeStats(); UpdateRuntimeVisibility();
     }
@@ -99,34 +108,62 @@ internal sealed partial class QueryWorkbenchFrame
         bool hasReadings = _showResults && (_persistence.Runtime.Receiving || _lastProgress is not null);
         if (_liveReadingsHeading is not null) _liveReadingsHeading.Visible = hasReadings && _persistence.Runtime.Receiving;
         if (_liveReadings is not null) _liveReadings.Visible = hasReadings;
-        if (_scanSpeedPanel is not null) _scanSpeedPanel.Visible = _persistence.Runtime.Receiving || _currentScanningSpeed is not null;
-        if (_estimateContent is not null) _estimateContent.Visible = !_showResults || _runEta is not null;
-        bool showFamilyEstimates = !_showResults || _familyEntries.Count > 0;
-        if (_familyRows is not null) _familyRows.Visible = showFamilyEstimates;
-        if (_familyHeading is not null) _familyHeading.Visible = showFamilyEstimates;
-        if (_firstEtaPanel is not null) _firstEtaPanel.Visible = _showResults && _displayedRunEta?.FirstResultMeanMs is not null;
+        if (_estimateStatistics is not null)
+            _estimateStatistics.Visible = !_showResults && _sidebarSettingsEntry?.ButtonPressed != true;
+        // Saved history has no frozen quote. Never show the editable draft's
+        // conditions or a previous batch's probability beside its results.
+        bool showEstimates = !_showResults || _runEta is not null && _displayedEstimateBatch is not null &&
+            _displayedEstimateBatch == _persistence.ResultBatch?.Start?.BatchId;
+        if (_estimateContent is not null) _estimateContent.Visible = Professional && showEstimates;
+        if (_conditionReadings is not null) _conditionReadings.Visible = showEstimates;
+
     }
 
     private void UpdateRuntimeStats()
     {
-        var progress=_lastProgress;
-        if (_activeGpuBatch is { } batchLabel && GodotObject.IsInstanceValid(batchLabel))
-        {
-            batchLabel.Visible = _persistence.Runtime.Receiving && progress?.ActiveGpuRootBatchSize is > 0;
-            if (progress?.ActiveGpuRootBatchSize is int size && size > 0)
-                batchLabel.Text = _text.Format("workflow.active_gpu_root_batch",
-                    size.ToString("N0", System.Globalization.CultureInfo.InvariantCulture));
-            if (batchLabel.Visible && _persistence.Runtime.SearchFrameRateLimited)
-                batchLabel.Text += " · " + _text.Get("workflow.search_fps.active");
-        }
+        // The sidebar quote can arrive independently, even after the last scan.
+        double? probability = null;
         if(_showResults) {
             var estimate = _runProbability is { } cached && cached.Batch == _persistence.ResultBatch?.Start?.BatchId
                 ? cached : (Batch: "", Total: _runEta?.AcceptedResultProbability, Known: (double?)null);
             PresentExpectations(_displayedRunEta?.FirstResultMeanMs,estimate.Total,EtaRate(_runEta),estimate.Known);
+            if (_runEta is not null) probability = estimate.Total;
+            if (Professional) _missNote?.Update(_persistence.Runtime, _text, _persistence.Runtime.SessionResults.Count == 0);
         }
-        string[] values=[Rate(_currentScanningSpeed),progress is null?"0":CompactNumber(progress.ScannedCount),
-            Duration(progress is null?0:progress.ElapsedSeconds*1000),Duration(_displayedRunEta?.FirstResultMeanMs)];
-        for(int i=0;i<values.Length;i++) if(_runValues[i] is { } label && GodotObject.IsInstanceValid(label))
-        { label.Text=values[i]; SearchTooltip.Set(label, values[i]); }
+        var progress = _lastProgress;
+        int? batch = _persistence.Runtime.Receiving ? progress?.ActiveGpuRootBatchSize : null;
+        var next = new RunReadings(_currentScanningSpeed, progress?.ScannedCount ?? 0, progress?.ElapsedSeconds ?? 0,
+            AverageText(null, probability, _currentScanningSpeed,
+                _persistence.ResultBatch?.Start?.Plan.RunOptions.SkipExactValidation == true,
+                progress?.UnverifiedCandidateCount > 0), progress?.State == SearchRunState.Running, batch, batch > 0 && _persistence.Runtime.SearchFrameRateLimited);
+        if (_shownReadings == next) return;
+        if (_speedTitle is { } title && _shownReadings?.Running != next.Running)
+        {
+            title.Text = _text.Get(next.Running ? "workflow.current_speed" : "workflow.mean_speed");
+            UiTooltip.Set(title, title.Text);
+        }
+        if (_activeGpuBatch is { } batchLabel && GodotObject.IsInstanceValid(batchLabel) &&
+            (_shownReadings is null || _shownReadings.Value.ActiveBatch != batch || _shownReadings.Value.Limited != next.Limited))
+        {
+            batchLabel.Visible = Professional && batch > 0;
+            if (batch is > 0)
+                batchLabel.Text = _text.Format("workflow.active_gpu_root_batch",
+                    batch.Value.ToString("N0", UiLanguages.Culture(_language))) +
+                    (next.Limited ? " · " + _text.Get("workflow.search_fps.active") : "");
+        }
+        if (_shownReadings?.Speed != next.Speed || !_shownReadings.HasValue) WriteReading(0, Rate(next.Speed));
+        if (_shownReadings?.Scanned != next.Scanned) WriteReading(1, CompactNumber(next.Scanned, _language));
+        if (_shownReadings?.Seconds != next.Seconds) WriteReading(2, Duration(next.Seconds * 1000));
+        if (_shownReadings?.Average != next.Average) WriteReading(3, next.Average);
+        _shownReadings = next;
+    }
+
+    private void WriteReading(int index, string text)
+    {
+        // A changing timer can still round to the same string. Rebinding the
+        // same tooltip would restart layout under a stationary pointer.
+        if (_runValues[index] is not { } label || !GodotObject.IsInstanceValid(label) || label.Text == text) return;
+        label.Text = text;
+        UiTooltip.Set(label, text);
     }
 }

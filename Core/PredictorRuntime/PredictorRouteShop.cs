@@ -23,7 +23,7 @@ internal sealed partial class PredictorRun
                 dependencies.RemoveAll(d => d.Cause.Code == "MapPotionInventoryNotProjected") > 0)
                 run._preview.Partial?.Facts.RecordResult("shop.potions.priorUnplannedDropsSkipped", run.Working.Position.NodeId,
                     true, origin: PredictorKnowledgeOrigin.PlayerInput, operation: "Merchant arrival with prior unplanned drops left behind");
-            var domains = entry.Kind == PredictorShopEntryKind.CardRemoval ? PredictorCombatDomain.None : RouteShopOfferDomains(entry.Kind);
+            var domains = PredictorCombatDomain.None;
             ImmutableArray<PredictorCombatPendingCause> obtainCauses = [];
             if (entry.Kind == PredictorShopEntryKind.Relic && entry.Key is { } key)
                 obtainCauses = ObtainCauses(run, key, dependencies, entryOnly: true);
@@ -34,12 +34,25 @@ internal sealed partial class PredictorRun
                 // Optional additions cannot turn an existing removable card
                 // into an empty picker. Pause only if existence itself is not
                 // established; the actual target is still a player choice.
-                bool knownCandidate = ObserveRouteTargetCards(run, dependencies, knownInstanceIds,
-                    PredictorDeckProjectionScope.Removable, PredictorDeckUncertainFact.Definition).Any(card => card.IsKnown);
-                if (!knownCandidate) domains |= PredictorCombatDomain.Deck;
+                var candidates = ObserveRouteTargetCards(run, dependencies, knownInstanceIds,
+                    PredictorDeckProjectionScope.Removable, PredictorDeckUncertainFact.Definition);
+                if (!candidates.Any(card => card.IsKnown))
+                {
+                    // An unresolved theft can hide every candidate. Report what
+                    // would establish a removable identity, without requiring
+                    // the upgrades and enchantments of those same cards.
+                    obtainCauses = PredictorRouteCauseEvidence.Normalize(candidates.SelectMany(card => card.PendingCauses));
+                    if (candidates.IsEmpty)
+                    {
+                        var pool = RouteDeckKnowledge(run).Project(PredictorDeckProjectionScope.Removable);
+                        obtainCauses = RouteDeckProjectionCauses(run, pool, dependencies);
+                    }
+                    // A missing projection cannot prove the picker is empty.
+                    if (obtainCauses.IsEmpty) domains |= PredictorCombatDomain.Deck;
+                }
             }
             var causes = PredictorRouteCauseEvidence.Normalize(CausesFor(dependencies, domains)
-                .AddRange(RouteShopRelicCauses(run, dependencies, entry.Kind)).AddRange(obtainCauses));
+                .AddRange(RouteShopOfferCauses(run, dependencies, slot)).AddRange(obtainCauses));
             if (causes.IsEmpty) return true;
             foreach (var cause in causes)
                 if (!entryCauses.Contains(cause)) entryCauses.Add(cause);
@@ -143,20 +156,32 @@ internal sealed partial class PredictorRun
         };
     }
 
-    private static PredictorCombatDomain RouteShopOfferDomains(PredictorShopEntryKind kind)
-        => (kind == PredictorShopEntryKind.CardRemoval ? PredictorCombatDomain.None : PredictorCombatDomain.ShopsRng) |
-            (kind == PredictorShopEntryKind.Relic ? PredictorCombatDomain.RewardsRng :
-                kind == PredictorShopEntryKind.CharacterCard ? PredictorCombatDomain.RewardsRng | PredictorCombatDomain.Odds :
-                PredictorCombatDomain.None);
-
-    private static ImmutableArray<PredictorCombatPendingCause> RouteShopRelicCauses(PredictorRun run,
-        List<RouteDependency> dependencies, PredictorShopEntryKind kind)
+    private PredictorCombatDomain RouteShopOfferDomains(int slot)
     {
-        var causes = RouteRelicMembershipCauses(run, dependencies, "MEMBERSHIP_CARD")
+        var entry = _shopEntries[slot];
+        if (entry.Kind == PredictorShopEntryKind.CardRemoval) return PredictorCombatDomain.None;
+        // A legacy colorless upgrade roll advances Rewards but cannot change the card.
+        if (ShopRarityStream == PredictorStream.Shops || entry.Kind is not
+            (PredictorShopEntryKind.CharacterCard or PredictorShopEntryKind.Relic)) return PredictorCombatDomain.ShopsRng;
+        // The first two rarity rolls cannot touch the Shop bucket. Its initial
+        // third slot is independent until it falls back or the Courier refills it.
+        if (slot == 9 && entry.Kind == PredictorShopEntryKind.Relic && (!entry.Stocked ||
+            entry.Revision == 0 && Context.Catalog!.ShopRelics.Any(r => r.Key == entry.Key && r.Rarity == "Shop")))
+            return PredictorCombatDomain.ShopsRng;
+        return PredictorCombatDomain.ShopsRng | PredictorCombatDomain.RewardsRng;
+    }
+
+    private static ImmutableArray<PredictorCombatPendingCause> RouteShopOfferCauses(PredictorRun run,
+        List<RouteDependency> dependencies, int slot)
+    {
+        var kind = run._shopEntries[slot].Kind;
+        var causes = CausesFor(dependencies, run.RouteShopOfferDomains(slot))
+            .AddRange(RouteRelicMembershipCauses(run, dependencies, "MEMBERSHIP_CARD"))
             .AddRange(RouteRelicMembershipCauses(run, dependencies, "THE_COURIER"));
         if (kind == PredictorShopEntryKind.Relic)
-            causes = causes.AddRange(RouteRelicIdentityCauses(dependencies))
-                .AddRange(RouteRelicBagCauses(dependencies, shared: false));
+            causes = causes.AddRange(RouteRelicBagCauses(dependencies, shared: false));
+        if (kind == PredictorShopEntryKind.CharacterCard)
+            causes = causes.AddRange(dependencies.Select(d => d.Cause).Where(c => CombatOddsCauseApplies(c, "odds.cardRarity")));
         if (kind is PredictorShopEntryKind.CharacterCard or PredictorShopEntryKind.ColorlessCard)
             foreach (string entry in new[] { "MOLTEN_EGG", "TOXIC_EGG", "FROZEN_EGG", "FRESNEL_LENS" })
                 causes = causes.AddRange(RouteRelicMembershipCauses(run, dependencies, entry));
@@ -201,8 +226,7 @@ internal sealed partial class PredictorRun
         for (int slot = 0; slot < run._shopEntries.Length; slot++)
         {
             var entry = run._shopEntries[slot];
-            var causes = PredictorRouteCauseEvidence.Normalize(CausesFor(dependencies, RouteShopOfferDomains(entry.Kind))
-                .AddRange(RouteShopRelicCauses(run, dependencies, entry.Kind)));
+            var causes = RouteShopOfferCauses(run, dependencies, slot);
             var affordability = causes.AddRange(CausesFor(dependencies, PredictorCombatDomain.Gold)).Distinct().ToImmutableArray();
             offers.Add(new(slot, entry.Kind, causes.IsEmpty ? RouteShopSnapshot(run, slot) : null, causes)
             {

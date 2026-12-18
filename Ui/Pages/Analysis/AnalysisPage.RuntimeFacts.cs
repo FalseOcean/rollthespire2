@@ -57,7 +57,7 @@ internal sealed partial class AnalysisPage
         {
             if (!Current()) return;
             foreach (var pair in triggers) pair.Value.Value = defaults.CardTriggers.Single(t => t.InstanceId == pair.Key).EffectiveTriggers;
-        }).TooltipText = "";
+        }, hint: false);
         var temporary = draft.TemporaryCardTriggers.ToList() ?? new List<PredictorTemporaryCardTrigger>();
         var tempRows = WColumn(); advanced.AddChild(tempRows);
         foreach (var item in temporary) tempRows.AddChild(_palette.Label(RName(item.Card) + " ×" + item.EffectiveTriggers, 16));
@@ -178,9 +178,9 @@ internal sealed partial class AnalysisPage
                     {
                         if (!Current()) return;
                         popup.QueueFree(); RouteSubmit(request, new CorrectGoldBalance((int)amount.Value));
-                    }).TooltipText = "";
+                    }, hint: false);
                 });
-            }).TooltipText = "";
+            }, hint: false);
         }
         var changes = draft.Potions?.Changes.ToList() ?? new List<PredictorCombatPotionChange>();
         var potionRows = WColumn(); advanced.AddChild(potionRows);

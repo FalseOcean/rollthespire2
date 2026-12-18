@@ -50,9 +50,15 @@ internal static class CardCollectionWorkbenchChecks
         try
         {
             var editor = (CombatRewardSearchEditor)typeof(QueryWorkbenchFrame).GetField("_combatEditor", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(frame)!;
+            // The collection selector belongs to the professional combat editor.
+            editor.Professional = true;
             editor.Size = new(980, 680);
             editor.Refresh("en", JsonUiTextProvider.CreateUi13("en"), BaseGameModelKeys.Characters.Ironclad, 10, 1, 0);
             var selector = (OptionButton)editor.FindChild("CombatCardExclusionCollection", true, false);
+            foreach (var field in new[] { selector, (OptionButton)editor.FindChild("CombatCardCollectionMode", true, false) })
+                Check(field.GetThemeStylebox("normal") is StyleBoxFlat rest &&
+                    field.GetParent<Panel>().GetThemeStylebox("panel") is StyleBoxFlat panel && rest.BgColor != panel.BgColor,
+                    "collection selector is distinguishable from the condition panel: " + field.Name);
             Check(frame.CaptureDraft().Query.CombatCardExclusion is null, "initial rendered collection selection is disabled");
             selector.Select(1);
             selector.EmitSignal(OptionButton.SignalName.ItemSelected, 1L);
@@ -64,6 +70,15 @@ internal static class CardCollectionWorkbenchChecks
                 frame.CaptureDraft().CombatRewardEditor?.CollectionMode == CombatCardCollectionMode.Whitelist,
                 "actual mode control changes query and editor sidecar together");
             Same(frame.CaptureDraft(), saved, 3, "whitelist toggle preserves authored collection");
+            modeSelector = (OptionButton)editor.FindChild("CombatCardCollectionMode", true, false);
+            Check(modeSelector.ItemCount == 3 && modeSelector.GetItemText(2) == "Offer at least one of these",
+                "collection control exposes a distinct localized third mode");
+            modeSelector.Select(2);
+            modeSelector.EmitSignal(OptionButton.SignalName.ItemSelected, 2L);
+            Check(frame.CaptureDraft().Query.CombatCardExclusion?.Mode == CombatCardCollectionMode.AnyOffered &&
+                frame.CaptureDraft().CombatRewardEditor?.CollectionMode == CombatCardCollectionMode.AnyOffered,
+                "the third mode survives an actual editor change alongside its saved revision");
+            Same(frame.CaptureDraft(), saved, 3, "offer-any toggle preserves authored collection");
             Button RangeButton(string name) => (Button)editor.FindChild(name, true, false);
             RangeButton("CombatCardExclusionIncrease").EmitSignal(BaseButton.SignalName.Pressed);
             Same(frame.CaptureDraft(), saved, 4, "actual increase button updates exported query range");
@@ -88,6 +103,23 @@ internal static class CardCollectionWorkbenchChecks
             Check(frame.CaptureDraft().Query.CombatCardExclusion?.Mode == CombatCardCollectionMode.Whitelist &&
                 frame.CaptureDraft().CombatRewardEditor?.CollectionMode == CombatCardCollectionMode.Whitelist,
                 "whitelist mode survives real preset save and restore");
+            frame.RestoreDraft(Draft(saved, 2, CombatCardCollectionMode.AnyOffered), render: false);
+            var anyPreset = presetStore.Save("Any member", "", [], frame.CapturePreset());
+            frame.ApplyPreset(new SearchPresetStore(Path.Combine(directory, "presets")).GetPresets().Single(p => p.Id == anyPreset.Id),
+                render: false);
+            Same(frame.CaptureDraft(), saved, 2, "offered member keeps the original revision across store reload");
+            Check(frame.CaptureDraft().Query.CombatCardExclusion?.Mode == CombatCardCollectionMode.AnyOffered &&
+                frame.CaptureDraft().CombatRewardEditor?.CollectionMode == CombatCardCollectionMode.AnyOffered,
+                "offer-any mode survives a reload");
+            foreach (var presetToShare in new[] { anyPreset, whitelistPreset })
+            {
+                var original = presetToShare.Workbench!.Query.CombatCardExclusion!;
+                var shared = SearchPresetShare.Decode(SearchPresetShare.Encode(presetToShare));
+                frame.ApplyPreset(shared, render: false);
+                var actual = frame.CaptureDraft().Query.CombatCardExclusion!;
+                Check(actual.Mode == original.Mode && actual.BattleCount == original.BattleCount &&
+                    actual.CardKeys.SequenceEqual(original.CardKeys), "shared semantic-only query restores " + original.Mode);
+            }
             var unordered = saved with { Cards = keys.OrderByDescending(k => k.Serialized, StringComparer.Ordinal).ToArray() };
             var beforeNormalization = Draft(unordered, 4);
             var normalizedQuery = beforeNormalization.Compile(runtime, out _).NormalizedQuery;
@@ -185,6 +217,20 @@ internal static class CardCollectionWorkbenchChecks
             Check(frame.CaptureDraft().Query.Players[0].Conditions.CombatCardExclusion!.Mode == CombatCardCollectionMode.Blacklist &&
                 frame.CaptureDraft().Query.Players[1].Conditions.CombatCardExclusion!.Mode == CombatCardCollectionMode.Whitelist,
                 "party preset preserves distinct per-seat modes");
+            var second = Draft(unavailable, 5, CombatCardCollectionMode.AnyOffered);
+            var partyAny = party with
+            {
+                Query = party.Query with { Players = [party.Query.Players[0], party.Query.Players[1] with { Conditions = second.Query }] },
+                Players = [party.Players[0], party.Players[1] with { CombatRewardEditor = second.CombatRewardEditor }]
+            };
+            frame.RestoreDraft(partyAny, render: false);
+            var partyAnyPreset = presetStore.Save("Party offered member", "", [], frame.CapturePreset());
+            frame.ApplyPreset(SearchPresetShare.Decode(SearchPresetShare.Encode(partyAnyPreset)), render: false);
+            var sharedParty = frame.CaptureDraft().Query.Players;
+            Check(sharedParty[0].Conditions.CombatCardExclusion is { Mode: CombatCardCollectionMode.Blacklist, BattleCount: 2 } &&
+                sharedParty[1].Conditions.CombatCardExclusion is { Mode: CombatCardCollectionMode.AnyOffered, BattleCount: 5 } retained &&
+                retained.CardKeys.Contains(phantom) && retained.CardKeys.Contains(keys[0]),
+                "party share keeps per-seat collection modes, windows and unresolved identities");
             Check(!frame.HasActiveSearch, "all checks leave search stopped");
             Console.WriteLine($"CARD_COLLECTION_WORKBENCH checks={checks};failures=0;fixtures={directory};seedScans=0");
             return 0;

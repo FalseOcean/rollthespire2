@@ -37,9 +37,7 @@ internal static partial class CapsuleRelicFamily
                 RelicOpeningPrefixPlan.TryCompile(route, out _, out _)) issue = "";
             if (issue.Length > 0)
             {
-                if (RuntimeLog.SessionId.Length > 0)
-                    RolltheSpire2.Infrastructure.Diagnostics.RuntimeIssueLedger.Current.RecordDegradation("CapsuleFilterUnavailable", nameof(CapsuleRelicFamily),
-                        "Filter.Construction", "issues.filter_incomplete", $"cause={issue};predicatesRetained=true;finalValidationSkipped={preferences.SkipExactValidation};matchClaimed=false");
+                FilterConstructionWarning.Report("CapsuleFilterUnavailable", nameof(CapsuleRelicFamily), issue, preferences.SkipExactValidation);
                 return false;
             }
             if (!RelicFamilyPlanCompiler.TryCompilePool(model, out _, out _, out _, out string poolIssue, requireOrdinaryLanes: true))
@@ -90,6 +88,7 @@ internal static partial class CapsuleRelicFamily
             UsesGpu = true, NumericRequirements = gpuPlan.NumericRequirements,
             InputIdentity = identity, PlayersCount = model.Authority.PlayersCount, CpuWorkers = preferences.WorkerCount,
             WindowCapacity = RelicFamilyGpuExecutor.Capacity, CpuAlternatives = [cpu],
+            SmallTailCpuMatcher = cpu.SmallTailCpuMatcher,
             PerformanceProjection = compact => new(Id, gpuPlan.Revision(compact),
                 "Rfull.ConditionPerformance.Neutral.CanonicalBoundary.20260906.v4" + gpuPlan.NumericalRevision, 1,
                 "NoAcceptedWithinPathCurve;timingBoundary=CanonicalAbi1Ready;independentRfullIdentity=true" +

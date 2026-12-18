@@ -14,8 +14,10 @@ using RolltheSpire2.Core.Effects;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Relics;
+using RolltheSpire2.Core.World;
 using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Infrastructure.ContentNames;
+using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.FamilyExecution;
@@ -57,17 +59,102 @@ internal static class SeedLibraryWorkflowChecks
 
     private static void ChooseRange(SeedLibraryCanvas library, RecordDisplayRange range)
     {
-        var picker = (OptionButton)library.FindChild("RecordDisplayRange", true, false);
-        int index = picker.GetItemIndex((int)range);
-        picker.Select(index);
-        picker.EmitSignal(OptionButton.SignalName.ItemSelected, (long)index);
+        if (library.Section == SeedLibraryCanvas.LibrarySection.Favorites)
+            ((CheckBox)library.FindChild("ShowOlderFavorites", true, false)).ButtonPressed = range == RecordDisplayRange.All;
+    }
+
+    internal static void CheckReworkedCard(ModRuntimeSnapshot runtime, WorkbenchSearchDraft party, string directory,
+        Action<bool, string> check)
+    {
+        var rapid = new ModelKey("CARD", "RAPID_SHOT");
+        var twin = new ModelKey("CARD", "TWIN_SHOT");
+        var hop = new ModelKey("CARD", "KI_HOP");
+        var silent = BaseGameModelKeys.Characters.Silent;
+        var fool = BaseGameModelKeys.Characters.Fool;
+        var conditions = SearchQuery.Empty with { OpeningRoute = new(BaseGameModelKeys.Relics.MassiveScroll),
+            CombatCardRewards = new(6, CombatRewardSequenceOrderMode.Ordered, [rapid, null, null, null, null, hop]) };
+        var draft = party.WithoutEditorSnapshots() with { Character = silent, GameVersion = "0.113.1", Ascension = 0,
+            UseFullUnlocks = true, Players = [party.Players[0] with { Character = silent }, party.Players[1] with { Character = fool }],
+            Query = SearchQuery.Empty with { Players = [new(0, ModelKeySetFilter.Empty),
+                new(1, ModelKeySetFilter.Empty) { Conditions = conditions }] } };
+        var original = new QueryHistoryEntry { Id = "reworked-card", RunCount = 1, Draft = draft, QueryKey = QueryHistoryIdentity.Key(draft) };
+        original.Results.Add(new() { Seed = "000000000024", ValidationDisposition = SearchDisposition.Match });
+        var store = new SearchWorkspace(directory, false);
+        store.Workspace.QueryHistory.Add(original);
+        var preset = original.AsPreset("RAPID_SHOT");
+        var code = SearchPresetShare.Encode(preset);
+        var frame = new QueryWorkbenchFrame(runtime, store);
+        var library = new SeedLibraryCanvas(new SeedLibraryStore(directory, []), store, "zh", gameVersion: runtime.Detection.NormalizedVersion)
+            { CheckSavedSeeds = frame.CheckSavedSeeds };
+        ((SceneTree)Engine.GetMainLoop()).CurrentScene.AddChild(library);
+        try
+        {
+            string before = JsonSerializer.Serialize(original), cursor = JsonSerializer.Serialize(store.Cursor);
+            var catalogs = SeedSearchEnvironmentInputs.Catalogs(store.SearchEnvironment, runtime);
+            var incomplete = catalogs.Content with { SemanticUniverse = catalogs.Content.SemanticUniverse
+                .Select(d => d.Domain == "Cards" ? d with { AuthorityComplete = false } : d).ToArray() };
+            var missing = SearchPresetCompatibilityResolver.Resolve(preset.Workbench!, incomplete, catalogs.Encounters, forSeedRecheck: true);
+            check(!missing.CanLoad && missing.MissingRequiredOutput is null &&
+                SearchPresetReplacement.ForEditor(preset, missing, incomplete, catalogs.Encounters) is null,
+                "An incomplete card catalogue cannot establish absence or suggest a replacement");
+            var absent = new ModelKey("RELIC", "RETIRED_TEST_RELIC");
+            var chest = draft with { Query = draft.Query with {
+                TreasureRelics = new(1, 1, TreasureRelicOrderMode.Ordered, [absent, null]) } };
+            var missingChest = SearchPresetCompatibilityResolver.Resolve(chest, incomplete, catalogs.Encounters, forSeedRecheck: true);
+            check(missingChest.MissingRequiredOutput == absent,
+                "A missing party chest goal rules out the old search even when its required combat card is unobserved");
+            var result = CheckHistory(frame, original).Values.Single();
+            check(result.ValidationDisposition == SearchDisposition.NoMatch && result.ValidationIssue == "SavedRequiredCardMissing:CARD:RAPID_SHOT",
+                "The old card stays a required identity in the original search");
+            check(result.Context is { } current && current.Players.Select(p => p.Character).SequenceEqual([silent, fool]) &&
+                current.Players[1].OpeningPremise.OpeningRoute == conditions.OpeningRoute && result.SourceAssociation?.QueryKey == original.QueryKey &&
+                current.Players.All(p => p.Selection is null), "A retired target in six battles does not hide the current prediction or invent a witness");
+            int copies = 0;
+            library.PresetUseRequested += copy =>
+            {
+                check(copy.Source == SearchPresetSource.Temporary && copy.Id != preset.Id, "Only a new temporary copy can use the new card");
+                frame.ApplyPreset(copy, render: false);
+                copies++;
+            };
+            void Load(string name)
+            {
+                for (int i = 0; i < 4000 && HarmonyLib.AccessTools.Field(library.GetType(), "_presentation").GetValue(library) != null; i++)
+                    HarmonyLib.AccessTools.Method(library.GetType(), "TickPresentation").Invoke(library, null);
+                check(library.FindChild(name, true, false) is Button { Disabled: true } &&
+                    library.FindChild("LoadReplacementPreset", true, false) is Button { Disabled: false },
+                    "Explicit copy alongside the unavailable original action " + name);
+                if (name == "ReloadHistory")
+                    check(library.FindChild("CopyHistoryConditions", owned: false) is Button { Disabled: false } &&
+                        SearchPresetShare.Encode(original.AsPreset("original")) == code,
+                        "The original history stays shareable with the old identity even when it cannot be loaded here");
+                ((Button)library.FindChild("LoadReplacementPreset", true, false)).EmitSignal(Button.SignalName.Pressed);
+                var applied = frame.CaptureDraft();
+                var second = applied.Query.Players[1].Conditions;
+                check(applied.Players.Select(p => p.Character).SequenceEqual([silent, fool]) && second.OpeningRoute == conditions.OpeningRoute &&
+                    second.CombatCardRewards is { Count: 6, OrderMode: CombatRewardSequenceOrderMode.Ordered } active &&
+                    active.Slots.Take(6).SequenceEqual([twin, null, null, null, null, hop]) &&
+                    string.IsNullOrEmpty(store.PreferredHistoryId) && QueryHistoryIdentity.Key(applied) != original.QueryKey,
+                    "The editor holds a fresh query for the same seat, opening and six battles");
+            }
+            library.ShowSection(SeedLibraryCanvas.LibrarySection.History);
+            ChooseRange(library, RecordDisplayRange.All);
+            Load("ReloadHistory");
+            library.ShowSection(SeedLibraryCanvas.LibrarySection.Presets);
+            library.PreviewSharedPreset(code);
+            Load("UseLibraryPreset");
+            check(copies == 2 && before == JsonSerializer.Serialize(original) && cursor == JsonSerializer.Serialize(store.Cursor) &&
+                code == SearchPresetShare.Encode(preset) && store.Workspace.QueryHistory.Count == 1,
+                "Reusing an old search or share leaves the saved result, share and cursor untouched");
+        }
+        finally { library.Free(); frame.Free(); }
     }
 
     private static void CheckDisplayRangeEvidence(string directory, SeedLibraryContext context, WorkbenchSearchDraft draft,
         Action<bool, string> check)
     {
         var workspace = new SearchWorkspace(directory, false);
-        var now = new SearchEnvironmentSignature { GameVersionIdentity = "0.114.0", VanillaData = true,
+        var now = new SearchEnvironmentSignature { GameVersionIdentity = "0.115.0", VanillaData = true,
+            RngRuleIdentity = nameof(RngSemanticProfileId.Modern113),
             CaptureComplete = true, Fingerprint = "current-fixture", RuntimeContentFingerprint = "current-content" };
         workspace.EnsureEnvironment(now);
         context = context with { GameVersion = now.GameVersionIdentity };
@@ -101,7 +188,7 @@ internal static class SeedLibraryWorkflowChecks
             ProcessLibraryChecks(view);
             check(manual.ManualSaveEnvironment?.Fingerprint == now.Fingerprint && manual.ResultProvenance is null &&
                 old.ResultProvenance?.RecordedEnvironment?.Fingerprint == previous.Fingerprint && old.ManualSaveEnvironment is null &&
-                Listed(manual.Id) && !Listed(old.Id) && !Listed(legacy.Id),
+                Listed(manual.Id) && Listed(old.Id) && Listed(legacy.Id),
                 "New manual saves carry their actual environment; searching history never relabels an old source as current");
             ChooseRange(view, RecordDisplayRange.SameRules); ProcessLibraryChecks(view);
             check(Listed(manual.Id) && Listed(old.Id) && Listed(legacy.Id), "Same-rule favorites include proven current, older rules-compatible, and version-only records");
@@ -113,8 +200,10 @@ internal static class SeedLibraryWorkflowChecks
             check(Listed(history.Id) && workspace.GetDisplayRange(RecordDisplayPage.History) == RecordDisplayRange.Current,
                 "A direct source link opens a record outside the history range without changing the remembered range");
             ((Button)view.FindChild("ClearHistoryFilter", true, false)).EmitSignal(BaseButton.SignalName.Pressed); ProcessLibraryChecks(view);
-            check(!Listed(history.Id) && new SearchWorkspace(directory, false).GetDisplayRange(RecordDisplayPage.Favorites) == RecordDisplayRange.SameRules,
-                "Leaving source navigation restores the history range; the favorite range survives restarting");
+            check(Listed(history.Id) && new SearchWorkspace(directory, false).GetDisplayRange(RecordDisplayPage.Favorites) == RecordDisplayRange.SameRules,
+                "Leaving source navigation shows all history and preserves the favorite preference");
+            ChooseRange(view, RecordDisplayRange.SameRules); ProcessLibraryChecks(view);
+            check(Listed(history.Id), "On 0.115, current rules also shows the original 0.113.1 history");
         }
         finally { view.Free(); }
     }
@@ -135,6 +224,12 @@ internal static class SeedLibraryWorkflowChecks
         const string note = "保存时的备注";
         var matched = store.Save(hit, context, note, history.QueryKey, title: "命中收藏");
         var excluded = store.Save(miss, context, note, history.QueryKey, title: "不符收藏");
+        var locale = JsonUiTextProvider.CreateUi13("zh");
+        string reason = SearchMismatchText.Describe(locale, current[miss].ValidationIssue);
+        check(current.Values.Any(r => r.ValidationDisposition == SearchDisposition.NoMatch &&
+            r.ValidationIssue.Contains(BaseGameModelKeys.Relics.NeowsBones.Serialized) &&
+            SearchMismatchText.Describe(locale, r.ValidationIssue).Contains("涅奥没有提供「")),
+            "a missing Bones opening identifies the actual relic in the current check");
         var checkedSeeds = new List<string>();
         var library = new SeedLibraryCanvas(new SeedLibraryStore(directory, []), workspace, "zh");
         library.CheckSavedSeeds = (draft, key, seeds, cancel) =>
@@ -161,19 +256,50 @@ internal static class SeedLibraryWorkflowChecks
                 ProcessLibraryChecks(library);
                 var detail = library.FindChild("LibraryDetailPanel", owned: false);
                 var labels = detail.FindChildren("*", "Label", owned: false).OfType<Label>().Select(label => label.Text).ToArray();
-                check(labels.Contains(entry.Title) && labels.Contains(entry.Seed + " · " + context.GameVersion) &&
+                check(labels.Contains(entry.Seed) && labels.Any(label => label.StartsWith(
+                        entry.Title + " · " + context.GameVersion + " · ", StringComparison.Ordinal)) &&
                     labels.Contains(note) && labels.Contains(verdict) && library.FindChild("ViewFavoriteSource", owned: false) is null,
                     "Default favorite details preserve title, seed, original version, note, and source-check verdict");
+                check(labels.Contains(reason) == (entry.Id == excluded.Id) && reason != locale.Get("workflow.mismatch.unknown"),
+                    "only the rejected favorite explains its specific mismatch: " + current[miss].ValidationIssue);
             }
             check(library.FindChild("LibraryCheckStatus", true, false) is null,
                 "Finished favorite checks leave no aggregate count");
             library.ShowSection(SeedLibraryCanvas.LibrarySection.History);
             ChooseRange(library, RecordDisplayRange.All);
             ProcessLibraryChecks(library);
+            Button Inspect(string seed) => (Button)library.FindChild("CheckHistorySeed" + seed, true, false);
+            Label Status(string seed) => (Label)library.FindChild("HistorySeedStatus" + seed, true, false);
             check(checkedSeeds.Count == 2 && history.Results.All(r =>
-                ((Label)library.FindChild("HistorySeedStatus" + r.Seed, true, false)).Text == "旧版本 · 未核验"),
+                Inspect(r.Seed).Visible && Inspect(r.Seed).Text == "旧版本 · 核验这颗" && !Status(r.Seed).Visible),
                 "Opening those same seeds in their old source history performs no new checks");
-            Console.WriteLine($"FAVORITE_VERSION_SCOPE saved={context.GameVersion};current={current[hit].Context!.GameVersion};visibleMatch={hit};visibleMiss={miss};historyChecks=0");
+            var original = JsonSerializer.Serialize(history);
+            Inspect(miss).EmitSignal(BaseButton.SignalName.Pressed);
+            Inspect(miss).EmitSignal(BaseButton.SignalName.Pressed);
+            ProcessLibraryChecks(library);
+            check(checkedSeeds.Skip(2).SequenceEqual([miss]) && Status(miss).Visible && Status(miss).Text == "不符合" &&
+                !Inspect(miss).Visible && Inspect(hit).Visible && !Status(hit).Visible, "Only the requested old seed was checked");
+            check(library.FindChildren("*", "Label", owned: false).OfType<Label>().Any(label =>
+                label.IsVisibleInTree() && label.Text == locale.Format("workflow.mismatch.current", reason)),
+                "history clearly attributes the mismatch to the current check");
+            Console.WriteLine($"LIBRARY_MISMATCH {miss} " + reason.Replace('\n', ' '));
+            Inspect(hit).EmitSignal(BaseButton.SignalName.Pressed);
+            ProcessLibraryChecks(library);
+            check(checkedSeeds.Skip(2).SequenceEqual([miss, hit]) && Status(hit).Text == "仍符合" &&
+                Status(miss).Text == "不符合" && original == JsonSerializer.Serialize(history),
+                "The other old seed can be checked independently without replacing the original result or progress");
+            PersistedSearchResult? preview = null;
+            library.HistoryResultsOpenRequested += (browse, _, _) => preview = browse.Selected;
+            ((HBoxContainer)library.FindChild("HistoryResultRow" + hit, true, false)).GetChildren().OfType<Button>()
+                .Single(b => b.Name == "AnalyzeHistorySeed" + hit).EmitSignal(BaseButton.SignalName.Pressed);
+            check(preview?.Context?.GameVersion == current[hit].Context!.GameVersion && preview?.Seed == hit,
+                "Prediction uses the freshly checked context");
+            library.LeaveLibraryView();
+            library.OpenLibraryView();
+            ProcessLibraryChecks(library);
+            check(checkedSeeds.Count == 4 && Inspect(hit).Visible && Inspect(miss).Visible,
+                "Explicit history checks do not enroll old records in automatic rechecks on return");
+            Console.WriteLine($"FAVORITE_VERSION_SCOPE saved={context.GameVersion};current={current[hit].Context!.GameVersion};visibleMatch={hit};visibleMiss={miss};autoHistoryChecks=0;explicitChecks=2");
         }
         finally { library.Free(); }
     }
@@ -323,17 +449,13 @@ internal static class SeedLibraryWorkflowChecks
             int historyChecks = 0;
             library.CheckSavedSeeds = (query, key, seeds, cancel) => { historyChecks++; return productionCheck!(query, key, seeds, cancel); };
             Click("SeedLibraryHistory"); ProcessLibraryChecks(library);
-            check(workspace.GetDisplayRange(RecordDisplayPage.History) == RecordDisplayRange.SameRules &&
-                RowIds().Contains(records[0].Id) && workspace.Workspace.QueryHistory
-                    .Where(record => record.Context?.GameVersion.StartsWith("0.111.") == true)
-                    .All(record => !RowIds().Contains(record.Id)),
-                "History defaults to the current rules, including the archived 0.113 search in 0.114");
-            ChooseRange(library, RecordDisplayRange.All); ProcessLibraryChecks(library);
+            check(workspace.Workspace.QueryHistory.Where(record => record.RunCount > 0)
+                    .All(record => RowIds().Contains(record.Id)), "History includes all versions by default");
             var originalIds = RowIds();
             Label Mark(string seed) => (Label)library.FindChild("HistorySeedStatus" + seed, true, false);
             bool Says(string seed, string zh, string en) => Mark(seed).Text.Contains(zh) || Mark(seed).Text.Contains(en);
             check(originalIds.Contains(records[0].Id) && originalIds.Contains(records[1].Id) &&
-                ((Control)library.FindChild("RecordDisplayRange", true, false)).IsVisibleInTree(),
+                library.FindChild("RecordDisplayRange", true, false) is null,
                 "History lists the original searches and only checks the selected record");
             Select(records[0].Id); ProcessLibraryChecks(library);
             check(Says(hit, "仍符合", "Matches now"), "The old party seed is marked in its original result row");
@@ -425,12 +547,10 @@ internal static class SeedLibraryWorkflowChecks
             saved.Modifiers.SequenceEqual(config.Modifiers) && player.Unlocks.NumberOfRuns == 137 && notice.Visible &&
             notice.Text.Contains("Search configuration", StringComparison.Ordinal) && notice.Text.Contains("Silent", StringComparison.OrdinalIgnoreCase);
         check(Bound(), "History opens the original custom configuration and lobby unlocks with an explicit prediction scope");
-        // A live result imports the search context before the ordinary solo analysis call.
+        // The live result and history both use the detached row.
         var candidate = new SearchCandidate(seed, context.Profile, draft.Character, draft.Ascension, "",
             page.LastRequest!.Authority, SearchQueryEvaluation.Match());
-        controller.ClearSeedLibraryOverrides();
-        controller.ImportSearchOpening(candidate, draft, context);
-        controller.AnalyzeCurrentDraft();
+        controller.OpenSavedSearchResult(SearchResultProjection.FromCandidate(candidate, "", context, ex => throw ex), source: draft);
         check(Bound(), "Direct results import the same custom configuration and unlocks");
         var location = Path.Combine(directory, "custom-analysis-favorite");
         var entry = new SeedLibraryStore(location, []).Save(seed, controller.CaptureSeedLibraryContext(), "");
@@ -737,8 +857,48 @@ internal static class SeedLibraryWorkflowChecks
                 long issueRevision = RuntimeIssueLedger.Current.Revision;
                 Check(CheckOldCondition(SearchQuery.Empty with { StructuredOpeningEffects = [required] }) == SearchDisposition.NoMatch,
                     "A missing required card rules out the saved transform even without a local archive fixture");
+                var astrolabe = new ModelKey("RELIC", "ASTROLABE");
+                var transform = new TransformationAggregateCondition(TransformationOpening.None, TransformationPickupOrder.Any,
+                    false, false, false, TransformationAggregatePredicate.ContainsMultiset, 0, [absent])
+                {
+                    AncientSource = TransformationAncientSource.Astrolabe, AncientAct = 2,
+                    ResultRequirements = [new(["A.ASTROLABE"], TransformationAggregatePredicate.ContainsMultiset, 0, [absent, absent])]
+                };
+                Check(CheckOldCondition(SearchQuery.Empty with { AncientBranches = [new(2, new("EVENT", "DARV"), [astrolabe], [])],
+                        TransformationAggregate = transform }) == SearchDisposition.NoMatch,
+                    "A required retired card rules out a saved Astrolabe multiset");
+                foreach (var order in new[] { CombatRewardSequenceOrderMode.Ordered, CombatRewardSequenceOrderMode.Unordered })
+                {
+                    var sixth = SearchQuery.Empty with { CombatCardRewards = new(6, order, [null, null, null, null, null, absent]) };
+                    Check(CheckOldCondition(sixth) == SearchDisposition.NoMatch,
+                        $"A required card absent from the current game rules out the original six-battle request ({order})");
+                    var secondSeat = SearchQuery.Empty with { Players = party.Players.Select(p =>
+                        new PlayerOfferQuery(p.Slot, ModelKeySetFilter.Empty) {
+                            Conditions = p.Slot == 1 ? sixth : SearchQuery.Empty }).ToArray() };
+                    Check(recheckFrame.CheckSavedSeeds(party with { Query = secondSeat }, "archived-seat", [seed],
+                            CancellationToken.None).GetAwaiter().GetResult()[seed].ValidationDisposition == SearchDisposition.NoMatch,
+                        $"The other player's required card rules out the shared seed ({order})");
+                }
+                var missingPotion = new ModelKey(BaseGameModelKeys.Categories.Potion, "RT2_MISSING_HISTORY_POTION");
+                var missingRelic = new ModelKey(BaseGameModelKeys.Categories.Relic, "RT2_MISSING_HISTORY_RELIC");
+                Check(CheckOldCondition(SearchQuery.Empty with { CombatPotionRewards = new(1, CombatRewardSequenceOrderMode.Ordered,
+                        [new(CombatPotionSlotRequirement.DropSpecific, missingPotion)]) }) == SearchDisposition.NoMatch &&
+                    CheckOldCondition(SearchQuery.Empty with { MerchantColorlessSequenceConditions = [
+                        new(2, CombatRewardSequenceOrderMode.Unordered, MerchantColorlessSlot.Uncommon, [null, absent])] }) == SearchDisposition.NoMatch &&
+                    CheckOldCondition(SearchQuery.Empty with { RelicShopSequenceConditions = [
+                        new(1, CombatRewardSequenceOrderMode.Ordered, [missingRelic])] }) == SearchDisposition.NoMatch,
+                    "Mandatory potion and merchant slots need their original identities too");
+                Check(CheckOldCondition(SearchQuery.Empty with { CombatCardRewards = new(6, CombatRewardSequenceOrderMode.Ordered, [absent]) })
+                    == SearchDisposition.Unknown, "A malformed saved sequence is not a proven miss");
+                var firstBattle = new CombatCardRewardSequenceSearchCondition(1, CombatRewardSequenceOrderMode.Ordered,
+                    [new ModelKey(BaseGameModelKeys.Categories.Card, "BODY_SLAM")]);
+                var activeOnly = CheckOldCondition(SearchQuery.Empty with { CombatCardRewards = firstBattle });
+                Check(activeOnly is SearchDisposition.Match or SearchDisposition.NoMatch &&
+                    CheckOldCondition(SearchQuery.Empty with { CombatCardRewards = firstBattle with {
+                        Slots = [firstBattle.Slots[0], absent] } }) == activeOnly,
+                    "A retired card outside the active prefix cannot block rechecking the saved battle");
                 var alternatives = new RelicSequenceSearchCondition(RelicSequenceKind.Common, SearchSequenceRangeMode.ExactSlot, 1,
-                    new([BaseGameModelKeys.Relics.GoldenPearl, new ModelKey(BaseGameModelKeys.Categories.Relic, "RT2_MISSING_HISTORY_RELIC")], [], []));
+                    new([BaseGameModelKeys.Relics.GoldenPearl, missingRelic], [], []));
                 var observed = alternatives with { Keys = new([BaseGameModelKeys.Relics.GoldenPearl], [], []) };
                 var control = CheckOldCondition(SearchQuery.Empty with { RelicSequenceConstraints = [observed] });
                 var mixed = CheckOldCondition(SearchQuery.Empty with { RelicSequenceConstraints = [alternatives] });
@@ -836,6 +996,7 @@ internal static class SeedLibraryWorkflowChecks
         CheckTrialHistory(runtime, solo, Path.Combine(directory, "trial-history"), Check);
         if (archivedHistory)
         {
+            CheckLinkedFavoriteOpenings(runtime, Path.Combine(directory, "linked-openings"), Check);
             page.Free(); tooltip.Free();
             Console.WriteLine($"ARCHIVED_HISTORY_WORKFLOW checks={checks};failures=0");
             return;
@@ -845,6 +1006,160 @@ internal static class SeedLibraryWorkflowChecks
         CheckPredictorPartyConfiguration(page, controller, persistence, Path.Combine(directory, "predictor"), runtime, party, Check);
         page.Free(); tooltip.Free();
         Console.WriteLine($"SEED_LIBRARY_WORKFLOW checks={checks};failures=0;seedScans=0");
+    }
+
+    private static void CheckLinkedFavoriteOpenings(ModRuntimeSnapshot runtime, string directory, Action<bool, string> check)
+    {
+        const string seed = "000000000552";
+        var silent = BaseGameModelKeys.Characters.Silent;
+        var ironclad = BaseGameModelKeys.Characters.Ironclad;
+        var signature = SearchEnvironmentSignatureBuilder.Capture(runtime, SeedSearchEnvironment.Ordinary);
+        var data = OrdinarySearchData.TryGet(runtime.Detection.NormalizedVersion, out var inputs) ? inputs :
+            throw new InvalidOperationException("Missing ordinary reward data");
+        var workspace = new SearchWorkspace(directory, false);
+        workspace.EnsureEnvironment(signature);
+        var frame = new QueryWorkbenchFrame(runtime, workspace);
+
+        WorkbenchSearchDraft Goal(int battle, string reward, string? transform = null, int? count = null)
+        {
+            var slots = new ModelKey?[battle];
+            slots[^1] = new("CARD", reward);
+            var local = SearchQuery.Empty with
+            {
+                CombatCardRewards = new(battle, CombatRewardSequenceOrderMode.Ordered, slots),
+                AllowAnyCombatRewardOpening = true
+            };
+            var query = SearchQuery.Empty;
+            if (transform is not null)
+            {
+                var card = new ModelKey("CARD", transform);
+                const TransformationAggregatePredicate predicate = TransformationAggregatePredicate.ContainsMultiset;
+                query = query with { LegacyWorld = query.LegacyWorld with
+                    { AncientIdentityFilters = [new(3, new([new("EVENT", "DARV")], [], []))] } };
+                local = local with
+                {
+                    AncientBranches = [new(3, new("EVENT", "DARV"), [new("RELIC", "PANDORAS_BOX")], [])],
+                    TransformationAggregate = new(TransformationOpening.None, TransformationPickupOrder.Any,
+                        false, false, false, predicate, 0, [card])
+                    {
+                        AncientSource = TransformationAncientSource.PandorasBox, AncientAct = 3,
+                        PandoraAutomaticCount = 9, PandoraCountOverride = count,
+                        ResultRequirements = [new(["A.PANDORAS_BOX"], predicate, 0, [card])]
+                    }
+                };
+            }
+            query = query with { Players = [new(0, ModelKeySetFilter.Empty),
+                new(1, ModelKeySetFilter.Empty) { Conditions = local }] };
+            return new(silent, 0, query, AncientOptionConditionProfile.BroadDefault)
+            {
+                Version = 4, Mode = WorldGameMode.Multiplayer, UseFullUnlocks = true,
+                Environment = SeedSearchEnvironment.Ordinary, GameVersion = runtime.Detection.NormalizedVersion,
+                Profile = runtime.Profile.ProfileId,
+                Players = [new(0, silent, data.FullUnlocks(), "AssumedFullyUnlocked"),
+                    new(1, ironclad, data.FullUnlocks(), "AssumedFullyUnlocked")]
+            };
+        }
+
+        void Verify(WorkbenchSearchDraft first, WorkbenchSearchDraft last, bool different)
+        {
+            var folder = Path.Combine(directory, different ? "two-picks" : "one-pick");
+            var store = new SeedLibraryStore(folder, []);
+            string firstKey = QueryHistoryIdentity.Key(first), lastKey = QueryHistoryIdentity.Key(last);
+            foreach (var draft in new[] { first, last })
+            {
+                string key = QueryHistoryIdentity.Key(draft);
+                var row = frame.CheckSavedSeeds(draft, key, [seed], CancellationToken.None).GetAwaiter().GetResult()[seed];
+                check(row is { ValidationDisposition: SearchDisposition.Match, Context: not null } &&
+                    row.Context.Players[1].Selection is { Explicit: false }, $"P2 automatic witness for {key}: {row.ValidationIssue}");
+                store.Save(seed, row.Context!, "Two filters", key, row.SourceAssociation, queryIntent: draft,
+                    resultProvenance: SeedLibraryResultProvenance.From(row, row.SourceAssociation) with
+                        { RecordedEnvironment = signature.Snapshot() });
+            }
+            store = new SeedLibraryStore(folder, []);
+            var entry = store.GetAll().Single();
+            check(entry.SavedQueries.Count == 2 && entry.ResultProvenance?.SourceQueryKey == lastKey &&
+                workspace.Workspace.QueryHistory.Count == 0, "Both goals survive without any source history");
+            var fresh = new Dictionary<string, PersistedSearchResult>();
+            void Click(SearchDisposition? replacement = null, bool ignoreOrigin = false, bool noMatches = false)
+            {
+                var library = new SeedLibraryCanvas(store, workspace, "en", gameVersion: runtime.Detection.NormalizedVersion);
+                library.CheckSavedSeeds = (draft, key, seeds, cancel) =>
+                {
+                    if (!fresh.TryGetValue(key, out var row))
+                        fresh[key] = row = frame.CheckSavedSeeds(draft, key, seeds, cancel).GetAwaiter().GetResult()[seed];
+                    // A Match without a captured context is still true, but cannot open analysis.
+                    if (noMatches || key == lastKey && replacement.HasValue)
+                        row = new() { Seed = seed, ValidationDisposition = replacement };
+                    return Task.FromResult(new Dictionary<string, PersistedSearchResult> { [seed] = row });
+                };
+                PersistedSearchResult? prediction = null;
+                library.OpenRecheckedFavoriteRequested += (_, result) => prediction = result;
+                SeedLibraryEntry? original = null;
+                library.OpenRequested += saved => original = saved;
+                ((SceneTree)Engine.GetMainLoop()).CurrentScene.AddChild(library);
+                try
+                {
+                    if (ignoreOrigin) ChooseRange(library, RecordDisplayRange.All);
+                    ProcessLibraryChecks(library);
+                    void Press(string name) => ((Button)library.FindChild(name, true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+                    Button[] Picks() => library.FindChildren("PredictFavoriteMatch*", "Button", true, false).OfType<Button>().ToArray();
+                    Press("PredictFavorite");
+                    if (noMatches)
+                    {
+                        check(original?.Id == entry.Id && prediction is null && Picks().Length == 0,
+                            "When no link matches, the original bookmark opens without a current verdict");
+                        return;
+                    }
+                    check(ReferenceEquals(prediction, fresh[replacement.HasValue || ignoreOrigin ? firstKey : lastKey]),
+                        $"Use the latest openable current witness, then a fresh fallback ({replacement})");
+                    var picks = Picks();
+                    check(picks.Length == (different && !replacement.HasValue ? 2 : 0), "Only distinct openings need quick actions");
+                    if (replacement.HasValue) return;
+                    var routes = fresh.Values.Select(r => r.Context!.Players[1].Selection!.Route).ToArray();
+                    check(different ? routes.Any(r => r.EndsWith("NUTRITIOUS_OYSTER")) && routes.Any(r => r.EndsWith("LEAFY_POULTICE")) :
+                        routes.Distinct().Count() == 1, "Same seed can prove separate goals with the same or different picks");
+                    void CheckRows(Button[] rows)
+                    {
+                        var selected = new HashSet<PersistedSearchResult>();
+                        foreach (var button in rows)
+                        {
+                            prediction = null;
+                            button.EmitSignal(BaseButton.SignalName.Pressed);
+                            selected.Add(prediction!);
+                        }
+                        check(selected.SetEquals(fresh.Values), "Each linked goal opens only its own current result");
+                    }
+                    if (different) CheckRows(picks);
+                    Press("LibraryOriginalRecord");
+                    ProcessLibraryChecks(library);
+                    CheckRows(Picks());
+                    string details = string.Join("\n", library.FindChildren("*", "Label", true, false).OfType<Label>().Select(l => l.Text));
+                    check(different ? details.Contains("Demon Form") && details.Contains("Juggling") :
+                        details.Contains("4 battles") && details.Contains("6 battles"), "Expanded record identifies each saved goal");
+                }
+                finally { library.Free(); }
+            }
+            Click();
+            check(store.GetAll().Single() == entry && workspace.Workspace.QueryHistory.Count == 0, "Opening any linked result is read-only");
+            if (!different) return;
+            Click(SearchDisposition.NoMatch);
+            Click(SearchDisposition.Unknown);
+            Click(SearchDisposition.Match);
+            Click(SearchDisposition.Unknown, noMatches: true);
+            const string legacy = "old-favorite-query";
+            workspace.Workspace.LegacyQueryAliases[legacy] = lastKey;
+            store.Save(seed, entry.Context!, entry.Note, resultProvenance: entry.ResultProvenance! with { SourceQueryKey = legacy });
+            Click();
+            store.Save(seed, entry.Context!, entry.Note, resultProvenance: entry.ResultProvenance! with { SourceSeed = "000000000553" });
+            Click(ignoreOrigin: true);
+        }
+        try
+        {
+            Verify(Goal(1, "SWORD_BOOMERANG", "DEMON_FORM"), Goal(1, "SWORD_BOOMERANG", "JUGGLING", 9), true);
+            Verify(Goal(4, "ANGER"), Goal(6, "SETUP_STRIKE"), false);
+            Console.WriteLine($"LINKED_FAVORITE_PASS seed={seed} P2=Oyster/Leafy samePick=4/6 fallback=miss/unknown/no-context");
+        }
+        finally { frame.Free(); }
     }
 
     private static void CheckTrialHistory(ModRuntimeSnapshot runtime, WorkbenchSearchDraft solo, string directory,
@@ -950,7 +1265,7 @@ internal static class SeedLibraryWorkflowChecks
                     HarmonyLib.AccessTools.Method(type, "RenderResults").Invoke(workbench, null);
                     var labels = workbenchRows.FindChildren("*", "Label", owned: false).OfType<Label>().Select(label => label.Text).ToArray();
                     check(labels.Any(label => label.Contains(wrongCase + " · " + text.Get("workflow.trial_history_match"), StringComparison.Ordinal)) &&
-                        labels.Any(label => label == text.Format("workflow.trial_history_results_count", 1, 0, 1)),
+                        labels.Contains(text.Format("workbench.result_records_shown", 2)) && labels.Contains(text.Get("workflow.trial_history_warning")),
                         "Workbench separates historical receipts from model-confirmed totals and labels in both languages");
                 }
                 finally { workbench.Free(); }
@@ -1217,11 +1532,9 @@ internal static class SeedLibraryWorkflowChecks
                 request.Authority, new SearchQueryEvaluation(disposition, [], [], [])) {
                 ValidationIssue = "origin-cause:" + disposition, IsUnfiltered = disposition == SearchDisposition.NotEvaluatedByPolicy };
             var association = new SeedQueryAssociation("original-query", SeedQueryAssociationKind.UnverifiedFromSearch, "original-environment", "record-" + disposition);
-            controller.ClearSeedLibraryOverrides();
-            controller.ImportSearchOpening(candidate, draft, context, association);
-            page.SetPredictorContext(solo.Character, solo.Ascension, 1, 0, solo.AncientPremises, "", null, "", false);
-            page.SetSeedText(seed, commit: true);
-            controller.AnalyzeCurrentDraft();
+            var row = SearchResultProjection.FromCandidate(candidate, "", context, ex => throw ex);
+            row.SourceAssociation = association;
+            controller.OpenSavedSearchResult(row, source: draft);
             var expected = AnalysisPageController.ResolveSearchOpening(page.LastFacts!, query);
             check(expected.Available, "Native fixed Bones acquisition order is available");
             AssertOpening(expected.Route, expected.ChoiceSlot, "Direct unverified navigation uses the authored Bones order");
@@ -1262,10 +1575,9 @@ internal static class SeedLibraryWorkflowChecks
             var missingDraft = draft with { Query = query with { OpeningRouteRelicRequirement = new(bones.RelicKey,
                 [BaseGameModelKeys.Relics.NewLeaf, BaseGameModelKeys.Relics.LeafyPoultice], BonesRouteOrderMode.ExactOrder) } };
             var missingContext = SeedLibraryContextCapture.ForSearch(missingDraft, runtime);
-            controller.ClearSeedLibraryOverrides();
-            controller.ImportSearchOpening(candidate, missingDraft, missingContext, association);
-            page.SetPredictorContext(solo.Character, solo.Ascension, 1, 0, solo.AncientPremises, "", null, "", false);
-            page.SetSeedText(seed, commit: true); controller.AnalyzeCurrentDraft();
+            var missingRow = SearchResultProjection.FromCandidate(candidate, "", missingContext, ex => throw ex);
+            missingRow.SourceAssociation = association;
+            controller.OpenSavedSearchResult(missingRow, source: missingDraft);
             check(!AnalysisPageController.ResolveSearchOpening(page.LastFacts!, missingDraft.Query).Available && OriginRowHidden(),
                 "Missing authored Bones order remains unavailable while its Analysis origin row stays hidden");
             var missingCaptured = controller.CaptureSeedLibraryContext();
@@ -1390,5 +1702,19 @@ internal static class SeedLibraryWorkflowChecks
         ((Godot.Button)popup.FindChild("ApplyPartyConfig", true, false)).EmitSignal(Godot.Button.SignalName.Pressed);
         check(page.LastRequest!.PlayersCount == 2 && controller.CaptureSeedLibraryContext().Players.All(p => p.UnlockSource == "AssumedFullyUnlocked"),
             "Applying offline config changes player count and full-unlock authority");
+        Call(controller, "OpenPartyConfiguration");
+        popup = page.GetChildren().OfType<Godot.PopupPanel>().Last();
+        var p1Progress = (OptionButton)popup.FindChild("PartyProgress1", true, false);
+        var p2Progress = (OptionButton)popup.FindChild("PartyProgress2", true, false);
+        p1Progress.Select(1); p1Progress.EmitSignal(OptionButton.SignalName.ItemSelected, 1L);
+        p2Progress.Select(1); p2Progress.EmitSignal(OptionButton.SignalName.ItemSelected, 1L);
+        check(p1Progress.Selected == 0 && p2Progress.Selected == 1 &&
+            controller.CaptureSeedLibraryContext().Players.All(p => p.UnlockSource == "AssumedFullyUnlocked"),
+            "Local progress moves between seats only in the staged analysis roster");
+        ((Button)popup.FindChild("ApplyPartyConfig", true, false)).EmitSignal(Button.SignalName.Pressed);
+        var manual = controller.CaptureSeedLibraryContext();
+        check(manual.Players.Select(p => p.UnlockSource).SequenceEqual(["AssumedFullyUnlocked", "CapturedLocalProfile"]) &&
+            manual.Players.Select(p => p.Character).SequenceEqual(restored.Players.Take(2).Select(p => p.Character)),
+            "Seed analysis binds the local profile to P2 without moving either character");
     }
 }

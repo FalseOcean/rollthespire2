@@ -4,6 +4,17 @@ namespace RolltheSpire2.Search.FamilyExecution;
 // its output could enter the requested half-open 53-bit mantissa interval.
 internal static class XoshiroDrawHighWord
 {
+    // An interior high word is certain even if the missing low product
+    // contributes its maximum carry. Exclude both boundary words, since
+    // either of them may represent only part of a mantissa interval.
+    internal static (uint Start, uint Possible, uint Certain)? DecisionRange(NeowStaticDrawGateCompiler.Interval interval)
+    {
+        var (start, count) = MayMatchRange(interval.LowerInclusive, interval.UpperExclusive);
+        if (count is <= 2 * Margin or > uint.MaxValue) return null;
+        return (start, (uint)count, (uint)count - 2 * Margin);
+    }
+    internal const uint Margin = 5760;
+
     internal static (uint Start, ulong Count) MayMatchRange(ulong lowerInclusive, ulong upperExclusive)
     {
         // rotl(5*x,7)*9 = 5760*x + 9*((5*x mod 2^64)>>57), modulo 2^64.

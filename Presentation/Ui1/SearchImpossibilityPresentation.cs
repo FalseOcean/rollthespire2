@@ -48,6 +48,10 @@ internal static class SearchImpossibilityPresentation
                 text.Format(Ui1TextKey.SearchImpossibleCombatPotionTargetAtSlot, proof.Slot.Value),
             SearchImpossibilityReasonCode.CombatPotionTargetUnavailable =>
                 text.Get(Ui1TextKey.SearchImpossibleCombatPotionTarget),
+            SearchImpossibilityReasonCode.MerchantPotionTargetUnavailable =>
+                text.Get("query.shop.potions.unavailable"),
+            SearchImpossibilityReasonCode.MerchantPotionWindowFull =>
+                text.Get("query.shop.potions.capacity"),
             SearchImpossibilityReasonCode.CrystalRelicRequiresFourMoves =>
                 text.Get(Ui1TextKey.SearchImpossibleCrystalRelic),
             _ => text.Get(Ui1TextKey.SearchImpossibleCanonicalConflict)

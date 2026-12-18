@@ -19,6 +19,9 @@ internal sealed partial class QueryWorkbenchFrame
         ? RuntimeCharacterCatalogCapture.Capture().EffectiveCharacters.ToArray()
         : (_ordinarySearchData?.Characters ?? BaseGameModelKeys.Characters.All).ToArray();
 
+    private ModelKey NewSeatCharacter() => _characters.Contains(BaseGameModelKeys.Characters.Ironclad)
+        ? BaseGameModelKeys.Characters.Ironclad : _characters.FirstOrDefault();
+
     private void BeforeSearchEnvironmentChange(SeedSearchEnvironment previous, SeedSearchEnvironment selected)
     {
         if (_restored && !OrdinarySearchUnavailable) SaveEnvironmentDraft(previous);
@@ -32,7 +35,17 @@ internal sealed partial class QueryWorkbenchFrame
         {
             _environmentChanging = false;
             _characters = SearchEnvironmentCharacters();
-            if (_restored && !OrdinarySearchUnavailable) RestoreEnvironmentDraft(selected);
+            if (_restored)
+            {
+                var previous = CompatibleSearch ? SeedSearchEnvironment.Ordinary : SeedSearchEnvironment.Compatible;
+                var restore = ParkEditors();
+                if (!_loadFailed && (previous != SeedSearchEnvironment.Ordinary || _ordinarySearchData is not null))
+                    _parkedEditors[previous] = restore;
+                _editorParty = null;
+                InvalidateEnvironmentProbabilityPreview();
+                if (!OrdinarySearchUnavailable) RestoreEnvironmentDraft(selected);
+                _firstActive = _firstOther = null;
+            }
             _showRunConfiguration = false;
             _lobbyInputs = null;
             _lobbyLocalSeat = -1;

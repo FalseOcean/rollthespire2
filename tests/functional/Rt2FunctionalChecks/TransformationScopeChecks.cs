@@ -349,17 +349,53 @@ internal static class TransformationScopeChecks
         {
             ResultRequirements = [new(["E.MORPHIC_GROVE", Pandora], Predicate.ContainsMultiset, 0, [target, target])]
         }).CompileRequiredDrawPrefix() is null, "the Grove alone can supply both requested copies");
-        check(Narrow(eightAcrossTwelve with { Opening = TransformationOpening.NewLeaf }).CompileRequiredDrawPrefix() is null,
-            "an uncounted New Leaf draw moves the start of Pandora's stream");
+        check(Narrow(eightAcrossTwelve with { Opening = TransformationOpening.NewLeaf }).CompileRequiredDrawPrefix()
+                is { Skip: 1, Draws: 7, Minimum: 3 },
+            "New Leaf advances the stream without contributing to the Pandora and Grove row");
+        var extended = Narrow(eightAcrossTwelve with { Opening = TransformationOpening.NewLeaf })
+            .CompileRequiredDrawPrefix()!.ExtendToBlockLimit();
+        check(extended is { Skip: 1, Draws: 10, Minimum: 6 },
+            "the pooled gate credits both Grove draws and stops before the next block");
+        var ranges = TransformationCountPrefix.TryCompile(123, 10, 12, 8, 16, i => i is 0 or 15, skip: 1)!
+            .ExtendToBlockLimit();
+        int valid = 0, rejected = 0;
+        for (ulong root = 0; root < 65536; root++)
+        {
+            var rng = new Xoshiro256StarStar(root + 123);
+            rng.NextUInt64();
+            int copies = 0;
+            for (int i = 0; i < 10; i++)
+                if (rng.NextInt(16) is 0 or 15) copies++;
+            bool possible = ranges.MayMatch(root);
+            if (!possible) rejected++;
+            if (copies < 6) continue;
+            valid++;
+            check(possible, "the extended two-range gate must keep every exact six-copy possibility");
+        }
+        check(valid > 0 && rejected > 0, "the extended gate covers both matches and rejections");
         var twoCards = TransformationCountPrefix.TryCompile(123, 3, 3, 2, 80,
-            i => i is 4 or 40, maxIntervals: 2);
+            i => i is 4 or 40);
         check(twoCards is { Draws: 3, Minimum: 2, IntervalCount: 2 },
             "three draws for two different target cards can miss either card on the first draw");
         check(twoCards!.EstimateReplayFraction() is > 0.0018 and < 0.0019,
             "the price credits two of three draws in either of two narrow ranges");
-        check(TransformationCountPrefix.TryCompile(123, 3, 3, 2, 80,
-            i => i is 4 or 40 or 60, maxIntervals: 2) is null,
-            "two high-word ranges cannot reject against three separated target ranges");
+        var scattered = TransformationCountPrefix.TryCompile(123, 8, 8, 6, 80, i => i is 0 or 40 or 79, skip: 2);
+        check(scattered is { Skip: 2, Draws: 5, Minimum: 3, UsesMask: true },
+            "a scattered pool keeps one upper-word mask independent of target count");
+        foreach (int rank in new[] { 0, 40, 79 })
+        {
+            var lower = NeowStaticDrawGateCompiler.Binary64Boundary(rank, 80);
+            var upper = NeowStaticDrawGateCompiler.Binary64Boundary(rank + 1, 80);
+            var (start, width) = XoshiroDrawHighWord.MayMatchRange(lower, upper);
+            foreach (uint edge in new[] { start, unchecked(start + (uint)width - 1) })
+            {
+                int bucket = (int)(edge >> 22);
+                check((scattered!.Words[2 + bucket / 32] & (1u << (bucket % 32))) != 0,
+                    "both outward-rounded endpoints survive, including the wrap before rank zero");
+            }
+        }
+        check(TransformationCountPrefix.TryCompile(1, 12, 12, 3, 4, _ => true) is null,
+            "a full pool cannot reject any draw");
         var joint = Bind(jointCondition);
         check(joint.PackGpu()[0][2] == 2, "Grove and Pandora pack separate streams");
 
@@ -503,7 +539,7 @@ internal static class TransformationScopeChecks
             explicitView.Rows.Single(r => r.Kind == SearchProbabilityRowKind.Neow).Probability,
             "T's mandatory opening and menu option have the same mass when authored only on T");
 
-        var partialView = View(query with { FishingRodDrawResearch = true });
+        var partialView = View(query with { ElitePrefixResearch = new(1, 3) });
         check(partialView.Status == SearchProbabilityQuickViewStatus.Partial && partialView.TotalProbability is null &&
             TransformationRow(partialView) == 0.125,
             "the quick view retains the known conditional T row when another requirement has no probability model");

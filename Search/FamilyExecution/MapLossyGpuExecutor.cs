@@ -16,6 +16,7 @@ internal sealed partial class MapLossyGpuExecutor : IDisposable
     private readonly FilterRuntimeServices? _context;
     private readonly bool _prefetch;
     private readonly Slot[] _slots;
+    private readonly byte[]?[] _checkpointBuffers;
     private Rid _shader, _pipeline, _transitions;
     private MapLossyPlan? _uploadedPlan;
     private PackedPlan? _packedPlan;
@@ -40,7 +41,10 @@ internal sealed partial class MapLossyGpuExecutor : IDisposable
         if (mode is not ("baseline" or "prefetch" or "grouped" or "combined"))
             throw new ArgumentException("MapLossy.InvalidPipelineMode:" + mode);
         PipelineMode = mode; _prefetch = mode is "prefetch" or "combined";
+        // Each recorded upload has its own RenderingDevice buffer. Keep the
+        // CPU bytes private to the current group plus one optional lookahead.
         _slots = Enumerable.Range(0, mode is "grouped" or "combined" ? 4 : 1).Select(_ => new Slot()).ToArray();
+        _checkpointBuffers = new byte[]?[_slots.Length + (_prefetch ? 1 : 0)];
         try
         {
             foreach (var slot in _slots)
@@ -99,7 +103,7 @@ internal sealed partial class MapLossyGpuExecutor : IDisposable
                         finally { metrics.PreparationWaitTicks += Stopwatch.GetTimestamp() - phase; }
                         lookahead = null;
                     }
-                    else { prepared = PrepareNext(next); next += prepared.Ordinals.Length; }
+                    else { prepared = PrepareNext(next); next += prepared.Count; }
                     token.ThrowIfCancellationRequested();
                     if (_prefetch && next < input.Count)
                     {
@@ -113,6 +117,9 @@ internal sealed partial class MapLossyGpuExecutor : IDisposable
                 }
                 // One fence covers only independent slots. Preserve selected batch
                 // capacity; this groups dispatches rather than changing query geometry.
+                var reads = new FamilyGpuReadback.Pending[group.Count];
+                for (int i = 0; i < reads.Length; i++)
+                    reads[i] = FamilyGpuReadback.Queue(_rd, _slots[i].Output, 0, (uint)BitmapBytes, "MapLossy.Bitmap");
                 SubmitRecorded(metrics);
                 ExecutionProbe?.Invoke("Submitted");
                 CompletePending(metrics);
@@ -123,10 +130,13 @@ internal sealed partial class MapLossyGpuExecutor : IDisposable
                 {
                     for (int index = 0; index < group.Count; index++)
                     {
-                        byte[] bitmap = _rd.BufferGetData(_slots[index].Output, 0, (uint)BitmapBytes);
-                        if (bitmap.Length != BitmapBytes) throw new InvalidDataException("MapLossy.ReadbackLengthMismatch");
-                        var ordinals = group[index].Ordinals;
-                        foreach (int survivor in DecodeBitmap(bitmap, ordinals.Length)) result.Add(ordinals[survivor]);
+                        byte[] bitmap = reads[index].GetData();
+                        var chunk = group[index];
+                        foreach (int survivor in DecodeBitmap(bitmap, chunk.Count))
+                        {
+                            int at = chunk.First + survivor;
+                            result.Add(input.IsDense ? (ulong)at : compact.Span[at]);
+                        }
                     }
                 }
                 finally { metrics.ReadbackDecodeTicks += Stopwatch.GetTimestamp() - phase; }
@@ -165,7 +175,7 @@ internal sealed partial class MapLossyGpuExecutor : IDisposable
     private void Record(Slot slot, PreparedChunk prepared, PackedPlan packed, bool poisonBitmap)
     {
         // The slot owns its count. No mutable count config is shared by commands.
-        uint[] config = (uint[])packed.Config.Clone(); config[0] = (uint)prepared.Ordinals.Length;
+        uint[] config = (uint[])packed.Config.Clone(); config[0] = (uint)prepared.Count;
         Update(slot.Input, prepared.Data); Update(slot.Config, FamilyGpuComputeUtility.ToBytes(config));
         if (poisonBitmap) { var poison = new byte[BitmapBytes]; Array.Fill(poison, (byte)255); Update(slot.Output, poison); }
         Check(_rd.BufferClear(slot.Output, 0, (uint)BitmapBytes), "BufferClear");
@@ -176,7 +186,7 @@ internal sealed partial class MapLossyGpuExecutor : IDisposable
         {
             _rd.ComputeListBindComputePipeline(list, _pipeline);
             _rd.ComputeListBindUniformSet(list, slot.Set, 0);
-            _rd.ComputeListDispatch(list, (uint)((prepared.Ordinals.Length + 31) / 32), 1, 1);
+            _rd.ComputeListDispatch(list, (uint)((prepared.Count + 31) / 32), 1, 1);
             _queuedDispatches++;
         }
         catch (Exception cause) { recordingFailure = cause; throw; }
@@ -211,7 +221,7 @@ internal sealed partial class MapLossyGpuExecutor : IDisposable
             try
             {
                 if (growTransitions) transitions = FamilyGpuComputeUtility.AllocateStorageBuffer(_rd, transitionBytes, "MapLossy.Transitions");
-                shader = FamilyGpuComputeUtility.CompileShader(_rd, source, "MapLossyDrawingPropertiesRound1", persistAcrossRuns: false);
+                shader = FamilyGpuComputeUtility.CompileShader(_rd, source, "MapLossyDrawingPropertiesRound1");
                 pipeline = FamilyGpuComputeUtility.CreateComputePipeline(_rd, shader, "MapLossy");
                 for (int i = 0; i < _slots.Length; i++)
                 {
@@ -305,6 +315,7 @@ internal sealed partial class MapLossyGpuExecutor : IDisposable
         var owned = new[] { _shader, _pipeline, _transitions }
             .Concat(_slots.SelectMany(slot => new[] { slot.Input, slot.Output, slot.Config, slot.Set })).ToArray();
         _disposed = true;
+        Array.Clear(_checkpointBuffers);
         FreeResources(owned);
     }
 }

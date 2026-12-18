@@ -22,7 +22,6 @@ internal sealed partial class RelicPickerTile : Button
     public RelicPickerTile(
         RelicPickerCandidate candidate,
         GameContentKind contentKind,
-        AnchoredTooltipHost tooltipHost,
         float cardTileWidth = CardTileMaxWidth)
     {
         FocusMode = Control.FocusModeEnum.All;
@@ -35,32 +34,24 @@ internal sealed partial class RelicPickerTile : Button
 
         if (contentKind is GameContentKind.Relic or GameContentKind.Potion)
         {
-            BuildCompact(candidate, contentKind, tooltipHost);
+            BuildCompact(candidate);
         }
         else if (contentKind == GameContentKind.Card)
         {
-            BuildCard(candidate, tooltipHost, cardTileWidth);
+            BuildCard(candidate, cardTileWidth);
         }
         else
         {
             BuildFallback(candidate);
         }
+        UiTooltip.BindItem(this, candidate.ModelKey, contentKind, candidate.LocalizedName);
     }
 
-    private void BuildCompact(
-        RelicPickerCandidate candidate,
-        GameContentKind contentKind,
-        AnchoredTooltipHost tooltipHost)
+    private void BuildCompact(RelicPickerCandidate candidate)
     {
         CustomMinimumSize = new Vector2(CompactTileSize, CompactTileSize);
         SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
         SizeFlagsVertical = Control.SizeFlags.ShrinkBegin;
-        TooltipText = string.Empty;
-
-        MouseEntered += () => tooltipHost.ShowFor(this, candidate.ModelKey, contentKind, candidate.LocalizedName);
-        MouseExited += () => tooltipHost.Dismiss(this);
-        TreeExiting += () => tooltipHost.Dismiss(this);
-
         var margin = new MarginContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
         margin.AddThemeConstantOverride("margin_left", 5);
         margin.AddThemeConstantOverride("margin_top", 5);
@@ -82,22 +73,12 @@ internal sealed partial class RelicPickerTile : Button
 
     private void BuildCard(
         RelicPickerCandidate candidate,
-        AnchoredTooltipHost tooltipHost,
         float requestedTileWidth)
     {
         float tileWidth = Math.Clamp(requestedTileWidth, CardTileMinWidth, CardTileMaxWidth);
         CustomMinimumSize = new Vector2(tileWidth, CardTileHeight);
         SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
         SizeFlagsVertical = Control.SizeFlags.ShrinkBegin;
-        TooltipText = string.Empty;
-
-        MouseEntered += () => tooltipHost.ShowCardFor(
-            this,
-            candidate.ModelKey,
-            candidate.LocalizedName);
-        MouseExited += () => tooltipHost.Dismiss(this);
-        TreeExiting += () => tooltipHost.Dismiss(this);
-
         var margin = new MarginContainer
         {
             MouseFilter = Control.MouseFilterEnum.Ignore,

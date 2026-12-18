@@ -1,5 +1,8 @@
 using Godot;
+using MegaCrit.Sts2.Core.Models;
+using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Ui.Theme;
 
@@ -15,6 +18,10 @@ internal sealed partial class AnchoredTooltipHost : Control
 
     internal bool PreferVerticalPlacement { get; init; }
 
+    // Resolve at hover time. A single shell can switch character or party seat
+    // without recreating its tooltip host.
+    internal Func<ModelKey?>? EnergyCharacter { get; set; }
+
     private readonly IRelicTooltipResolver _relicResolver;
     private readonly IPotionTooltipResolver _potionResolver;
     private readonly ICardTooltipResolver _cardResolver;
@@ -24,9 +31,21 @@ internal sealed partial class AnchoredTooltipHost : Control
     private readonly MarginContainer _rulesMargin;
     private readonly MarginContainer _customMargin;
     private readonly Label _description;
+    private readonly RichTextLabel _inlineRules = new()
+    {
+        FitContent = true,
+        ScrollActive = false,
+        BbcodeEnabled = false,
+        AutowrapMode = TextServer.AutowrapMode.WordSmart,
+        MouseFilter = MouseFilterEnum.Ignore,
+        Visible = false
+    };
     private Control? _anchor;
     private int _showGeneration;
     private float _pendingPreferredWidth = DetailedTooltipWidth;
+
+    internal static AnchoredTooltipHost CreateDefault() => new(new RuntimeRelicTooltipResolver(),
+        new RuntimePotionTooltipResolver(), new RuntimeCardTooltipResolver());
 
     public AnchoredTooltipHost(
         IRelicTooltipResolver relicResolver,
@@ -88,6 +107,7 @@ internal sealed partial class AnchoredTooltipHost : Control
         _description.MouseFilter = MouseFilterEnum.Ignore;
         _description.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         _rulesMargin.AddChild(_description);
+        _rulesMargin.AddChild(_inlineRules);
 
         content.AddChild(_title);
         content.AddChild(_metadata);
@@ -104,15 +124,14 @@ internal sealed partial class AnchoredTooltipHost : Control
         AddChild(_panel);
     }
 
-    /// <summary>Compatibility overload for existing relic-only callers.</summary>
-    public void ShowFor(Control anchor, ModelKey relicKey, string fallbackTitle) =>
-        ShowFor(anchor, relicKey, GameContentKind.Relic, fallbackTitle);
+    internal AnchoredTooltipHost ForChildWindow() => new(_relicResolver, _potionResolver, _cardResolver) { EnergyCharacter = this.EnergyCharacter };
 
     public void ShowFor(
         Control anchor,
         ModelKey contentKey,
         GameContentKind contentKind,
-        string fallbackTitle)
+        string fallbackTitle,
+        string note = "")
     {
         if (!IsUsableAnchor(anchor))
         {
@@ -124,6 +143,8 @@ internal sealed partial class AnchoredTooltipHost : Control
             ? contentKey.Entry
             : fallbackTitle;
 
+        string WithNote(string rules) => string.IsNullOrWhiteSpace(note) ? rules :
+            string.IsNullOrWhiteSpace(rules) ? note : $"{rules}\n\n{note}";
         try
         {
             switch (contentKind)
@@ -132,19 +153,19 @@ internal sealed partial class AnchoredTooltipHost : Control
                 {
                     RelicTooltipSnapshot snapshot = _relicResolver.Resolve(contentKey, title);
                     ShowResolved(anchor, snapshot.Title, string.Empty,
-                        snapshot.HasOfficialDescription ? snapshot.Description : string.Empty);
+                        WithNote(snapshot.HasOfficialDescription ? snapshot.Description : string.Empty), icons: snapshot.Icons);
                     return;
                 }
                 case GameContentKind.Potion:
                 {
                     PotionTooltipSnapshot snapshot = _potionResolver.Resolve(contentKey, title);
                     ShowResolved(anchor, snapshot.Title, string.Empty,
-                        snapshot.HasOfficialDescription ? snapshot.Description : string.Empty);
+                        WithNote(snapshot.HasOfficialDescription ? snapshot.Description : string.Empty), icons: snapshot.Icons);
                     return;
                 }
                 case GameContentKind.Card:
                 {
-                    ShowResolvedCard(anchor, _cardResolver.Resolve(contentKey, title));
+                    ShowResolvedCard(anchor, _cardResolver.Resolve(contentKey, title), note);
                     return;
                 }
             }
@@ -155,58 +176,7 @@ internal sealed partial class AnchoredTooltipHost : Control
             // affect candidate visibility, selection or search semantics.
         }
 
-        ShowResolved(anchor, title, string.Empty, string.Empty);
-    }
-
-    public void ShowRelicWithCondition(Control anchor, ModelKey relicKey, string fallbackTitle,
-        string conditionTitle, string condition)
-    {
-        if (!IsUsableAnchor(anchor)) { Dismiss(); return; }
-        string title = string.IsNullOrWhiteSpace(fallbackTitle) ? relicKey.Entry : fallbackTitle;
-        string description = string.Empty;
-        try
-        {
-            RelicTooltipSnapshot snapshot = _relicResolver.Resolve(relicKey, title);
-            title = snapshot.Title;
-            if (snapshot.HasOfficialDescription) description = snapshot.Description;
-        }
-        catch { /* The premise remains visible if runtime relic text is unavailable. */ }
-        string premise = string.IsNullOrWhiteSpace(conditionTitle) ? condition : $"{conditionTitle}\n{condition}";
-        ShowResolved(anchor, title, string.Empty,
-            string.IsNullOrWhiteSpace(description) ? premise : $"{description}\n\n{premise}");
-    }
-
-    public void ShowCardFor(
-        Control anchor,
-        ModelKey cardKey,
-        string fallbackTitle)
-    {
-        if (!IsUsableAnchor(anchor))
-        {
-            Dismiss();
-            return;
-        }
-
-        CardTooltipSnapshot snapshot;
-        try
-        {
-            snapshot = _cardResolver.Resolve(cardKey, fallbackTitle);
-        }
-        catch
-        {
-            snapshot = new CardTooltipSnapshot(
-                cardKey,
-                fallbackTitle,
-                string.Empty,
-                string.Empty,
-                string.Empty,
-                string.Empty,
-                false,
-                "CardTooltipFallback;KeywordHoverTipRejected",
-                string.Empty);
-        }
-
-        ShowResolvedCard(anchor, snapshot);
+        ShowResolved(anchor, title, string.Empty, note);
     }
 
     public void ShowText(Control anchor, string title, string description = "")
@@ -230,8 +200,9 @@ internal sealed partial class AnchoredTooltipHost : Control
         Control anchor,
         string title,
         string metadata,
-        string description) =>
-        ShowResolved(anchor, title, metadata, description, DetailedTooltipWidth);
+        string description,
+        ItemIcon[]? icons = null) =>
+        ShowResolved(anchor, title, metadata, description, icons: icons);
 
     public void ShowStructuredContent(
         Control anchor,
@@ -243,7 +214,7 @@ internal sealed partial class AnchoredTooltipHost : Control
         ShowResolved(anchor, title, metadata, description, DetailedTooltipWidth, content);
     }
 
-    private void ShowResolvedCard(Control anchor, CardTooltipSnapshot snapshot)
+    private void ShowResolvedCard(Control anchor, CardTooltipSnapshot snapshot, string note = "")
     {
         string metadata = string.Join(
             " · ",
@@ -253,7 +224,8 @@ internal sealed partial class AnchoredTooltipHost : Control
                 snapshot.RarityName,
                 snapshot.CardTypeName
             }.Where(value => !string.IsNullOrWhiteSpace(value)));
-        ShowResolved(anchor, snapshot.DisplayName, metadata, snapshot.RulesText);
+        string rules = string.IsNullOrWhiteSpace(note) ? snapshot.RulesText : $"{snapshot.RulesText}\n\n{note}";
+        ShowResolved(anchor, snapshot.DisplayName, metadata, rules, icons: snapshot.Icons);
     }
 
     private void ShowResolved(
@@ -262,7 +234,8 @@ internal sealed partial class AnchoredTooltipHost : Control
         string metadata,
         string description,
         float preferredWidth = DetailedTooltipWidth,
-        Control? customContent = null)
+        Control? customContent = null,
+        ItemIcon[]? icons = null)
     {
         if (!IsUsableAnchor(anchor))
         {
@@ -278,6 +251,9 @@ internal sealed partial class AnchoredTooltipHost : Control
         _metadata.Text = metadata;
         _metadata.Visible = !string.IsNullOrWhiteSpace(metadata);
         _description.Text = description;
+        _inlineRules.Visible = icons is { Length: > 0 };
+        _description.Visible = !_inlineRules.Visible;
+        if (icons is { Length: > 0 }) RenderRules(description, icons);
         _rulesMargin.Visible = !string.IsNullOrWhiteSpace(description);
         foreach (Node child in _customMargin.GetChildren())
         {
@@ -306,6 +282,47 @@ internal sealed partial class AnchoredTooltipHost : Control
         Callable.From(() => PrepareFirstShowLayout(generation)).CallDeferred();
     }
 
+    private string? CharacterEnergyPath()
+    {
+        try
+        {
+            if (EnergyCharacter?.Invoke() is not { IsValid: true } key) return null;
+            var model = ModelDb.GetByIdOrNull<CharacterModel>(new ModelId(key.Category, key.Entry));
+            if (model is null || model.GetType().Assembly != typeof(CharacterModel).Assembly) return null;
+            return ItemRules.EnergyPath(model.CardPool.EnergyColorName);
+        }
+        catch (Exception ex)
+        {
+            RuntimeLog.WarnException("tooltipCharacterEnergyUnavailable=true", ex);
+            return null;
+        }
+    }
+
+    private void RenderRules(string text, ItemIcon[] icons)
+    {
+        _inlineRules.Clear();
+        int size = _description.GetThemeFontSize("font_size");
+        _inlineRules.AddThemeFontOverride("normal_font", _description.GetThemeFont("font"));
+        _inlineRules.AddThemeFontSizeOverride("normal_font_size", size);
+        _inlineRules.AddThemeColorOverride("default_color", _description.GetThemeColor("font_color"));
+        int side = Mathf.RoundToInt(size * 1.25f);
+        string? energyPath = icons.Any(icon => icon.IsEnergy) ? CharacterEnergyPath() : null;
+        if (energyPath is not null && !ResourceLoader.Exists(energyPath)) energyPath = null;
+        int start = 0;
+        foreach (var icon in icons)
+        {
+            if (icon.Offset > start) _inlineRules.AddText(text[start..icon.Offset]);
+            string path = icon.IsEnergy && energyPath is not null ? energyPath : icon.Path;
+            if (ResourceLoader.Exists(path) && GD.Load<Texture2D>(path) is { } texture)
+            {
+                for (int i = 0; i < icon.Count; ++i) _inlineRules.AddImage(texture, side, side);
+            }
+            else _inlineRules.AddText(text.Substring(icon.Offset, icon.Length));
+            start = icon.Offset + icon.Length;
+        }
+        if (start < text.Length) _inlineRules.AddText(text[start..]);
+    }
+
     private void ApplyStableWrapWidth(float preferredWidth)
     {
         float contentWidth = Math.Max(1f, preferredWidth - TooltipPanelMargin * 2f);
@@ -317,6 +334,7 @@ internal sealed partial class AnchoredTooltipHost : Control
         _title.CustomMinimumSize = new Vector2(contentWidth, 0f);
         _metadata.CustomMinimumSize = new Vector2(contentWidth, 0f);
         _description.CustomMinimumSize = new Vector2(contentWidth, 0f);
+        _inlineRules.CustomMinimumSize = _description.CustomMinimumSize;
     }
 
     private void PrepareFirstShowLayout(int generation)
@@ -364,57 +382,9 @@ internal sealed partial class AnchoredTooltipHost : Control
         _anchor = null;
     }
 
-    public override void _Process(double delta)
-    {
-        if (!_panel.Visible)
-        {
-            return;
-        }
+    public override void _ExitTree() => Dismiss();
 
-        if (!IsAnchorStillHovered())
-        {
-            Dismiss();
-            return;
-        }
-
-        RepositionCurrent();
-    }
-
-    public override void _ExitTree()
-    {
-        Dismiss();
-    }
-
-    private bool IsAnchorStillHovered()
-    {
-        if (_anchor is null ||
-            !GodotObject.IsInstanceValid(_anchor) ||
-            !_anchor.IsInsideTree() ||
-            !_anchor.IsVisibleInTree())
-        {
-            return false;
-        }
-
-        Vector2 pointer = GetViewport().GetMousePosition();
-        if (!_anchor.GetGlobalRect().HasPoint(pointer))
-        {
-            return false;
-        }
-
-        Node? current = _anchor.GetParent();
-        while (current is Control control)
-        {
-            if (control.ClipContents && !control.GetGlobalRect().HasPoint(pointer))
-            {
-                return false;
-            }
-            current = current.GetParent();
-        }
-
-        return true;
-    }
-
-    private void RepositionCurrent()
+    internal void RepositionCurrent()
     {
         if (_anchor is null || !_panel.Visible || !GodotObject.IsInstanceValid(_anchor))
         {

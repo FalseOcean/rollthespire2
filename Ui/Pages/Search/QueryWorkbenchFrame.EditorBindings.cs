@@ -7,6 +7,7 @@ using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Core.Prediction;
+using RolltheSpire2.Core.Transformation;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Icons;
@@ -30,7 +31,7 @@ internal sealed partial class QueryWorkbenchFrame
         _renderedEditorDomains.Remove("transform");
         _renderedEditorDomains.Remove("ancient");
         RefreshCombatContext(render: _selectedDomain == "combat");
-        if (!_multiplayer) RefreshTransformationContext(render: _selectedDomain == "transform");
+        if (!_multiplayer || _selectedDomain == "transform") RefreshTransformationContext(render: _selectedDomain == "transform");
     }
 
     private void EventQueueChanged()
@@ -52,6 +53,7 @@ internal sealed partial class QueryWorkbenchFrame
 
     private bool RefreshEditorContexts(bool render = true)
     {
+        if (OrdinarySearchUnavailable) return false;
         // A full refresh already owns the final C/T projections. Notifications
         // from intermediate Neow/party/event bindings must not render them again.
         using var observation = _editorInputs.Observe(_runtime);
@@ -78,12 +80,15 @@ internal sealed partial class QueryWorkbenchFrame
 
     private void RenderEditorDomain(string domain)
     {
+        if (OrdinarySearchUnavailable) return;
         if (domain == ResearchDomain)
         {
             if (_persistence.Preferences.ShowDeadSeedResearch) RenderEditorDomain(ResearchCacheKey);
             else BuildSavedResearchSummary();
             return;
         }
+        // Offer constraints can change which openings supply combat cards.
+        if (domain == ResearchNeowDomain) _renderedEditorDomains.Remove("combat");
         if (_renderedEditorDomains.Contains(domain)) return;
         using var observation = _editorInputs.Observe(_runtime);
         switch (domain)
@@ -194,6 +199,7 @@ internal sealed partial class QueryWorkbenchFrame
     {
         var opening = _multiplayer ? _neowEditor.ExportPartyConditions(_seat) : _neowEditor.ExportQuery();
         _relicEditor.HasDeclaredCapsuleContents = ExplicitOpeningRelicFacts.DeclaredCapsuleContents(opening).Length > 0;
+        _relicEditor.Vintage = ActiveCustomRun?.Has("VINTAGE") == true;
         _relicEditor.Refresh(_language, _text, _multiplayer ? _seatCharacters[_seat] : _soloCharacter,
             _multiplayer ? _partyAscension : _soloAscension, _multiplayer ? _playerCount : 1,
             _multiplayer ? _seat : 0, _multiplayer ? _lobbyUnlocks[_seat] : null, render: render, sharedContext: ActiveEditorContext());
@@ -239,9 +245,40 @@ internal sealed partial class QueryWorkbenchFrame
             context, multiplayer, _multiplayer ? _playerCount : 1));
     }
 
+    private PandoraRewardOpening PandoraOpeningForSeat(int seat)
+    {
+        if (_neowEditor.HasSelectedOpening(seat) || ActiveCustomRun?.ChangesRules == true) return default;
+        var personal = _ancientEditor.NeowOfferConditions(seat) with
+        {
+            CombatCardRewards = _multiplayer ? _combatEditor.ExportPartyCondition(seat) : _combatEditor.ExportCondition(),
+            CombatPotionRewards = _multiplayer ? _combatEditor.ExportPartyPotionCondition(seat) : _combatEditor.ExportPotionCondition(),
+            CombatCardExclusion = _multiplayer ? _combatEditor.ExportPartyExclusionCondition(seat) : _combatEditor.ExportExclusionCondition()
+        };
+        if (!personal.HasCombatRewardConstraints) return default;
+        return PandoraRewardOpening.For(WithRewardOpeningPreference(personal, _multiplayer ? seat : -1),
+            EditorContextForSeat(seat)?.Authority, ActiveCustomRun);
+    }
+
+    private int? AutomaticPandoraCount(int seat, TransformationSearchSource source)
+    {
+        if (!_multiplayer) return _transformationEditor.GetAutomaticPandoraCount(source);
+        var opening = OpeningTransformationContinuation.Initial(EditorParty()?.Players[seat].EffectAuthority);
+        int prior = _eventEditor.TransformationSources(seat).Where(item =>
+            item.HasIndependentResult && item.EventAct > 0 && item.EventAct < source.AncientAct).Sum(item => item.ResultCount);
+        return TransformationSearchEditor.AutomaticPandoraCount(opening.BasicStrikeDefendCount,
+            _neowEditor.ExplicitOpeningRelics(seat), prior);
+    }
+
     private void RefreshTransformationContext(int? targetSeat = null, bool render = true)
     {
         int seat = targetSeat ?? (_multiplayer ? _seat : 0);
+        if (_multiplayer)
+        {
+            _partyTransformations.Refresh(_language, _text, seat, _ancientEditor.TransformationSources().ToArray(),
+                _neowEditor.AncientTransformationCardCandidates(seat), render,
+                _ancientEditor.DeclaredTransformationSourceIds().ToHashSet(StringComparer.Ordinal));
+            return;
+        }
         var neow = _neowEditor.TransformationSources(seat);
         TransformationSearchSource[] sources = neow.Concat(_eventEditor.TransformationSources(seat))
             .Concat(_ancientEditor.TransformationSources()).ToArray();
@@ -254,9 +291,9 @@ internal sealed partial class QueryWorkbenchFrame
 
     private void OpenTransformationSource(string sourceId)
     {
-        if (_multiplayer) return;
+        if (_multiplayer && !TransformationSearchSource.IsAncientId(sourceId)) return;
         RefreshTransformationContext(render: false);
-        _transformationEditor.OpenSource(sourceId);
+        CurrentTransformations.OpenSource(sourceId);
         SelectDomain("transform");
     }
 

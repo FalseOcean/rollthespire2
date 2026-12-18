@@ -45,7 +45,7 @@ public static class ProductionSearchReplay
         Bootstrap.RuntimeLog.InitializeOnMainThread(hostConsole: true);
         Search.FamilyExecution.FamilyDeviceProfileFoundation.CaptureAvailabilityOnMainThread();
         var loaded = Bootstrap.AssemblyEvidence.Capture();
-        Bootstrap.RuntimeLog.Info($"runtimeBinary=true;rewriteAssemblyPath={loaded.AssemblyPath};rewriteAssemblySha256={loaded.Sha256};build={typeof(ProductionSearchReplay).Assembly.GetName().Version}");
+        Bootstrap.RuntimeLog.Info($"runtimeBinary=true;rewriteAssemblyPath={loaded.AssemblyPath};rewriteAssemblySha256={loaded.StartupFileSha256};build={typeof(ProductionSearchReplay).Assembly.GetName().Version};rt2BuildIdentity={loaded.Build};moduleId={loaded.LoadedModuleId:D};hashScope=StartupFileMatchingLoadedModule");
         Bootstrap.RuntimeLog.Info("standaloneProductionHostInitialized=true");
         Search.Runtime.SearchPerformanceProfileFoundation.ObserveGpuIdentity(
             Godot.RenderingServer.GetVideoAdapterName(), Godot.RenderingServer.GetCurrentRenderingDriverName());

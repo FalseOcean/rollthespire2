@@ -21,7 +21,8 @@ internal static partial class UiSurfaceChecks
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         object Field(object obj, string name) => obj.GetType().GetField(name, flags)!.GetValue(obj)!;
         Button Clear() => (Button)Field(frame, "_clearConditions");
-        Button Undo() => (Button)Field(frame, "_undoClearConditions");
+        Button Undo() => (Button)frame.FindChild("UndoClearConditions", true, false);
+        Button Page() => (Button)Field(frame, "_clearCategory");
         int checks = 0;
         void Check(bool condition, string reason) { checks++; if (!condition) throw new InvalidOperationException("ClearConditions:" + reason); }
         string Query() => JsonSerializer.Serialize(frame.CaptureDraft().WithoutCapturedAuthority());
@@ -30,12 +31,12 @@ internal static partial class UiSurfaceChecks
         WorkbenchSearchDraft Draft() => frame.CaptureDraft().WithoutCapturedAuthority();
         object UndoState()
         {
-            JsonElement? Stamp(string? value) => value is null ? null : JsonSerializer.Deserialize<JsonElement>(value);
+            JsonElement? Stamp(ReadOnlyMemory<byte>? value) => value is null ? null : JsonSerializer.Deserialize<JsonElement>(value.Value.Span);
             return new { Draft = Draft(), HasReceipt = Field(frame, "_restoreClearedConditions") is Action, UndoDisabled = Undo().Disabled,
                 RecordedContext = Field(frame, "_clearConditionsContext"),
                 CurrentContext = frame.GetType().GetMethod("ClearConditionsContext", flags)!.Invoke(frame, null),
-                RecordedStamp = Stamp((string?)Field(frame, "_clearUndoStamp")),
-                CurrentStamp = Stamp((string?)frame.GetType().GetMethod("ConditionUndoStamp", flags)!.Invoke(frame, null)) };
+                RecordedStamp = Field(frame, "_clearUndoStamp") is byte[] bytes ? Stamp(bytes) : null,
+                CurrentStamp = Stamp((ReadOnlyMemory<byte>?)frame.GetType().GetMethod("ConditionUndoStamp", flags)!.Invoke(frame, null)) };
         }
         async Task Frames() { for (int i = 0; i < 3; i++) await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame); }
         async Task Seat(int slot)
@@ -81,29 +82,62 @@ internal static partial class UiSurfaceChecks
             string before = Query(); int target = (int)Field(frame, "_target");
             string searchMode = store.Preferences.SearchMode;
             Check(!Clear().Disabled, "enabled for authored conditions");
+            var allRect = Clear().GetGlobalRect();
+            var title = ((Label)Field(frame, "_familyHeading")).GetGlobalRect();
+            Check(title.End.X <= allRect.Position.X && Math.Abs(title.GetCenter().Y - allRect.GetCenter().Y) < 2 &&
+                title.Size.X >= ((Label)Field(frame, "_familyHeading")).GetMinimumSize().X,
+                "clear all fits next to current filters");
             root.GetViewport().PushInput(new InputEventMouseMotion { Position = Clear().GetGlobalRect().GetCenter() });
             await root.ToSignal(root.GetTree().CreateTimer(0.8), SceneTreeTimer.SignalName.Timeout);
             root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, "clear-tooltip-" + locale + ".png"));
             root.GetViewport().PushInput(new InputEventMouseMotion { Position = new(1550, 850) });
             Clear().EmitSignal(Button.SignalName.Pressed); await Frames();
-            Check(Clear().Disabled && !Undo().Disabled && ((Control)Field(frame, "_clearConditionsNotice")).Visible,
-                "empty state and Undo are visible");
+            Check(Undo() == Clear() && Undo().IsVisibleInTree() && !Undo().Disabled, "Undo replaces clear all");
             Check(JsonSerializer.Serialize(frame.CaptureDraft().Query) == JsonSerializer.Serialize(SearchQuery.Empty), "all solo families empty");
             Check(frame.CaptureDraft().Character == empty.Character && frame.CaptureDraft().Ascension == 10 &&
                 (int)Field(frame, "_target") == target && store.CurrentPersistentOriginSeed == origin &&
                 store.Preferences.SearchMode == searchMode, "context and search controls preserved");
             Check(JsonSerializer.Serialize(store.LoadWorkbench()!.Query) == JsonSerializer.Serialize(SearchQuery.Empty), "clear persisted");
-            var presets = frame.GetNode<Button>("OpenPresets").GetGlobalRect();
-            var actions = ((Control)Field(frame, "_clearConditionsNotice")).GetGlobalRect();
-            Check(Clear().Size.X >= 88 && Undo().Size.X >= 72 &&
-                actions.Position.X == presets.Position.X && actions.End.Y <= frame.GetNode<ScrollContainer>("SearchCategoryScroll").GetGlobalRect().Position.Y &&
-                actions.End.Y < presets.Position.Y &&
-                actions.End.X <= frame.GetNode<Button>("SavePreset").GetGlobalRect().End.X,
-                "clear and undo fit below context and above categories/presets");
+            Check(Undo().Size.X >= 72 && Undo().GetGlobalRect().IsEqualApprox(allRect),
+                "undo preserves the same hit area");
             root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, "clear-conditions-" + locale + ".png"));
             Undo().EmitSignal(Button.SignalName.Pressed); await Frames();
             Check(Query() == before, "undo restores the draft");
-            Check(!((Control)Field(frame, "_clearConditionsNotice")).Visible, "undo hint closes");
+            Check(Clear().Name == "ClearAllConditions" && !Clear().Disabled, "clear all returns after undo");
+
+            var pair = conditions with { TreasureRelics = new(1, 2, TreasureRelicOrderMode.Unordered,
+                [new ModelKey("RELIC", "WAR_PAINT"), new ModelKey("RELIC", "BRONZE_SCALES")]) };
+            frame.RestoreDraft(empty with { Query = pair }, render: false);
+            frame.Refresh(locale, JsonUiTextProvider.CreateUi13(locale));
+            ((Button)frame.FindChild("SearchCategory_relics", true, false)).EmitSignal(Button.SignalName.Pressed);
+            await Frames();
+            async Task Tab(string name)
+            {
+                ((Button)frame.FindChild(name, true, false)).EmitSignal(Button.SignalName.Pressed);
+                await Frames();
+            }
+            await Tab("TreasureRelicTab");
+            var both = Draft();
+            var localRect = Page().GetGlobalRect();
+            Page().EmitSignal(Button.SignalName.Pressed); await Frames();
+            Check(Draft().Query.TreasureRelics is not { IsEmpty: false } &&
+                Same(Draft().Query.RelicSequenceConstraints, both.Query.RelicSequenceConstraints) &&
+                Undo() == Page() && Undo().GetGlobalRect().IsEqualApprox(localRect) && !Clear().Disabled,
+                "chest clear leaves the sequence intact and offers local undo");
+            await Tab("RelicSequenceTab");
+            Check(Page().Name == "ClearCategoryConditions", "chest undo is never labelled as sequence undo");
+            await Tab("TreasureRelicTab");
+            Undo().EmitSignal(Button.SignalName.Pressed); await Frames();
+            Check(Same(Draft(), both), "chest undo retains order, slots and sequence");
+            await Tab("RelicSequenceTab");
+            Page().EmitSignal(Button.SignalName.Pressed); await Frames();
+            Check(Draft().Query.RelicSequenceConstraints.Count == 0 &&
+                Same(Draft().Query.TreasureRelics, both.Query.TreasureRelics) && Undo() == Page(),
+                "sequence clear retains both chest targets");
+            Undo().EmitSignal(Button.SignalName.Pressed); await Frames();
+            Check(Same(Draft(), both), "sequence undo restores both tabs");
+            frame.RestoreDraft(empty with { Query = conditions }, render: false);
+            frame.Refresh(locale, JsonUiTextProvider.CreateUi13(locale)); await Frames();
         }
         string solo = Query();
         frame.SetSearchMode(true); await Frames();
@@ -173,7 +207,12 @@ internal static partial class UiSurfaceChecks
                             categoryBefore.Query.Players.Where(p => p.Slot != clearedSeat).ToArray()),
                     "category clear changes only its real shared/personal owner");
                 await Seat((clearedSeat + 1) % players);
-                Check(!Undo().Disabled, "category undo survives a seat view");
+                if (domain == "combat")
+                {
+                    Check(Page().Name == "ClearCategoryConditions", "personal undo is not misattributed to the other seat");
+                    await Seat(clearedSeat);
+                }
+                Check(Undo() == Page() && !Undo().Disabled, "category undo survives a seat view");
                 Undo().EmitSignal(Button.SignalName.Pressed); await Frames();
                 Check(Same(categoryBefore, Draft()), "category undo restores complete drafts and hidden sidecars: " + domain);
                 CheckActiveBindings(true);
@@ -202,7 +241,7 @@ internal static partial class UiSurfaceChecks
         try { frame.CaptureDraft(); } catch (InvalidOperationException) { incomplete = true; }
         Check(incomplete, "fixture is a real unfinished target selection");
         Clear().EmitSignal(Button.SignalName.Pressed); await Frames();
-        Check(Clear().Disabled && !Undo().Disabled, "invalid partial authoring is clearable");
+        Check(Clear() == Undo() && !Undo().Disabled, "invalid partial authoring is clearable");
         Undo().EmitSignal(Button.SignalName.Pressed); await Frames();
         Check((int)Field(transform, "_draft").GetType().GetField("Objective")!.GetValue(Field(transform, "_draft"))! == 1,
             "undo retains partial authoring without compile");

@@ -121,7 +121,7 @@ internal sealed partial class InRunConsolePanel
             else
             {
                 // Missing associations/art are actual text choices, never guessed relics.
-                float height = Math.Max(62, 14 + (float)Math.Ceiling(title.Length / (_zh ? 12d : 23d)) * 19);
+                float height = Math.Max(62, 14 + (float)Math.Ceiling(title.Length / (_compact ? 12d : 23d)) * 19);
                 tile.CustomMinimumSize = new(198, height);
                 var label = _p.Label((selected ? "✓ " : "") + title, 14);
                 label.AutowrapMode = TextServer.AutowrapMode.WordSmart;

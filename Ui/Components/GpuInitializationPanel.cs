@@ -34,11 +34,13 @@ internal sealed partial class GpuInitializationPanel : VBoxContainer
         _retry = new Button { Name = "RetryGpuInitialization", Text = _text.Get("ui1.devices.retry"),
             CustomMinimumSize = new(0, 38), SizeFlagsHorizontal = SizeFlags.ShrinkBegin };
         MainPanelTheme.ApplyButton(_retry, Ui1ButtonRole.Secondary);
+        if (!compact) WorkspacePalette.MainPanel.ApplyButton(_retry, inset: true);
         _retry.Pressed += Retry;
         _copy = new Button { Name = "CopyGpuInitializationDiagnostics",
             Text = JsonUiTextProvider.CreateUi13(language).Get("issues.copy"),
             CustomMinimumSize = new(0, 38), SizeFlagsHorizontal = SizeFlags.ShrinkBegin };
         MainPanelTheme.ApplyButton(_copy, Ui1ButtonRole.Secondary);
+        if (!compact) WorkspacePalette.MainPanel.ApplyButton(_copy, inset: true);
         _copy.Pressed += () => DisplayServer.ClipboardSet(_diagnosticEvidence);
         AddChild(_state); AddChild(_detail); AddChild(_retry); AddChild(_copy);
         Refresh();

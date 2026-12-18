@@ -7,6 +7,19 @@ internal sealed partial class SearchWorkspace
     internal SeedSearchEnvironment SearchEnvironment => _preferences.SeedSearchEnvironment == nameof(SeedSearchEnvironment.Compatible)
         ? SeedSearchEnvironment.Compatible : SeedSearchEnvironment.Ordinary;
 
+    // Keep the initial interface used by returning players until they choose a mode.
+    internal bool ProfessionalInterface => _preferences.ProfessionalInterface ??
+        SearchEnvironment == SeedSearchEnvironment.Compatible;
+
+    internal void SetProfessionalInterface(bool professional, bool fromIntro = false)
+    {
+        if (ProfessionalInterface == professional && !fromIntro) return;
+        _preferences.ProfessionalInterface = professional;
+        if (fromIntro) _preferences.SearchModeIntroSeen = true;
+        MarkPreferencesDirty();
+        FlushPreferences();
+    }
+
     internal bool HasChosenSearchEnvironment => _preferences.SeedSearchEnvironment is
         nameof(SeedSearchEnvironment.Ordinary) or nameof(SeedSearchEnvironment.Compatible);
 
@@ -21,6 +34,7 @@ internal sealed partial class SearchWorkspace
         if ((previous == environment && HasChosenSearchEnvironment) || Runtime.Receiving) return;
 
         if (previous != environment) SearchEnvironmentChanging?.Invoke(previous, environment);
+        _preferences.ProfessionalInterface ??= ProfessionalInterface;
         _preferences.SeedSearchEnvironment = environment.ToString();
         MarkPreferencesDirty();
         FlushPreferences();

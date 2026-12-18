@@ -115,6 +115,7 @@ internal static class SaveStatusVersionChecks
                     page.Free();
                 }
             }
+            checks += CheckLoadedBuild(surface, baseline);
             checks += CheckSemanticContent(surface, baseline);
             checks += CheckLauncherInput(scene, baseline);
             checks += CheckLauncherToggle(scene, baseline);
@@ -127,6 +128,83 @@ internal static class SaveStatusVersionChecks
         return 0;
     }
 
+    private static int CheckLoadedBuild(Control surface, ModRuntimeSnapshot runtime)
+    {
+        var loaded = AssemblyEvidence.Capture();
+        var production = typeof(AssemblyEvidence).Assembly;
+        var alternative = typeof(SaveStatusVersionChecks).Assembly;
+        // AuthoredEventChecks can load managed binaries as bytes. Its runner stages
+        // those exact binaries in the Godot Debug lookup directory before launch.
+        static string FixturePath(System.Reflection.Assembly assembly) => assembly.Location.Length > 0
+            ? assembly.Location
+            : ProjectSettings.GlobalizePath($"res://.godot/mono/temp/bin/Debug/{assembly.GetName().Name}.dll");
+        string productionFile = FixturePath(production);
+        string alternativeFile = FixturePath(alternative);
+        string folder = Path.Combine(OS.GetUserDataDir(), "loaded-build-check");
+        Directory.CreateDirectory(folder);
+        string path = Path.Combine(folder, "RolltheSpire2.dll");
+        File.Copy(productionFile, path, overwrite: true);
+
+        int checks = 0;
+        void Require(bool match, string detail)
+        {
+            if (!match) throw new InvalidOperationException($"SaveStatusLoadedBuild: {detail}");
+            checks++;
+        }
+
+        Require(loaded.LoadedModuleId == production.ManifestModule.ModuleVersionId, "identity comes from the loaded module");
+        Require(loaded.AssemblyPath.Length > 0 ? loaded.HasStartupFileHash :
+            !loaded.HasStartupFileHash && loaded.CompareCurrentFile().Relation == AssemblyFileRelation.Unknown,
+            "byte-loaded host keeps identity without treating its lookup file as the original path");
+        var evidence = AssemblyEvidence.Capture(path, loaded.Build, loaded.LoadedModuleId);
+        string startupHash = evidence.StartupFileSha256;
+        Require(evidence.HasStartupFileHash && (loaded.AssemblyPath.Length == 0 || startupHash == loaded.StartupFileSha256),
+            "same module file supplies startup evidence when a path is known");
+        var page = new SaveStatusPage(runtime with { AssemblyEvidence = evidence }) { Professional = true };
+        surface.AddChild(page);
+        try
+        {
+            foreach (string language in new[] { "en", "zh" })
+            {
+                var text = JsonUiTextProvider.Create(language);
+                File.Copy(productionFile, path, overwrite: true);
+                page.ApplyLocalization(text, RuntimeGameContentNameResolver.Create(language));
+                var button = (Button)page.FindChild("CheckRt2DiskBuild", owned: false);
+                var receipt = (Label)page.FindChild("Rt2DiskBuildReceipt", owned: false);
+                Require(button.GetCombinedMinimumSize().X >= button.GetThemeFont("font").GetStringSize(
+                    button.Text, fontSize: button.GetThemeFontSize("font_size")).X, "disk check reserves its caption width");
+                if (language == "en") Require(!receipt.Visible, "opening the panel has not checked the file");
+                Require(page.FindChildren("*", nameof(Label), owned: false).OfType<Label>()
+                    .Any(l => l.Text == loaded.Build.Split('+', 2)[0]), "loaded build row");
+                Require(!page.FindChildren("*", nameof(Label), owned: false).OfType<Label>()
+                    .Any(l => l.Text.Contains(loaded.LoadedModuleId.ToString("D")) ||
+                              l.Text.Contains("SHA256", StringComparison.OrdinalIgnoreCase)), "status hides internal IDs");
+                button.EmitSignal(Button.SignalName.Pressed);
+                Require(receipt.Visible && receipt.Text == text.Get("ui1.save_status.rt2_check_same"), "same module receipt");
+
+                File.Copy(alternativeFile, path, overwrite: true);
+                button.EmitSignal(Button.SignalName.Pressed);
+                Require(receipt.Text == text.Get("ui1.save_status.rt2_check_different"),
+                    "replacement is different and keeps the running build's identity");
+                Require(!receipt.Text.Contains(folder, StringComparison.Ordinal), "no original path in receipt");
+                Require(AssemblyEvidence.Capture(path, loaded.Build, loaded.LoadedModuleId).StartupFileSha256.Length == 0,
+                    "replacement present at startup cannot be hashed as the loaded module");
+                Require(evidence.StartupFileSha256 == startupHash, "comparison does not refresh startup hash");
+
+                File.WriteAllText(path, "not an assembly");
+                button.EmitSignal(Button.SignalName.Pressed);
+                Require(receipt.Text == text.Get("ui1.save_status.rt2_check_unknown"), "unreadable module replaces older receipt");
+                File.Delete(path);
+                button.EmitSignal(Button.SignalName.Pressed);
+                Require(receipt.Text == text.Get("ui1.save_status.rt2_check_unknown"), "missing original path");
+            }
+            Require(AssemblyEvidence.Capture("", loaded.Build, loaded.LoadedModuleId).CompareCurrentFile().Relation ==
+                AssemblyFileRelation.Unknown, "byte-loaded assembly has identity without a comparable path");
+        }
+        finally { page.Free(); }
+        return checks;
+    }
+
     private static int CheckSemanticContent(Control surface, ModRuntimeSnapshot runtime)
     {
         const string cards = RuntimeAuthorityDomains.Cards, relics = RuntimeAuthorityDomains.Relics,
@@ -135,7 +213,7 @@ internal static class SaveStatusVersionChecks
         var vanilla = VerifiedVanillaBaselineRegistry.GetAll().Single(b => b.GameVersion == nativeVersion);
         var observed = RuntimeAuthoritySnapshotCapture.Capture(nativeVersion);
         var original = RuntimeAuthorityEnvironment.Current;
-        var page = new SaveStatusPage(runtime);
+        var page = new SaveStatusPage(runtime) { Professional = true };
         surface.AddChild(page);
         int checks = 0;
         void Require(bool ok, string message)
@@ -219,6 +297,13 @@ internal static class SaveStatusVersionChecks
                 string expected = language == "en" ? $"⚠ Content in Cards, Relics differs from verified vanilla {nativeVersion}."
                     : $"⚠ 卡牌、遗物与已验证的 {nativeVersion} 原版不同。";
                 Require(summary.Text == expected, $"visible {language} summary lists the two affected categories");
+                var details = rows.GetParent<Control>();
+                var disclosure = details.GetParent().GetChildren().OfType<Button>().Single();
+                disclosure.ButtonPressed = false;
+                Require(!details.Visible && summary.IsVisibleInTree() && summary.Text == expected,
+                    $"folding {language} diagnostic counts preserves the affected categories");
+                disclosure.ButtonPressed = true;
+                Require(details.Visible, "diagnostic counts reopen");
                 Require(rows.GetChildCount() == 7 && rows.GetChild<HBoxContainer>(6).GetChild<Label>(1).Text ==
                     text.Get(Ui1TextKey.SaveStatusDomainUnavailable), $"visible {language} rows distinguish the unavailable Boss domain");
             }
@@ -412,8 +497,6 @@ internal static class SaveStatusVersionChecks
             try
             {
                 settingsButton.EmitSignal(Button.SignalName.Pressed);
-                var general = (Button)shell.FindChild("SettingsCategory1", owned: false);
-                general.EmitSignal(Button.SignalName.Pressed);
             }
             finally { prepared.SetValue(shell, false); }
             var change = (Button)shell.FindChild("SettingsLauncherShortcut", owned: false);

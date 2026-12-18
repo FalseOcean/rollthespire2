@@ -73,20 +73,10 @@ internal sealed record ModernCapsuleGpuPlan(uint[] Metadata, GpuNumericalVariant
             "\n#define MC_DIRECT_TARGET " + (IsDirectSingleTarget ? "1" : "0") + "\n";
         string functions = flags + numerics + "\n" +
             FamilyGpuComputeUtility.LoadEmbeddedShader("ModernCapsuleRelic.glsl");
-        string source = RelicFamilyGpuExecutor.ShaderSource(false, localStateCapacity: localStateCapacity, childShuffle: true);
+        string source = RelicFamilyGpuExecutor.ShaderTemplate(localStateCapacity, childShuffle: true);
         if (UsesShopFirstDraw) source = source.Replace("#version 450",
             "#version 450\n#define RT2_R_CAPSULE_SHOP_FIRST 1", StringComparison.Ordinal);
-        // Attach the modern observation to ordinary R candidate dispatch.
-        const string append = "    append_output(logical);";
-        const string helpers = "uint lane_from_kind";
-        source = GpuIntegerNumerics.ReplaceUnique(source, helpers, functions + "\n" + helpers, "R.ModernCapsule");
-        source = GpuIntegerNumerics.ReplaceUnique(source, append,
-            "    if (mc_matches(root)) append_output(logical);", "R.ModernCapsule");
-        const string begin = "    rng_initialize(root + make_u64(0xda243e80u, 0x1a8a7b60u));";
-        source = GpuIntegerNumerics.ReplaceUnique(source, begin,
-            (CapsuleOnly ? "#if 0\n" : "    if (plan_meta.values[3u] != 0u || plan_meta.values[4u] != 0u) {\n") + begin, "R.ModernCapsule");
-        source = GpuIntegerNumerics.ReplaceUnique(source, "    if (mc_matches(root)) append_output(logical);",
-            (CapsuleOnly ? "#endif\n" : "    }\n") + "    if (mc_matches(root)) append_output(logical);", "R.ModernCapsule");
+        source = RelicFamilyGpuExecutor.BindCapsule(source, "", functions, "if (!mc_matches(root)) return;", CapsuleOnly);
         if (integer) return GpuIntegerNumerics.RequireNoFloat64(source, "R.ModernCapsule");
         return source.Replace("#version 450", "#version 450\n#extension GL_EXT_shader_explicit_arithmetic_types_float64 : require",
             StringComparison.Ordinal);

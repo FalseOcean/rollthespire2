@@ -53,13 +53,20 @@ internal sealed partial class NeowSearchEditor
         o.AddThemeStyleboxOverride("pressed", _p.Box(_p.Line)); o.AddThemeStyleboxOverride("focus", _p.FocusRing());
         p.AddChild(o); o.ItemSelected += i => change((int)i); return o;
     }
-    private void Picture(Control p, ModelKey key, float x, float y, float size)
+    private void Picture(Control p, ModelKey key, float x, float y, float size, string note = "")
     {
         GameContentKind kind = Kind(key);
-        var texture = _icons.Resolve(key, kind, kind == GameContentKind.Card ? IconVariant.CardPickerLarge : IconVariant.RelicLarge).Texture;
-        if (texture is null) return;
-        Vector2 dimensions = texture.GetSize();
-        p.AddChild(new Sprite2D { Texture = texture, Position = new(x + size / 2, y + size / 2),
-            Scale = Vector2.One * (size / Math.Max(1f, Math.Max(dimensions.X, dimensions.Y))) });
+        var icon = new TextureRect
+        {
+            // Ignore the texture's intrinsic size before assigning it. Otherwise
+            // Godot grows a 40px source icon to the full native relic size.
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+            Texture = _icons.Resolve(key, kind, kind == GameContentKind.Card ? IconVariant.CardPickerLarge : IconVariant.RelicLarge).Texture,
+            Position = new(x, y), Size = new(size, size),
+            MouseFilter = MouseFilterEnum.Ignore
+        };
+        p.AddChild(icon);
+        UiTooltip.BindItem(p is Button ? p : icon, key, kind, NameOf(key), note);
     }
 }

@@ -25,6 +25,7 @@ internal sealed class EventResultFamilyPlan
     internal double? TransformIntervalSecondDrawReach { get; }
     internal double? CpuTwoDrawReach { get; }
     internal bool UsesTransformIntervals => TransformIntervalSecondDrawReach.HasValue;
+    internal uint TransformIntervalPrefix => UsesTransformIntervals ? _morphic[0]!.Prefix : 0;
     internal GpuNumericRequirements GpuNumericRequirements => GpuSupported
         ? GpuIntegerNumerics.Requirements(NumericalVariant) : GpuNumericRequirements.None;
     internal string GpuPreparationFailureDetail { get; } = "";
@@ -84,7 +85,7 @@ internal sealed class EventResultFamilyPlan
             try
             {
                 var meta = EventResultGpuPacking.PackForFamily(Conditions, Authority, PlayerSlot, out var colors);
-                if (Conditions.Length == 1 && _morphic is [{ Prefix: 0 } sole] &&
+                if (Conditions.Length == 1 && _morphic is [{ Prefix: <= 2 } sole] &&
                     TryPackTransformIntervals(sole, out var intervals))
                 {
                     colors = intervals;
@@ -194,7 +195,13 @@ internal sealed class EventResultFamilyPlan
         if (UsesTransformIntervals)
         {
             int evaluator = numerical.IndexOf("bool evaluate_event_results(", StringComparison.Ordinal);
-            numerical = numerical[..evaluator] + FamilyGpuComputeUtility.LoadEmbeddedShader("EventTransformInterval.glsl");
+            // The shader depends only on the draw shape. Target ranks stay in
+            // the immutable data buffer, including the repeated-card case.
+            uint kind = Buffers[0][9];
+            bool repeat = kind == 5 && Buffers[1].AsSpan(0, 4).SequenceEqual(Buffers[1].AsSpan(4, 4));
+            numerical = numerical[..evaluator] + FormattableString.Invariant($"#define E_TRANSFORM_KIND {kind}u\n#define E_TRANSFORM_PREFIX {TransformIntervalPrefix}\n") +
+                (repeat ? "#define E_REPEAT_CARD\n" : "") +
+                FamilyGpuComputeUtility.LoadEmbeddedShader("EventTransformInterval.glsl");
         }
         string source = FamilyGpuComputeUtility.LoadEmbeddedShader("EventResultFamily.comp.glsl").Replace("/*__DONOR__*/", numerical, StringComparison.Ordinal);
         if (NumericalVariant == GpuNumericalVariant.NativeFloat64) return source;

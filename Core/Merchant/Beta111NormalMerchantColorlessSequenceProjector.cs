@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Prediction;
@@ -40,6 +41,11 @@ public sealed record Beta111MerchantColorlessAuthority(
     private bool HasKnownInventoryShape =>
         SuccessfulInitialInventoryShapeExact || UsesModern113 && PotionStock is not null;
 
+    // Only the ordered pool belongs to this immutable capture. Each caller
+    // retains its own seat, hooks, stock shape and evidence fingerprint.
+    private sealed record Pools(IReadOnlyList<ModelKey> Uncommon, IReadOnlyList<ModelKey> Rare);
+    private static readonly ConditionalWeakTable<IReadOnlyList<NeowEffectCardSnapshot>, Pools> OrderedPools = new();
+
     public static Beta111MerchantColorlessAuthority From(RuntimeContextAuthoritySnapshot authority)
     {
         ArgumentNullException.ThrowIfNull(authority);
@@ -47,19 +53,16 @@ public sealed record Beta111MerchantColorlessAuthority(
         bool modern = authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113;
         IReadOnlyList<NeowEffectCardSnapshot> colorless = effects?.MerchantColorlessOrderedPool ??
             effects?.ColorlessRewardPool ?? Array.Empty<NeowEffectCardSnapshot>();
-        ModelKey[] uncommon = colorless
-            .Where(card => card.Rarity == EffectCardRarity.Uncommon)
-            .OrderBy(card => card.PoolOrder)
-            .Select(card => card.CardKey)
-            .ToArray();
-        ModelKey[] rare = colorless
-            .Where(card => card.Rarity == EffectCardRarity.Rare)
-            .OrderBy(card => card.PoolOrder)
-            .Select(card => card.CardKey)
-            .ToArray();
+        var pools = OrderedPools.GetValue(colorless, static source =>
+        {
+            IReadOnlyList<ModelKey> Pool(EffectCardRarity rarity) =>
+                Array.AsReadOnly(source.Where(card => card.Rarity == rarity)
+                    .OrderBy(card => card.PoolOrder).Select(card => card.CardKey).ToArray());
+            return new Pools(Pool(EffectCardRarity.Uncommon), Pool(EffectCardRarity.Rare));
+        });
         return new Beta111MerchantColorlessAuthority(
-            uncommon,
-            rare,
+            pools.Uncommon,
+            pools.Rare,
             effects is { MerchantColorlessOrderedPoolExact: true, MerchantColorlessOrderedPool: not null },
             effects?.MerchantColorlessPoolIdentityHooksExact == true,
             effects?.MerchantColorlessRarityIdentityHooksExact == true,
@@ -146,13 +149,15 @@ public sealed record Beta111ShopColorlessProjection(
 }
 
 /// <summary>
-/// Canonical v1 sequence: five consecutive successful vanilla Normal Merchant initial
+/// Canonical v1 sequence: consecutive successful vanilla Normal Merchant initial
 /// inventories on the owning player's pristine named Shops stream. This is deliberately
 /// not a route/reachability model and excludes Courier/FakeMerchant/purchases/restocks.
 /// </summary>
 public static class Beta111NormalMerchantColorlessSequenceProjector
 {
     public const int MerchantCount = 5;
+    // Search and saved queries keep the five-shop window. Analysis shows two rows of three.
+    internal const int PreviewMerchantCount = 6;
 
     public static Beta111ShopColorlessProjection Project(
         ulong rootHash,
@@ -165,7 +170,7 @@ public static class Beta111NormalMerchantColorlessSequenceProjector
         ArgumentNullException.ThrowIfNull(authority);
         if (authority.ProfileId != RuntimeProfileId.Beta111)
             return Beta111ShopColorlessProjection.Unsupported("MerchantColorlessV1RequiresBeta111");
-        if (merchantCount is < 1 or > MerchantCount)
+        if (merchantCount is < 1 or > PreviewMerchantCount)
             return Beta111ShopColorlessProjection.Unsupported("MerchantColorlessV1OrdinalOutsideRange");
         if (authority.PlayersCount < 1 || authority.PlayerSlotIndex < 0 || authority.PlayerSlotIndex >= authority.PlayersCount)
             return Beta111ShopColorlessProjection.Unsupported("MerchantColorlessPlayerSlotOutsideRange");
@@ -181,8 +186,7 @@ public static class Beta111NormalMerchantColorlessSequenceProjector
         unchecked
         {
             ulong playerSeed = (ulong)((long)rootHash + authority.PlayerSlotIndex);
-            var shops = currentShops is null ? Beta109WorldRng.CreateNamed(playerSeed, "shops") :
-                Beta109WorldRng.FromCheckpoint(currentShops, "shops");
+            var shops = Beta109WorldRng.CreateUntracedProjection(playerSeed, "shops", currentShops);
             var merchants = new List<Beta111NormalMerchantProjection>(merchantCount);
             for (int ordinal = 1; ordinal <= merchantCount; ordinal++)
             {

@@ -18,8 +18,13 @@ internal sealed partial class QueryWorkbenchFrame
         if (_observedResultsRevision < 0 || _observedResultBatchId != saved.ResultBatchId)
         {
             _lastProgress = saved.ResultProgress;
-            _runEta = null; _predictedRunEta = null; _displayedRunEta = null;
-            _currentScanningSpeed = null; _scanningSpeed.Reset();
+            // A session started in another view can finish before this view
+            // first synchronizes. Snapshot.Eta is scoped to the selected batch.
+            if (_runEta is null || !ReferenceEquals(_runEta, _persistence.Runtime.Snapshot.Eta))
+            {
+                _runEta = null; _predictedRunEta = null; _displayedRunEta = null;
+                _currentScanningSpeed = null; _scanningSpeed.Reset();
+            }
         }
         _observedResultBatchId = saved.ResultBatchId;
         _observedResultsRevision = _persistence.ResultsRevision;

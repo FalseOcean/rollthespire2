@@ -46,11 +46,7 @@ internal sealed class SearchRecoveryLedger
             throw new ArgumentException("SearchContinuationIdentityMismatch", nameof(continuation));
         foreach (var pending in continuation.PendingCandidates)
         {
-            bool matchesSource = pending.ContinuationFingerprint.Length > 0
-                ? pending.ContinuationFingerprint == _continuationFingerprint
-                : pending.QueryFingerprint == continuation.SemanticFingerprint &&
-                    pending.SnapshotFingerprint == continuation.SnapshotFingerprint;
-            if (!matchesSource ||
+            if (!SearchContinuationIdentity.MatchesPending(pending, continuation, _continuationFingerprint) ||
                 !VisibleSeedCandidateCodec.TryParseOrdinal(profile, pending.Seed, out var ordinal, out _, out _) ||
                 ordinal != pending.Ordinal)
                 throw new ArgumentException("SearchPendingCandidateIdentityMismatch", nameof(continuation));

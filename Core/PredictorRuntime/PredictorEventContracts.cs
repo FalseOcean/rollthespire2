@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Events;
 
@@ -298,10 +299,16 @@ internal sealed partial class PredictorRun
         // when the retained alternatives straddle the cost. A proved lower
         // bound makes ordinary fixed subtraction independent of that choice.
         if (run._preview.Settings.Policy == PredictorRoutePreviewPolicy.LiveMapDefaults && option.GoldCost is > 0 &&
-            !CausesFor(dependencies, PredictorCombatDomain.Gold).IsEmpty)
+            CausesFor(dependencies, PredictorCombatDomain.Gold) is { IsEmpty: false } goldCauses)
         {
             var minimumGold = run._preview.Partial?.EventGoldBalance(run.Working)?.Bounds.Lower;
-            if (minimumGold == null || minimumGold < option.GoldCost) reads |= PredictorCombatDomain.Gold;
+            // Once Zen Weaver is selected, Breathing always gives its cards.
+            // A missing observation (e.g. Seal of Gold) keeps EventGoldBalance
+            // opaque before and after the clamped payment. Never start using
+            // one branch's charge as a fixed delta for correlated balances.
+            bool opaquePayment = key == "ZEN_WEAVER" && !run.ZenWeaverRule(branch).Cost.RequiresSufficientGold &&
+                goldCauses.Any(cause => cause.ChoiceId == null);
+            if (!opaquePayment && (minimumGold == null || minimumGold < option.GoldCost)) reads |= PredictorCombatDomain.Gold;
         }
         // Healing/max-HP gain does not consult loss/death-prevention listeners.
         // In particular Byrdonis EAT has no Deck or Relics read at all.
@@ -329,7 +336,10 @@ internal sealed partial class PredictorRun
             ("UNREST_SITE", "KILL") or ("ROUND_TEA_PARTY", "CONTINUE_FIGHT") or
             ("LUMINOUS_CHOIR", "OFFER_TRIBUTE") or ("RANWID_THE_ELDER", _))
         {
-            reads |= PredictorCombatDomain.RewardsRng | PredictorCombatDomain.Relics;
+            reads |= PredictorCombatDomain.RewardsRng;
+            // Trial's two personal-bag draws are scoped in RouteEventActionReadCauses.
+            // Each relic's own entry reads still apply below.
+            if (key != "TRIAL") reads |= PredictorCombatDomain.Relics;
             var state = run.Working;
             var front = PredictorRewardGeneration.PullRelic(run.Context, ref state);
             reads |= ObtainEntryReadDomains(run, front, dependencies);
@@ -397,11 +407,15 @@ internal sealed partial class PredictorRun
             PredictorObtainSources.GainsBlockForFresnel(run.Context, variant)))
             Member("FRESNEL_LENS");
         Member("BING_BONG");
-        var bingState = RouteRelicStateCauses(run, dependencies, "BING_BONG");
-        inputs.Read("cardAdd.bingBong.skipNextIdentity", string.Join(" | ", run.Working.Relics
-            .Where(r => !r.Melted && r.Key.Entry == "BING_BONG").Select(r => r.BingBongCardsToSkip.Contains(run.Working.NextInstanceId))),
-            bingState, operation: "AfterCardAddedToDeck: actual BingBong skip membership for the allocated identity");
-        causes.AddRange(bingState);
+        bool tracksExclusions = RuntimeProfilePolicies.RetainsDeckCopyExclusions(run.Context.VersionResolution.SemanticProfileId);
+        if (tracksExclusions)
+        {
+            var bingState = RouteRelicStateCauses(run, dependencies, "BING_BONG");
+            inputs.Read("cardAdd.bingBong.skipNextIdentity", string.Join(" | ", run.Working.Relics
+                .Where(r => !r.Melted && r.Key.Entry == "BING_BONG").Select(r => r.BingBongCardsToSkip.Contains(run.Working.NextInstanceId))),
+                bingState, operation: "AfterCardAddedToDeck: actual BingBong skip membership for the allocated identity");
+            causes.AddRange(bingState);
+        }
         Member("BOOK_OF_FIVE_RINGS");
         var bookState = RouteRelicStateCauses(run, dependencies, "BOOK_OF_FIVE_RINGS");
         inputs.Read("cardAdd.book.cardsAdded", string.Join(" | ", run.Working.Relics
@@ -418,7 +432,7 @@ internal sealed partial class PredictorRun
         }
         inputs.Read("cardAdd.modifier.HOARDER", run.Context.HasRunModifier("HOARDER"),
             operation: "AfterCardAddedToDeck: actual stable run modifier");
-        if (run.Context.HasRunModifier("HOARDER") || PredictorSettlementEffects.Has(run.Working, "BING_BONG"))
+        if (tracksExclusions && (run.Context.HasRunModifier("HOARDER") || PredictorSettlementEffects.Has(run.Working, "BING_BONG")))
             causes.AddRange(CausesFor(dependencies, PredictorCombatDomain.InstanceIds));
         return PredictorRouteCauseEvidence.Normalize(causes);
     }
@@ -457,6 +471,9 @@ internal sealed partial class PredictorRun
         }
         if ((key, branch) == ("WATERFALL_OF_OBVIOUS_SECRETS", "BEAT_UP"))
             pickerCauses = pickerCauses.AddRange(RouteRelicBagCauses(dependencies, shared: false));
+        if ((key, branch) == ("TRIAL", "MERCHANT_GUILTY"))
+            pickerCauses = pickerCauses.AddRange(RouteRelicBagCauses(dependencies, shared: false))
+                .AddRange(RouteRelicIdentityCauses(dependencies));
         var relic = RouteEventObtainRelic(run, key, branch);
         if (relic is { } obtain)
             pickerCauses = pickerCauses.AddRange(ObtainCauses(run, obtain, dependencies, entryOnly: true));

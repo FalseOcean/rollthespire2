@@ -11,6 +11,7 @@ using MegaCrit.Sts2.Core.Nodes.RestSite;
 using MegaCrit.Sts2.Core.Nodes.Rewards;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.Shops;
+using MegaCrit.Sts2.Core.Nodes.Screens.TreasureRoomRelic;
 using RolltheSpire2.Ui.InRunOperations;
 
 namespace RolltheSpire2.Bootstrap;
@@ -26,6 +27,8 @@ internal static class NeowOperationPredictionPatch
             ?? throw new MissingMethodException(type.FullName, name);
 
         Observe(typeof(NPotionContainer), "_Ready", nameof(PotionBeltReady));
+        Observe(typeof(NTreasureRoomRelicHolder), "OnFocus", nameof(TreasureFocused));
+        Observe(typeof(NTreasureRoomRelicHolder), "OnUnfocus", nameof(TreasureLeft));
         foreach (var type in new[] { typeof(NEventOptionButton), typeof(NMerchantSlot), typeof(NRestSiteButton),
             typeof(NRewardButton), typeof(NCardRewardAlternativeButton), typeof(NPotionHolder), typeof(NCardHolder),
             typeof(NRelicInventoryHolder) })
@@ -48,7 +51,8 @@ internal static class NeowOperationPredictionPatch
         Observe(typeof(NCardHolder), "OnMouseReleased", nameof(Left));
         // Observe the concrete native entry as well as the base observer. This
         // records admission without starting a second prediction or selection.
-        Observe(typeof(NGridCardHolder), "OnFocus", nameof(GridCardFocused));
+        if (NeowOperationHoverController.TraceCardHover)
+            Observe(typeof(NGridCardHolder), "OnFocus", nameof(GridCardFocused));
         Observe(typeof(NDeckTransformSelectScreen), "_Ready", nameof(TransformSelectorReady));
         Observe(typeof(NEventOptionButton), nameof(NEventOptionButton.EnableButton), nameof(EventOptionReady));
         foreach (var type in new[] { typeof(NEventOptionButton), typeof(NRestSiteButton), typeof(NMerchantSlot), typeof(NPotionHolder),
@@ -102,9 +106,13 @@ internal static class NeowOperationPredictionPatch
         {
             __instance.AddChild(new FrondPotionBelt());
             __instance.AddChild(new CombatPotionDropIcon());
+            NeowOperationHoverController.ObservePotionTargets(__instance);
         }
         catch (Exception error) { RuntimeLog.Fault("operationUiFailed=true;stage=frondBeltReady", error); }
     }
+
+    private static void TreasureFocused(NTreasureRoomRelicHolder __instance) => TreasureDecisionTip.Focus(__instance);
+    private static void TreasureLeft(NTreasureRoomRelicHolder __instance) => TreasureDecisionTip.Leave(__instance);
 
     private static void Focused(Control __instance)
     {
@@ -122,6 +130,7 @@ internal static class NeowOperationPredictionPatch
     }
     private static void EventOptionReady(NEventOptionButton __instance)
     {
+        NeowOperationHoverController.PrepareOptionDisplay(__instance);
         if (__instance.Event?.Id.Entry == "THE_FUTURE_OF_POTIONS")
             NeowOperationHoverController.QueueEventHoverPreparation(__instance);
     }

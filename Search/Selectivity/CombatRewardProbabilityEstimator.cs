@@ -84,8 +84,7 @@ internal static partial class CombatRewardProbabilityEstimator
 
     private sealed record PotionPoolModel(
         int[] TotalByRarity,
-        IReadOnlyDictionary<ModelKey, (int Rarity, int TargetIndex)> TargetInfoByKey,
-        int TargetCount);
+        IReadOnlyList<(ModelKey Key, int Rarity, int TargetIndex)> TargetPositions, int TargetCount);
 
     private readonly record struct CardGroupState(
         int UsedCommon,
@@ -135,13 +134,18 @@ internal static partial class CombatRewardProbabilityEstimator
     internal static SearchSelectivityEstimate EstimateOptimizedConditions(SearchSelectivityInput input)
     {
         var compiled = input.CompiledSearch;
-        if (compiled.NormalizedQuery.CombatCardExclusion is { IsEmpty: false })
-            compiled = SearchCompiler.CompilePlayer(compiled.NormalizedQuery with { CombatCardExclusion = null }, compiled.Context);
-        if (!compiled.NormalizedQuery.HasCombatRewardConstraints)
+        bool hasCollection = compiled.NormalizedQuery.CombatCardExclusion is { IsEmpty: false };
+        var positive = hasCollection ? compiled.NormalizedQuery with { CombatCardExclusion = null } : compiled.NormalizedQuery;
+        // A collection can be the only reason another condition depends on a
+        // real opening. Do not recompile that condition after removing its premise.
+        if (!positive.HasCombatRewardConstraints)
             return SearchSelectivityEstimate.Exact(1, SearchSelectivityMethod.ConditionalChain,
                 SearchSelectivityCoverage.ExactRequestedPredicate, SearchSelectivityDependencyClass.AssumedIndependent,
                 "Probability.CombatReward.NoOptimizedPredicate", "No positive C predicate participates in the optimized sieve.",
                 ["CardCollectionNotIncludedInThisPositiveOnlyProjection=true"]);
+        if (hasCollection)
+            compiled = SearchCompiler.CompilePlayer(positive with { AllowAnyCombatRewardOpening =
+                compiled.ResolvedRouteSemantics.CombatReward.Kind == ResolvedCombatRewardRouteKind.AnyRealOpeningRoute }, compiled.Context);
         return EstimateCore(SearchSelectivityInput.From(compiled));
     }
 
@@ -196,8 +200,8 @@ internal static partial class CombatRewardProbabilityEstimator
         {
             if (plan.Authority.AvailableCardIdentities is not { } identities)
                 return SearchSelectivityEstimate.Unpriced("Probability.CombatReward.CollectionIdentityAuthorityUnavailable", "The authored collection is retained.");
-            if (collection.Mode == CombatCardCollectionMode.Blacklist && collection.CardKeys.Except(identities, ModelKeyComparer.Instance).Any())
-                return SearchSelectivityEstimate.Unpriced("Probability.CombatReward.CollectionMemberUnavailable", "The authored blacklist is retained.");
+            if (collection.HasUnresolvedMembers(identities))
+                return SearchSelectivityEstimate.Unpriced("Probability.CombatReward.CollectionMemberUnavailable", "The authored collection is retained.");
         }
         if (conditions.Length == 0 &&
             semantic.NormalizedQuery.CombatCardRewards is not { IsEmpty: false } &&
@@ -234,6 +238,7 @@ internal static partial class CombatRewardProbabilityEstimator
         if (collection is { IsEmpty: false }) matcher = matcher with {
             UsesCards = true, MaximumBattleOrdinal = Math.Max(matcher.MaximumBattleOrdinal, collection.BattleCount) };
 
+        CardPoolModel? unrestricted = null;
         CardPoolModel cards = new(
             Array.Empty<CardPoolEntry>(),
             new int[3],
@@ -264,6 +269,7 @@ internal static partial class CombatRewardProbabilityEstimator
             }
             if (collection is { IsEmpty: false })
             {
+                if (collection.Mode == CombatCardCollectionMode.AnyOffered) unrestricted = cards;
                 var members = collection.CardKeys.ToHashSet(ModelKeyComparer.Instance);
                 var entries = cards.Entries.Select(card => card with { CollectionSafe = collection.Mode == CombatCardCollectionMode.Whitelist
                     ? members.Contains(card.Key) : !members.Contains(card.Key) }).ToArray();
@@ -273,10 +279,7 @@ internal static partial class CombatRewardProbabilityEstimator
             }
         }
 
-        PotionPoolModel potions = new(
-            new int[3],
-            new Dictionary<ModelKey, (int Rarity, int TargetIndex)>(ModelKeyComparer.Instance),
-            matcher.PotionTargetIndex.Count);
+        PotionPoolModel potions = new(new int[3], [], matcher.PotionTargetIndex.Count);
         if (matcher.UsesPotions)
         {
             if (!authority.HasExactPotions)
@@ -309,7 +312,33 @@ internal static partial class CombatRewardProbabilityEstimator
         bool pinned = semantic.Routes.CombatReward.Kind == ResolvedCombatRewardRouteKind.PinnedOpeningRoute;
         IReadOnlyList<SearchSelectivityDomain> conditionedDomains = pinned ? [SearchSelectivityDomain.Neow] : [];
         var dependencyClass = pinned ? SearchSelectivityDependencyClass.RouteDependent : SearchSelectivityDependencyClass.AssumedIndependent;
-        double rewardSurvival = EstimateForProfile(plan.Ascension, cards, potions, matcher, projectedProfile);
+        double Survival(RewardInfluenceProfile profile)
+        {
+            double probability = EstimateForProfile(plan.Ascension, cards, potions, matcher, profile);
+            // For "any member", subtract "no member" on the same reward path.
+            return unrestricted is null ? probability : Math.Max(0d,
+                EstimateForProfile(plan.Ascension, unrestricted, potions, matcher, profile) - probability);
+        }
+        double rewardSurvival = Survival(projectedProfile);
+        if (rewardSurvival == 0 && pinned && matcher.UsesCards)
+        {
+            // Unspecified contents are normally priced as neutral. Before treating
+            // zero as a contradiction, check the other openings the picker permits.
+            // There are no weights for those branches, so do not price the union.
+            var possible = CombatCardOpeningSupport.ResolveCardOpenings(plan.ProfileId, semantic.NormalizedQuery, plan.Authority);
+            bool CanChange(bool wheel, bool candy)
+            {
+                var other = projectedProfile with { PrayerWheel = wheel, LastingCandy = candy };
+                return other != projectedProfile && (possible & CombatCardOpeningSupport.Profile(wheel, candy)) != 0 &&
+                    Survival(other) > 0;
+            }
+            if (possible == CombatCardOpeningSupport.CardOpeningProfiles.Unknown ||
+                CanChange(true, false) || CanChange(false, true) || CanChange(true, true))
+                return SearchSelectivityEstimate.Unpriced("Probability.CombatReward.OpeningProfileUnresolved",
+                    "Unspecified opening effects can change the card reward sequence.",
+                    SearchSelectivityConfidence.Low, SearchSelectivityMethod.ConditionalChain,
+                    SearchSelectivityCoverage.PartialRequestedConjunction, dependencyClass);
+        }
         string notes = $"ChronologicalNormalCombatReward;context={projectedProfile.Label};" +
             $"{openingEvidence};" +
             $"rewardSurvival={rewardSurvival:G17};Influence={influenceDetail}";
@@ -374,7 +403,20 @@ internal static partial class CombatRewardProbabilityEstimator
             detail = "Combat Reward probability requires a matching canonical resolved opening route.";
             return false;
         }
-        if (canonical == projected) return true;
+        if (canonical == projected)
+        {
+            var held = StartingCombatRewardRules.Capture(plan.Authority.EffectAuthority);
+            if (held.Length == 0) return true;
+            if (held.Distinct().Count() != held.Length ||
+                held.Intersect(ExplicitOpeningRelicFacts.EnumerateGuaranteed(semantic.NormalizedQuery)).Any())
+            {
+                issue = "StartingRewardListenerMultiplicityUnknown";
+                return false;
+            }
+            foreach (var key in held) projected = projected.Add(key);
+            detail += ";StartingListeners=" + string.Join(",", held.Select(k => k.Serialized));
+            return true;
+        }
         issue = "CanonicalExplicitRewardProfileMismatch";
         detail += ";Projected=" + projected.Label + ";Expected=" + canonical.Label;
         return false;
@@ -395,8 +437,9 @@ internal static partial class CombatRewardProbabilityEstimator
         return (effect.HeldCapabilities & relevant) == 0;
     }
 
-    // Authoring-only support query. Reuses chronological generation; does not extend Search horizon.
-    internal static bool CanAuthorCards(int ascension,
+    // A depleted rarity can redirect a draw. Keep the full generation model
+    // for those pools and as an independent reference for the picker checks.
+    internal static bool CanAuthorCardsByEnumeration(int ascension,
         IReadOnlyList<(ModelKey Key, EffectCardRarity Rarity, EffectCardType Type)> candidates,
         IReadOnlyList<ModelKey?> slots, bool unordered, bool wheel, bool candy)
     {
@@ -680,12 +723,7 @@ internal static partial class CombatRewardProbabilityEstimator
         {
             int rarity = RarityIndex(current);
             if (rarity >= 0 && AvailableCount(pool, group, rarity, requiredPower) > 0) return rarity;
-            current = current switch
-            {
-                EffectCardRarity.Common => EffectCardRarity.Uncommon,
-                EffectCardRarity.Uncommon => EffectCardRarity.Rare,
-                _ => EffectCardRarity.Common
-            };
+            current = CardRarityRules.NextEncounterRarity(current);
         }
         return -1;
     }
@@ -762,24 +800,23 @@ internal static partial class CombatRewardProbabilityEstimator
             output.Add(new PotionOutcome(false, -1, noDropStep, 1d - dropProbability));
         if (dropProbability <= 0d) return output;
 
-        double[] rarityMass = { 0.65d, 0.25d, 0.10d };
         for (int rarity = 0; rarity < 3; rarity++)
         {
+            double rarityMass = PotionRarityRules.Probability((EffectPotionRarity)rarity);
             int total = pool.TotalByRarity[rarity];
             if (total <= 0) continue;
             int targetInRarity = 0;
-            foreach (KeyValuePair<ModelKey, (int Rarity, int TargetIndex)> pair in pool.TargetInfoByKey)
+            foreach (var (_, targetRarity, targetIndex) in pool.TargetPositions)
             {
-                (int targetRarity, int targetIndex) = pair.Value;
                 if (targetRarity != rarity) continue;
                 targetInRarity++;
                 output.Add(new PotionOutcome(true, targetIndex, dropStep,
-                    dropProbability * rarityMass[rarity] / total));
+                    dropProbability * rarityMass / total));
             }
             int other = total - targetInRarity;
             if (other > 0)
                 output.Add(new PotionOutcome(true, -1, dropStep,
-                    dropProbability * rarityMass[rarity] * other / total));
+                    dropProbability * rarityMass * other / total));
         }
         return output;
     }
@@ -1046,12 +1083,7 @@ internal static partial class CombatRewardProbabilityEstimator
     {
         issue = string.Empty;
         model = default!;
-        NeowEffectCardSnapshot[] source = authority.CharacterRewardPool!
-            .Where(card => multiplayer || !card.IsMultiplayerOnly)
-            .Where(card => card.EligibleForPostCombatRewardByPoolMembership)
-            .Where(card => card.IsUnlockedInCapturedPool)
-            .Where(card => card.Rarity is EffectCardRarity.Common or EffectCardRarity.Uncommon or EffectCardRarity.Rare)
-            .OrderBy(card => card.PoolOrder)
+        NeowEffectCardSnapshot[] source = CombatRewardPoolRules.Cards(authority.CharacterRewardPool!, multiplayer)
             .ToArray();
         if (source.Length == 0)
         {
@@ -1103,25 +1135,22 @@ internal static partial class CombatRewardProbabilityEstimator
     {
         issue = string.Empty;
         model = default!;
-        NeowEffectPotionSnapshot[] source = authority.PotionPool!
-            .Where(potion => multiplayer || !potion.IsMultiplayerOnly)
-            .Where(potion => potion.Rarity is EffectPotionRarity.Common or EffectPotionRarity.Uncommon or EffectPotionRarity.Rare)
-            .OrderBy(potion => potion.PoolOrder)
+        NeowEffectPotionSnapshot[] source = CombatRewardPoolRules.Potions(authority.PotionPool!, multiplayer)
             .ToArray();
-        if (source.GroupBy(potion => potion.PotionKey, ModelKeyComparer.Instance).Any(group => group.Count() != 1))
+        if (NormalCombatRewardSequencePredictor.ValidatePotionPool(source) is { } poolIssue)
         {
-            issue = "PotionPoolDuplicateIdentity";
+            issue = poolIssue;
             return false;
         }
         int[] total = new int[3];
-        var targets = new Dictionary<ModelKey, (int Rarity, int TargetIndex)>(ModelKeyComparer.Instance);
+        var targets = new List<(ModelKey Key, int Rarity, int TargetIndex)>();
         foreach (NeowEffectPotionSnapshot potion in source)
         {
             int rarity = PotionRarityIndex(potion.Rarity);
             if (rarity < 0) continue;
             total[rarity]++;
             if (targetIndexes.TryGetValue(potion.PotionKey, out int targetIndex))
-                targets[potion.PotionKey] = (rarity, targetIndex);
+                targets.Add((potion.PotionKey, rarity, targetIndex));
         }
         if (total.Any(count => count <= 0))
         {

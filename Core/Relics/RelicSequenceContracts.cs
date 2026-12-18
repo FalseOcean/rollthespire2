@@ -27,6 +27,7 @@ public sealed record RelicSequenceEntryResult(
     EvidenceCode EvidenceCode)
 {
     internal bool? ShopEligible { get; init; }
+    internal bool UnmodeledRunEligibility { get; init; }
 }
 
 public sealed record RelicSequenceLaneResult(

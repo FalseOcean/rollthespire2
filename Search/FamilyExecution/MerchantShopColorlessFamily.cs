@@ -56,6 +56,7 @@ internal static partial class MerchantShopColorlessFamily
         var body = new FilterBodyDescription(preparation, denseRevision, profile.ProfileId) {
             UsesGpu = true, NumericRequirements = GpuNumericRequirements.Int64,
             InputIdentity = identity, PlayersCount = authority.PlayersCount, CpuWorkers = preferences.WorkerCount,
+            SmallTailCpuMatcher = cpu.SmallTailCpuMatcher,
             WindowCapacity = MerchantShopColorlessGpuExecutor.Capacity, PreferredRootWindowSize = MerchantShopColorlessGpuExecutor.Capacity, CpuAlternatives = [cpu],
             PerformanceProjection = isCompact => isCompact ? compact : dense,
             Cost = new() {

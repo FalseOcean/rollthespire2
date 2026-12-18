@@ -1,4 +1,5 @@
 using RolltheSpire2.Compatibility.ModPrediction.Hextech;
+using RolltheSpire2.Compatibility.ModPrediction.Things;
 using System.Collections.Immutable;
 using Godot;
 using MegaCrit.Sts2.Core.Runs;
@@ -36,7 +37,7 @@ internal sealed record ModOperationMatch(IModOperationPrediction Capability, Run
 
 internal static class ModOperationPredictions
 {
-    internal static readonly ImmutableArray<ModPredictionModule> Modules = [HextechPredictionModule.Create()];
+    internal static readonly ImmutableArray<ModPredictionModule> Modules = [HextechPredictionModule.Create(), ThingsPredictionModule.Create()];
     internal static IEnumerable<OperationPredictionEntry> Settings =>
         Modules.SelectMany(module => module.Operations).Select(operation => operation.Setting);
 

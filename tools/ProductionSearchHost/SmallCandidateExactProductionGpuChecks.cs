@@ -14,9 +14,14 @@ internal static class SmallCandidateExactProductionGpuChecks
     {
         if (!VisibleSeedCandidateCodec.TryParseOrdinal(Beta111Profile.Instance, request.CanonicalStartSeed,
             out ulong startOrdinal, out _, out var issue)) throw new InvalidDataException(issue);
+        var owner = new FamilyGpuExecutionOwner();
+        await using var context = new FilterRuntimeServices(requiresGpu: true, cpuWorkerCount: request.WorkerCount,
+            gpuOwnerFactory: () => owner);
+        var verified = await owner.VerifyNumericsAsync(CancellationToken.None);
         FilterBodyDescription[] CreateFamilies()
         {
-            var families = FamilyExecutionCoordinator.CreateRegisteredFamilies(request, gpuAvailable: true).ToArray();
+            var families = FamilyExecutionCoordinator.CreateRegisteredFamilies(request, gpuAvailable: true,
+                gpuFloat64Available: verified.Float64, gpuInt64Available: verified.Int64).ToArray();
             var n = families.SingleOrDefault(family => family.FamilyId == "N.Neow");
             if (n is null || families.Length < 2 || families.Any(family => !family.CanBindPrivateSerial))
                 throw new InvalidOperationException("SmallCandidateExactProduction.RequiresNativeNAndPrivateBindableOriginalSuffixes");
@@ -24,7 +29,6 @@ internal static class SmallCandidateExactProductionGpuChecks
             // required merely to instantiate the historical four-family fixture.
             return [n, ..families.Where(family => !ReferenceEquals(family, n))];
         }
-        await using var context = new FilterRuntimeServices(requiresGpu: true, cpuWorkerCount: request.WorkerCount);
         var publicFamilies = CreateFamilies();
         var early = AutomaticPrivateSerialInvocation.Prepare(request.Model,FilterExecutionPreferences.From(request.RunOptions), CreateFamilies(), enableSmallCandidateExact: true);
         var complete = AutomaticPrivateSerialInvocation.Prepare(request.Model,FilterExecutionPreferences.From(request.RunOptions), CreateFamilies(), verify: true);
@@ -44,8 +48,15 @@ internal static class SmallCandidateExactProductionGpuChecks
 
             ulong positiveOrdinal = batch.GlobalCandidate(prefix.ExportAbi1().Span[0]);
             string positive = Beta110SeedCodec.FormatOrdinal(positiveOrdinal);
-            if (!NeowFamilyReplay.Matches(Beta111Profile.Instance.ComputeRootSeed(positive), NeowReplayPlan.Compile(request.Model,true)))
-                throw new InvalidDataException("SmallCandidateExactProduction.SelectedPositiveCpuMismatch");
+            // Verify the same ordinary N obligations as NeowFamily.TryCreate.
+            // The capsule-only replay belongs to a downstream relic filter.
+            var neow = NeowReplayPlan.Compile(request.Model, capsule: false);
+            foreach (var ordinal in prefix.EnumerateLogicalOrdinals())
+            {
+                string seed = Beta110SeedCodec.FormatOrdinal(batch.GlobalCandidate(ordinal));
+                if (!NeowFamilyReplay.Matches(Beta111Profile.Instance.ComputeRootSeed(seed), neow))
+                    throw new InvalidDataException("SmallCandidateExactProduction.SelectedPositiveCpuMismatch:" + seed);
+            }
             var handedOff = await early.ExecuteAsync(context, FamilyCandidateSet.Dense(batch), CancellationToken.None);
             if (!prefix.ExportAbi1().Span.SequenceEqual(handedOff.ExportAbi1().Span))
                 throw new InvalidDataException("SmallCandidateExactProduction.PrivatePrefixPayloadMismatch");

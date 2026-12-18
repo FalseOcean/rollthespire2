@@ -46,7 +46,8 @@ internal sealed partial class PredictorRun
         }
 
         private ImmutableArray<PredictorCombatPendingCause> Domain(PredictorCombatDomain domains) =>
-            PredictorRouteCauseEvidence.Normalize(_dependencies.Where(d => (d.Cause.AffectedDomains & domains) != 0).Select(d => d.Cause));
+            domains == PredictorCombatDomain.None || _dependencies.Count == 0 ? [] :
+                PredictorRouteCauseEvidence.Normalize(_dependencies.Where(d => (d.Cause.AffectedDomains & domains) != 0).Select(d => d.Cause));
 
         internal void Synchronize(PredictorState state)
         {
@@ -75,6 +76,15 @@ internal sealed partial class PredictorRun
                         instanceIds: dependency.AffectedCardIds, cardTypes: dependency.AffectedCardTypes,
                         choiceId: cause.ChoiceId, sourceOperation: sourceOperation);
             }
+            // New dependencies above can change our knowledge even when the
+            // immutable execution witness did not change.
+            if (_observed.Deck != state.Deck || _observed.Cards != state.Cards) SynchronizeDeck(state);
+            if (_observed.Streams != state.Streams) SynchronizeStreams(state);
+            _observed = state;
+        }
+
+        private void SynchronizeDeck(PredictorState state)
+        {
             var before = _observed.Deck.Select(_observed.Card).ToDictionary(c => c.Id);
             var after = state.Deck.Select(state.Card).ToDictionary(c => c.Id);
             foreach (var card in before.Values)
@@ -102,6 +112,10 @@ internal sealed partial class PredictorRun
                 else if (card != next) Deck = Deck.ReplaceKnown(card.Id, next, append: false, observedBefore: card);
             }
             foreach (var card in after.Values.Where(c => !before.ContainsKey(c.Id))) Deck = Deck.AddKnown(card);
+        }
+
+        private void SynchronizeStreams(PredictorState state)
+        {
             foreach (var cursor in state.Streams)
             {
                 int consumed = cursor.Calls - _observed.Streams.Single(s => s.Stream == cursor.Stream).Calls;
@@ -119,7 +133,6 @@ internal sealed partial class PredictorRun
                     _streamOffsets[cursor.Stream] += consumed;
                 }
             }
-            _observed = state;
         }
 
         internal void PendingReward(PredictorRun run, PredictorReward reward, PredictorCombatPendingCause cause,
@@ -287,8 +300,10 @@ internal sealed partial class PredictorRun
         internal ImmutableArray<PredictorCombatPendingCause> ProjectionCauses(PredictorDeckProjection projection, bool count)
         {
             var sources = count ? projection.UnresolvedCountSources : projection.UnresolvedCandidateSources;
+            var gaps = count ? projection.UnresolvedCountGaps : projection.Gaps;
+            if (sources.IsEmpty && gaps.IsEmpty) return [];
             var causes = sources.Where(s => _choices.ContainsKey(s.ChoiceId)).Select(s => _choices[s.ChoiceId]).ToList();
-            foreach (var gap in count ? projection.UnresolvedCountGaps : projection.Gaps)
+            foreach (var gap in gaps)
             {
                 var operation = gap.SourceOperation == null ? null :
                     _deckOperations.GetValueOrDefault((gap.NodeId, gap.SourceOperation));

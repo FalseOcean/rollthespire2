@@ -633,7 +633,7 @@ internal static class PredictorOperationSceneChecks
                 var upgraded = expected.Select(c =>
                 {
                     var copy = c.ToMutable();
-                    if (copy.IsUpgradable) { copy.UpgradeInternal(); copy.FinalizeUpgradeInternal(); }
+                    if (copy.IsUpgradable) RolltheSpire2.Compatibility.DetachedCardUpgrade.Apply(copy);
                     return copy.CurrentUpgradeLevel;
                 });
                 Check(actual.Cards.Select(c => c.Card.UpgradeLevel).SequenceEqual(upgraded), "Cosmic query lost native upgraded attributes");

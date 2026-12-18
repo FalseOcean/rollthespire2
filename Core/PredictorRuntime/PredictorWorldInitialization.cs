@@ -3,6 +3,7 @@ using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Events;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.World.Beta109;
 using RolltheSpire2.Core.World.Snapshots;
 
@@ -60,6 +61,7 @@ internal static class PredictorWorldInitialization
         var shared = Beta109WorldPredictionProvider.AssignSharedAncients(snapshot.SelectedActs,
             snapshot.OrderedActCatalog, snapshot.SharedAncients, rng, snapshot.SharedAncientReferenceIds);
         var output = ImmutableArray.CreateBuilder<PredictorActState>(acts.Length);
+        var seen = context.SeenEncounters.ToHashSet();
         foreach (var act in acts)
         {
             var ancientPool = act.OrderedAncients.ToList();
@@ -69,7 +71,9 @@ internal static class PredictorWorldInitialization
                     snapshot.EventAuthority, act.OrderedEligibleEvents, out var prepared, out string issue) || prepared is null)
                 throw new InvalidOperationException("PredictorRuntimeEventAuthorityIncomplete:" + act.ActKey + ":" + issue);
             rng.UnstableShuffle(prepared.Candidates, $"act{act.Act}:event-shuffle");
-            var events = prepared.GeneratedQueue.Select(e => e.EventKey).ToArray();
+            bool firstRun = snapshot.UsesFirstRunQueue(act, context.NumberOfRuns);
+            var events = (firstRun ? EventPoolSequenceProjector.FirstRunQueue(prepared, act) :
+                prepared.GeneratedQueue).Select(e => e.EventKey).ToArray();
 
             var normalHistory = new List<Beta109EncounterEntrySnapshot>();
             Beta109WorldPredictionProvider.ConsumeEncounterQueue(act.WeakEncounters, act.WeakEncounterSlots,
@@ -86,36 +90,39 @@ internal static class PredictorWorldInitialization
 
             var normal = normalHistory.Select(e => e.EncounterKey).ToArray();
             var elite = eliteHistory.Select(e => e.EncounterKey).ToArray();
-            if (context.NumberOfRuns == 0 && act.ActKey.Entry == "OVERGROWTH")
+            if (firstRun)
             {
                 normal = Beta109EncounterSequenceProjection.ApplyFirstRunOrder(normal, elite: false);
                 elite = Beta109EncounterSequenceProjection.ApplyFirstRunOrder(elite, elite: true);
-                SwapToFront(events, "BYRDONIS_NEST", 0);
-                SwapToFront(events, "SAPPHIRE_SEED", 1);
             }
-            ModelKey boss = FirstUnseenBoss(act.ActKey.Entry, context.SeenEncounters) ?? drawnBoss;
+            ModelKey boss = snapshot.SkipsDiscovery() ? drawnBoss :
+                FirstUnseenBoss(act, seen) ?? drawnBoss;
             var bosses = new List<ModelKey> { boss };
             if (act.Act == acts.Length && context.Ascension >= 10)
             {
                 var secondPool = act.Bosses.Where(k => k != boss).ToArray();
                 bosses.Add(rng.NextModelKey(secondPool, $"act{act.Act}:boss:second-a10"));
             }
+            if (act.JourneyPair)
+            {
+                rng.NextInt(1, "journey:corridor-boss");
+                rng.NextInt(1, "journey:rail-boss");
+                bosses = act.Bosses.ToList();
+            }
             output.Add(new PredictorActState(act.Act, act.ActKey, ancient, bosses.ToImmutableArray(),
-                normal.ToImmutableArray(), elite.ToImmutableArray(), events.ToImmutableArray()));
+                normal.ToImmutableArray(), elite.ToImmutableArray(), events.ToImmutableArray())
+                { MapRuleUnavailable = !StandardMapLayout.Supports(snapshot, act.Act, act.ActKey, false) });
         }
         return new(output.ToImmutable(), rng.CaptureState(), startedWithNeow);
     }
 
-    private static void SwapToFront(ModelKey[] entries, string entry, int target)
+    private static ModelKey? FirstUnseenBoss(Beta109ActGenerationSnapshot input, IReadOnlySet<ModelKey> seen)
     {
-        var key = new ModelKey("EVENT", entry);
-        int old = Array.IndexOf(entries, key);
-        if (old >= 0) (entries[target], entries[old]) = (entries[old], entries[target]);
-        else entries[target] = key;
-    }
-
-    private static ModelKey? FirstUnseenBoss(string act, ImmutableArray<ModelKey> seen)
-    {
+        if (input.BossDiscovery is { } observed)
+            return ActBossDiscovery.FirstUnseen(observed.Order ??
+                throw new InvalidOperationException("BossDiscoveryUnknown:" + input.ActKey), seen);
+        // Only archived snapshots lack the order read from the loaded act.
+        string act = input.ActKey.Entry;
         string[] order = act switch
         {
             "OVERGROWTH" => ["VANTOM_BOSS", "CEREMONIAL_BEAST_BOSS", "THE_KIN_BOSS"],

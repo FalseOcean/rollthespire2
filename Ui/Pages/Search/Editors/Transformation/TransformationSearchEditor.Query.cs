@@ -1,4 +1,5 @@
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Transformation;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Semantics;
 
@@ -20,19 +21,35 @@ internal sealed partial class TransformationSearchEditor
     private long ResultCount(GroupDraft group) => _sources.Where(source => group.TakenOver.Contains(source.Id))
         .Sum(source => (long)(SourceCount(source) ?? 0));
 
-    private int? SourceCount(TransformationSearchSource source) => source.Id == TransformationSearchSource.PandoraId
-        ? source.PandoraCountOverride ?? _draft.PandoraCountOverride ?? GetAutomaticPandoraCount(source) : source.ResultCount;
+    internal Func<int, PandoraRewardOpening>? PandoraOpening { get; set; }
+
+    private bool VariesByOpening(TransformationSearchSource source) =>
+        source.Id == TransformationSearchSource.PandoraId && source.PandoraCountOverride is null &&
+        _draft.PandoraCountOverride is null && PandoraOpening?.Invoke(_seat).Varies == true;
+
+    private int? SourceCount(TransformationSearchSource source)
+    {
+        if (source.Id != TransformationSearchSource.PandoraId) return source.ResultCount;
+        if ((source.PandoraCountOverride ?? _draft.PandoraCountOverride) is { } manual) return manual;
+        return GetAutomaticPandoraCount(source) is { } baseline
+            ? (PandoraOpening?.Invoke(_seat) ?? default).Capacity(baseline) : null;
+    }
 
     internal int? GetAutomaticPandoraCount(TransformationSearchSource source)
     {
-        if (_startingStrikeDefendCount is not { } initial) return null;
-        var opening = _openingRelics.ToHashSet(ModelKeyComparer.Instance);
+        if (PartyAutomaticCount is not null) return PartyAutomaticCount(_seat, source);
         int priorEventTransforms = _sources.Where(eventSource => eventSource.EventAct > 0 && eventSource.EventAct < source.AncientAct &&
             (eventSource.HasIndependentResult || IsTakenOver(_seat, eventSource.Id))).Sum(eventSource => eventSource.ResultCount);
-        return Math.Max(0, initial - priorEventTransforms
-            - (opening.Contains(BaseGameModelKeys.Relics.NewLeaf) ? 1 : 0)
-            - (opening.Contains(BaseGameModelKeys.Relics.LeafyPoultice) ? 2 : 0)
-            + (opening.Contains(BaseGameModelKeys.Relics.LargeCapsule) ? 2 : 0));
+        return AutomaticPandoraCount(_startingStrikeDefendCount, _openingRelics, priorEventTransforms);
+    }
+
+    internal static int? AutomaticPandoraCount(int? startingStrikeDefendCount, IReadOnlyList<ModelKey> openingRelics,
+        int priorEventTransforms)
+    {
+        if (startingStrikeDefendCount is not { } initial) return null;
+        var opening = openingRelics.ToHashSet(ModelKeyComparer.Instance);
+        return SearchOpeningTransformations.RemainingStrikeDefendCount(initial - priorEventTransforms,
+            opening.Sum(SearchOpeningTransformations.DrawCount), opening.Contains(BaseGameModelKeys.Relics.LargeCapsule));
     }
 
     internal TransformationAggregateCondition? ExportCondition(SearchQuery query,
@@ -52,13 +69,31 @@ internal sealed partial class TransformationSearchEditor
     {
         var groups = Groups.Select(group => (Group: group, Sources: ActiveTakeovers(group).Order(StringComparer.Ordinal).ToArray()))
             .Where(entry => entry.Sources.Length > 0).ToArray();
+        bool hasPandora = groups.Any(group => group.Sources.Contains(TransformationSearchSource.PandoraId)) ||
+            ancientResults?.Any(result => result.Source.Id == TransformationSearchSource.PandoraId) == true;
+        return ComposeCondition(query, ancientResults, GetAutomaticPandoraCount, groups, _sources,
+            _draft.PandoraCountOverride, _draft.ExplicitRequirements, hasPandora ? PandoraOpening?.Invoke(_seat) ?? default : default);
+    }
+
+    // Local Ancient targets have the same meaning across seats. Only the solo
+    // composition editor can take over other sources or retain a legacy override.
+    internal static TransformationAggregateCondition? PartyAncientCondition(SearchQuery query,
+        IReadOnlyList<AncientTransformationResult> results, Func<TransformationSearchSource, int?> automaticCount,
+        PandoraRewardOpening rewardOpening = default) =>
+        ComposeCondition(query, results, automaticCount, [], [], null, false, rewardOpening);
+
+    private static TransformationAggregateCondition? ComposeCondition(SearchQuery query,
+        IReadOnlyList<AncientTransformationResult>? ancientResults, Func<TransformationSearchSource, int?> automaticCount,
+        (GroupDraft Group, string[] Sources)[] groups, IReadOnlyList<TransformationSearchSource> sources,
+        int? legacyOverride, bool explicitRequirements, PandoraRewardOpening rewardOpening)
+    {
         var active = groups.SelectMany(group => group.Sources).ToHashSet(StringComparer.Ordinal);
         var local = (ancientResults ?? []).Where(result => !active.Contains(result.Source.Id)).ToArray();
         if (groups.Length == 0 && local.Length == 0) return query.TransformationAggregate;
         if (local.Length > 1)
             throw new InvalidOperationException("query.transform.ancient.exclusive");
 
-        string[] missing = active.Where(id => !_sources.Any(source => source.Id == id))
+        string[] missing = active.Where(id => !sources.Any(source => source.Id == id))
             .Concat(local.Where(result => !result.IsAvailable).Select(result => result.Source.Id)).Order(StringComparer.Ordinal).ToArray();
         if (missing.Length > 0)
             throw new InvalidOperationException("TransformationDeclaredSourcesUnavailable:" + string.Join(",", missing));
@@ -91,10 +126,10 @@ internal sealed partial class TransformationSearchEditor
                 originalNeow.MinimumRareCount, originalNeow.TargetMultiset));
         }
 
-        var ancient = local.SingleOrDefault()?.Source ?? _sources.FirstOrDefault(source => source.IsAncient && active.Contains(source.Id));
+        var ancient = local.SingleOrDefault()?.Source ?? sources.FirstOrDefault(source => source.IsAncient && active.Contains(source.Id));
         bool pandora = ancient?.Id == TransformationSearchSource.PandoraId;
-        int? automatic = pandora ? GetAutomaticPandoraCount(ancient!) : null;
-        int? countOverride = pandora ? ancient!.PandoraCountOverride ?? _draft.PandoraCountOverride : null;
+        int? automatic = pandora ? automaticCount(ancient!) : null;
+        int? countOverride = pandora ? ancient!.PandoraCountOverride ?? legacyOverride : null;
         if (pandora && automatic is null && !countOverride.HasValue)
             throw new InvalidOperationException("query.transform.pandora.automatic_unavailable");
 
@@ -111,11 +146,11 @@ internal sealed partial class TransformationSearchEditor
             AncientAct = ancient?.AncientAct ?? 0,
             PandoraCountOverride = countOverride,
             PandoraAutomaticCount = automatic ?? 0,
-            ResultRequirements = _draft.ExplicitRequirements || requirements.Count > 1 || ancient is not null ||
+            ResultRequirements = explicitRequirements || requirements.Count > 1 || ancient is not null ||
                 first.Predicate == TransformationAggregatePredicate.ContainsMultisetAndRareCount ? requirements.ToArray() : []
         };
 
-        var sourceCounts = result.SourceCounts();
+        var sourceCounts = result.SourceCapacities(rewardOpening);
         foreach (var requirement in requirements)
         {
             long capacity = requirement.Sources.Sum(id => (long)sourceCounts[id]);
@@ -149,15 +184,17 @@ internal sealed partial class TransformationSearchEditor
         group.Objective == 0 ? group.RareCount : group.Objective == 1 ? group.CardsRareCount : 0,
         group.Objective == 0 ? [] : group.Cards.ToArray());
 
-    internal void ImportQuery(SearchQuery query)
+    internal void ImportQuery(SearchQuery query) => ImportCondition(_draft, query.TransformationAggregate);
+
+    private static void ImportCondition(SeatDraft draft, TransformationAggregateCondition? condition)
     {
-        CopyGroup(new GroupDraft(), _draft);
-        _draft.AdditionalGroups.Clear();
-        _draft.KnownSources.Clear();
-        _draft.PandoraCountOverride = null;
-        _draft.ExplicitRequirements = false;
-        _draft.SingleCombination = query.TransformationAggregate is null;
-        if (query.TransformationAggregate is not { } transform) return;
+        CopyGroup(new GroupDraft(), draft);
+        draft.AdditionalGroups.Clear();
+        draft.KnownSources.Clear();
+        draft.PandoraCountOverride = null;
+        draft.ExplicitRequirements = false;
+        draft.SingleCombination = condition is null;
+        if (condition is not { } transform) return;
         // The original joint-three-slot editor owns its old N-only shape. A T
         // sidecar, when present, can still restore an authored T takeover.
         if (transform is { Opening: TransformationOpening.BonesLeafyNewLeaf, UsesExtendedRequirements: false,
@@ -168,7 +205,7 @@ internal sealed partial class TransformationSearchEditor
         for (int index = 0; index < requirements.Count; index++)
         {
             TransformationResultRequirement requirement = requirements[index];
-            GroupDraft group = index == 0 ? _draft : new GroupDraft();
+            GroupDraft group = index == 0 ? draft : new GroupDraft();
             group.TakenOver.UnionWith(requirement.Sources);
             group.Objective = requirement.Predicate switch
             {
@@ -180,9 +217,9 @@ internal sealed partial class TransformationSearchEditor
             group.CardsRareCount = requirement.Predicate == TransformationAggregatePredicate.ContainsMultisetAndRareCount
                 ? requirement.MinimumRareCount : 0;
             group.Cards.AddRange(requirement.TargetMultiset);
-            if (index > 0) _draft.AdditionalGroups.Add(group);
+            if (index > 0) draft.AdditionalGroups.Add(group);
         }
-        _draft.PandoraCountOverride = transform.PandoraCountOverride;
-        _draft.ExplicitRequirements = transform.ResultRequirements.Count > 0;
+        draft.PandoraCountOverride = transform.PandoraCountOverride;
+        draft.ExplicitRequirements = transform.ResultRequirements.Count > 0;
     }
 }

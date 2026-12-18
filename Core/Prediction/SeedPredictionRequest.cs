@@ -1,5 +1,6 @@
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Neow;
+using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Rewards;
@@ -37,6 +38,10 @@ public sealed class SeedPredictionRequest
 {
     // Root-local party replay supplies the actual opening choices to the existing information pipeline.
     internal IReadOnlyList<NeowChoiceResult>? PartyOpeningChoices { get; set; }
+    internal bool CaptureTransformationContinuation { get; set; }
+    // Supplied only by a successful projection for this exact request root and
+    // seat. Copies with replacement authority perform their own projection.
+    internal Lazy<IReadOnlyList<NeowEffectRelicSnapshot>>? ProjectedRelicBag { get; set; }
     internal CombatRewardPoolPreparation? RewardPoolPreparation { get; set; }
     // Null keeps rich analysis; Exact may request effects for only the opening
     // roots whose outcomes or continuation its authored conditions consume.

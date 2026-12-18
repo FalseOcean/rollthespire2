@@ -44,6 +44,7 @@ internal static class FeedbackBundleChecks
             new Dictionary<string, string> { [home] = "<USER_HOME>" }, [])
         {
             SearchEvidenceJson = """{"Session":"original","Candidates":["AAA","CCC"]}""",
+            SeedCheckEvidenceJson = JsonSerializer.Serialize(new { Seed = "DDD", ValidationIssue = home + @"\76561191234567890" }),
             AnalysisEvidenceJson = """{"Seed":"AAA","PredictedOrder":["A","B"]}""",
             PlayEvidenceJson = JsonSerializer.Serialize(new { Seed = "AAA", ActualOrder = new[] {"B", "A"}, Path = home }),
             PredictionInputs = [clicked, new FeedbackInputFile(root, "analysis").ForExport(null)]
@@ -73,8 +74,12 @@ internal static class FeedbackBundleChecks
             Check(manifest.RootElement.GetProperty("PredictionInputs").GetProperty("prediction-inputs/analysis.json")
                 .GetProperty("Status").GetString() == "not-observed" && archive.GetEntry("prediction-inputs/analysis.json") is null,
                 "absence of any prediction is explicit");
-            Check(evidence.EnumerateObject().Count() == 3 && evidence.EnumerateObject().All(entry =>
-                entry.Value.GetString() == "included" && archive.GetEntry(entry.Name) is not null), "receipt identifies all three evidence sources");
+            Check(evidence.EnumerateObject().Count() == 4 && evidence.EnumerateObject().All(entry =>
+                entry.Value.GetString() == "included" && archive.GetEntry(entry.Name) is not null), "receipt identifies all four evidence sources");
+            using var seedCheck = JsonDocument.Parse(Text("seed-check-evidence.json"));
+            Check(seedCheck.RootElement.GetProperty("Seed").GetString() == "DDD" &&
+                seedCheck.RootElement.GetProperty("ValidationIssue").GetString() == @"<USER_HOME>\0",
+                "single-seed evidence has its own identity and masks paths and account IDs");
             Check(Text("search-evidence.json") == request.SearchEvidenceJson && Text("analysis-evidence.json") == request.AnalysisEvidenceJson,
                 "issued candidates and predicted order survive export independently");
             using var observed = JsonDocument.Parse(Text("play-evidence.json"));
@@ -104,7 +109,7 @@ internal static class FeedbackBundleChecks
             Check(reader.ReadToEnd().Contains("unavailable"), "partial result explicitly marked");
         }
         var missing = FeedbackBundle.Export(request with { Rt2Directory = Path.Combine(root, "missing"), CurrentRt2Log = "", GodotLog = "",
-            SearchEvidenceJson = null, PlayEvidenceJson = null, CaptureWarnings = ["SearchEvidence: read failure"] });
+            SearchEvidenceJson = null, SeedCheckEvidenceJson = null, PlayEvidenceJson = null, CaptureWarnings = ["SearchEvidence: read failure"] });
         Check(missing.Logs == 0 && missing.Warnings >= 2, "no evidence does not claim complete logs");
         using (var archive = ZipFile.OpenRead(missing.Path))
         using (var stream = archive.GetEntry("manifest.json")!.Open())
@@ -112,6 +117,8 @@ internal static class FeedbackBundleChecks
         {
             var evidence = manifest.RootElement.GetProperty("Evidence");
             Check(evidence.GetProperty("search-evidence.json").GetString() == "capture-failed" &&
+                evidence.GetProperty("seed-check-evidence.json").GetString() == "not-observed" &&
+                archive.GetEntry("seed-check-evidence.json") is null &&
                 evidence.GetProperty("play-evidence.json").GetString() == "not-observed" &&
                 archive.GetEntry("analysis-evidence.json") is not null, "capture failure isolated from available and unobserved evidence");
         }
@@ -171,6 +178,15 @@ internal static class FeedbackBundleChecks
             Check(Uri.UnescapeDataString(encodedBody) == issue.Body, locale + " Unicode and reserved characters round-trip");
             Check(issue.Body.Contains("CHARACTER:IRONCLAD") && issue.Body.Contains("A10") && issue.Body.Contains("ABC123"), locale + " recorded context populated");
             Check(!issue.Body.Contains("CPU") && !issue.Body.Contains("Memory"), locale + " uncaptured metrics are not invented");
+            Check(issue.Body.Contains(locale == "zh" ? "旧记录的 DLL SHA-256" : "DLL SHA-256 from older report") &&
+                issue.Body.Contains(new string('A', 64)), locale + " older saved evidence retains its hash without a new provenance claim");
+            const string module = "9485f4ab-1888-4cb1-b46d-c671cbca2219";
+            string scopedEnvironment = JsonSerializer.Serialize(new { Rt2Build = "1.5.2+Release", Rt2LoadedModuleId = module,
+                Rt2StartupFileSha256 = (string?)null, Rt2LoadedAssemblySha256 = new string('B', 64) });
+            var startup = FeedbackIssueTemplate.Create(locale, scopedEnvironment, null, "bundle.zip", 0, 0, 0, null);
+            Check(startup.Body.Contains(module) && !startup.Body.Contains(new string('B', 64)) &&
+                startup.Body.Contains(locale == "zh" ? "启动时磁盘 DLL SHA-256" : "Startup DLL file SHA-256"),
+                locale + " missing scoped hash stays unknown even when the loaded module is known");
             File.WriteAllText(Path.Combine(root, "issue-" + locale + ".md"), issue.Body);
             Console.WriteLine($"FeedbackIssueTemplate locale={locale};urlChars={url.Length}");
         }
@@ -189,9 +205,114 @@ internal static class FeedbackBundleChecks
                 zip.GetEntry("prediction-inputs/search.json") is not null && zip.GetEntry("play-evidence.json") is not null,
                 "an unreadable observation leaves independent feedback available");
         }
+        CheckArchiveRecovery(root, request, Check);
         CheckIssueLedger(Check);
         Console.WriteLine($"FEEDBACK_EXPORT_PASS checks={checks};evidence={root}");
         return 0;
+    }
+
+    private static void CheckArchiveRecovery(string root, FeedbackBundleRequest request, Action<bool, string> check)
+    {
+        string account = Path.Combine(root, "recovery-account");
+        string feedback = Path.Combine(account, "feedback");
+        string otherAccount = Path.Combine(root, "other-recovery-account");
+        string otherFeedback = Path.Combine(otherAccount, "feedback");
+        var exported = FeedbackBundle.Export(request with { OutputDirectory = feedback });
+        byte[] originalHash = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(exported.Path));
+        var result = FeedbackBundleRecovery.ReadLatest(account);
+        check(result.Status == FeedbackBundleRecoveryStatus.Recovered && result.Bundle is { } archive &&
+              archive.Path == exported.Path && archive.Bytes == exported.Bytes && archive.Oversized == exported.Oversized,
+            "the normal exporter can be reopened using only the account's data root");
+
+        string[] languages = ["zh", "en"];
+        using (var zip = ZipFile.OpenRead(exported.Path))
+        {
+            foreach (string language in languages)
+            {
+                using var entry = zip.GetEntry($"issue-{language}.md")!.Open();
+                using var source = new MemoryStream();
+                entry.CopyTo(source);
+                check(source.ToArray().AsSpan().SequenceEqual(System.Text.Encoding.UTF8.GetBytes(result.Bundle!.Body(language))),
+                    $"{language} restored body matches the original archived bytes");
+            }
+            using var manifest = JsonDocument.Parse(zip.GetEntry("manifest.json")!.Open());
+            check(result.Bundle!.ExportedUtc == manifest.RootElement.GetProperty("ExportedUtc").GetDateTimeOffset(),
+                "the export timestamp comes from the original manifest");
+        }
+        check(originalHash.AsSpan().SequenceEqual(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(exported.Path))),
+            "reopening the last report leaves its ZIP byte-for-byte unchanged");
+
+        Directory.CreateDirectory(otherFeedback);
+        WriteArchiveFixture(otherFeedback, "20990101-000003", new string('a', 20));
+        check(FeedbackBundleRecovery.ReadLatest(account).Bundle?.Path == exported.Path &&
+              FeedbackBundleRecovery.ReadLatest(Path.Combine(root, "empty-recovery-account")).Status == FeedbackBundleRecoveryStatus.NotFound,
+            "accounts only see archives in their own feedback subdirectories");
+
+        string legacyName = $"RT2-feedback-20990101-000001-{new string('b', 32)}.zip";
+        string partial = Path.Combine(feedback, legacyName + ".partial");
+        File.WriteAllText(partial, "incomplete export");
+        check(FeedbackBundleRecovery.ReadLatest(account).Bundle?.Path == exported.Path,
+            "an unfinished export cannot replace the last finalized archive");
+
+        string legacy = WriteArchiveFixture(feedback, "20990101-000001", new string('b', 32), schema: 1);
+        check(FeedbackBundleRecovery.ReadLatest(account).Bundle is { } restoredLegacy && restoredLegacy.Path == legacy &&
+              restoredLegacy.Body("en").EndsWith("archive-only diagnostic text\r\n", StringComparison.Ordinal),
+            "an older bundle schema and filename recover unchanged CRLF text from the same directory");
+
+        string later = WriteArchiveFixture(feedback, "20990101-000001", new string('a', 20));
+        var sameSecond = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(legacy, sameSecond);
+        File.SetLastWriteTimeUtc(later, sameSecond.AddMilliseconds(500));
+        check(FeedbackBundleRecovery.ReadLatest(account).Bundle?.Path == later,
+            "exports started within the same second use file write time instead of token order");
+        File.SetLastWriteTimeUtc(later, sameSecond);
+        check(FeedbackBundleRecovery.ReadLatest(account).Status == FeedbackBundleRecoveryStatus.Unavailable,
+            "indistinguishable timestamps do not claim either archive is the last export");
+
+        string damaged = WriteArchiveFixture(feedback, "20990101-000002", new string('c', 20));
+        byte[] damagedBytes = File.ReadAllBytes(damaged);
+        int marker = damagedBytes.AsSpan().IndexOf("archive-only diagnostic text"u8);
+        if (marker < 0) throw new InvalidOperationException("Stored ZIP fixture text was not found.");
+        damagedBytes[marker] ^= 1;
+        File.WriteAllBytes(damaged, damagedBytes);
+        check(FeedbackBundleRecovery.ReadLatest(account).Status == FeedbackBundleRecoveryStatus.Unavailable,
+            "a damaged archived body does not pass as current or silently select an older export");
+
+        string wrongBodyName = WriteArchiveFixture(feedback, "20990101-000003", new string('d', 20), namedBundle: legacyName);
+        check(FeedbackBundleRecovery.ReadLatest(account).Status == FeedbackBundleRecoveryStatus.Unavailable,
+            "a body that identifies another archive cannot accompany the newest ZIP");
+
+        string fresh = WriteArchiveFixture(feedback, "20990101-000004", new string('e', 20));
+        check(FeedbackBundleRecovery.ReadLatest(account).Bundle?.Path == fresh && File.Exists(wrongBodyName) && File.Exists(partial),
+            "a subsequent successful export becomes available without changing existing retention");
+
+        string link = Path.Combine(feedback, $"RT2-feedback-20990101-000005-{new string('f', 20)}.zip");
+        try { File.CreateSymbolicLink(link, fresh); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            Console.WriteLine($"FEEDBACK_RECOVERY_LINK_FIXTURE_SKIPPED {ex.GetType().Name}");
+            return;
+        }
+        check(FeedbackBundleRecovery.ReadLatest(account).Status == FeedbackBundleRecoveryStatus.Unavailable,
+            "the reader rejects a linked newest archive even when it points at a valid report");
+    }
+
+    private static string WriteArchiveFixture(string directory, string timestamp, string token, int schema = 2,
+        string? namedBundle = null)
+    {
+        string name = $"RT2-feedback-{timestamp}-{token}.zip";
+        string path = Path.Combine(directory, name);
+        using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
+        void Write(string entryName, string value)
+        {
+            using var writer = new StreamWriter(archive.CreateEntry(entryName, CompressionLevel.NoCompression).Open());
+            writer.Write(value);
+        }
+
+        Write("manifest.json", JsonSerializer.Serialize(new { SchemaVersion = schema, ExportedUtc = DateTime.UtcNow }));
+        Write("issue-zh.md", $"- 反馈包：{namedBundle ?? name}\r\n原始反馈正文\r\n");
+        Write("issue-en.md", $"- Bundle: {namedBundle ?? name}\r\narchive-only diagnostic text\r\n");
+        return path;
     }
 
     private static void CheckIssueLedger(Action<bool,string> check)

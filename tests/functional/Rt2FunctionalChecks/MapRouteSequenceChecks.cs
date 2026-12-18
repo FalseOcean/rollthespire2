@@ -2,6 +2,8 @@ using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Search.FamilyExecution;
+using RolltheSpire2.Search.Selectivity;
+using RolltheSpire2.Search.Semantics;
 
 // Small correctness corpus only. No production registration, timing or actual-game runner.
 internal static class MapRouteSequenceChecks
@@ -14,6 +16,7 @@ internal static class MapRouteSequenceChecks
         var cases = new List<string>();
         Adversarial(cases);
         SnapshotAdversarial(cases);
+        CheckDrawingProjection();
         int maps = 0, queries = 0;
         long completePaths = 0;
         foreach (bool multiplayer in new[] { false, true })
@@ -30,6 +33,51 @@ internal static class MapRouteSequenceChecks
             CheckNatural(new ActContext(ActKind.Glory, 2, multiplayer, true, true), 1, ref queries, ref completePaths);
         Console.WriteLine($"PASS map route sequence: {cases.Count} adversarial cases; {maps} natural SP/MP maps + 2 second-Boss maps; {queries} queries against {completePaths} complete paths; independent group-window/count oracle and MapPrediction/MapRouteSet witnesses.");
         return 0;
+    }
+
+    private static void CheckDrawingProjection()
+    {
+        int maps = 0, paths = 0, probes = 0;
+        foreach (string version in new[] { "0.111.0", "0.115.0" })
+        foreach (int players in new[] { 1, 2, 3, 4 })
+        foreach (int ascension in new[] { 0, 10 })
+        {
+            var context = PairedMapEvidenceChecks.Context(version, ascension, players);
+            var law = context.Authority.VersionResolution.SemanticProfileId;
+            foreach (ActKind act in Enum.GetValues<ActKind>())
+            foreach (ulong ordinal in new[] { 0UL, 1UL })
+            {
+                int scope = act is ActKind.Overgrowth or ActKind.Underdocks ? 1 : act == ActKind.Hive ? 2 : 3;
+                var settings = new ActContext(act, scope - 1, players > 1, ascension > 0, ascension == 10 && scope == 3,
+                    RngSemantics: law);
+                var seed = VisibleSeedCandidateCodec.FormatOrdinal(Beta111Profile.Instance, ordinal);
+                var graph = Beta111StandardMapGenerator.GenerateStandardMap(seed, settings, mode: MapReplayMode.Reference);
+                FixedMarkers(graph);
+                var all = EnumeratePaths(graph.Start, graph.SecondBoss ?? graph.Boss);
+                var signature = MapBasisScalars.Evaluate(graph);
+                maps++;
+                paths += all.Count;
+                foreach (var room in RoomTypes)
+                {
+                    int max = all.Max(path => path.Count(node => node.CanBeModified && node.PointType == room));
+                    var type = Enum.Parse<StandardMapRoomType>(room.ToString());
+                    // At the last possible count and one above it. In particular,
+                    // the fixed last campfire cannot rescue the second request.
+                    for (int n = Math.Max(1, max); n <= max + 1; n++)
+                    {
+                        StandardMapRouteCondition route = new(scope, [new([type]), new([]),
+                            new(Enumerable.Repeat(type, n - 1).ToArray())]);
+                        Require(MapSampleBound.TryProjectDrawings(context, [route], out var bounds) &&
+                            bounds is [{ } bound] && bound.Scope == scope &&
+                            bound.Accepts(signature.Maximum(bound.MaximumDimension)) == (n <= max) &&
+                            MapRouteSequenceEvaluator.Evaluate(graph, route.ToSequenceQuery()).Matches == (n <= max),
+                            $"Single-type projection {settings} {seed} {type} x{n}");
+                        probes++;
+                    }
+                }
+            }
+        }
+        Console.WriteLine($"DRAWING_PROJECTION_PASS maps={maps} paths={paths} probes={probes}");
     }
 
     internal static void RunSemantics()
@@ -71,9 +119,17 @@ internal static class MapRouteSequenceChecks
         completePaths += paths.Count;
         var workloads = Workloads(paths[0], generated.Start, terminal).ToArray();
         Require(workloads.Length == 30, "Natural workload count changed");
+        var numeric = new BoundedActMap(context with { HasSecondBoss = false });
+        numeric.ReplayRoot(Beta111Profile.Instance.ComputeRootSeed(seed));
         foreach (var query in workloads)
         {
             bool expected = paths.Any(path => Oracle(path, generated.Start, terminal, query));
+            if (query.AdditionalCounts.Count == 0)
+            {
+                var program = MapDrawingProgram.Compile(query,
+                    Beta111StandardMapGenerator.GetNumberOfRooms(context.Act, context.IsMultiplayer));
+                Require(numeric.MatchFinalProgram(program) == expected, $"Final route program {context} {seed}");
+            }
             var nodeResult = MapRouteSequenceEvaluator.Evaluate(generated.Start, terminal, query);
             Validate(generated.Start, terminal, query, expected, nodeResult.Matches,
                 nodeResult.Path, nodeResult.MatchedNodes, nodeResult.MatchedGroups, nodeResult.VisitedStates);

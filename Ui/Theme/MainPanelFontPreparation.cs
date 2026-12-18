@@ -19,6 +19,7 @@ internal sealed class MainPanelFontPreparation : IDisposable
     private Font[] _fonts;
     private (Rid Rid, Vector2I Size, (int Codepoint, int Selector)[] Characters)[] _caches;
     private int _cacheIndex, _characterIndex;
+    private HashSet<long>? _glyphBuffer;
 
     internal bool IsCompleted { get; private set; }
     internal bool IsCancelled { get; private set; }
@@ -85,7 +86,8 @@ internal sealed class MainPanelFontPreparation : IDisposable
 
         long started = Stopwatch.GetTimestamp();
         int examined = 0;
-        var cacheSnapshots = new Dictionary<ulong, HashSet<long>>();
+        var glyphs = _glyphBuffer ??= [];
+        int loadedCache = -1;
         // Both discovery and actual cache misses use the same deadline. Warm
         // lookups do not manufacture a frame boundary just because a fixed
         // number of characters was examined. Retain the exact cursor on yield.
@@ -93,13 +95,15 @@ internal sealed class MainPanelFontPreparation : IDisposable
             (examined == 0 || Stopwatch.GetElapsedTime(started) < allowance))
         {
             var cache = _caches[_cacheIndex];
-            if (!cacheSnapshots.TryGetValue(cache.Rid.Id, out var glyphs))
+            if (loadedCache != _cacheIndex)
             {
-                // Refresh on every Advance: another main-thread page may have
-                // filled this shared native cache since our preceding frame or
-                // construction. Do not retain a speculative global warm set.
-                glyphs = _server.FontGetGlyphList(cache.Rid, cache.Size).Select(glyph => (long)glyph).ToHashSet();
-                cacheSnapshots.Add(cache.Rid.Id, glyphs);
+                // Caches are traversed once in order. Reuse the storage but
+                // re-read this RID on each frame in case another page filled it.
+                var current = _server.FontGetGlyphList(cache.Rid, cache.Size);
+                glyphs.Clear();
+                glyphs.EnsureCapacity(current.Length);
+                foreach (var id in current) glyphs.Add(id);
+                loadedCache = _cacheIndex;
                 if (examined > 0 && Stopwatch.GetElapsedTime(started) >= allowance) break;
             }
             var character = cache.Characters[_characterIndex];
@@ -141,6 +145,7 @@ internal sealed class MainPanelFontPreparation : IDisposable
     {
         _fonts = [];
         _caches = [];
+        _glyphBuffer = null;
     }
 
     private static IEnumerable<(int Codepoint, int Selector)> Characters(IEnumerable<string> texts)

@@ -204,7 +204,7 @@ internal static class WorldProbabilityEstimator
         {
             Beta109ActGenerationSnapshot? variant = generation.OrderedActCatalog
                 .FirstOrDefault(item => item.Act == act && item.ActKey == actKey);
-            if (variant is null || (hasBoss || hasEvent ? !variant.HasExactGenerationInputs : !variant.HasExactEncounterInputs))
+            if (variant is null || !generation.WorldGenerationHooksExact)
             {
                 unknown.Add("VariantAuthorityIncomplete:" + actKey.Serialized);
                 branches.Add(new(
@@ -239,7 +239,8 @@ internal static class WorldProbabilityEstimator
             bool eventKnown = true;
             if (events.Length != 0)
             {
-                eventKnown = TryEstimateEvents(generation, variant, events, out eventP, out string eventReason);
+                eventKnown = TryEstimateEvents(generation, variant, events, plan.Authority.WorldAuthority?.EncounterNumberOfRuns,
+                    out eventP, out string eventReason);
                 if (!eventKnown)
                 {
                     unknown.Add("Event:" + actKey.Serialized + ":" + eventReason);
@@ -334,49 +335,64 @@ internal static class WorldProbabilityEstimator
     {
         probability = 0d;
         reason = string.Empty;
-        ModelKey[] pool = variant.Bosses.Where(key => key.IsValid).Distinct(ModelKeyComparer.Instance).ToArray();
-        if (pool.Length == 0)
+        if (!variant.GenerateAllEncountersOrderExact || !variant.EncounterClassificationExact)
         {
-            reason = "BossPoolEmpty";
+            reason = "BossPoolUnknown";
+            return false;
+        }
+        var pool = variant.Bosses;
+        if (pool.Count == 0 || pool.Any(key => !key.IsValid))
+        {
+            reason = "BossPoolEmptyOrInvalid";
             return false;
         }
 
+        if (variant.JourneyPair)
+        {
+            probability = MatchesBossOutcome(pool, actFilters, ordinalFilters) ? 1 : 0;
+            return true;
+        }
         int bossCount = variant.Act == 3 && plan.Ascension >= 10 ? 2 : 1;
         if (ordinalFilters.Any(item => item.Ordinal <= 0 || item.Ordinal > bossCount))
         {
             reason = $"BossOrdinalOutsideRuntimeShape:bossCount={bossCount}";
             return false;
         }
-        // The shared party discovery override fixes the first boss only. Act 3's
-        // second boss still draws from the original pool excluding that first boss.
-        ModelKey[] firstPool = plan.Authority.WorldAuthority?.Beta109Generation?.PartyBossDiscoveryOverrides
-            .TryGetValue(variant.ActKey.Serialized, out var replacement) == true ? [replacement] : pool;
-
-        long total = 0;
-        long accepted = 0;
-        if (bossCount == 1)
+        var generation = plan.Authority.WorldAuthority?.Beta109Generation;
+        if (generation?.CanResolveBoss(variant) == false)
         {
-            foreach (ModelKey first in firstPool)
-            {
-                total++;
-                ModelKey[] outcome = { first };
-                if (MatchesBossOutcome(outcome, actFilters, ordinalFilters)) accepted++;
-            }
+            reason = "BossDiscoveryUnknown";
+            return false;
         }
-        else
+        // Both solo and union discovery affect only the first boss.
+        IReadOnlyList<ModelKey> firstPool = generation?.ReplacementBoss(variant) is { } replacement ? [replacement] : pool;
+        // NextItem samples entries, including repeats. The conditional
+        // denominator for A10 excludes every entry with the first Boss's Id.
+        double sum = 0;
+        foreach (ModelKey first in firstPool)
         {
-            foreach (ModelKey first in firstPool)
+            if (bossCount == 1)
+            {
+                if (MatchesBossOutcome([first], actFilters, ordinalFilters)) sum++;
+                continue;
+            }
+            int accepted = 0, total = 0;
             foreach (ModelKey second in pool)
             {
                 if (first == second) continue;
                 total++;
-                ModelKey[] outcome = { first, second };
-                if (MatchesBossOutcome(outcome, actFilters, ordinalFilters)) accepted++;
+                if (MatchesBossOutcome([first, second], actFilters, ordinalFilters)) accepted++;
             }
+            if (total == 0)
+            {
+                reason = "SecondBossPoolUnavailable";
+                return false;
+            }
+            sum += accepted / (double)total;
         }
 
-        probability = total == 0 ? 0d : accepted / (double)total;
-        reason = $"BossOutcomeShape={(bossCount == 1 ? "Single" : "DoubleOrderedWithoutReplacement")};accepted={accepted};total={total};pool={pool.Length}";
+        probability = sum / firstPool.Count;
+        reason = $"BossOutcomeShape={(bossCount == 1 ? "Single" : "DoubleOrderedWithoutReplacement")};first={firstPool.Count};pool={pool.Count}";
         return true;
     }
 
@@ -401,6 +417,7 @@ internal static class WorldProbabilityEstimator
         Beta109WorldGenerationSnapshot generation,
         Beta109ActGenerationSnapshot variant,
         IReadOnlyList<EventSequenceSearchCondition> conditions,
+        int? runs,
         out double probability,
         out string reason)
     {
@@ -424,12 +441,38 @@ internal static class WorldProbabilityEstimator
         // Static eligibility is query-context deterministic. Runtime/deck/route-dependent
         // predicates deliberately remain in the cleaned candidate pool, matching Searcher semantics.
         EventPoolSequenceProjector.Candidate[] raw = prepared.GeneratedQueue.ToArray();
+        if (generation.EventOrderUnknown(variant, runs) ||
+            generation.UsesFirstRunQueue(variant, runs) && raw.Length < 2)
+        {
+            reason = "EventDiscoveryContextMissing";
+            return false;
+        }
         if (raw.Length == 0)
         {
             return TrySolveEventPool(Array.Empty<EventPoolSequenceProjector.Candidate>(), conditions, out probability, out reason);
         }
 
         var eligibility = EventImmutableEligibilityContext.From(generation);
+        if (generation.UsesFirstRunQueue(variant, runs))
+        {
+            // Both forced events have no static exclusion. The rest is not
+            // assumed uniform, since inserting a missing key can displace one.
+            var prefix = EventPoolSequenceProjector.FirstRunQueue(prepared, variant)
+                .Take(2).Skip(generation.StartsAtMonster(variant.Act) ? 0 : 1).ToArray();
+            if (conditions.Any(c => c.RangeValue > prefix.Length))
+            {
+                reason = "FirstRunEventRemainderUnknown";
+                return false;
+            }
+            reason = "FirstRunEventOrder";
+            probability = conditions.All(c =>
+            {
+                var keys = prefix.Where((e, i) => c.Covers(i + 1, e.Source)).Select(e => e.EventKey).ToArray();
+                return (keys.Length != 0 || c.RangeMode != SearchSequenceRangeMode.ExactSlot) &&
+                    QueryKeySetPredicate.MatchesKeySet(keys, c.Keys);
+            }) ? 1d : 0d;
+            return true;
+        }
         EventPoolSequenceProjector.Candidate[] staticallyEligible = raw
             .Where(candidate => !EventStaticEligibilityCatalog.Evaluate(
                 candidate.EventKey, variant.Act, generation.Profile, candidate.Source, eligibility).ShouldReject)
@@ -439,6 +482,9 @@ internal static class WorldProbabilityEstimator
             reason = "StaticEligibleDuplicateIdentityRequiresLocalVisitedFirstOccurrenceModel";
             return false;
         }
+
+        if (generation.StartsAtMonster(variant.Act))
+            return TrySolveEventPool(staticallyEligible, conditions, out probability, out reason);
 
         // The opening Ancient consumes raw shuffled position 1. Condition on the identity
         // occupying that position. The remainder is a uniform permutation; deleting static
@@ -508,6 +554,7 @@ internal static class WorldProbabilityEstimator
                 return new[] { (overrideKey, 1d) };
         }
 
+        if (group.Replacement is { } forced) return new[] { (forced, 1d) };
         if (group.SelectionMode == Beta109ActSelectionMode.DeterministicFirst)
             return new[] { (group.EligibleActsInSourceOrder[0], 1d) };
         if (group.SelectionMode != Beta109ActSelectionMode.RandomNextItem)

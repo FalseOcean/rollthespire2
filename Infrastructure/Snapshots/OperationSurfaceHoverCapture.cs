@@ -2,12 +2,16 @@ using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Context;
+using MegaCrit.Sts2.Core.Events;
+using MegaCrit.Sts2.Core.Nodes.Events;
 using MegaCrit.Sts2.Core.Entities.CardRewardAlternatives;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Nodes.Relics;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
+using MegaCrit.Sts2.Core.Nodes.Combat;
+using MegaCrit.Sts2.Core.Nodes.Multiplayer;
 using MegaCrit.Sts2.Core.Nodes.Potions;
 using MegaCrit.Sts2.Core.Nodes.Rewards;
 using MegaCrit.Sts2.Core.Nodes.RestSite;
@@ -80,7 +84,22 @@ internal static class OperationSurfaceHoverCapture
         return NativeState.GetValue(RunManager.Instance) as RunState;
     }
 
-    internal static bool TryShop(NMerchantSlot owner, out RunState? run, out long entryId, out ModelKey source)
+    internal static bool TryEvent(NEventOptionButton button, out RunState run, out EventModel ev, out EventOption option)
+    {
+        run = null!; ev = null!; option = null!;
+        if (!button.IsEnabled || button.Event is not { IsFinished: false } current ||
+            button.Option is not { IsLocked: false, WasChosen: false, IsProceed: false } choice ||
+            current.Owner?.RunState is not RunState actual || !ReferenceEquals(LocalContext.GetMe(actual), current.Owner) ||
+            actual.CurrentRoom is not EventRoom room || !ReferenceEquals(room.LocalMutableEvent, current) ||
+            NOverlayStack.Instance?.Peek() != null ||
+            PredictorOperationCapture.ReadNullable(current, "_currentOptions") is not IReadOnlyList<EventOption> options ||
+            !options.Any(o => ReferenceEquals(o, choice))) return false;
+        run = actual; ev = current; option = choice;
+        return true;
+    }
+
+    internal static bool TryShop(NMerchantSlot owner, out RunState? run, out long entryId, out ModelKey source,
+        bool includePlainStock = false)
     {
         run = null; entryId = 0; source = default;
         if (!Visible(owner) || NOverlayStack.Instance?.Peek() != null ||
@@ -101,7 +120,7 @@ internal static class OperationSurfaceHoverCapture
         // Supported bottles also have a conditional result when bought and used.
         // Relic obtains can additionally open rewards or change other rewards.
         bool courier = inventory.Player.Relics.Any(r => !r.IsMelted && r.Id.Entry == "THE_COURIER");
-        if (!courier && model.Id.Entry != "THE_COURIER" &&
+        if (!includePlainStock && !courier && model.Id.Entry != "THE_COURIER" &&
             !PotionOperationForecast.SupportsShopUse(PredictorLiveRunCapture.Key(model)) &&
             (model is not RelicModel acquiredRelic || !SurfaceOperationForecast.MayShowShopObtain(model.Id.Entry) ||
                 !MayDisplayRelicObtain(acquiredRelic))) return false;
@@ -193,7 +212,37 @@ internal static class OperationSurfaceHoverCapture
         return admitted;
     }
 
+    // NPotionHolder.TargetNode supplies its own cancellation delegate to the
+    // manager. Only inspect the delegate's owner; never run the callback or hooks.
+    private static readonly System.Reflection.FieldInfo? TargetExitCondition =
+        AccessTools.Field(typeof(NTargetManager), "_exitEarlyCondition");
+    private static readonly System.Reflection.PropertyInfo? TargetHover =
+        AccessTools.Property(typeof(NTargetManager), "HoveredNode");
+
+    internal static NPotionHolder? AimingHolder(NTargetManager manager) =>
+        manager.IsInSelection && TargetExitCondition?.GetValue(manager) is Func<bool> { Target: NPotionHolder holder }
+            ? holder : null;
+
+    internal static PotionAim? PotionTarget(NTargetManager manager, NPotionHolder holder, PotionModel bottle, RunState run)
+    {
+        if (!ReferenceEquals(AimingHolder(manager), holder) || !bottle.CanThrowAtAlly() ||
+            TargetHover?.GetValue(manager) is not Node node || !GodotObject.IsInstanceValid(node) ||
+            !node.IsInsideTree() || node.IsQueuedForDeletion()) return null;
+        var recipient = node switch
+        {
+            NCreature creature => creature.Entity?.Player,
+            NMultiplayerPlayerState panel => panel.Player,
+            _ => null
+        };
+        return recipient is { Creature.IsAlive: true } && run.Players.Any(p => ReferenceEquals(p, recipient))
+            ? new(bottle.Owner.NetId, recipient.NetId) : null;
+    }
+
     internal static bool TryPotion(NPotionHolder owner, out RunState? run, out PredictorOperationPotionSource? source)
+        => TryHeldPotion(owner, out run, out source, PredictorOperationPotionTargetCapture.Supported);
+
+    internal static bool TryHeldPotion(NPotionHolder owner, out RunState? run, out PredictorOperationPotionSource? source,
+        Func<ModelKey, bool> supported)
     {
         run = null; source = null;
         if (!Visible(owner) || owner.Potion?.Model is not { } potion ||
@@ -207,8 +256,16 @@ internal static class OperationSurfaceHoverCapture
             .Where(p => ReferenceEquals(p.value, potion)).Select(p => p.index).ToArray();
         if (matching.Length != 1) return false;
         var key = PredictorLiveRunCapture.Key(potion);
-        if (!PredictorOperationPotionTargetCapture.Supported(key)) return false;
-        run = actual; source = new(new(PredictorLiveRunCapture.Id(potion), key), HeldSlot: matching[0]); return true;
+        if (!supported(key)) return false;
+        PotionAim? aim = null;
+        if (NRun.Instance?.GlobalUi?.TargetManager is { IsInSelection: true } manager)
+        {
+            aim = PotionTarget(manager, owner, potion, actual);
+            if (aim == null || aim.Value.Holder != player.NetId) return false;
+        }
+        run = actual;
+        source = new(new(PredictorLiveRunCapture.Id(potion), key), HeldSlot: matching[0], Aim: aim);
+        return true;
     }
 
     internal static bool TryPotionReward(NRewardButton owner, out RunState? run, out PredictorOperationPotionSource? source)
@@ -248,6 +305,12 @@ internal static class OperationSurfaceHoverCapture
         if (Ancestor<NCardGridSelectionScreen>(owner) is not { } screen) return false;
         reason = "SelectorNotTopOverlay";
         if (!ReferenceEquals(NOverlayStack.Instance?.Peek(), screen)) return false;
+        // Keyboard/controller selection emits Pressed without a mouse
+        // release. The grid stays in the tree under the confirmation, but
+        // the native preview now owns the result until the player goes back.
+        reason = "TransformConfirmationOpen";
+        if (screen is NDeckTransformSelectScreen &&
+            screen.GetNodeOrNull<Control>("%PreviewContainer")?.IsVisibleInTree() == true) return false;
         reason = "SelectionNotPending";
         if (!PredictorOperationCapture.SelectionIsPending(screen)) return false;
         reason = "CurrentRunMissing";
@@ -262,11 +325,23 @@ internal static class OperationSurfaceHoverCapture
         if (screen is not NDeckTransformSelectScreen)
         {
             if (actual.CurrentRoom is not EventRoom eventRoom || !ReferenceEquals(eventRoom.LocalMutableEvent.Owner, player)) return false;
-            // The native enchantment picker already shows the fixed effect. A
-            // captured obtain can still own a separate continuation on it.
-            reason = "NativeEnchantmentSelection";
-            if (screen is NDeckEnchantSelectScreen && !PredictorOperationEventCapture.Supports(eventRoom.LocalMutableEvent) &&
-                PredictorOperationCapture.ObservedObtainOrigin(player, NRun.Instance) is null) return false;
+            // A manual upgrade (Spirit Grafter), enchantment, etc. has no
+            // separate result unless this event or an observed obtain owns
+            // a continuation. Do not start an unsupported event capture.
+            reason = "NoCardTargetContinuation";
+            if (PredictorOperationCapture.ObservedObtainOrigin(player, NRun.Instance) is null)
+            {
+                var ev = eventRoom.LocalMutableEvent;
+                if (!PredictorOperationEventCapture.Supports(ev)) return false;
+                // Follow the same public-only rule after choosing the option.
+                // A selectable transform and a suspended relic have their own
+                // source above and must not inherit this omission.
+                if (PredictorOperationCapture.ReadNullable(ev, "_currentOptions") is IReadOnlyList<EventOption> options &&
+                    options.FirstOrDefault(o => o.WasChosen &&
+                        PredictorOperationCapture.Read<bool>(o, "<DisableOnChosen>k__BackingField")) is { } chosen &&
+                    !EventMayDisplay(ev, PredictorOperationEventCapture.Option(ev, chosen),
+                        PredictorOperationCapture.TryNonCombatGeneration(player) != null)) return false;
+            }
         }
         var candidates = PredictorOperationCapture.Read<IReadOnlyList<CardModel>>(screen, "_cards");
         reason = "CardNotInSelector";
@@ -280,7 +355,7 @@ internal static class OperationSurfaceHoverCapture
         return GodotObject.IsInstanceValid(owner) && owner.IsInsideTree() && owner.IsVisibleInTree() && !owner.IsQueuedForDeletion();
     }
 
-    private static T? Ancestor<T>(Node node) where T : Node
+    internal static T? Ancestor<T>(Node node) where T : Node
     {
         for (var parent = node.GetParent(); parent != null; parent = parent.GetParent())
             if (parent is T found) return found;

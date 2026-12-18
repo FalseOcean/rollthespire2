@@ -59,10 +59,12 @@ internal sealed partial class CombatRewardSearchEditor
 
     private void RenderCardExclusion(Control content, float width, float top)
     {
-        Text(content, _text.Get("query.combat.exclusion.title"), 16, top, width - 32, 18);
-        var mode = new OptionButton { Name = "CombatCardCollectionMode", Position = new(316, top + 36), Size = new(Math.Max(160, width - 332), 38) };
+        RenderRange(content, "query.combat.exclusion.title", top, _draft.ExclusionBattleCount, SetExclusionRange, "CombatCardExclusion");
+        var mode = new OptionButton { Name = "CombatCardCollectionMode", Position = new(ModeLeft, top), Size = new(width - ModeLeft - 16, 36), FitToLongestItem = false, ClipText = true };
+        _p.ApplyButton(mode, inset: true);
         mode.AddItem(_text.Get("query.combat.collection.blacklist"));
         mode.AddItem(_text.Get("query.combat.collection.whitelist"));
+        mode.AddItem(_text.Get("query.combat.collection.any_offered"));
         mode.Select((int)_draft.CollectionMode);
         mode.ItemSelected += index => {
             _draft.CollectionMode = (CombatCardCollectionMode)index;
@@ -70,19 +72,12 @@ internal sealed partial class CombatRewardSearchEditor
             Render();
         };
         content.AddChild(mode);
-        Text(content, _text.Get("query.combat.range"), 16, top + 40, 150, 17, true);
-        var decrease = Button(content, "−", 170, top + 36, 38, () => SetExclusionRange(_draft.ExclusionBattleCount - 1), false, 36);
-        decrease.Name = "CombatCardExclusionDecrease";
-        decrease.Disabled = _draft.ExclusionBattleCount <= MinimumBattleRange;
-        Text(content, _draft.ExclusionBattleCount.ToString(), 220, top + 40, 34, 18);
-        var increase = Button(content, "+", 258, top + 36, 38, () => SetExclusionRange(_draft.ExclusionBattleCount + 1), false, 36);
-        increase.Name = "CombatCardExclusionIncrease";
-        increase.Disabled = _draft.ExclusionBattleCount >= MaximumBattleRange;
 
         var snapshots = _collections?.GetAll().OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).ToArray() ?? [];
         var selected = _draft.ExcludedCollection;
-        var selector = new OptionButton { Name = "CombatCardExclusionCollection", Position = new(16, top + 84),
-            Size = new(Math.Max(160, width - 150), 40), FitToLongestItem = false, ClipText = true };
+        var selector = new OptionButton { Name = "CombatCardExclusionCollection", Position = new(16, top + SlotTop),
+            Size = new(width - 324, 40), FitToLongestItem = false, ClipText = true };
+        _p.ApplyButton(selector, inset: true);
         selector.AddThemeFontSizeOverride("font_size", 17);
         // Index zero always represents the retained request, even when the live
         // asset was deleted or edited. Selecting another item is an explicit edit.
@@ -97,22 +92,23 @@ internal sealed partial class CombatRewardSearchEditor
         selector.Select(0);
         selector.ItemSelected += index => { if (index > 0) SelectExcludedCollection(snapshots[(int)index - 1]); };
         content.AddChild(selector);
-        var clear = Button(content, _text.Get("query.combat.exclusion.clear"), width - 122, top + 84, 106,
+        var clear = Button(content, _text.Get("query.combat.exclusion.clear"), width - 296, top + SlotTop, 96,
             () => { _draft.Exclusion = null; _draft.ExcludedCollection = null; Render(); }, false);
         clear.Disabled = _draft.Exclusion is null;
 
-        var edit = Button(content, _text.Get("query.combat.exclusion.manage"), 16, top + 136, 180,
-            () => CardCollectionEditRequested?.Invoke(selected?.Id), false, 36);
+        Button(content, _text.Get("query.combat.exclusion.manage"), width - 188, top + SlotTop, 172,
+            () => CardCollectionEditRequested?.Invoke(selected?.Id), false, 40);
+        float next = top + SlotTop + 52;
         bool currentAvailable = selected is not null && _collections is not null && _collections.TryGet(selected.Id, out _);
         if (currentAvailable && _collections!.TryGet(selected!.Id, out var current) &&
             (current.Revision != selected.Revision || !new HashSet<ModelKey>(current.Cards, ModelKeyComparer.Instance).SetEquals(selected.Cards)))
         {
-            var update = Button(content, _text.Get("query.combat.exclusion.update"), 208, top + 136, 240,
+            var update = Button(content, _text.Get("query.combat.exclusion.update"), 16, next, 240,
                 () => SelectExcludedCollection(current), false, 36);
             update.Disabled = current.Cards.Count == 0;
+            next += 44;
         }
         var notes = new List<string>();
-        if (_draft.Exclusion is not null) notes.Add(_text.Get("query.combat.exclusion.scope"));
         if (_collections is null || snapshots.Length == 0) notes.Add(_text.Get("query.combat.exclusion.no_collections"));
         if (_collections?.LoadIssues.Count > 0) notes.Add(_text.Get("query.combat.exclusion.load_issues"));
         if (selected is not null && !currentAvailable) notes.Add(_text.Get("query.combat.exclusion.source_missing"));
@@ -125,16 +121,16 @@ internal sealed partial class CombatRewardSearchEditor
         }
         if (notes.Count == 0)
         {
-            content.CustomMinimumSize = new(width, top + 184);
+            content.CustomMinimumSize = new(width, next);
             return;
         }
-        var note = Text(content, string.Join("\n", notes), 16, top + 184, width - 32, 16, true);
+        var note = Text(content, string.Join("\n", notes), 16, next, width - 32, 16, true);
         note.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         note.ClipText = false;
         note.Size = new(width - 32, 1);
         float height = Math.Max(24, note.GetMinimumSize().Y);
         note.Size = new(width - 32, height);
-        content.CustomMinimumSize = new(width, top + 184 + height + 16);
+        content.CustomMinimumSize = new(width, next + height + 8);
     }
 
     private RuntimeAuthoritySnapshot? _collectionContent;

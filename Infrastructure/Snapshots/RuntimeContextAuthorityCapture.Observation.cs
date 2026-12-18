@@ -129,7 +129,9 @@ internal sealed record RuntimeContextObservedInputs(
         ReflectionNeowEffectSnapshotAdapter.WorldInputsEqual(World,other.World) &&
         SameSupport(SupportEvidence,other.SupportEvidence);
     private static bool SameNeow(NeowOfferCatalog? left, NeowOfferCatalog? right) => left == right ||
-        left != null && right != null && left.Positives.SequenceEqual(right.Positives) && left.Curses.SequenceEqual(right.Curses) &&
+        left != null && right != null && left.MenuGeneratorRewritten == right.MenuGeneratorRewritten &&
+        left.PossibleExtraOffers.AsSpan().SequenceEqual(right.PossibleExtraOffers.AsSpan()) &&
+        left.Positives.SequenceEqual(right.Positives) && left.Curses.SequenceEqual(right.Curses) &&
         left.UnresolvedEligibility.SequenceEqual(right.UnresolvedEligibility) && left.BinaryChoices.SequenceEqual(right.BinaryChoices) &&
         (left.AllPossibleRelics is { } a ? right.AllPossibleRelics is { } b && a.SequenceEqual(b) : !right.AllPossibleRelics.HasValue);
     private static bool SameSupport(RequestSupportEvidence a, RequestSupportEvidence b) =>

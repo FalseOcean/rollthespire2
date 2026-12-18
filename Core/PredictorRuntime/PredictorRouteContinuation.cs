@@ -74,10 +74,11 @@ internal sealed partial class PredictorRun
                 var entering = partial.Capture(scratch.Working);
                 var enteringStreams = partial.StreamProgress();
                 var entryCauses = new List<PredictorCombatPendingCause>();
+                int? bootsAfterCrossing = null;
                 if (scratch.Phase == PredictorPhase.Complete)
                 {
                     if (scratch.Working.Outcome != null) break;
-                    if (!CanProjectNextRouteNode(scratch, dependencies, includeAllNodes, token, out var redrawMap))
+                    if (!CanProjectNextRouteNode(scratch, dependencies, includeAllNodes, token, out var redrawMap, out bootsAfterCrossing))
                     {
                         var blocked = PredictorRouteCauseEvidence.Normalize(CausesFor(dependencies, PredictorCombatDomain.Continuation));
                         // Exhausting a selected prefix or ending Act 3 is an
@@ -343,6 +344,8 @@ internal sealed partial class PredictorRun
                     CausesFor(dependencies, PredictorCombatDomain.Deck),
                     dependencies.Select(d => d.Cause).Concat(local).Distinct().ToImmutableArray())
                 { Advanced = advanced, AppliedRestActions = appliedRestActions, RestHeal = heal, RestOfferPendingCauses = restOfferPending,
+                    WingedBootsUsesAfterCrossing = bootsAfterCrossing,
+                    WingedBootsUsesAtDeparture = scratch.EffectiveWingedBootsUsesAtDeparture(advanced, dependencies),
                     UnmodeledRelics = scratch.Context.DrawingUnmodeledRelics?.OrderBy(k => k.Serialized, StringComparer.Ordinal).ToImmutableArray() ?? [],
                     UnmodeledExternalSources = scratch.Context.DrawingUnmodeledExternalSources,
                     DowsingPremise = scratch._preview.DowsingPremise,
@@ -441,10 +444,20 @@ internal sealed partial class PredictorRun
     private static ImmutableArray<PredictorCombatPendingCause> CausesFor(List<RouteDependency> values, PredictorCombatDomain domain)
         => values.Where(d => (d.Cause.AffectedDomains & domain) != 0).Select(d => d.Cause).Distinct().ToImmutableArray();
 
+    private static ImmutableArray<PredictorCombatPendingCause> WingedBootsTravelCauses(PredictorRun run,
+        List<RouteDependency> dependencies) => PredictorRouteCauseEvidence.Normalize(
+            RouteRelicMembershipCauses(run, dependencies, "WINGED_BOOTS")
+                .AddRange(RouteRelicStateCauses(run, dependencies, "WINGED_BOOTS")));
+
+    private int? EffectiveWingedBootsUsesAtDeparture(bool advanced, List<RouteDependency> dependencies) =>
+        advanced && Phase == PredictorPhase.Complete && UsesLiveMapTravel(Working.Position.Act) &&
+            WingedBootsTravelCauses(this, dependencies).IsEmpty ? WingedBootsUsesLeft() : null;
+
     private static bool CanProjectNextRouteNode(PredictorRun run, List<RouteDependency> dependencies,
-        bool includeShopsAndAncients, CancellationToken token, out PredictorActMap? redrawMap)
+        bool includeShopsAndAncients, CancellationToken token, out PredictorActMap? redrawMap, out int? bootsAfterCrossing)
     {
         redrawMap = null;
+        bootsAfterCrossing = null;
         if (dependencies.Any(d => (d.Cause.AffectedDomains & PredictorCombatDomain.Continuation) != 0)) return false;
         // The combat/rest slice uses only the existing act. The full projection
         // can enter a selected later route after checking its fresh-map inputs.
@@ -462,7 +475,10 @@ internal sealed partial class PredictorRun
         var route = run.Routes.SingleOrDefault(r => r.Act == map.Act);
         int next = route?.Points.IndexOf(map.Visited[^1]) + 1 ?? -1;
         if (route != null && next >= route.Points.Length && run._preview.Settings.AcceptsPrefixes) return false;
-        if (route == null || next <= 0 || next >= route.Points.Length || !run.IsLegalRoute(map.Map, route.Points, map.Visited,
+        bool liveMapTravel = run.UsesLiveMapTravel(map.Act);
+        var target = route != null && next > 0 && next < route.Points.Length
+            ? map.Map.Points.FirstOrDefault(p => p.Position == route.Points[next]) : null;
+        if (target == null || !liveMapTravel && !run.IsLegalRoute(map.Map, route!.Points, map.Visited,
             requireBoss: !run._preview.Settings.AcceptsPrefixes))
         {
             if (!includeShopsAndAncients) return true;
@@ -473,12 +489,30 @@ internal sealed partial class PredictorRun
                 RouteRelicStateCauses(run, dependencies, "GOLDEN_COMPASS").IsEmpty &&
                 !(run.Context.Live?.PendingCauses.Any(c => (c.AffectedDomains & PredictorCombatDomain.Map) != 0) ?? false) &&
                 BindRouteRedraw(run, map, out redrawMap))
-                return CanProjectNextRouteNode(run, dependencies, includeShopsAndAncients, token, out redrawMap);
+                return CanProjectNextRouteNode(run, dependencies, includeShopsAndAncients, token, out redrawMap, out bootsAfterCrossing);
             AddDependency(dependencies, new(RouteCause("RoutePlanNeedsUpdate", run.Working.Position.NodeId,
                 PredictorCombatDomain.Continuation)));
             return false;
         }
-        var target = map.Map.Points.Single(p => p.Position == route.Points[next]);
+        if (liveMapTravel && !point.Children.Contains(target.Position))
+        {
+            var causes = WingedBootsTravelCauses(run, dependencies);
+            // Flight permits entry even when Boots cannot be confirmed. The
+            // native relic still spends a charge on every non-edge when held.
+            int uses = run.WingedBootsUsesLeft();
+            if (causes.IsEmpty && uses > 0) bootsAfterCrossing = uses - 1;
+            if (!run.Context.HasRunModifier("FLIGHT") && (!causes.IsEmpty || uses == 0))
+            {
+                var destination = RouteTerminalTarget(run);
+                AddDependency(dependencies, new(PredictorRouteCauseEvidence.CreateExplicit(
+                    causes.IsEmpty ? "WingedBootsTravelUnavailable" : "WingedBootsTravelPending", destination.NodeId,
+                    PredictorCombatDomain.Continuation, causes.IsEmpty ? PredictorPendingReasonKind.PlanBinding : PredictorPendingReasonKind.DerivedDependency,
+                    causes.IsEmpty ? "This non-edge needs a remaining Winged Boots use or Flight."
+                        : "Whether Winged Boots permits this non-edge depends on the preceding room outcomes.",
+                    ["relics.WINGED_BOOTS.membership", "relics.WINGED_BOOTS.timesUsed"], causes)));
+                return false;
+            }
+        }
         if (includeShopsAndAncients && target.Type == RolltheSpire2.Core.Prediction.Maps.MapPointType.Unknown)
         {
             // These are the actual deck readers before a ? room opens:

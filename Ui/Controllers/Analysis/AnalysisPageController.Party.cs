@@ -2,6 +2,7 @@ using RolltheSpire2.Ui.Workspace;
 using RolltheSpire2.Core.Effects;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Compatibility;
+using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Pages.Analysis;
 using RolltheSpire2.Ui.Shell;
 
@@ -18,6 +19,13 @@ internal sealed partial class AnalysisPageController
     {
         if (_capturedRunInformation is not null) return;
         if (multiplayer == (_partyDraft is not null)) return;
+        // A temporary lobby is not the player's saved party or solo preset.
+        // Leave it before choosing the draft for the other mode.
+        if (_usingCustomLobby)
+        {
+            RestoreBeforeCustomLobby();
+            if (multiplayer == (_partyDraft is not null)) { AnalyzeIfSeedEntered(); return; }
+        }
         if (HasLiveRunPredictionBinding) ClearSeedLibraryOverrides();
         if (!multiplayer)
         {
@@ -45,11 +53,11 @@ internal sealed partial class AnalysisPageController
             {
                 Mode = Core.World.Snapshots.WorldGameMode.Multiplayer,
                 Players = slots.Select(slot => new WorkbenchPlayerDraft(slot, current.CharacterKey,
-                    MegaCrit.Sts2.Core.Unlocks.UnlockState.all.ToSerializable(), "AssumedFullyUnlocked")).ToArray()
+                    FullUnlocks(), "AssumedFullyUnlocked")).ToArray(), Environment = _page.EnvironmentMode
             };
         }
         // Predictor owns its roster; only explicit result/favorite navigation imports Search intent.
-        _partyDraft = draft;
+        _partyDraft = ForEnvironment(draft);
         _page.ConfigureParty(draft.Players.Count);
         SelectPartyPlayer(0);
         PersistPartyConfiguration();
@@ -59,11 +67,13 @@ internal sealed partial class AnalysisPageController
     private readonly Dictionary<int, (int? Choice, string Route)> _partySelections = [];
     private readonly HashSet<int> _partyExplicitSelections = [];
 
-    internal void SetPartyDraft(WorkbenchSearchDraft? draft, string? seed = null, PartySeedInformation? witness = null)
+    internal void SetPartyDraft(WorkbenchSearchDraft? draft, string? seed = null, PartySeedInformation? witness = null,
+        int? selectedSlot = null)
     {
         if (HasLiveRunPredictionBinding || _usingCustomLobby) ClearSeedLibraryOverrides();
+        if (draft is not null) draft = ForEnvironment(draft);
         string sourceKey = System.Text.Json.JsonSerializer.Serialize(draft);
-        bool changed = _sourcePartyDraftKey != sourceKey || witness is not null || (draft is null) != (_partyDraft is null);
+        bool changed = seed is not null || _sourcePartyDraftKey != sourceKey || witness is not null || (draft is null) != (_partyDraft is null);
         _sourcePartyDraftKey = sourceKey;
         if (changed) _partyDraft = draft;
         if (changed) { _partySelections.Clear(); _partyExplicitSelections.Clear(); _partySelectionSeed = seed ?? _page.CurrentDraft.RawSeed; }
@@ -81,7 +91,7 @@ internal sealed partial class AnalysisPageController
         }
         _lastPartyDraft = draft;
         if (seed is not null) _page.SetSeedText(seed, commit: true);
-        SelectPartyPlayer(changed ? 0 : Math.Clamp(_page.CurrentDraft.PlayerSlotIndex, 0, draft.Players.Count - 1));
+        SelectPartyPlayer(selectedSlot ?? (changed ? 0 : Math.Clamp(_page.CurrentDraft.PlayerSlotIndex, 0, draft.Players.Count - 1)));
     }
 
     private void SelectPartyPlayer(int slot)
@@ -103,10 +113,14 @@ internal sealed partial class AnalysisPageController
                 ? p with { AncientPremises = draft.AncientOptionConditions } : p).ToArray() } };
         _partyDraft = configured;
         // Search predicates do not filter this document; authored Capsule-effect premises do carry over.
-        var party = Infrastructure.Snapshots.PartyRuntimeAuthorityCapture.Capture(_runtime.Profile, draft.RawSeed,
-            players.Select(p => p.Character).ToArray(), players.Select(p => p.RequireUnlocks()).ToArray(), draft.Ascension,
+        var characters = players.Select(p => p.Character).ToArray();
+        var party = _page.OrdinaryData?.Party(characters, draft.Ascension) ??
+            Infrastructure.Snapshots.PartyRuntimeAuthorityCapture.Capture(_runtime.Profile, draft.RawSeed,
+            characters, players.Select(p => p.RequireUnlocks()).ToArray(), draft.Ascension,
             _runtime.Detection.NormalizedVersion, players.Select(p => p.UnlockSource).ToArray());
-        if (_page.OpeningConfiguration?.Has("CHARACTER_CARDS") == true && _page.HasCustomOpeningCards)
+        if (_page.UseDreadWorld(draft.Ascension, party.Players, party.UnlockSources))
+            party = CustomWorldRules.Project(party, []);
+        if (_page.OpeningConfiguration?.Has("CHARACTER_CARDS") == true && _page.HasCustomCombatRewards)
             party = new(party.Players.Select((p, i) => BindOpeningCardPools(p, players[i].RequireUnlocks())).ToArray(),
                 party.UnlockProvenance, party.World, party.UnlockSources);
         if (!ProfileSeedRules.TryCanonicalizePredictionSeed(_runtime.Profile, draft.RawSeed, out var canonical, out var issue))
@@ -118,7 +132,8 @@ internal sealed partial class AnalysisPageController
         for (int slot = 0; slot <= draft.PlayerSlotIndex; slot++)
         {
             var owner = party.Players[slot];
-            var premises = slot == draft.PlayerSlotIndex ? draft.AncientOptionConditions : configured.Query.Players[slot].AncientPremises;
+            var premises = slot == draft.PlayerSlotIndex ? draft.AncientOptionConditions
+                : _page.ResolveAncientPremises(configured.Query.Players[slot].AncientPremises);
             SeedPredictionRequest? request;
             SeedPredictionRequestError error;
             bool created = _capturedRunInformation is not null
@@ -134,7 +149,8 @@ internal sealed partial class AnalysisPageController
             try
             {
                 choices = PartyNeowProjection.ProjectChoices(request!, root, rng.Niche, rng.CombatPotionGeneration, sharedRngKnown,
-                    Search.Semantics.PartyInitialQuery.CapsuleEffectPremise(configured.Query.Players[slot].Conditions));
+                    Search.Semantics.PartyInitialQuery.CapsuleEffectPremise(configured.Query.Players[slot].Conditions),
+                    captureTransformationContinuation: true);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -147,15 +163,35 @@ internal sealed partial class AnalysisPageController
             var selection = _partySelections.GetValueOrDefault(slot);
             _checkingOpeningSlot = slot;
             bool identitiesKnown = choices.Count > 0 && choices.All(c => c.IdentityPrecision is PredictionPrecision.Exact or PredictionPrecision.Partial);
+            var desired = configured.Query.Players[slot].Conditions.OpeningRoute?.RouteRelicKey;
+            // Older merged favorites could pair the original receipt with
+            // another check's automatic pick. Resolve that seat against the
+            // actual menu, including the concrete Bones pickup order.
+            if (identitiesKnown && _strictLibrarySeed == canonical && desired is null && !_partyExplicitSelections.Contains(slot) &&
+                _searchTargets is { } targets && targets.Seed == canonical && targets.Ascension == draft.Ascension &&
+                targets.Characters.Length == players.Length && targets.Characters[slot] == players[slot].Character &&
+                targets.Openings[slot] is { } recorded)
+            {
+                var option = choices.FirstOrDefault(c => c.RelicKey == recorded.Relic);
+                var path = option?.BonesOutcome?.OriginalRoutes.FirstOrDefault(r =>
+                    r.AcquisitionOrder.SequenceEqual(recorded.Pickups))?.OpeningRewardContinuation;
+                if (option is null || recorded.Pickups.Length == 2 && path is null)
+                {
+                    selection = (null, "");
+                    ReopenedWithoutRequestedOpening = true;
+                }
+                else if (path is not null) selection = (option.SlotIndex, path.Route.RouteId);
+                else if (selection.Choice != option.SlotIndex) selection = (option.SlotIndex, "");
+            }
             if (_strictLibrarySeed == canonical && (selection.Choice.HasValue || !string.IsNullOrWhiteSpace(selection.Route)))
                 ValidateLibrarySelection(choices, selection.Choice, selection.Route);
-            var desired = configured.Query.Players[slot].Conditions.OpeningRoute?.RouteRelicKey;
             if (identitiesKnown && _strictLibrarySeed == canonical && desired is { IsValid: true } && !choices.Any(c => c.RelicKey == desired))
-                throw new InvalidOperationException("SeedLibrary.OpeningSelectionUnavailable");
+                throw new InvalidOperationException(UnavailableOpening);
             var choice = choices.FirstOrDefault(c => c.SlotIndex == selection.Choice)
                 ?? choices.FirstOrDefault(c => !string.IsNullOrWhiteSpace(selection.Route) &&
                     PartyNeowProjection.ConcreteRoutes(c).Any(r => r.OpeningRewardContinuations?.Routes.Any(x => x.Route.RouteId == selection.Route) == true))
-                ?? choices.FirstOrDefault(c => c.RelicKey == desired) ?? (identitiesKnown ? choices.FirstOrDefault() : null);
+                ?? choices.FirstOrDefault(c => c.RelicKey == desired)
+                ?? (identitiesKnown ? _page.DefaultPartyOpening(owner, choices) : null);
             Core.Neow.NeowChoiceResult[] routes = choice is null ? [] : PartyNeowProjection.ConcreteRoutes(choice).ToArray();
             var concrete = routes.FirstOrDefault(c => c.OpeningRewardContinuations?.Routes.Any(r => r.Route.RouteId == selection.Route) == true)
                 ?? routes.FirstOrDefault() ?? choice;
@@ -168,6 +204,9 @@ internal sealed partial class AnalysisPageController
             if (slot == draft.PlayerSlotIndex)
             {
                 request!.PartyOpeningChoices = choices;
+                request = BindSearchTargets(request);
+                _page.PartyChest = _capturedRunInformation is not null ? null :
+                    () => PreviewPartyChest(configured, party, canonical, root);
                 RecordInputs(request, party, new { configured.Query,
                     Seats = _partySelections.OrderBy(p => p.Key).Select(p => new { Slot = p.Key, p.Value.Choice, p.Value.Route }).ToArray() });
                 var facts = RuntimeProfileRegistry.Observe(_runtime.Detection, request);
@@ -194,7 +233,7 @@ internal sealed partial class AnalysisPageController
                     _page.ShowFacts(request, facts, players[slot].Unlocks, party);
                 }
                 finally { _bindingPartyDocument = false; }
-                if (_page.HasCustomOpeningCards) selectedRelics.Clear();
+                if (_page.HasCustomCombatRewards) selectedRelics.Clear();
                 _page.SetPartyOpeningChoices(selectedRelics);
                 RefreshResultOrigin();
                 SetAnalysisResultStatus(facts);

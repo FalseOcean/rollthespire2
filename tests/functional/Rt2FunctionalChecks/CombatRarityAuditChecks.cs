@@ -121,6 +121,25 @@ internal static class CombatRarityAuditChecks
         foreach (int window in new[] { 5, 6 })
             Check(Support(7, unordered, false, false, Enumerable.Repeat<RolltheSpire2.Core.Identity.ModelKey?>(common, window).ToArray()),
                 "Five/six target assignment mask retains all occurrences");
+        // Compare the reduced picker state to the full rare-pity and group
+        // traversal, including free battles, repeated cards and the A7 boundary.
+        var uncommon = pool.First(c => c.Rarity == EffectCardRarity.Uncommon).Key;
+        RolltheSpire2.Core.Identity.ModelKey?[][] sequences =
+        [
+            [null, ra], [rp, common, null], [null, ra, rp, ra],
+            [common, rp, null, uncommon, ra], [null, rp, ra, rp, ra, rp]
+        ];
+        foreach (int asc in new[] { 6, 7 })
+        foreach (bool unordered in new[] { false, true })
+        foreach (bool wheel in new[] { false, true })
+        foreach (bool candy in new[] { false, true })
+        foreach (var sequence in sequences)
+            Check(Support(asc, unordered, wheel, candy, sequence) ==
+                CombatRewardProbabilityEstimator.CanAuthorCardsByEnumeration(asc, pool, sequence, unordered, wheel, candy),
+                $"Picker parity A{asc} unordered={unordered} wheel={wheel} candy={candy} battles={sequence.Length}");
+        var tiny = pool.Where(c => c.Key == common || c.Key == uncommon || c.Key == ra).ToArray();
+        Check(CombatRewardProbabilityEstimator.CanAuthorCards(7, tiny, [ra], false, false, false),
+            "A depleted group rolls forward to the only remaining rarity on the first battle");
         // UI shrink policy: remove out-of-window slots, then replay retained slots in stable order.
         var shrunk = new RolltheSpire2.Core.Identity.ModelKey?[] { ra, ra, common, null, null };
         var retained = new RolltheSpire2.Core.Identity.ModelKey?[5];
@@ -303,9 +322,11 @@ internal static class CombatRarityAuditChecks
                 float before = player.PlayerOdds.CardRarity.CurrentValue;
                 var checkpoint = player.PlayerRng.Rewards.ToSerializable();
                 var copiedRng = RolltheSpire2.Core.Rng.Xoshiro256StarStar.FromState(checkpoint.state0, checkpoint.state1, checkpoint.state2, checkpoint.state3, checkpoint.counter);
-                var possible = (IEnumerable<MegaCrit.Sts2.Core.Models.CardModel>)typeof(MegaCrit.Sts2.Core.Factories.CardFactory)
-                    .GetMethod("FilterForPlayerCount", BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static)!
-                    .Invoke(null, new object[] { run, options.GetPossibleCards(player) })!;
+                // The current game applies the player's constraint inside GetPossibleCards.
+                var possible = options.GetPossibleCards(player);
+                if (typeof(MegaCrit.Sts2.Core.Factories.CardFactory).GetMethod("FilterForPlayerCount",
+                        BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static) is { } legacy)
+                    possible = (IEnumerable<CardModel>)legacy.Invoke(null, [run, possible])!;
                 var snapshots = possible.Select((c, i) => new NeowEffectCardSnapshot(c.Id.Entry,
                     new RolltheSpire2.Core.Identity.ModelKey("CARD", c.Id.Entry), i,
                     Enum.Parse<EffectCardRarity>(c.Rarity.ToString()), Enum.Parse<EffectCardType>(c.Type.ToString()),
@@ -364,8 +385,9 @@ internal static class CombatRarityAuditChecks
                 rewards.OfType<GoldReward>().Sum(r => r.Amount) == gold && modified == (cards.RewardCount + relics + gold > 0), "Native condition and addition count: " + entry);
             foreach (var reward in rewards.OfType<CardReward>())
             {
-                var options = (CardCreationOptions)typeof(CardReward).GetProperty("Options", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(reward)!;
-                Check((int)typeof(CardReward).GetProperty("OptionCount", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(reward)! == cards.CardCount &&
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                var options = (CardCreationOptions)typeof(CardReward).GetProperty("Options", flags)!.GetValue(reward)!;
+                Check((int)typeof(CardReward).GetProperty("OptionCount", flags)!.GetValue(reward)! == cards.CardCount &&
                     options.Source == CardCreationSource.Encounter && options.Flags.HasFlag(CardCreationFlags.IsCardReward) &&
                     options.Flags.HasFlag(CardCreationFlags.IsFromCombat) == cards.IsFromCombat &&
                     options.RarityOdds == (cards.Odds == CardBaseOddsType.Boss ? CardRarityOddsType.BossEncounter : CardRarityOddsType.RegularEncounter),

@@ -13,9 +13,28 @@ namespace RolltheSpire2.Search.Runtime;
 internal static class CrystalSphereSearchEvaluator
 {
     internal static SearchQueryEvaluation Evaluate(SearchModel plan, ulong rootHash,
-        RuntimeContextAuthoritySnapshot authority, CancellationToken cancellationToken)
+        RuntimeContextAuthoritySnapshot authority, CancellationToken cancellationToken) =>
+        Evaluate(plan.Evaluation.EventResultConditions, rootHash, authority, cancellationToken, null);
+
+    // The offline preview asks only about one entry premise. Keep the typed
+    // witness, including reward order and rerolls, instead of parsing OutcomeId.
+    internal static (SearchDisposition Verdict, CrystalSphereSeedWitness? Witness) Preview(
+        IReadOnlyList<EventResultSearchCondition> goals, ulong rootHash, RuntimeContextAuthoritySnapshot authority,
+        CancellationToken cancellationToken)
     {
-        var rows = plan.Evaluation.EventResultConditions.Select((condition, index) => (condition, index))
+        if (goals.Count == 0 || goals.Any(c => c.Kind != EventResultConditionKind.CrystalSphereRewards || !c.IsValid) ||
+            goals.Select(CrystalSphereSearchSemantics.BranchKey).Distinct().Count() != 1)
+            return (SearchDisposition.Unsupported, null);
+        CrystalSphereSeedWitness? witness = null;
+        var result = Evaluate(goals, rootHash, authority, cancellationToken, proof => witness = proof);
+        return (result.Disposition, result.Disposition == SearchDisposition.Match ? witness : null);
+    }
+
+    private static SearchQueryEvaluation Evaluate(IReadOnlyList<EventResultSearchCondition> conditions,
+        ulong rootHash, RuntimeContextAuthoritySnapshot authority, CancellationToken cancellationToken,
+        Action<CrystalSphereSeedWitness>? onWitness)
+    {
+        var rows = conditions.Select((condition, index) => (condition, index))
             .Where(row => row.condition.Kind == EventResultConditionKind.CrystalSphereRewards).ToArray();
         if (rows.Length == 0) return SearchQueryEvaluation.Match();
         var semantics = authority.VersionResolution.SemanticProfileId;
@@ -74,6 +93,7 @@ internal static class CrystalSphereSearchEvaluator
                 continue;
             }
             var witness = projection.Witness!;
+            onWitness?.Invoke(witness);
             string path = string.Join(">", witness.Steps.Select(step => $"{step.X},{step.Y},{step.Tool}")) +
                 ";rerolls=" + string.Join(">", witness.CardRerolls.Select(r => $"{r.ItemIndex},{r.SubscriptionIndex}")) +
                 ";takes=" + string.Join(">", witness.CardTakes.Select(t => $"{t.ItemIndex},{t.SubscriptionIndex},{t.Card.Serialized}"));

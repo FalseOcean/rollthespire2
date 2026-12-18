@@ -151,9 +151,8 @@ internal static partial class UiSurfaceChecks
             object? enemyOptions = null;
             if (enemy)
             {
-                var enemyPool = ((IEnumerable)HextechCheckType("HextechMonsterHexRoller").GetMethods(HextechMembers)
-                    .Single(method => method.Name == "GetConfiguredRarityPool" && method.GetParameters().Length == 2)
-                    .Invoke(null, [rarity, new HashSet<string>()])!).Cast<object>().Take(2).ToArray();
+                var enemyPool = HextechRuneRerollCapture.ReadEnemyPool(HextechCheckType("HextechMonsterHexRoller"),
+                    rarity, new HashSet<string>(), run).Cast<object>().Take(2).ToArray();
                 var initial = Array.CreateInstance(HextechCheckType("MonsterHexKind"), enemyPool.Length);
                 for (int i = 0; i < enemyPool.Length; i++) initial.SetValue(enemyPool[i], i);
                 enemyOptions = Invoke("CreateEnemyHexAdjustmentOptions", modifier, rarity, run, run.CurrentActIndex, initial, true, null, CancellationToken.None);

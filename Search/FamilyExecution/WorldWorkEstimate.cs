@@ -11,13 +11,13 @@ internal static class WorldWorkEstimate
             (gpu?.UsesSharedAncientCountOnly == true ? 0 : Math.Max(0, p.SharedAncients.Length - 1)) + (p.UsesChildShuffle ? 5 : 0);
         double entryReach = 1;
         // One selected variant per Act, not the sum of every possible variant.
-        var acts = p.Acts.Select((act, index) => (Act: act, Prefix: p.FamilyEventPrefixes?[index]));
+        var acts = p.Acts.Select((act, index) => (Act: act, Prefix: p.FamilyEventPrefixes?[index], Index: index));
         foreach (var group in acts.Where(item => item.Act.Act <= p.MaxRequiredAct)
                      .GroupBy(item => item.Act.Act).OrderBy(group => group.Key))
         {
             double nextReach = 0;
             double actWork = 0;
-            foreach (var (a, prefix) in group)
+            foreach (var (a, prefix, index) in group)
             {
                 // Materialized predicates shuffle candidates; other observations
                 // still advance the same stream through the eligible event pool.
@@ -27,9 +27,12 @@ internal static class WorldWorkEstimate
                     : Math.Max(0, eventCount - 1);
                 bool stopsAtEvents = a.Act == p.MaxRequiredAct && !p.RequiresSecondBoss &&
                     !a.HasBossPredicate && !a.HasAncientIdentityPredicate && !a.HasEncounterPredicate;
+                // A prepared CPU bitset needs no per-seed bag initialization.
+                // The conflict term remains a rough allowance for retry draws.
+                int bagEntries = gpu is null && replay.UsesCompactEncounterReplay(index) ? 0 :
+                    a.WeakEncounters.Length + a.RegularEncounters.Length + a.EliteEncounters.Length;
                 double queues = stopsAtEvents ? 0 : a.WeakEncounterSlots + a.RegularEncounterSlots + a.EliteEncounterSlots +
-                    a.WeakEncounters.Length + a.RegularEncounters.Length + a.EliteEncounters.Length +
-                    .25 * a.EncounterConflictSourceOrdinals.Length;
+                    bagEntries + .25 * a.EncounterConflictSourceOrdinals.Length;
                 if (a.HasEncounterPredicate && a.Act == p.MaxRequiredAct && !p.RequiresSecondBoss && !a.HasBossPredicate && !a.HasAncientPredicate)
                 {
                     int Horizon(Contracts.EncounterQueueKind kind) => a.EncounterPredicates.Where(c => c.Kind == kind).Select(c => c.RangeValue).DefaultIfEmpty(0).Max();

@@ -14,7 +14,11 @@ internal sealed partial class VerticalMapView
     public event Action? StrokeStarted;
     public bool IsDrawing => _drawing;
     public bool ReadOnly { get; set; }
-    public override void _Ready() => GetWindow().FocusExited += CancelStroke;
+    public override void _EnterTree()
+    {
+        GetWindow().FocusExited += CancelStroke;
+        if (_map is not null && _material is null) DrawMap();
+    }
 
     private bool _showFlightJumps;
     public void SetRoute(IReadOnlyList<MapPosition>? path, bool committed, bool clearStroke = false, bool showFlightJumps = false)
@@ -26,33 +30,44 @@ internal sealed partial class VerticalMapView
         DrawMap();
     }
 
-    private (float Left, float Top, float Column, float Row, int MaxRow) RouteLayout()
+    private readonly record struct MapLayout(float Left, float Top, float Column, float Row, int MaxRow)
+    {
+        internal Vector2 Position(MapStrokePoint point) =>
+            new(Left + (float)point.Column * Column, Top + (MaxRow - (float)point.Row) * Row);
+    }
+
+    private MapLayout RouteLayout()
     {
         int maxRow = _map?.Points.Max(p => p.Position.Row) ?? 1;
         float padding = PreferredRoomSize > 0 ? PreferredRoomSize : VerticalPadding;
         float row = Math.Min(52, Math.Max(1, (Size.Y - padding) / Math.Max(1, maxRow)));
         float width = Math.Min(Math.Max(1, Size.X - 56), 310);
-        return ((Size.X - width) / 2, (Size.Y - maxRow * row) / 2, width / Math.Max(1, (_map?.Columns ?? 7) - 1), row, maxRow);
+        return new((Size.X - width) / 2, (Size.Y - maxRow * row) / 2, width / Math.Max(1, (_map?.Columns ?? 7) - 1), row, maxRow);
     }
-    internal Vector2 StrokePosition(MapStrokePoint point)
-    {
-        var l = RouteLayout();
-        return new Vector2(l.Left + (float)point.Column * l.Column, l.Top + (l.MaxRow - (float)point.Row) * l.Row);
-    }
+    internal Vector2 StrokePosition(MapStrokePoint point) => RouteLayout().Position(point);
     private void AppendStroke(Vector2 local)
     {
         var l = RouteLayout();
         var sample = new MapStrokePoint((local.X - l.Left) / l.Column, l.MaxRow - (local.Y - l.Top) / l.Row);
-        if (_stroke.Count > 0 && StrokePosition(_stroke[^1]).DistanceSquaredTo(local) < 4) return;
+        if (_stroke.Count > 0 && l.Position(_stroke[^1]).DistanceSquaredTo(local) < 4) return;
         // Bounded UI history; preserve the whole gesture if an unusually long scribble arrives.
         if (_stroke.Count >= 2048)
             for (int i = _stroke.Count - 2; i > 0; i -= 2) _stroke.RemoveAt(i);
         _stroke.Add(sample);
-        UpdateStrokeLine();
+        // Resizing reprojects the full stroke in DrawMap. Normal motion only
+        // adds the new point. Starting over or thinning the history replaces it.
+        if (IsInstanceValid(_strokeLine) && _strokeLine!.GetPointCount() == _stroke.Count - 1)
+            _strokeLine.AddPoint(l.Position(sample));
+        else UpdateStrokeLine();
     }
     private void UpdateStrokeLine()
     {
-        if (IsInstanceValid(_strokeLine)) _strokeLine!.Points = _stroke.Select(StrokePosition).ToArray();
+        if (!IsInstanceValid(_strokeLine)) return;
+        if (_stroke.Count == 0) { _strokeLine!.ClearPoints(); return; }
+        var layout = RouteLayout();
+        var points = new Vector2[_stroke.Count];
+        for (int i = 0; i < points.Length; i++) points[i] = layout.Position(_stroke[i]);
+        _strokeLine!.Points = points;
     }
     private void CancelStroke()
     {

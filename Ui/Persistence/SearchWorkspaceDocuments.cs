@@ -14,6 +14,10 @@ namespace RolltheSpire2.Ui.Persistence;
 
 internal sealed class UserPreferencesDocument
 {
+    public bool? ProfessionalInterface { get; set; }
+    public bool SearchModeIntroSeen { get; set; }
+    public bool HideWorkbenchHints { get; set; }
+    public HashSet<string>? DismissedWorkbenchHints { get; set; }
     public string? SeedSearchEnvironment { get; set; }
     public RecordDisplayRange SearchResultsRange { get; set; } = RecordDisplayRange.SameRules;
     public RecordDisplayRange FavoriteSeedsRange { get; set; } = RecordDisplayRange.SameRules;
@@ -53,6 +57,8 @@ internal sealed class UserPreferencesDocument
     public bool CrystalSphereTransparentMask { get; set; }
     // In-run features are opt-in; explicit saved choices still take precedence.
     public bool OperationPredictionEnabled { get; set; }
+    [JsonIgnore] internal OperationTier OperationTier => !OperationPredictionEnabled ? OperationTier.Off :
+        OperationPredictionModes.FairOnly ? OperationTier.Fair : OperationTier.Full;
     public OperationPredictionPreferences OperationPredictionModes { get; set; } = new();
     public bool MapPredictionEnabled { get; set; }
     public bool ShowInRunConsole { get; set; }
@@ -70,7 +76,14 @@ internal sealed class UserPreferencesDocument
     public bool? ActInformationMapGuideExpanded { get; set; }
 }
 
-internal sealed class PredictorContextDocument
+// The legacy top-level context used the live game. Keeping its shape also lets
+// actual runs restore only choices made with live content.
+internal sealed class PredictorContextsDocument : PredictorContextDocument
+{
+    public PredictorContextDocument? Ordinary { get; set; }
+}
+
+internal class PredictorContextDocument
 {
     public SeedLibraryContext? Party { get; set; }
     public string PartySeed { get; set; } = "";
@@ -150,6 +163,8 @@ internal sealed record CombatRewardOpeningChoice(int? Player, string Relic, stri
 
 internal sealed class PersistedSearchResult
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? SearchStartedAtUtc { get; set; }
     public SearchReplayEstimate? ReplayEstimate { get; set; }
     public MapSearchProvenance? MapSearch { get; set; }
     public SeedQueryAssociation? SourceAssociation { get; set; }
@@ -177,6 +192,8 @@ internal sealed class PersistedSearchResult
     public string WitnessOpeningRouteId { get; set; } = string.Empty;
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CombatRewardOpeningChoice[]? RewardOpenings { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CombatRewardHit[]? RewardHits { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CustomOpeningAward[]? CustomOpening { get; set; }
     // Only the affected profile's aggregate could have skipped the Trial case.

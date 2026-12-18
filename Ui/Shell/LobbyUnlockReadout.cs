@@ -14,10 +14,11 @@ using MegaCrit.Sts2.Core.Nodes.Screens.CharacterSelect;
 using MegaCrit.Sts2.Core.Nodes.Screens.CustomRun;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Unlocks;
+using MegaCrit.Sts2.Core.Saves;
 
 namespace RolltheSpire2.Ui.Shell;
 
-/// <summary>UI-only, main-thread reading of connected pre-run lobby data. Never synthesizes remote unlocks.</summary>
+/// <summary>UI-only, main-thread lobby reads. Missing progress is never labeled as observed.</summary>
 internal static class LobbyUnlockReadout
 {
     private static readonly Func<StartRunLobby, bool>? ReadIsCustom = AccessTools.DeclaredPropertyGetter(typeof(StartRunLobby), "IsCustom")
@@ -82,6 +83,30 @@ internal static class LobbyUnlockReadout
         return null;
     }
 
+    internal static SerializableUnlockState? ReadLocalProfile(string origin, int slot)
+    {
+        try { return Copy(SaveManager.Instance.GenerateUnlockStateFromProgress().ToSerializable()); }
+        catch (Exception ex)
+        {
+            Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(ex, "PartyLocalProgressUnavailable",
+                origin, "ReadLocalProfile", "issues.capture_failed", correlationId: $"partySlot={slot}");
+            return null;
+        }
+    }
+
+    // This seat uses the full pool for this calculation only. Presets and
+    // current checks must try the actual lobby again, unlike an explicit
+    // full-unlock choice (including a shared preset).
+    internal const string AssumedUnreadSlot = "AssumedUnreadLobbySlot";
+    internal static bool HasProgress(SerializableUnlockState? state) =>
+        state is { UnlockedEpochs: not null, EncountersSeen: not null };
+
+    internal static (SerializableUnlockState Unlocks, string Source) ReadSeatUnlocks(SerializableUnlockState? state) =>
+        HasProgress(state) ? (Copy(state!), "CapturedLobbySlot") : (UnlockState.all.ToSerializable(), AssumedUnreadSlot);
+
+    internal static string SlotsWithSource(IEnumerable<string> sources, string expected) =>
+        string.Join(", ", sources.Select((source, slot) => source == expected ? $"P{slot + 1}" : null).OfType<string>());
+
     public static SerializableUnlockState Copy(SerializableUnlockState source)
     {
         // UnlockState.FromSerializable(null) means ALL in vanilla; do not use that fallback for a failed read.
@@ -116,7 +141,8 @@ internal sealed class SavedSeedLobbyWatch
         if (!finishing && _remaining > 0) return false;
         _remaining = .5;
         var lobby = owner.IsInsideTree() ? LobbyUnlockReadout.Find(owner.GetTree().Root) : null;
-        var current = lobby is null ? "" : JsonSerializer.Serialize(lobby.Players.OrderBy(p => p.slotId)
+        // A returning player may occupy the same visual slot at a different run index.
+        var current = lobby is null ? "" : JsonSerializer.Serialize(lobby.Players
             .Select(p => new { p.slotId, p.id, Runs = p.unlockState?.NumberOfRuns,
                 Epochs = p.unlockState?.UnlockedEpochs?.Order(StringComparer.Ordinal),
                 Encounters = p.unlockState?.EncountersSeen?.Select(id => id.ToString()).Order(StringComparer.Ordinal) }));

@@ -25,6 +25,8 @@ internal enum ActInformationPage { Map, Boss, EliteResearch, EncounterResearch }
 
 internal sealed partial class ActInformationSearchEditor : Control
 {
+    internal bool Professional { get; set; }
+
     private readonly ModRuntimeSnapshot _runtime;
     private readonly WorkspacePalette _p = WorkspacePalette.MainPanel;
     private readonly IGameIconResolver _icons = new ReflectionGameIconResolver("act-information-editor");
@@ -66,6 +68,7 @@ internal sealed partial class ActInformationSearchEditor : Control
         public Dictionary<int, RouteCondition> Routes { get; } = [];
         public bool[] DrawingModes { get; } = new bool[4];
         public Dictionary<int, List<MapDrawingNodeSnapshot>> Drawings { get; } = [];
+        public Dictionary<int, MapDrawingNodeSnapshot[]> DrawingUndo { get; } = [];
         public Dictionary<int, MapMetricKind> DailyMetrics { get; } = [];
     }
 
@@ -91,13 +94,21 @@ internal sealed partial class ActInformationSearchEditor : Control
 
     internal void SetPage(ActInformationPage page) => Page = page;
 
+    // Lazy rendering can create empty rows. Only authored selections belong to undo.
+    internal object AuthoredInputs => new
+    {
+        _draft.SelectedVariants, _draft.SelectedBosses, _draft.SelectedSecondBosses, _draft.IncludesSecondBoss,
+        _draft.EncounterQueues, _draft.EliteResearchEnabled, _draft.EliteResearchCounts,
+        Properties = _draft.Properties.Where(pair => pair.Value.Count > 0),
+        _draft.Routes, _draft.DrawingModes, Drawings = _draft.Drawings.Where(pair => pair.Value.Count > 0)
+    };
+
     public void Refresh(string language, IUiTextProvider text, ModelKey character, int ascension,
         int players, int seat, SerializableUnlockState? unlocks = null, bool render = true,
         WorldAuthoritySnapshot? partyWorld = null, EditorRefreshContext? sharedContext = null)
     {
         _text = text;
         _names = RuntimeGameContentNameResolver.Create(language);
-        foreach (int removed in _drafts.Keys.Where(index => index >= players).ToArray()) _drafts.Remove(removed);
         int draftKey = players > 1 ? -1 : seat;
         if (!_drafts.TryGetValue(draftKey, out SeatDraft? draft)) _drafts[draftKey] = draft = new SeatDraft();
         _draft = draft;
@@ -194,12 +205,20 @@ internal sealed partial class ActInformationSearchEditor : Control
     {
         bool expanded = map ? _mapGuideExpanded : _identityGuideExpanded;
         string titleKey = map ? "query.map.guide.title" : "query.act_info.identity.guide.title";
-        string summaryKey = map ? "query.map.guide.summary" : "query.act_info.identity.guide.summary";
         string usageKey = map ? "query.map.guide.usage" : "query.act_info.identity.guide.usage";
         string boundaryKey = map ? "query.map.guide.boundary" : "query.act_info.identity.guide.boundary";
-        return SearchEditorGuide.Build(host, _p, width,
-            _text.Get(titleKey), _text.Get(summaryKey), [_text.Get(usageKey), _text.Get(boundaryKey),
-                .. map && _draft.Players == 1 ? new[] { _text.Get("query.event.unknown.premise") } : []], expanded,
+        if (!Professional)
+        {
+            if (map) (usageKey, boundaryKey) = ("query.simple.map_usage", "query.map.route.hint.act");
+            else boundaryKey = "query.simple.boss";
+        }
+        return SearchEditorGuide.Build(_text, _persistence, host, _p, width,
+            _text.Get(titleKey), map ? MapTopic() : null, [_text.Get(usageKey), _text.Get(boundaryKey),
+                map ? _text.Get("query.map.guide.summary") : string.Empty,
+                map && Professional ? _text.Get("query.map.property.hint") : string.Empty,
+                map && Professional ? _text.Get("query.map.drawing.hint") : string.Empty,
+                map && Professional ? _text.Get("query.map.lossy.hint") : string.Empty,
+                .. Professional && map && _draft.Players == 1 ? new[] { _text.Get("query.event.unknown.premise") } : []], expanded,
             () =>
             {
                 if (map)
@@ -219,11 +238,17 @@ internal sealed partial class ActInformationSearchEditor : Control
     {
         const float inset = 16, choicesLeft = 120, tileWidth = 104, tileHeight = 76, tileGap = 8;
         int columns = Math.Max(1, (int)((width - choicesLeft - inset + tileGap) / (tileWidth + tileGap)));
+        bool retained = !Professional && (_draft.SelectedVariants.Any(set => set.Count > 1) ||
+            _draft.SelectedBosses.Any(set => set.Count > 1) || _draft.SelectedSecondBosses.Any(set => set.Count > 1));
         float y = top;
+        if (retained)
+            y += MapHint(content, _text.Get("query.simple.boss_retained"), inset, top, width - 2 * inset) + 10;
         for (int act = 1; act <= 3; act++)
         {
             int actIndex = act - 1;
             BossMapActSectionDefinition? section = Section(act);
+            if (section?.Variants.Any(v => v.JourneyPair) == true)
+                y += MapHint(content, _text.Get("query.act_info.boss.journey"), inset, y, width - 2 * inset) + 6;
             var selectedVariants = _draft.SelectedVariants[actIndex];
             ModelKey[] variants = (section?.Variants.Select(value => value.ActKey) ?? [])
                 .Concat(selectedVariants.OrderBy(key => key.Serialized, StringComparer.Ordinal))
@@ -236,7 +261,7 @@ internal sealed partial class ActInformationSearchEditor : Control
                 _draft.SelectedSecondBosses[actIndex].Count > 0;
             bool secondPresenceOnly = _draft.IncludesSecondBoss[actIndex] && _draft.SelectedSecondBosses[actIndex].Count == 0;
             float secondHeader = secondPresenceOnly || !offersSecondBoss ? 34 : 0;
-            ModelKey[] secondBosses = (offersSecondBoss ? BossesForAct(act) : [])
+            ModelKey[] secondBosses = (offersSecondBoss ? BossesForAct(act, second: true) : [])
                 .Concat(_draft.SelectedSecondBosses[actIndex]).Distinct(ModelKeyComparer.Instance).ToArray();
             const float variantWidth = 208, variantLeft = choicesLeft + 112;
             int variantColumns = Math.Max(1, (int)((width - variantLeft - inset + 12) / (variantWidth + 12)));
@@ -320,19 +345,24 @@ internal sealed partial class ActInformationSearchEditor : Control
             }
             y += sectionHeight + 8;
         }
-        return y - 8;
+        return RenderEncounterQueues(content, width, y, 3, train: true) - 8;
     }
 
-    private ModelKey[] BossesForAct(int act)
+    private ModelKey[] BossesForAct(int act, bool second = false)
     {
         BossMapActSectionDefinition? section = Section(act);
         if (section is null) return [];
-        return section.Variants.SelectMany(value => value.Bosses).Distinct(ModelKeyComparer.Instance).ToArray();
+        return section.Variants.SelectMany(value => value.JourneyPair
+            ? value.Bosses.Skip(second ? 1 : 0).Take(1)
+            : second && _draft.Ascension < 10 ? Enumerable.Empty<ModelKey>() : value.Bosses)
+            .Distinct(ModelKeyComparer.Instance).ToArray();
     }
 
-    private static void ToggleSelected(HashSet<ModelKey> selected, ModelKey key)
+    private void ToggleSelected(HashSet<ModelKey> selected, ModelKey key)
     {
-        if (!selected.Add(key)) selected.Remove(key);
+        if (selected.Remove(key)) return;
+        if (!Professional) selected.Clear();
+        selected.Add(key);
     }
 
     private void IdentityButton(Control parent, ModelKey key, GameContentKind kind, IconVariant variant,
@@ -340,7 +370,7 @@ internal sealed partial class ActInformationSearchEditor : Control
     {
         Button button = Button(parent, string.Empty, x, y, width, action, selected, 38);
         _p.ApplyCandidateSurface(button, selected);
-        SearchTooltip.Set(button, _names.Resolve(key, kind));
+        UiTooltip.Set(button, _names.Resolve(key, kind));
         Texture2D? texture = _icons.Resolve(key, kind, variant).Texture;
         if (texture is not null)
             button.AddChild(new TextureRect
@@ -360,7 +390,7 @@ internal sealed partial class ActInformationSearchEditor : Control
     {
         Button button = Button(parent, string.Empty, x, y, width, action, selected, height);
         _p.ApplyCandidateSurface(button, selected);
-        if (showTooltip) SearchTooltip.Set(button, _names.Resolve(key, GameContentKind.Encounter));
+        if (showTooltip) UiTooltip.Set(button, _names.Resolve(key, GameContentKind.Encounter));
         Label name = Text(button, _names.Resolve(key, GameContentKind.Encounter), 6, 36, width - 12, 15);
         name.Size = new(width - 12, height - 38);
         name.AutowrapMode = TextServer.AutowrapMode.WordSmart;
@@ -418,12 +448,12 @@ internal sealed partial class ActInformationSearchEditor : Control
         return button;
     }
 
-    private Button Button(Control parent, string title, float x, float y, float width, Action action, bool selected, float height)
+    private Button Button(Control parent, string title, float x, float y, float width, Action? action, bool selected, float height)
     {
         var button = _p.CompactButton(title, height, height < 32 ? 16 : 18, selected);
         button.Position = new(x, y);
         button.Size = new(width, height);
-        button.Pressed += action;
+        if (action != null) button.Pressed += action;
         parent.AddChild(button);
         return button;
     }

@@ -45,9 +45,31 @@ internal static class SeedAnalysisModelResults
                 Choices = n.Choices.Select(c => c with { IdentityPrecision = Conditional(c.IdentityPrecision),
                     EffectPrecision = Conditional(c.EffectPrecision) }).ToArray() };
         }
+        else if (openingReason?.Contains(SeedModelAssumptions.StandardRewardCards, StringComparison.Ordinal) == true &&
+                 neow is { Choices.Count: > 0 } && estimate.Neow is { } supplement &&
+                 neow.Choices.Select(c => c.RelicKey).SequenceEqual(supplement.Choices.Select(c => c.RelicKey)))
+        {
+            // A missing offer group does not invalidate the known menu or
+            // fixed effects. Only replace choices which gain generated cards.
+            var choices = neow.Choices.ToArray();
+            for (int i = 0; i < choices.Length; i++)
+            {
+                var before = choices[i];
+                var after = supplement.Choices[i];
+                if (after.EffectGroups.Count <= before.EffectGroups.Count) continue;
+                displayed[Domain.Neow] = openingReason;
+                choices[i] = after with { IdentityPrecision = before.IdentityPrecision,
+                    EffectPrecision = Conditional(after.EffectPrecision) };
+            }
+            if (displayed.ContainsKey(Domain.Neow)) neow = neow with { Choices = choices };
+        }
         var rewards = observed.CombatRewards;
         if (reasons.TryGetValue(Domain.NormalCombatRewards, out string? rewardReason) && estimate.CombatRewards is { } cr &&
-            (cr.Battles.Count > 0 || cr.Routes.Count > 0) && rewards?.Battles.Count is not > 0 && rewards?.Routes.Count is not > 0)
+            (cr.Battles.Count > 0 || cr.Routes.Count > 0) &&
+            (rewards?.Battles.Count is not > 0 && rewards?.Routes.Count is not > 0 ||
+             rewardReason.Contains(SeedModelAssumptions.StandardRewardCards, StringComparison.Ordinal) &&
+             cr.Routes.Sum(route => route.Battles.Count(b => b.CardRewardsComplete)) >
+             (rewards?.Routes.Sum(route => route.Battles.Count(b => b.CardRewardsComplete)) ?? 0)))
         {
             displayed.Add(Domain.NormalCombatRewards, rewardReason);
             rewards = cr with { Precision = Conditional(cr.Precision), Authority = SourceAuthority.ModdedRuntimeBestEffort };

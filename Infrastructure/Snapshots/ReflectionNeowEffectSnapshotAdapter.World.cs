@@ -600,7 +600,13 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                     act.EncounterAuthorityEvidenceCode,
                     "ancients:" + string.Join(",", act.OrderedAncients.Select(key => key.Serialized))
                 })
+                .Concat(authority.OrderedActs.Where(a => a.Train != null)
+                    .Select(a => "train:" + System.Text.Json.JsonSerializer.Serialize(a.Train)))
                 .Concat(authority.SharedEvents.Select(key => "shared-event:" + key.Serialized))
+                .Concat(authority.EventAuthority.ThingsRemovedEvents == null ? Array.Empty<string>() : ["things-world:3.3.2-v115"])
+                .Concat((authority.EventAuthority.JourneyRemovedEvents ?? []).Select(key => "journey-removed:" + key.Serialized))
+                .Concat((authority.EventAuthority.ThingsRemovedEvents ?? []).Select(key => "things-removed:" + key.Serialized))
+                .Concat(authority.ActSelectionGroups.Where(group => group.Replacement.HasValue).Select(group => "things-forced:" + group.Replacement))
                 .Concat(authority.EventAuthority.LockedEventsAfterShuffle?.Select(key => "locked-generated-event:" + key.Serialized)
                     ?? ["generated-event-filter-unobserved"])
                 .Concat(authority.EventAuthority.EpochsInFilterOrder.Select(epoch =>
@@ -620,6 +626,13 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                     "ancient-option-catalog:" + context.Act + ":" + context.AncientKey.Serialized + ":" +
                     context.IsShared + ":" + (context.Catalog?.CatalogFingerprint ?? "missing")))
                 .Append("base-catalog:" + baseCatalogFingerprint));
+        if (authority.OrderedActs.Any(a => a.MapRuleIntercepted))
+            catalogFingerprint = Fingerprint("map-rule-intercepted", authority.OrderedActs
+                .Where(a => a.MapRuleIntercepted).Select(a => a.ActKey.Serialized).Prepend(catalogFingerprint));
+        var discovery = new Dictionary<string, ModelKey>(StringComparer.Ordinal);
+        if (authority.TestModeIsOff)
+            foreach (var act in authority.OrderedActs)
+                if (act.BossDiscovery?.Replacement is { } first) discovery[act.ActKey.Serialized] = first;
         string unlockFingerprint = Fingerprint(
             profile.ProfileId switch
             {
@@ -646,6 +659,13 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             string.Join(",", unlockedCharacters.Select(key => key.Serialized)),
             unlockedCharactersExact.ToString()
         });
+        // Keep existing full-unlock inputs stable. Bind an observed replacement
+        // or a missing discovery rule to this account, not to the act catalog.
+        if (discovery.Count != 0 || !authority.TutorialBossOverrideAuthorityExact || authority.StartedWithNeow == false)
+            unlockFingerprint = Fingerprint("room-discovery-v1", new[] { unlockFingerprint,
+                authority.StartedWithNeow.ToString() ?? "" }.Concat(authority.OrderedActs.Select(a =>
+                a.ActKey.Serialized + "=" + (a.BossDiscovery?.Order == null ? "?" :
+                    discovery.TryGetValue(a.ActKey.Serialized, out var key) ? key.Serialized : "-"))));
         Beta109RuntimeValidationAuthorityDecision acceptedValidation =
             Beta109AcceptedRuntimeValidationAuthority.Resolve(gameVersion);
         IReadOnlyList<string> acceptedFixtureIds = acceptedValidation.FixtureIds;
@@ -797,6 +817,10 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             CaptureDiagnosticCode: authority.DiagnosticCode)
         {
             RngSemantics = rngSemantics,
+            StartedWithNeow = authority.StartedWithNeow,
+            KnownActCount = authority.KnownActCount,
+            PartyBossDiscoveryOverrides = new System.Collections.ObjectModel.ReadOnlyDictionary<string, ModelKey>(discovery),
+            PartyBossDiscoveryExact = authority.TutorialBossOverrideAuthorityExact,
             RequestedGameMode = authority.RequestedGameMode,
             RequestedGameModeExact = authority.RequestedGameModeExact,
             GameModeEvidenceCode = authority.GameModeEvidenceCode,
@@ -806,8 +830,10 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             SharedAncientReferenceIds = authority.SharedAncientReferenceIds,
             AncientRules = authority.AncientRules,
             WorldGenerationHooksExact = noRunModifiers == true,
+            CapturedOrdinaryRelicRun = noRunModifiers == true && authority.IsVanilla && !character.IsKnownVanilla ? true : null,
             InitialRelicReplayAssumption = noRunModifiers == true ? string.Empty : "UnknownHookOrModifier",
             ObservedInitialRelicShuffleCount = authority.InitialRelicShuffleCount,
+            ObservedPersonalRelicBucketCount = authority.ObservedPersonalRelicBucketCount,
             RelicRarityAuthorityExact = authority.RelicRarityAuthorityExact,
             InitialRelicShuffleCount = authority.InitialRelicShuffleCount,
             RelicShopEligibilityAuthorityExact = authority.RelicShopEligibilityAuthorityExact,

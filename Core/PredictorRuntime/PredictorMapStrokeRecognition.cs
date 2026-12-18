@@ -29,8 +29,15 @@ internal static class PredictorMapStrokeRecognition
 
     internal static ImmutableArray<MapPosition> Recognize(MapPrediction map,
         IReadOnlyList<PredictorMapStrokeTarget> targets, IReadOnlyList<Vector2> stroke,
-        MapPosition? previous = null, PredictorMapTravelAllowance travel = default)
+        MapPosition? previous = null, PredictorMapTravelAllowance travel = default) =>
+        Recognize(map, targets, stroke, previous, travel, [], out _);
+
+    internal static ImmutableArray<MapPosition> Recognize(MapPrediction map,
+        IReadOnlyList<PredictorMapStrokeTarget> targets, IReadOnlyList<Vector2> stroke,
+        MapPosition? previous, PredictorMapTravelAllowance travel, ImmutableArray<MapPosition> ready,
+        out bool exhausted)
     {
+        exhausted = false;
         ArgumentNullException.ThrowIfNull(map);
         ArgumentNullException.ThrowIfNull(targets);
         ArgumentNullException.ThrowIfNull(stroke);
@@ -46,6 +53,9 @@ internal static class PredictorMapStrokeRecognition
         float typicalHorizontal = horizontalSpacings.Length > 0 ? horizontalSpacings[horizontalSpacings.Length / 2] : 0;
         var rowCenters = visualRows.ToDictionary(g => g.Key, g => g.Value.Average(t => t.Center.Y));
         var rewards = new Dictionary<MapPosition, double>();
+        bool protectBoots = !travel.Flight && (travel.WingedBootsUsesLeft > 0 || travel.WingedBootsExhausted);
+        var anchors = protectBoots ? StrokeAnchors(stroke) : [];
+        var anchorRewards = new Dictionary<MapPosition, double>();
         foreach (var target in visual.Values)
         {
             if (previous is { } boundary && target.Position.Row <= boundary.Row) continue;
@@ -63,6 +73,11 @@ internal static class PredictorMapStrokeRecognition
             float band = Math.Min(target.Radius * 1.25f, vertical * 0.3f);
             double distance = RowDistance(stroke, target.Center, band, width);
             if (distance <= 1) rewards[target.Position] = 1 - 0.35 * distance;
+            if (protectBoots)
+            {
+                double anchorDistance = RowSampleDistance(anchors, target.Center, band, width);
+                if (anchorDistance <= 1) anchorRewards[target.Position] = 1 - 0.35 * anchorDistance;
+            }
         }
         if (rewards.Count == 0) return [];
 
@@ -80,6 +95,11 @@ internal static class PredictorMapStrokeRecognition
         }
         if (!nodes.TryGetValue(start, out var first))
             throw new ArgumentException("Factual starting point is absent from the map.", nameof(previous));
+        if (protectBoots && ExhaustsBoots(first, nodes, rewards, anchorRewards, ready, budget, out var prefix))
+        {
+            exhausted = true;
+            return prefix;
+        }
         first.Forward[0] = first.Reward;
         var byRow = rows.ToDictionary(g => g.Key, g => g.ToArray());
 
@@ -135,15 +155,83 @@ internal static class PredictorMapStrokeRecognition
 
     private static bool Finite(Vector2 value) => float.IsFinite(value.X) && float.IsFinite(value.Y);
 
+    private static List<Vector2> StrokeAnchors(IReadOnlyList<Vector2> stroke)
+    {
+        var anchors = new List<Vector2> { stroke[0] };
+        for (int i = 1; i + 1 < stroke.Count; i++)
+        {
+            var incoming = stroke[i] - stroke[i - 1];
+            var outgoing = stroke[i + 1] - stroke[i];
+            float lengthProduct = incoming.Length() * outgoing.Length();
+            // Endpoints and deliberate turns are stronger evidence than a
+            // passing segment. A turn of at least 30° is scale-independent.
+            if (lengthProduct > 0 && Vector2.Dot(incoming, outgoing) <= 0.866f * lengthProduct)
+                anchors.Add(stroke[i]);
+        }
+        if (stroke.Count > 1) anchors.Add(stroke[^1]);
+        return anchors;
+    }
+
+    // A long diagonal after the last charge can graze a connected neighbor.
+    // If a continuous sequence has one distinctly stronger landing per row, preserve
+    // it up to the first unaffordable crossing. The best-score pass below
+    // otherwise replaces an earlier chosen landing to make the last one fit.
+    private static bool ExhaustsBoots(Node start, Dictionary<MapPosition, Node> nodes,
+        Dictionary<MapPosition, double> rewards, Dictionary<MapPosition, double> anchorRewards,
+        ImmutableArray<MapPosition> ready, int uses,
+        out ImmutableArray<MapPosition> prefix)
+    {
+        prefix = [];
+        var previous = start.Point;
+        var hits = ImmutableArray.CreateBuilder<MapPosition>();
+        bool beganFuture = false;
+        foreach (var row in rewards.Keys.GroupBy(key => key.Row).OrderBy(group => group.Key))
+        {
+            var scores = row.Any(anchorRewards.ContainsKey) ? anchorRewards : rewards;
+            var landings = row.Where(scores.ContainsKey)
+                .OrderByDescending(point => scores[point]).Take(2).ToArray();
+            if (landings.Length == 2 && scores[landings[0]] - scores[landings[1]] <= AmbiguityMargin) break;
+            var target = landings[0];
+            if (target == start.Point.Position)
+            {
+                hits.Add(target);
+                continue;
+            }
+            if (!beganFuture && !ready.IsDefaultOrEmpty)
+                foreach (var chosen in ready)
+                {
+                    if (chosen.Row >= target.Row) break;
+                    if (chosen == previous.Position) continue;
+                    if (chosen.Row != previous.Position.Row + 1 || !nodes.TryGetValue(chosen, out var readyNode)) return false;
+                    if (!previous.Children.Contains(chosen))
+                    {
+                        if (uses == 0) return false;
+                        uses--;
+                    }
+                    previous = readyNode.Point;
+                }
+            if (target.Row != previous.Position.Row + 1) break;
+            if (!previous.Children.Contains(target))
+            {
+                if (uses <= 0)
+                {
+                    prefix = hits.ToImmutable();
+                    return true;
+                }
+                uses--;
+            }
+            hits.Add(target);
+            previous = nodes[target].Point;
+            beganFuture = true;
+        }
+        return false;
+    }
+
     private static double RowDistance(IReadOnlyList<Vector2> stroke, Vector2 center, float band, float width)
     {
-        double best = double.PositiveInfinity;
         // Points support taps and endpoints. Clipped segments support sparse
         // input and reverse traces without requiring exact icon intersection.
-        foreach (var point in stroke)
-            if (Math.Abs(point.Y - center.Y) <= band)
-                best = Math.Min(best, Math.Sqrt(Math.Pow((point.X - center.X) / width, 2) +
-                    Math.Pow((point.Y - center.Y) / (band * 2), 2)));
+        double best = RowSampleDistance(stroke, center, band, width);
         for (int index = 1; index < stroke.Count; index++)
         {
             var from = stroke[index - 1];
@@ -163,6 +251,16 @@ internal static class PredictorMapStrokeRecognition
             float at = length > 0 ? Math.Clamp(-Vector2.Dot(scaledFrom, scaledDelta) / length, lower, upper) : lower;
             best = Math.Min(best, (scaledFrom + scaledDelta * at).Length());
         }
+        return best;
+    }
+
+    private static double RowSampleDistance(IReadOnlyList<Vector2> samples, Vector2 center, float band, float width)
+    {
+        double best = double.PositiveInfinity;
+        foreach (var point in samples)
+            if (Math.Abs(point.Y - center.Y) <= band)
+                best = Math.Min(best, Math.Sqrt(Math.Pow((point.X - center.X) / width, 2) +
+                    Math.Pow((point.Y - center.Y) / (band * 2), 2)));
         return best;
     }
 }

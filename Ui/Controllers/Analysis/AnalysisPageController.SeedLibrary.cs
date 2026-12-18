@@ -27,7 +27,9 @@ internal sealed partial class AnalysisPageController
     private SearchQuery _librarySoloPremise = SearchQuery.Empty;
     private bool _soloExplicitOpening;
     private int _checkingOpeningSlot;
-    internal bool ReopenedWithoutHistoricalOpening { get; private set; }
+    private const string UnavailableOpening = "SeedLibrary.OpeningSelectionUnavailable";
+    private bool _canRetryOpening;
+    internal bool ReopenedWithoutRequestedOpening { get; private set; }
 
     internal void ClearSeedLibraryOverrides(bool preserveResultOrigin = false)
     {
@@ -43,10 +45,11 @@ internal sealed partial class AnalysisPageController
         _soloExplicitOpening = false;
         _librarySoloUnlockSource = "CapturedLocalProfile"; _strictLibrarySeed = "";
         _searchOpeningPending = false; _searchOpeningQuery = SearchQuery.Empty;
+        _searchTargets = null;
         if (!preserveResultOrigin)
         {
             _sourceSearchEnvironment = null; _sourceEnvironmentSeed = null;
-            _resultOrigin = null; _resultAssociation = null; _recheckedFavorite = null;
+            _resultOrigin = null; _resultAssociation = null; _resultDraft = null; _recheckedFavorite = null;
         }
         RefreshResultOrigin();
     }
@@ -55,7 +58,7 @@ internal sealed partial class AnalysisPageController
     {
         _lastPredictionUnlocks = _librarySoloUnlocks is not null ? LobbyUnlockReadout.Copy(_librarySoloUnlocks)
             : SaveManager.Instance.GenerateUnlockStateFromProgress().ToSerializable();
-        // Ordinary prediction keeps the existing profile-specific capture path.
+        // A manual live-content prediction keeps the profile-specific capture path.
         // Only an explicitly reopened favorite supplies an override.
         return _librarySoloUnlocks is null ? null : UnlockState.FromSerializable(_lastPredictionUnlocks);
     }
@@ -69,7 +72,9 @@ internal sealed partial class AnalysisPageController
             request.Character.CharacterKey != current.CharacterKey || request.Ascension != current.Ascension ||
             request.PlayersCount != current.PlayersCount || request.PlayerSlotIndex != current.PlayerSlotIndex)
             throw new InvalidOperationException("SeedLibrary.ValidPredictionRequired");
-        var environment = seed == _sourceEnvironmentSeed ? _sourceSearchEnvironment : null;
+        // A legacy record has no environment marker. Keep its original identity
+        // when reopening it, while all new manual favorites carry their source.
+        var environment = seed == _sourceEnvironmentSeed ? _sourceSearchEnvironment : _page.EnvironmentMode;
         if (_partyDraft is { } draft) return PartyContext(draft) with { SearchEnvironment = environment };
         if (_lastPredictionUnlocks is null) throw new InvalidOperationException("SeedLibrary.UnlockContextMissing");
         return new(_runtime.Detection.NormalizedVersion, _runtime.Profile.ProfileId, WorldGameMode.Singleplayer,
@@ -82,25 +87,39 @@ internal sealed partial class AnalysisPageController
     internal void OpenSeedLibraryEntry(SeedLibraryEntry entry)
     {
         if (!entry.CanOpen || entry.Context is not { } context) throw new InvalidOperationException(entry.Issue);
-        OpenPredictionContext(entry.Seed, context);
-        InstallResultOrigin(entry.ResultProvenance, FavoriteSourceAssociation(entry), entry.Seed, context);
+        var link = FavoriteSourceAssociation(entry);
+        var origin = entry.ResultProvenance?.ForContext(entry.Seed, context);
+        var windows = origin is { AppliesToCurrentContext: true } source
+            ? SavedSearchTargets(entry.Seed, context, link, source.ValidationDisposition, entry,
+                openings: source.IsUnverified ? null : source.RewardOpenings) : null;
+        OpenPredictionContext(entry.Seed, context, windows);
+        InstallResultOrigin(origin, link, entry.Seed, context);
     }
 
-    private static SeedQueryAssociation? FavoriteSourceAssociation(SeedLibraryEntry entry) =>
-        entry.ResultProvenance is { } source
-            ? entry.QueryAssociations.FirstOrDefault(link => link.QueryKey == source.SourceQueryKey &&
-                link.SearchRecordId == source.SearchRecordId)
-            : null;
-
-    internal void OpenPredictionContext(string rawSeed, SeedLibraryContext context)
+    private SeedQueryAssociation? FavoriteSourceAssociation(SeedLibraryEntry entry)
     {
-        ReopenedWithoutHistoricalOpening = false;
-        bool historical = context.GameVersion != _runtime.Detection.NormalizedVersion || context.Profile != _runtime.Profile.ProfileId;
+        if (entry.ResultProvenance is not { SourceQueryKey.Length: > 0 } source) return null;
+        string key = _persistence.NormalizeQueryKey(source.SourceQueryKey);
+        return entry.QueryAssociations.FirstOrDefault(link => link.SearchRecordId == source.SearchRecordId &&
+            _persistence.NormalizeQueryKey(link.QueryKey) == key &&
+            (link.EnvironmentFingerprint.Length == 0 || source.SourceEnvironmentFingerprint.Length == 0 ||
+                link.EnvironmentFingerprint == source.SourceEnvironmentFingerprint));
+    }
+
+    internal void OpenPredictionContext(string rawSeed, SeedLibraryContext context, AnalysisSearchTargets? rewards = null,
+        bool unconfirmedRequest = false)
+    {
+        ReopenedWithoutRequestedOpening = false;
+        // A miss can be caused by an opening that was never offered, even on
+        // the current version. Keep every other player's choice and the verdict.
+        bool retry = unconfirmedRequest || context.GameVersion != _runtime.Detection.NormalizedVersion ||
+            context.Profile != _runtime.Profile.ProfileId;
         while (true)
         {
             _checkingOpeningSlot = 0;
-            try { OpenPredictionContext(rawSeed, context, null); return; }
-            catch (InvalidOperationException ex) when (historical && ex.Message == "SeedLibrary.OpeningSelectionUnavailable")
+            _canRetryOpening = retry;
+            try { OpenPredictionContext(rawSeed, context, null, rewards); return; }
+            catch (InvalidOperationException ex) when (retry && ex.Message == UnavailableOpening)
             {
                 // Retry the authored opening without the obsolete saved pickup first.
                 // Each retry removes one failed input on the analysis copy for that seat.
@@ -110,20 +129,26 @@ internal sealed partial class AnalysisPageController
                 else if (player.OpeningPremise.OpeningRoute != null) revised = player with { OpeningPremise = SearchQuery.Empty };
                 else throw;
                 context = context with { Players = context.Players.Select(p => p.Slot == revised.Slot ? revised : p).ToArray() };
-                ReopenedWithoutHistoricalOpening = true;
+                ReopenedWithoutRequestedOpening = true;
             }
+            finally { _canRetryOpening = false; }
         }
     }
 
     internal void OpenRunPredictionContext(string rawSeed, SeedLibraryContext context, LiveRunPredictionPremises premises)
-        => OpenPredictionContext(rawSeed, context, premises);
+        => OpenPredictionContext(rawSeed, context, premises, null);
 
-    private void OpenPredictionContext(string rawSeed, SeedLibraryContext context, LiveRunPredictionPremises? premises)
+    private void OpenPredictionContext(string rawSeed, SeedLibraryContext context, LiveRunPredictionPremises? premises,
+        AnalysisSearchTargets? rewards)
     {
+        var mode = premises is null ? context.SearchEnvironment : SeedSearchEnvironment.Compatible;
+        var ordinary = Ui.Workspace.SeedSearchEnvironmentInputs.Ordinary(mode, _runtime);
+        if (ordinary is not null && context.CustomRun is { ChangesRules: true })
+            throw new InvalidOperationException(CustomUnavailable);
         if (premises is not null)
             SeedLibraryStore.ValidateCapturedRunContext(context, Bootstrap.RuntimeAuthorityEnvironment.Current.Authority);
         else
-            SeedLibraryStore.ValidateRuntimeReferences(context, Bootstrap.RuntimeAuthorityEnvironment.Current.Authority);
+            SeedLibraryStore.ValidateRuntimeReferences(context, ordinary?.RuntimeAuthority ?? Bootstrap.RuntimeAuthorityEnvironment.Current.Authority);
         if (context.Mode == WorldGameMode.Multiplayer)
             foreach (var player in context.Players)
                 SearchCompiler.ValidateAuthoredShape(player.OpeningPremise);
@@ -132,9 +157,11 @@ internal sealed partial class AnalysisPageController
         if (premises is not null && (context.GameVersion != _runtime.Detection.NormalizedVersion || context.Profile != _runtime.Profile.ProfileId))
             throw new InvalidOperationException("SeedLibrary.StaleContext: " + context.GameVersion);
         if (!ProfileSeedRules.TryCanonicalizePredictionSeed(_runtime.Profile, rawSeed, out var seed, out var issue)) throw new InvalidOperationException(issue);
-        var characters = RuntimeCharacterCatalogCapture.Capture().EffectiveCharacters;
+        var characters = ordinary?.Characters ?? RuntimeCharacterCatalogCapture.Capture().EffectiveCharacters;
         if (context.Players.Any(p => !characters.Contains(p.Character))) throw new InvalidOperationException("SeedLibrary.CharacterUnavailable");
+        UseRecordEnvironment(mode, premises is null ? null : seed);
         ClearSeedLibraryOverrides();
+        int? rewardSlot = InstallSearchTargets(rewards, context.SelectedSlot);
         if (context.Mode == WorldGameMode.Singleplayer) SetPartyDraft(null);
         if (premises is not null) SetLiveRunPredictionBinding(seed, context, premises);
         if (premises is not null && context.Players.Count > SeedPredictionInputLimits.MaximumPlayers)
@@ -151,8 +178,8 @@ internal sealed partial class AnalysisPageController
         {
             var player = context.Players[0];
             _librarySoloCustomRun = context.CustomRun;
-            _librarySoloUnlocks = LobbyUnlockReadout.Copy(player.Unlocks);
-            _librarySoloUnlockSource = player.UnlockSource;
+            _librarySoloUnlocks = ordinary?.FullUnlocks() ?? LobbyUnlockReadout.Copy(player.Unlocks);
+            _librarySoloUnlockSource = ordinary is not null ? "AssumedFullyUnlocked" : player.UnlockSource;
             _librarySoloSelection = player.Selection;
             _librarySoloPremise = player.OpeningPremise;
             _soloExplicitOpening = player.Selection?.Explicit == true;
@@ -166,7 +193,7 @@ internal sealed partial class AnalysisPageController
         }
         else
         {
-            var draft = PartyDraftFromContext(context);
+            var draft = ForEnvironment(PartyDraftFromContext(context));
             draft = draft with
             { Version = 4, AncientPremises = AncientOptionConditionProfile.BroadDefault,
                 GameVersion = _runtime.Detection.NormalizedVersion, Profile = _runtime.Profile.ProfileId,
@@ -180,7 +207,7 @@ internal sealed partial class AnalysisPageController
             _sourcePartyDraftKey = System.Text.Json.JsonSerializer.Serialize(draft);
             InstallPartySelections(context, restoreSelections: true);
             _page.ConfigureParty(draft.Players.Count); _page.SetSeedText(seed, commit: true);
-            SelectPartyPlayer(context.SelectedSlot);
+            SelectPartyPlayer(rewardSlot ?? context.SelectedSlot);
         }
         if (_libraryPredictionIssue.Length > 0) throw new InvalidOperationException(_libraryPredictionIssue);
         if (_page.LastFacts?.CanonicalSeed != seed) throw new InvalidOperationException("SeedLibrary.PredictionUnavailable");
@@ -196,6 +223,6 @@ internal sealed partial class AnalysisPageController
                 c.OpeningRewardContinuations.Precision is PredictionPrecision.Unknown or PredictionPrecision.Unsupported)) return;
         if (selected.Length == 0 || !string.IsNullOrWhiteSpace(route) && !selected.Any(c =>
             PartyNeowProjection.ConcreteRoutes(c).Any(r => r.OpeningRewardContinuations?.Routes.Any(x => x.Route.RouteId == route) == true)))
-            throw new InvalidOperationException("SeedLibrary.OpeningSelectionUnavailable");
+            throw new InvalidOperationException(UnavailableOpening);
     }
 }

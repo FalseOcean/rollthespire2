@@ -37,6 +37,8 @@ internal static partial class SearchFailureContinuationChecks
             new("000000000000", 4, 10, 1));
         Check(compiled.Success && compiled.Plan is not null, "existing captured-context fixture compiles");
         var plan = compiled.Plan!;
+        Check(SearchContinuationIdentity.For(plan) == "v1:CCDEEFA7E336C71A60600E522943F9C066C35DB503B7E3DABA6A14E042560CEF",
+            "Existing v1 continuation for the frozen replay context still resumes");
         var (continuation, compacted) = await CheckPendingAndAcknowledgement(plan);
         await CheckResume(plan, continuation, failsAgain: false);
         await CheckResume(plan, continuation, failsAgain: true);
@@ -60,6 +62,7 @@ internal static partial class SearchFailureContinuationChecks
                 "a fatal filter exception preserves its cause and identifies only the disposed rendering device");
         }
         await CheckManualValidationPersistence(plan);
+        CheckSavedPartyValidationSource();
         await CheckManualEventSourceRecapture(plan);
         Console.WriteLine($"SEARCH_FAILURE_CONTINUATION_PASS checks={_checks};gpu=false;liveRun=false;pendingNotDisposition=true");
         return 0;
@@ -463,6 +466,9 @@ internal static partial class SearchFailureContinuationChecks
         store.ActivateQueryResults(draft);
         Check(store.DisplayResults.Count == 35 && store.ResultAction(store.DisplayResults.Single(row => row.Seed == Seed(0))).Live is not null,
             "returning to a query retains all process rows and live payload beyond the disk quota");
+        // This fixture exercises replacement within one record. Explicit starts
+        // (including a repeat at the same position) have their own records.
+        store.Cursor.PendingOriginChangeId = "";
         var secondPlan = Recompile(original, new(Seed(7), 40, 40, 1));
         store.SaveCheckpoint(new(SearchRunState.Cancelled, 2, 1, 2, 1, 1, 2, SearchDisposition.Match, "", true),
             new(first.Plan.Model.CompiledSearch.SemanticFingerprint, first.Plan.SnapshotFingerprint, 7, [], [])
@@ -649,6 +655,59 @@ internal static partial class SearchFailureContinuationChecks
             originalHistory!.Results.Single(result => result.Seed == Seed(1)) is
                 { ValidationDisposition: SearchDisposition.Unknown, ValidationIssue: "actual-provider-unavailable" },
             "a genuine Unknown observation is retained in its captured original history after the active request changes");
+    }
+
+    private static void CheckSavedPartyValidationSource()
+    {
+        const string version = "0.115.0", seed = "000000000046";
+        Check(OrdinarySearchData.TryGet(version, out var data), "ordinary party fixture");
+        ModelKey[] roster = [BaseGameModelKeys.Characters.Silent, BaseGameModelKeys.Characters.Ironclad];
+        var party = data!.Party(roster, 0);
+        var context = new SearchContext(RuntimeProfileId.Beta111, roster[0], 0, party.Players[0],
+            new(version, version, "beta", "party-source", true, ""), SearchEvaluationAssumptions.BroadDefault) { Party = party };
+        var second = SearchQuery.Empty with { CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered,
+            [new ModelKey("CARD", "ANGER")]), AllowAnyCombatRewardOpening = true };
+        var query = SearchQuery.Empty with { Players = [new(0, ModelKeySetFilter.Empty),
+            new(1, ModelKeySetFilter.Empty) { Conditions = second }] };
+        var draft = new WorkbenchSearchDraft(roster[0], 0, query, AncientOptionConditionProfile.BroadDefault)
+        {
+            Version = 4, GameVersion = version, Profile = context.ProfileId, Mode = WorldGameMode.Multiplayer,
+            Environment = SeedSearchEnvironment.Ordinary, UseFullUnlocks = true,
+            Players = roster.Select((key, i) => new WorkbenchPlayerDraft(i, key, data.FullUnlocks(), party.UnlockSources[i])).ToArray()
+        };
+        var saved = new SeedLibraryContext(version, context.ProfileId, draft.Mode, 0,
+            draft.Players.Select(p => new SeedLibraryPlayer(p.Slot, p.Character, p.RequireUnlocks(), p.UnlockSource,
+                draft.AncientPremises, SearchQuery.Empty, null)).ToArray()) { SearchEnvironment = draft.Environment };
+        var compiled = SearchCompiler.Compile(query, context);
+        string directory = Path.Combine(Environment.CurrentDirectory, ".build-evidence", "manual-validation", Guid.NewGuid().ToString("N"));
+        var store = new SearchWorkspace(directory, false);
+        var environment = new SearchEnvironmentSignature { CaptureComplete = true, Fingerprint = "party-original-env" };
+        store.EnsureEnvironment(environment);
+        store.BindPreparedResultWorkspace(store.PrepareResultWorkspace(compiled.SemanticFingerprint, draft, saved, skipExactValidation: true));
+        store.AppendResult(new(seed, context.ProfileId, roster[0], 0, "party-fixture", context.Authority,
+            SearchQueryEvaluation.NotEvaluatedByPolicy("skipped")), compiled.SemanticFingerprint);
+        store.FlushAll();
+        store = new(directory, false);
+        store.EnsureEnvironment(environment);
+        Check(store.TryManualValidationSource(seed, out var history, out var row, out _) &&
+            history.Draft.Players.All(p => p.Unlocks is null) && SearchWorkspace.ProvesManualValidationSource(history, row, compiled),
+            "history intent rebinds its own frozen P2 progress after restart");
+        var original = row.Context!;
+        row.Context = null;
+        Check(store.TryManualValidationSource(seed, out _, out _, out _), "a legacy row can use the same history's context");
+        var seat = original.Players[1];
+        var partial = LobbyUnlockReadout.Copy(seat.Unlocks);
+        partial.UnlockedEpochs.RemoveAt(0);
+        foreach (var other in new[] { seat with { Slot = 0 }, seat with { Character = roster[0] }, seat with { Unlocks = partial },
+            seat with { UnlockSource = "CapturedLobbySlot" } })
+        {
+            row.Context = original with { Players = [original.Players[0], other] };
+            Check(!store.TryManualValidationSource(seed, out _, out _, out _) || !SearchWorkspace.ProvesManualValidationSource(history, row, compiled),
+                "a mismatched seat cannot reuse the frozen authority");
+        }
+        row.Context = original;
+        row.SourceAssociation = row.SourceAssociation! with { SearchRecordId = history.Id + "-other" };
+        Check(!store.TryManualValidationSource(seed, out _, out _, out _), "a different history cannot lend proof for the same seed");
     }
 
     private static async Task CheckManualEventSourceRecapture(PreparedSearch original)
@@ -862,7 +921,7 @@ internal static partial class SearchFailureContinuationChecks
                 var immediatelyReopened = new SearchWorkspace(directory, false);
                 var entrance = immediatelyReopened.ResolveSearchStart(draft, start.Plan);
                 Check(entrance.ExplicitOriginChangeId.Length == 0 && entrance.Plan.CanonicalStartSeed == selected &&
-                    entrance.Continuation!.UnreceivedOrdinals!.Count == 0 && immediatelyReopened.RecentQueries.Count == 2,
+                    entrance.Continuation is null && immediatelyReopened.RecentQueries.Count == 2,
                     "Restart immediately after binding selects the independent search with no borrowed deliveries");
                 await Finish(session);
                 var outputs = Drain(session);
@@ -899,8 +958,8 @@ internal static partial class SearchFailureContinuationChecks
                 "Repeated restart/ACK resolves the original obligations without losing stored results");
             store.ObserveSafeNextCursor(999);
             var restored = store.ResolveSearchStart(draft, Recompile(original, new(store.CurrentNextCursorSeed, 1, 20, 1)));
-            Check(restored.Plan.CanonicalStartSeed == Seed(own.NextOrdinal),
-                "Without a fresh user request, another query advancing the global cursor cannot steal this query's frontier");
+            Check(restored.Plan.CanonicalStartSeed == Seed(999) && restored.Continuation is null,
+                "A different query advances the global cursor even when the player reopens this record");
         }
         var delivery = new SearchContinuationSnapshot(original.Model.CompiledSearch.SemanticFingerprint, original.SnapshotFingerprint,
             1, [], []) { ContinuationFingerprint = SearchContinuationIdentity.For(original), UnreceivedOrdinals = [1] };

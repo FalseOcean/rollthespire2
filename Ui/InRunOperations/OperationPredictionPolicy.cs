@@ -37,11 +37,19 @@ internal sealed record OperationDemand(OperationPredictionPreferences Preference
 
 internal static class OperationPredictionPolicy
 {
+    // 0.115 EventRoom saves as soon as all Ancient choices complete. Only
+    // choices that pause on a visible reward/selection before Done() can be retried.
+    internal static bool HasAncientCheckpointPreview(string? id) => id is
+        "SMALL_CAPSULE" or "NEOWS_BONES" or "LEAD_PAPERWEIGHT" or "HEFTY_TABLET" or
+        "KALEIDOSCOPE" or "LOST_COFFER" or "MASSIVE_SCROLL" or "SCROLL_BOXES" or
+        "SEA_GLASS" or "CALLING_BELL" or "CAULDRON" or "GLASS_EYE" or "ORRERY" or "TOY_BOX";
+
     internal static bool Wants(OperationPredictionMode mode, bool duplicateEnabled, bool supplement) =>
         mode != OperationPredictionMode.Off && (mode == OperationPredictionMode.On || !duplicateEnabled || supplement);
 
     internal static string SourceFeature(ModelKey source) => source.Category switch
     {
+        "SHOP" when source == TransformSelectionForecast.BlitzMerchant => OperationPredictionCatalog.BlitzTransform,
         "RELIC" => "relic:" + source.Entry,
         "EVENT" => "event:" + source.Entry,
         "POTION" => "potion:" + source.Entry,

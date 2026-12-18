@@ -95,6 +95,9 @@ internal static partial class UiSurfaceChecks
         try
         {
             shell.Open(); await Frames(8);
+            Find<Button>(shell, "ChoosePro").EmitSignal(BaseButton.SignalName.Pressed);
+            await Frames();
+            Check(store.ProfessionalInterface && shell.IntroFocus is null, "advanced editors open in Pro");
             foreach (string locale in new[] { "zh", "en" })
             foreach (var size in new[] { new Vector2I(1280, 720), new Vector2I(1920, 1080) })
             {
@@ -104,7 +107,12 @@ internal static partial class UiSurfaceChecks
                 Call(shell, "RefreshLanguage");
                 window.Size = size; host.Size = size; await Frames();
                 string suffix = $"{locale}-{size.X}x{size.Y}";
-                await Restore(basis, "ideas", locale);
+                store.SetShowDeadSeedResearch(false);
+                await Restore(basis, "neow", locale);
+                Check(frame.FindChild("AddFishingRodDraw", owned: false) is null,
+                    "new drafts omit the retired fishing rod editor");
+                await Restore(basis with { Query = basis.Query with { FishingRodDrawResearch = true,
+                    FishingRodDrawRequirements = [new(1, 2)] } }, "ideas", locale);
                 var ideasText = JsonUiTextProvider.CreateUi13(locale);
                 foreach (var (node, key) in new[] { ("AddFishingRodDraw", "add"), ("RemoveFishingRodDraw0", "remove") })
                 {
@@ -126,8 +134,19 @@ internal static partial class UiSurfaceChecks
                     var saved = new AncientEditorStateSnapshot(0, 2,
                         [new([], false, [], 1), new([], false, [], 1), new([], false, [], 1)])
                     { NeowOffers = new(mode >= 0, Math.Max(0, mode), [pearl], [keys, [pearl, arcane], keys, [curse]]) };
-                    await Restore(basis with { Query = query, AncientEditor = saved }, "ancient", locale);
-                    var modeButton = Find<Button>(ancient, mode < 0 ? "NeowOffersBasic" : "NeowOffersRelation" + mode);
+                    await Restore(basis with { Query = query, AncientEditor = saved }, "research", locale);
+                    if (mode == -1)
+                    {
+                        Check(Find<Control>(frame, "SavedDeadSeedResearch").IsVisibleInTree() && !ancient.IsVisibleInTree(),
+                            "saved research opens as a summary by default");
+                        // Exercise the retained editors separately, without changing player defaults.
+                        store.SetShowDeadSeedResearch(true);
+                        frame.RefreshResearchVisibility();
+                        Find<Button>(frame, "DeadSeedResearchNeow").EmitSignal(BaseButton.SignalName.Pressed);
+                        await Frames();
+                    }
+                    // Legacy basic offers share the first relation's control.
+                    var modeButton = Find<Button>(ancient, "NeowOffersRelation" + Math.Max(0, mode));
                     await Reveal(ancient, modeButton);
                     var controls = Nodes(ancient).OfType<Control>().Where(control =>
                         control.Name.ToString().StartsWith("NeowOffer", StringComparison.Ordinal)).ToArray();
@@ -136,7 +155,7 @@ internal static partial class UiSurfaceChecks
                     await Capture("semantic-a-" + (mode < 0 ? "basic" : mode) + "-" + suffix, ancient);
                 }
                 var empty = SearchQuery.Empty with { NeowOfferWhitelist = new([]) };
-                await Restore(basis with { Query = empty }, "ancient", locale);
+                await Restore(basis with { Query = empty }, "research", locale);
                 Check(frame.CaptureDraft().Query.NeowOfferWhitelist is { AllowedKeys.Count: 0 }, "mounted empty whitelist remains authored");
                 await Capture("semantic-a-empty-" + suffix, ancient);
 
@@ -157,12 +176,14 @@ internal static partial class UiSurfaceChecks
                 await Restore(basis, "boss", locale);
                 var catalog = Field<BossMapSearchUiCatalog>(Field<object>(maps, "_draft"), "Catalog");
                 var variant = catalog.Sections.Single(section => section.Act == 1).Variants.First();
-                foreach (var kind in Enum.GetValues<EncounterQueueKind>())
+                foreach (var kind in new[] { EncounterQueueKind.Weak, EncounterQueueKind.Strong, EncounterQueueKind.Elite })
                 {
                     var allowed = variant.EncounterPools[kind].Take(2).ToArray();
                     Check(allowed.Length > 0, "native encounter catalog " + kind);
                     var queue = new EncounterQueueSearchCondition(1, kind, SearchSequenceRangeMode.FirstN, 2, allowed) { VariantKey = variant.ActKey };
-                    await Restore(basis with { Query = SearchQuery.Empty with { EncounterQueues = [queue] } }, "boss", locale);
+                    await Restore(basis with { Query = SearchQuery.Empty with { EncounterQueues = [queue] } }, "research", locale);
+                    Find<Button>(frame, "DeadSeedResearchEncounters").EmitSignal(BaseButton.SignalName.Pressed);
+                    await Frames();
                     var count = Nodes(maps).OfType<SpinBox>().Single();
                     await Reveal(maps, count);
                     Fit(maps, Nodes(count.GetParent()).OfType<Control>().Where(control => control is BaseButton or SpinBox), "encounter " + kind + " " + suffix);
@@ -170,6 +191,7 @@ internal static partial class UiSurfaceChecks
                     await Capture("semantic-w-" + kind + "-" + suffix, maps);
                 }
 
+                store.SetShowDeadSeedResearch(false);
                 await Restore(basis with { Query = SearchQuery.Empty with { FirstActUnknownMonsterPrefixCount = 3 } }, "map", locale);
                 var mapPrefix = Find<OptionButton>(maps, "MapUnknownRoomPrefix");
                 Check(mapPrefix.Selected == 6, "map reads shared monster prefix");

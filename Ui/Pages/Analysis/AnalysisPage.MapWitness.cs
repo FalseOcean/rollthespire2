@@ -1,7 +1,10 @@
 using Godot;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Core.Prediction;
+using RolltheSpire2.Core.Prediction.Maps;
+using RolltheSpire2.Infrastructure.Diagnostics;
 using RolltheSpire2.Ui.Persistence;
+using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Ui.Pages.Analysis;
 
@@ -74,5 +77,74 @@ internal sealed partial class AnalysisPage
         _mapWitnessSource = source;
         _workbenchRoot!.Hide();
         _mapWorkspace.OpenResultWitness(act, LastFacts.CanonicalSeed, _uiText, opener, witnesses);
+    }
+
+    private async void AdoptMapWitness(MapPrediction witnessMap, IReadOnlyList<MapPosition> path)
+    {
+        int act = witnessMap.ActIndex + 1;
+        var request = _mapWitnessRequest;
+        if (request is null || !ReferenceEquals(LastRequest, request) || MapWitnessForAct(act).Witness is null)
+            return;
+
+        var actKey = OverviewActKey(act);
+        if (_liveRunPremises is not null || _liveRouteKey is not null ||
+            request.Authority.ProfileId != Compatibility.RuntimeProfileId.Beta111 || !actKey.IsValid)
+        {
+            _mapWorkspace.SetAdoptionStatus("ui1.map.witness.no_editable_map");
+            return;
+        }
+        CancelMapLoad();
+        using var cancel = new CancellationTokenSource();
+        _mapLoad = cancel;
+        _mapWorkspace.SetAdoptionStatus("ui1.map.loading", pending: true);
+        bool CanApply() => !cancel.IsCancellationRequested && IsInstanceValid(_mapWorkspace) &&
+            _mapWorkspace.IsInsideTree() && _mapWorkspace.IsVisibleInTree() && _mapWorkspace.SelectedAct == act &&
+            ReferenceEquals(_mapWorkspace.PreviewRoute, path) && ReferenceEquals(LastRequest, request) &&
+            ReferenceEquals(_mapWitnessRequest, request) && _liveRunPremises is null && _liveRouteKey is null;
+        try
+        {
+            // Reuse Analysis's map, including its current variant and actual
+            // room types. Closing the witness cancels the adoption, not a
+            // reusable overview map computation.
+            var overview = GetOverviewMap(act, actKey, (_overviewLifetime ??= new CancellationTokenSource()).Token);
+            var map = await overview.WaitAsync(cancel.Token);
+            if (!CanApply()) return;
+            if (!ReferenceEquals(_overviewMaps.GetValueOrDefault(act), overview) || map.Act != actKey ||
+                !MapRouteWitnessProjection.MatchesPlanningMap(witnessMap, map))
+            {
+                _mapWorkspace.SetAdoptionStatus("ui1.map.witness.different_map");
+                return;
+            }
+            if (!new MapRouteSet(map).IsLegal(path))
+            {
+                _mapWorkspace.SetAdoptionStatus("ui1.map.witness.requires_travel");
+                return;
+            }
+
+            // An Act opened inside the witness panel need not have loaded its
+            // saved planning route yet. Load it before recording undo.
+            RestoreDrawnRoute(map);
+            // Even identical coordinates may come from a drawing without a map
+            // fingerprint. Save the verified graph, keeping undo tied to path changes.
+            ChangeOverviewRoute(act, () =>
+            {
+                var previous = _overviewRoutes.GetValueOrDefault(act);
+                _overviewRoutes[act] = new MapRouteCommitment(map, path);
+                if (previous is null || !previous.Coordinates.SequenceEqual(path))
+                    _overviewRouteMetrics.Remove(act);
+            });
+            _mapWorkspace.Close();
+            OpenActOverview(act);
+            OpenReport();
+            _wbTabs[act - 1].GrabFocus();
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            RuntimeIssueLedger.Current.Record(ex, "MapWitnessAdoptionFailed", nameof(AnalysisPage),
+                "AdoptMapWitness", "ui1.map.witness.no_editable_map", correlationId: $"seed={witnessMap.Seed};act={act}");
+            if (CanApply()) _mapWorkspace.SetAdoptionStatus("ui1.map.witness.no_editable_map");
+        }
+        finally { if (ReferenceEquals(_mapLoad, cancel)) _mapLoad = null; }
     }
 }

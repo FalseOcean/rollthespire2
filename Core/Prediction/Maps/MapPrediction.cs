@@ -10,6 +10,12 @@ internal sealed record MapPrediction(string Seed, ModelKey Act, int ActIndex, in
     IReadOnlyList<MapPredictionPoint> Points, int RngCalls)
 {
     public string ObservationLayer => "StandardActMap/pre-hook";
+
+    // RunManager.GenerateMap changes only the first point after constructing
+    // the graph. Starting rooms never participate in a route condition.
+    internal MapPrediction WithStartingRoom(bool startedWithNeow) => startedWithNeow || ActIndex != 0 ? this :
+        this with { Points = Points.Select(p => p.Position.Row == 0 && p.Type == MapPointType.Ancient
+            ? p with { Type = MapPointType.Monster } : p).ToArray() };
 }
 
 /// <summary>On-demand standard map domain. No live RunState, Search or UI dependencies.</summary>
@@ -22,13 +28,8 @@ internal static class Beta111MapPredictor
         if (profile != RuntimeProfileId.Beta111 || players < 1)
             throw new NotSupportedException("Map preview requires Beta111 standard maps and a valid party size.");
         if (ascension is < 0 or > 10) throw new ArgumentOutOfRangeException(nameof(ascension));
-        if (act.Category != "ACT") throw new NotSupportedException("Unsupported Act identity: " + act);
-        var kind = act.Entry switch
-        {
-            "OVERGROWTH" => ActKind.Overgrowth, "UNDERDOCKS" => ActKind.Underdocks,
-            "HIVE" => ActKind.Hive, "GLORY" => ActKind.Glory,
-            _ => throw new NotSupportedException("Unsupported standard Act: " + act.Entry)
-        };
+        var kind = StandardMapLayout.Kind(act, actIndex + 1) ??
+            throw new NotSupportedException("Unsupported standard Act: " + act);
         var context = new ActContext(kind, actIndex, IsMultiplayer: players > 1, HasSwarmingElites: ascension >= 1,
             HasSecondBoss: secondBoss, RngSemantics: rngSemantics);
         var generated = Beta111StandardMapGenerator.GenerateStandardMap(seed, context, token);

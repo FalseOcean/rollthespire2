@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Text.RegularExpressions;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Ui.Tooltips;
@@ -14,14 +13,6 @@ namespace RolltheSpire2.Infrastructure.ContentNames;
 /// </summary>
 internal sealed class RuntimeRelicTooltipResolver : IRelicTooltipResolver
 {
-    private static readonly Regex ImageTag = new(
-        @"\[img(?:=[^\]]*)?\].*?\[/img\]",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
-
-    private static readonly Regex AnyBbCodeTag = new(
-        @"\[(?:/?)[a-z][^\]]*\]",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-
     private readonly RuntimeContentModels? _models;
     private readonly Type? _relicModelType;
     private readonly PropertyInfo? _hoverTipProperty;
@@ -90,14 +81,14 @@ internal sealed class RuntimeRelicTooltipResolver : IRelicTooltipResolver
             string? runtimeDescription = _hoverTipDescriptionProperty.GetValue(hoverTip) as string;
             if (!string.IsNullOrWhiteSpace(runtimeTitle))
             {
-                string plainTitle = ToPlainText(runtimeTitle).Trim();
+                string plainTitle = ItemRules.Plain(runtimeTitle);
                 if (plainTitle.Length > 0)
                 {
                     title = plainTitle;
                 }
             }
 
-            string description = ToPlainText(runtimeDescription ?? string.Empty).Trim();
+            string description = ItemRules.Plain(runtimeDescription ?? string.Empty, out var icons, Godot.TranslationServer.GetLocale());
             return new RelicTooltipSnapshot(
                 relicKey,
                 title,
@@ -105,7 +96,7 @@ internal sealed class RuntimeRelicTooltipResolver : IRelicTooltipResolver
                 description.Length > 0,
                 description.Length > 0
                     ? "RuntimeRelicTooltipHoverTipResolved"
-                    : "RuntimeRelicTooltipDescriptionEmpty");
+                    : "RuntimeRelicTooltipDescriptionEmpty") { Icons = icons };
         }
         catch (Exception ex)
         {
@@ -115,18 +106,4 @@ internal sealed class RuntimeRelicTooltipResolver : IRelicTooltipResolver
 
     private static RelicTooltipSnapshot Missing(ModelKey key, string title, string evidence) =>
         new(key, title, string.Empty, false, evidence);
-
-    private static string ToPlainText(string value)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return string.Empty;
-        }
-
-        string text = ImageTag.Replace(value, string.Empty);
-        text = AnyBbCodeTag.Replace(text, string.Empty);
-        text = text.Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Replace('\r', '\n');
-        return text;
-    }
 }

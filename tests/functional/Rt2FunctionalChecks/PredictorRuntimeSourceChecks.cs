@@ -316,7 +316,8 @@ internal static class PredictorRuntimeSourceChecks
         Check(full.SupportEvidence.Discovery.Source == RequestFactSource.ExplicitRequest &&
             full.SupportEvidence.Discovery.Acts.SequenceEqual(template.DiscoveredActs),
             "Explicit discovery must retain the exact supplied snapshot");
-        var partialUnlocks = new UnlockState(Vanilla111EpochBaseline.EpochIds.Remove("EVENT3_EPOCH"), [], 1);
+        // Preserve every other unlock in the loaded version, including newer characters.
+        var partialUnlocks = new UnlockState(template.RevealedEpochs.Remove("EVENT3_EPOCH"), [], 1);
         var partial = Capture(partialUnlocks, []);
         Check(partial.SupportEvidence.Unlock.Source == RequestFactSource.ExplicitRequest &&
             !partial.SupportEvidence.Unlock.RevealedEpochs.Contains("EVENT3_EPOCH") &&

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using RolltheSpire2.Compatibility;
 
 namespace RolltheSpire2.Core.PredictorRuntime;
 
@@ -140,6 +141,21 @@ internal sealed partial class PredictorRun
         ((key, branch, card.Key.Entry) == ("SELF_HELP_BOOK", "READ_PASSAGE", "MAD_SCIENCE")
             ? PredictorDeckUncertainFact.Other : PredictorDeckUncertainFact.None);
 
+    private static ImmutableArray<PredictorCombatPendingCause> RouteEventCardHookCauses(PredictorRun run,
+        RouteDeckRead read, List<RouteDependency> dependencies)
+    {
+        if (read.Scope != PredictorDeckProjectionScope.Transformable)
+            return CausesFor(dependencies, PredictorCombatDomain.Relics);
+        // AddReplacement runs the ordered deck-add listeners. Book reads its
+        // counter. Only legacy Bing Bong consults a per-card skip set; modern
+        // clones carry their own source. Lizard Tail charges affect neither.
+        var causes = RouteRelicIdentityCauses(dependencies)
+            .AddRange(RouteRelicStateCauses(run, dependencies, "BOOK_OF_FIVE_RINGS"));
+        if (RuntimeProfilePolicies.RetainsDeckCopyExclusions(run.Context.VersionResolution.SemanticProfileId))
+            causes = causes.AddRange(RouteRelicStateCauses(run, dependencies, "BING_BONG"));
+        return PredictorRouteCauseEvidence.Normalize(causes);
+    }
+
     private static ImmutableArray<PredictorCombatPendingCause> RouteEventPickerReadCauses(PredictorRun run,
         string key, string branch, List<RouteDependency> dependencies, HashSet<long> knownInstanceIds)
     {
@@ -156,7 +172,6 @@ internal sealed partial class PredictorRun
             run.Working.Card(id).Key, run.Working.Card(id).FloorAdded)), dependencies, knownInstanceIds,
             read.Scope, read.Execution);
         return read.AddsCards || picker.Candidates.Any(id => run.Working.Card(id).Key.Entry == "SPOILS_MAP")
-            ? PredictorRouteCauseEvidence.Normalize(targets.AddRange(
-            CausesFor(dependencies, PredictorCombatDomain.Relics))) : targets;
+            ? PredictorRouteCauseEvidence.Normalize(targets.AddRange(RouteEventCardHookCauses(run, read, dependencies))) : targets;
     }
 }

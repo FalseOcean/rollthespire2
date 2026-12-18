@@ -14,13 +14,12 @@ internal sealed partial class PredictorRun
         return applyStartingPoint ? ApplyStartingPoint(map) : map;
     }
 
-    private MapPrediction ApplyStartingPoint(MapPrediction map) => Working.StartedWithNeow || map.ActIndex != 0 ? map :
-        map with { Points = map.Points.Select(p => p.Type == MapPointType.Ancient
-            ? p with { Type = MapPointType.Monster } : p).ToArray() };
+    private MapPrediction ApplyStartingPoint(MapPrediction map) => map.WithStartingRoom(Working.StartedWithNeow);
 
     private MapPrediction GenerateModifiedMap(int act, CancellationToken token)
     {
         var source = Working.Acts.Single(a => a.Act == act);
+        if (source.MapRuleUnavailable) throw new NotSupportedException("StandardMap.ActLayoutUnknown:" + source.Key);
         return PredictorMapProjection.Generate(Context.Seed, source.Key, act - 1, Context.Ascension, 1,
             source.Bosses.Length > 1,
             Working.Relics.Any(r => !r.Melted && r.Key.Entry == "GOLDEN_COMPASS" && r.GoldenPathAct == act - 1),
@@ -55,9 +54,6 @@ internal sealed partial class PredictorRun
         bool valid = relic.FurCoatCoordsSet && relic.FurCoatQuestCoords.All(coord =>
             map.Points.Any(p => p.Position == coord && p.Type is MapPointType.Monster or MapPointType.Elite));
         if (valid) return;
-        ulong rootSeed = Context.RuntimeProfile.ComputeRootSeed(Context.Seed);
-        ulong hash = XxHash64.HashUtf8("FUR_COAT", 0UL);
-        var rng = new Xoshiro256StarStar(unchecked(rootSeed + (ulong)(Context.Operation?.PlayerSlot ?? 0) + hash));
         var occupied = Working.Relics.Where((other, otherIndex) => otherIndex != index &&
             other.FurCoatAct == act - 1 && other.FurCoatCoordsSet && (freshMap ? !other.Melted : true))
             .SelectMany(other => other.FurCoatQuestCoords).ToHashSet();
@@ -65,9 +61,17 @@ internal sealed partial class PredictorRun
                 !occupied.Contains(p.Position))
             .OrderBy(p => p.Position.Column).ThenBy(p => p.Position.Row)
             .Select(p => p.Position).ToList();
-        rng.UnstableShuffle(candidates, Context.VersionResolution.SemanticProfileId);
+        ShuffleFurCoat(candidates, Context.RuntimeProfile.ComputeRootSeed(Context.Seed),
+            Context.Operation?.PlayerSlot ?? 0, Context.VersionResolution.SemanticProfileId);
         Working = Working with { Relics = Working.Relics.SetItem(index, relic with
         { FurCoatCoordsSet = true, FurCoatQuestCoords = candidates.Take(8).ToImmutableArray() }) };
+    }
+
+    internal static void ShuffleFurCoat<T>(List<T> candidates, ulong rootSeed, int slot, RngSemanticProfileId profile)
+    {
+        ulong hash = XxHash64.HashUtf8("FUR_COAT", 0UL);
+        var rng = new Xoshiro256StarStar(unchecked(rootSeed + (ulong)slot + hash));
+        rng.UnstableShuffle(candidates, profile);
     }
 
     internal bool IsFurCoatMarkedCombat(int act, MapPosition point) => Working.Relics.Any(r =>
@@ -119,21 +123,28 @@ internal sealed partial class PredictorRun
         if (previous is not { } from) return map.Points.Any(p => p.Position == target && p.Position.Row == 0);
         var prior = map.Points.Single(p => p.Position == from);
         if (prior.Children.Contains(target)) return true;
-        bool free = Working.Relics.Any(r => !r.Melted && r.Key.Entry == "WINGED_BOOTS" && r.TimesUsed < 3) ||
-            Context.HasRunModifier("FLIGHT");
+        bool free = WingedBootsUsesLeft() > 0 || Context.HasRunModifier("FLIGHT");
         return free && target.Row == from.Row + 1 && map.Points.Any(p => p.Position == target);
     }
 
+    private int WingedBootsUsesLeft() => Working.Relics.Where(r => !r.Melted && r.Key.Entry == "WINGED_BOOTS")
+        .Select(r => Math.Clamp(3 - r.TimesUsed, 0, 3)).DefaultIfEmpty(0).Max();
+
     internal bool IsLegalRoute(MapPrediction map, IReadOnlyList<MapPosition> points,
-        IReadOnlyList<MapPosition> alreadyVisitedPrefix, bool requireBoss = true)
+        IReadOnlyList<MapPosition> alreadyVisitedPrefix, bool requireBoss = true) =>
+        IsRouteShapeValid(map, points, alreadyVisitedPrefix, requireBoss,
+            Context.HasRunModifier("FLIGHT") ? null : WingedBootsUsesLeft());
+
+    private static bool IsRouteShapeValid(MapPrediction map, IReadOnlyList<MapPosition> points,
+        IReadOnlyList<MapPosition> alreadyVisitedPrefix, bool requireBoss, int? nonEdgeBudget = null)
     {
+        int lastVisitedIndex = -1;
         if (points.Count < (requireBoss ? 2 : 1) || map.Points.Count(p => p.Position.Row == 0) != 1 ||
             points[0] != map.Points.Single(p => p.Position.Row == 0).Position ||
             requireBoss && !map.Points.Any(p => p.Position == points[^1] && p.Type == MapPointType.Boss && p.Children.Count == 0) ||
             points.Count < alreadyVisitedPrefix.Count) return false;
         // A generated replacement map can retain only some visited coordinates.
         // Those coordinates remain fixed; missing historical rows are not replayed.
-        int lastVisitedIndex = -1;
         foreach (var visited in alreadyVisitedPrefix)
         {
             int index = -1;
@@ -142,17 +153,16 @@ internal sealed partial class PredictorRun
             if (index < 0) return false;
             lastVisitedIndex = index;
         }
-        int usesLeft = Working.Relics.Where(r => !r.Melted && r.Key.Entry == "WINGED_BOOTS")
-            .Select(r => Math.Max(0, 3 - r.TimesUsed)).DefaultIfEmpty(0).Max();
-        bool flight = Context.HasRunModifier("FLIGHT");
         for (int i = Math.Max(1, lastVisitedIndex + 1); i < points.Count; i++)
         {
             var previous = map.Points.FirstOrDefault(p => p.Position == points[i - 1]);
             var target = map.Points.FirstOrDefault(p => p.Position == points[i]);
             if (previous == null || target == null || target.Position.Row != previous.Position.Row + 1) return false;
-            if (previous.Children.Contains(target.Position)) continue;
-            if (flight) continue;
-            if (usesLeft-- <= 0) return false;
+            if (nonEdgeBudget is { } remaining && !previous.Children.Contains(target.Position))
+            {
+                if (remaining == 0) return false;
+                nonEdgeBudget = remaining - 1;
+            }
         }
         return true;
     }

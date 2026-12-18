@@ -2,6 +2,8 @@ using Godot;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Ui.Theme;
 
+using RolltheSpire2.Ui.Tooltips;
+
 namespace RolltheSpire2.Ui.Components;
 
 internal sealed partial class PrecisionBadge : PanelContainer
@@ -42,7 +44,7 @@ internal sealed partial class PrecisionBadge : PanelContainer
         MainPanelTheme.SetMargins(box, compact ? 6f : 8f, 3f, compact ? 6f : 8f, 3f);
         AddThemeStyleboxOverride("panel", box);
         _label.AddThemeColorOverride("font_color", color);
-        TooltipText = $"{dimension}: {value}";
+        UiTooltip.Set(this, $"{dimension}: {value}");
     }
 
     private static string Symbol(PredictionPrecision precision, bool notMigrated) => notMigrated

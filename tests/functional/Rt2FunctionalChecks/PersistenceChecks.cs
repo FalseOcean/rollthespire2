@@ -1,9 +1,13 @@
+using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Workspace;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Authority.Runtime;
+using RolltheSpire2.Core.Effects.Snapshots;
+using RolltheSpire2.Core.Neow;
+using RolltheSpire2.Core.World.Beta109;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Diagnostics;
@@ -123,9 +127,25 @@ internal static class PersistenceChecks
                 store.InDisplayRange(RecordDisplayRange.All, saved, null), "A recorded rule change on the same game patch remains historical");
             Check(store.InDisplayRange(RecordDisplayRange.SameRules, null, "0.113.0") &&
                 store.InDisplayRange(RecordDisplayRange.SameRules, null, "0.114.0") &&
-                !store.InDisplayRange(RecordDisplayRange.SameRules, null, "0.111.1") &&
-                !store.InDisplayRange(RecordDisplayRange.SameRules, null, "0.115.0"),
-                "0.114 shows the 0.113-0.114 rule group");
+                store.InDisplayRange(RecordDisplayRange.SameRules, null, "0.115.0") &&
+                !store.InDisplayRange(RecordDisplayRange.SameRules, null, "0.111.1"),
+                "0.114 sees all releases using the 0.113 archive rules");
+            var upgraded = now.Snapshot();
+            upgraded.GameVersionIdentity = "0.115.0";
+            upgraded.RngRuleIdentity = SearchEnvironmentIdentity.RngRuleIdentity(RuntimeVersionCompatibility.Resolve(upgraded.GameVersionIdentity));
+            foreach (string earlier in new[] { "0.113.0", "0.113.1", "0.114.0" })
+            {
+                var recorded = now.Snapshot();
+                recorded.GameVersionIdentity = earlier;
+                recorded.RngRuleIdentity = SearchEnvironmentIdentity.RngRuleIdentity(RuntimeVersionCompatibility.Resolve(earlier));
+                Check(RecordDisplayEnvironment.Includes(RecordDisplayRange.SameRules, upgraded, recorded, null) &&
+                    RecordDisplayEnvironment.Includes(RecordDisplayRange.SameRules, upgraded, null, earlier) &&
+                    !RecordDisplayEnvironment.Includes(RecordDisplayRange.Current, upgraded, recorded, null),
+                    $"0.115 shows {earlier} under current rules and keeps the recorded environment distinct");
+            }
+            Check(!RecordDisplayEnvironment.Includes(RecordDisplayRange.SameRules, upgraded, null, "0.116.0") &&
+                RecordDisplayEnvironment.Includes(RecordDisplayRange.All, upgraded, null, "0.116.0"),
+                "Provisional reuse on a newer version does not establish shared archive rules");
             Check(!store.InDisplayRange(RecordDisplayRange.Current, null, "0.114.0") &&
                 !store.InDisplayRange(RecordDisplayRange.SameRules, null, null) &&
                 store.InDisplayRange(RecordDisplayRange.All, null, null), "Missing old evidence remains accessible");
@@ -244,6 +264,7 @@ internal static class PersistenceChecks
             ironclad.StartingDeck = [firstCard, secondCard, firstCard];
             Check(startingDecks[1].OrderedDeck.Select(c => c.CardKey).SequenceEqual([firstCard.Id, secondCard.Id, firstCard.Id]),
                 "Captured starting deck evidence does not retain mutable game-model collections");
+            CheckStartingRelicEnvironment(ironclad, silent, runtime, original, RecaptureDecks, Check);
             var missingDeck = SearchEnvironmentSignatureBuilder.FromCapturedInputs("0.111.0", runtime, effect, world, unlocks,
                 startingDecks: startingDecks.Take(1).ToArray());
             Check(!missingDeck.CaptureComplete && RecordDisplayEnvironment.HaveSameDomains(original, missingDeck) &&
@@ -319,6 +340,42 @@ internal static class PersistenceChecks
             Check(store.EnvironmentResetOccurred && store.EnvironmentResetReason.Contains("CardCatalogChanged", StringComparison.Ordinal) &&
                 store.Workspace.QueryHistory.Single(q => q.Id == historical.Id).EnvironmentSignature is null,
                 "A genuine content change explains invalidation while preserving unknown historical evidence");
+        });
+
+        Case("extension-catalog-environment", directory => CheckExtensionEnvironment(directory, Check));
+
+        Case("declared-languages", directory =>
+        {
+            Check(UiLanguages.Resolve("", "zh_Hant_TW") == "zh" && UiLanguages.Resolve("en", "zh_CN") == "en" &&
+                UiLanguages.Resolve(null, "und") == "en" && UiLanguages.Preference("../bad") == "", "Preference and game locale");
+            foreach (var entry in UiLanguages.All)
+            {
+                var tag = entry.Locale.Replace('-', '_');
+                Check(UiLanguages.Resolve(null, tag) == entry.Code && UiLanguages.Resolve(entry.Code, "und") == entry.Code,
+                    "Game locale and persisted code resolve to " + entry.Code);
+                var ui = JsonUiTextProvider.CreateUi13(tag);
+                Check(ui.LanguageCode == entry.Code && JsonUiTextProvider.Create(tag).LanguageCode == entry.Code &&
+                    JsonUiTextProvider.CreatePredictorUi13(tag).LanguageCode == entry.Code &&
+                    DeveloperNotesDocumentProvider.ResolveBundledLocale(tag) == entry.Locale, "All readers use the declaration");
+                Check(ui.Get("collection.collection_name").Length > 0 &&
+                    ui.Format("operation.hextech.restore", "①").Contains("①") &&
+                    RolltheSpire2.Ui.Pages.Search.QueryWorkbenchFrame.CompactNumber(1250, tag).Contains(
+                        1.25.ToString("0.##", System.Globalization.CultureInfo.GetCultureInfo(entry.Locale))),
+                    "Localized controls, route arguments and decimal separators");
+                foreach (var group in new[] { "rt2_ui_legacy", "rt2_ui_v13" })
+                {
+                    var english = JsonLocalizationCatalog.Load(group, "en");
+                    var translated = JsonLocalizationCatalog.Load(group, entry.Code);
+                    foreach (var pair in translated)
+                    {
+                        if (string.IsNullOrWhiteSpace(pair.Value)) continue;
+                        if (!english.TryGetValue(pair.Key, out var source)) throw new InvalidDataException(pair.Key);
+                        var format = System.Text.CompositeFormat.Parse(pair.Value);
+                        if (format.MinimumArgumentCount != System.Text.CompositeFormat.Parse(source).MinimumArgumentCount)
+                            throw new InvalidDataException($"{entry.Code}/{group}/{pair.Key}");
+                    }
+                }
+            }
         });
 
         Case("bundled-text-resources", directory =>
@@ -422,7 +479,7 @@ internal static class PersistenceChecks
             var source = presets[0];
             var missingDescription = source with { BuiltInDescription = new() { Zh = source.Description, En = "  " } };
             Check(missingDescription.TitleFor("en") == source.TitleFor("en") && missingDescription.DescriptionFor("en") == source.Description &&
-                source.TitleFor("unknown") == source.Title, "Fallbacks are per field and unknown languages use Chinese");
+                source.TitleFor("unknown") == source.TitleFor("en"), "Fallbacks are per field and unknown languages use English");
 
             var saved = store.Presets.SaveUserPresetFromExisting(source.Title, source.Description, source.VisualIcons, source);
             Check(saved.Source == SearchPresetSource.User && saved.TitleFor("en") == source.Title && saved.DescriptionFor("en") == source.Description,
@@ -551,6 +608,23 @@ internal static class PersistenceChecks
             var legacy = JsonSerializer.Deserialize<PersistedSearchResult>("{\"Seed\":\"000000000009\",\"IsUnverified\":false}", Json)!;
             Check(!legacy.IsUnverified && legacy.SupportScope is null && legacy.SupportScopeState == RequestSupportScopeState.Unknown,
                 "Old model-confirmed rows without scope evidence remain scope-unknown");
+        });
+
+        Case("result-batch-repeated-seeds", _ =>
+        {
+            var first = new PersistedSearchResult { Seed = "000000000002", QueryFingerprint = "first" };
+            var second = new PersistedSearchResult { Seed = first.Seed, QueryFingerprint = "second" };
+            var other = new PersistedSearchResult { Seed = "000000000003" };
+            var replacement = new PersistedSearchResult { Seed = first.Seed, QueryFingerprint = "replacement" };
+            var batch = new SearchResultBatch("batch", "record", null, null, [first, second, other]);
+            batch.Accumulate(replacement);
+            Check(batch.Results.SequenceEqual([second, other, replacement]) &&
+                ReferenceEquals(batch.FindResult(first.Seed), second),
+                "Repeated seeds already present in a saved batch retain first-observation lookup and order");
+            var ordinary = new SearchResultBatch("batch", "record", null, null, [first, other]);
+            ordinary.Accumulate(new() { Seed = first.Seed, IsUnverified = true });
+            Check(ordinary.Results.SequenceEqual([other, first]) && ReferenceEquals(ordinary.FindResult(first.Seed), first),
+                "A repeated unchecked delivery returns the retained confirmed row to the end");
         });
 
         Case("query-history-merge-quota-preset", directory =>
@@ -971,12 +1045,14 @@ internal static class PersistenceChecks
             string state = Path.Combine(directory, "RolltheSpire2", "state");
             Directory.CreateDirectory(state);
             string path = Path.Combine(state, "user_preferences.json");
-            File.WriteAllText(path, "{\"EnableGpuPowerDiagnostics\":true,\"UseCompatibleSeedHash\":true}");
+            File.WriteAllText(path, "{\"EnableGpuPowerDiagnostics\":true,\"UseCompatibleSeedHash\":true,\"Language\":\"en\"}");
             var store = Workspace(directory);
-            Check(store.Preferences.UseCompatibleSeedHash, "Retired GPU power preference does not block loading related settings");
+            Check(!store.Preferences.UseCompatibleSeedHash && store.Preferences.Language == "en",
+                "Legacy power and hash switches leave the language intact and hash selection automatic");
             store.SetSkipExactValidation(true);
             var reopened = Workspace(directory).Preferences;
-            Check(reopened.UseCompatibleSeedHash && reopened.SkipExactValidation, "Search preferences survive rewriting a legacy document");
+            Check(!reopened.UseCompatibleSeedHash && !reopened.SkipExactValidation && reopened.Language == "en",
+                "Reopening a rewritten legacy document cannot bypass validation or override automatic hashing");
             using var saved = JsonDocument.Parse(File.ReadAllText(path));
             Check(!saved.RootElement.EnumerateObject().Any(property => property.Name.Equals("EnableGpuPowerDiagnostics", StringComparison.OrdinalIgnoreCase)),
                 "Rewritten preferences omit the retired GPU power selection");
@@ -1148,8 +1224,8 @@ internal static class PersistenceChecks
                     "Only old Appearance is removed; every other JSON value survives: " + scheme);
                 Check(store.Preferences.OperationPredictionEnabled && !store.Preferences.MapPredictionEnabled &&
                     store.Preferences.ShowInRunPredictionEntry && !store.Preferences.ShowInRunConsole &&
-                    store.Preferences.FontChoice == "game-sans" && store.Preferences.SkipExactValidation,
-                    "Explicit switches and unrelated settings survive appearance retirement: " + scheme);
+                    store.Preferences.FontChoice == "game-sans" && !store.Preferences.SkipExactValidation,
+                    "Appearance migration retains active preferences and retires the validation bypass: " + scheme);
                 string once = File.ReadAllText(path);
                 _ = Workspace(userRoot);
                 Check(File.ReadAllText(path) == once, "Appearance migration is idempotent: " + scheme);
@@ -1561,8 +1637,8 @@ internal static class PersistenceChecks
                 "Overlapping independent scans survive reopen separately");
             run = Start(123);
             Checkpoint(run, 123, 128, SearchRunState.Completed);
-            Check(run.History!.Id == latest.Id && run.History.SeedCoverage is { Count: 21 } joined && joined.Ranges.Count == 1,
-                "Choosing the actual next position extends the original record");
+            Check(run.History!.Id != latest.Id && run.History.SeedCoverage?.Count == 5 && latest.SeedCoverage?.Count == 16,
+                "Explicit starts are independent even when they equal the next position");
         });
 
         Case("treasure-claim-rule-history-and-frontier", directory =>
@@ -1613,13 +1689,13 @@ internal static class PersistenceChecks
 
             store = Workspace(directory);
             var firstStart = store.ResolveSearchStart(first, Plan(first, store.CurrentNextCursorSeed));
-            Check(firstStart.Continuation?.NextOrdinal == 21 && firstStart.Plan.CanonicalStartSeed == Beta110SeedCodec.FormatOrdinal(21),
-                "The first-only window still resumes its own frontier");
+            Check(firstStart.Continuation is null && firstStart.InitialContinuation?.NextOrdinal == 21 && firstStart.Plan.CanonicalStartSeed == Beta110SeedCodec.FormatOrdinal(21),
+                "A completed record without obligations supplies no recovery state");
             var redo = store.PrepareSearchStart(second, Plan(second, store.CurrentNextCursorSeed), null);
             var resolution = redo.Batch.Start!.Resolution;
-            Check(resolution is { Continuation: null, ExplicitOriginChangeId.Length: 0, InitialContinuation.NextOrdinal: 3 } &&
-                resolution.Plan.CanonicalStartSeed == origin && !SearchContinuationIdentity.Matches(oldFrontier, resolution.Plan, SearchContinuationIdentity.For(resolution.Plan)),
-                "An old second-chest frontier is incompatible and the corrected scan starts at the persistent origin");
+            Check(resolution is { Continuation: null, ExplicitOriginChangeId.Length: 0, InitialContinuation.NextOrdinal: 21 } &&
+                resolution.Plan.CanonicalStartSeed == store.CurrentNextCursorSeed && !SearchContinuationIdentity.Matches(oldFrontier, resolution.Plan, SearchContinuationIdentity.For(resolution.Plan)),
+                "An old second-chest frontier is incompatible and the corrected scan starts at the global position");
             var history = store.Workspace.QueryHistory.Single(entry => entry.Id == old.History.Id);
             Check(redo.History?.Id != history.Id && redo.History?.QueryKey == history.QueryKey && redo.Batch.Results.Count == 0 &&
                 store.ResultCountForQuery(second) == 0 && history.Results.Single().EffectiveValidationDisposition == SearchDisposition.Match &&
@@ -1629,7 +1705,7 @@ internal static class PersistenceChecks
             store.BindPreparedResultWorkspace(redo);
             store.FlushAll();
             store = Workspace(directory);
-            Check(store.ContinuationFor(second, secondPlan)?.NextOrdinal == 3,
+            Check(store.ContinuationFor(second, secondPlan)?.NextOrdinal == 21,
                 "Cancellation before the first new checkpoint can resume the corrected entrance");
             store.SaveCheckpoint(progress with { MatchCount = 0 }, resolution.InitialContinuation! with { NextOrdinal = 8 }, 8);
             store.FlushAll();
@@ -1677,11 +1753,11 @@ internal static class PersistenceChecks
                 "A same-game rules change preserves the old result and recovery record under historical authority");
             var first = store.PrepareSearchStart(unrelated, Plan(unrelated, store.CurrentNextCursorSeed), null);
             var firstStart = first.Batch.Start!.Resolution;
-            Check(firstStart.Continuation is null && firstStart.Plan.CanonicalStartSeed == origin && firstStart.CursorEntrance == 3,
-                "Even an unsaved query cannot reuse the previous RNG rules' global cursor");
+            Check(firstStart.Continuation is null && firstStart.Plan.CanonicalStartSeed == store.CurrentNextCursorSeed && firstStart.InitialContinuation?.NextOrdinal == 17,
+                "A rules change does not reset the shared seed position");
             store.BindPreparedResultWorkspace(first);
-            Check(store.CurrentNextCursorOrdinal == 3 && store.Cursor.RngRuleIdentity == corrected.RngRuleIdentity,
-                "The corrected cursor starts at the user's saved origin and adopts the selected rules");
+            Check(store.CurrentNextCursorOrdinal == 17 && store.Cursor.RngRuleIdentity == corrected.RngRuleIdentity,
+                "The cursor adopts the selected rules without rewinding");
             store.SaveCheckpoint(progress, firstStart.InitialContinuation! with { NextOrdinal = 31 }, 31);
             store.FlushAll();
 
@@ -1690,15 +1766,15 @@ internal static class PersistenceChecks
                 "Reload keeps the rules and completed global cursor together");
             var redo = store.PrepareSearchStart(previousQuery, Plan(previousQuery, store.CurrentNextCursorSeed), null);
             var redoStart = redo.Batch.Start!.Resolution;
-            Check(redoStart.Continuation is null && redoStart.Plan.CanonicalStartSeed == origin && redoStart.InitialContinuation?.NextOrdinal == 3 &&
+            Check(redoStart.Continuation is null && redoStart.Plan.CanonicalStartSeed == store.CurrentNextCursorSeed && redoStart.InitialContinuation?.NextOrdinal == 31 &&
                 redo.History?.Id != history.Id && redo.Batch.Results.Count == 0 && history.Results.Single().EffectiveValidationDisposition == SearchDisposition.Match &&
                 history.Continuation?.PendingCandidates.Single() == pending,
-                "The affected query scans from the origin with an empty result batch while its old result and pending cause remain available");
+                "The affected query scans from the shared cursor with an empty result batch while its old result and pending cause remain available");
             store.BindPreparedResultWorkspace(redo);
             store.FlushAll();
             store = Workspace(directory);
             var resume = store.ContinuationFor(previousQuery, Plan(previousQuery, store.CurrentNextCursorSeed));
-            Check(resume?.NextOrdinal == 3 && resume.PendingCandidates.Count == 0 && resume.PublishedOrdinals.Count == 0,
+            Check(resume?.NextOrdinal == 31 && resume.PendingCandidates.Count == 0 && resume.PublishedOrdinals.Count == 0,
                 "Cancellation before the first corrected checkpoint preserves its entrance without old ACKs or pending work");
         });
 
@@ -2834,10 +2910,32 @@ internal static class PersistenceChecks
     {
         public ModelKey Id { get; } = id;
         public StartingDeckCard[] StartingDeck { get; set; } = deck;
+        public ModelKey[] StartingRelics { get; set; } = [];
     }
     private sealed class MissingStartingDeckCharacter(ModelKey id)
     {
         public ModelKey Id { get; } = id;
+    }
+    private sealed class DynamicStarterCharacter(ModelKey id, StartingDeckCard[] deck)
+    {
+        public ModelKey Id { get; } = id;
+        public StartingDeckCard[] StartingDeck => deck;
+        public int Invocations { get; private set; }
+        public ModelKey[] StartingRelics { get { Invocations++; throw new InvalidOperationException("Unknown getter ran"); } }
+    }
+    private sealed class StoredStarterCharacter(ModelKey id, StartingDeckCard[] deck)
+    {
+        public ModelKey Id { get; } = id;
+        public StartingDeckCard[] StartingDeck { get; } = deck;
+        public IReadOnlyList<MegaCrit.Sts2.Core.Models.RelicModel> StartingRelics { get; set; } =
+            Array.Empty<MegaCrit.Sts2.Core.Models.RelicModel>();
+    }
+    private sealed class DynamicStarters : List<MegaCrit.Sts2.Core.Models.RelicModel>,
+        IReadOnlyList<MegaCrit.Sts2.Core.Models.RelicModel>
+    {
+        public int Invocations { get; private set; }
+        int IReadOnlyCollection<MegaCrit.Sts2.Core.Models.RelicModel>.Count
+        { get { Invocations++; throw new InvalidOperationException("Unknown collection read"); } }
     }
     private sealed class StartingDeckCard(ModelKey id)
     {
@@ -2866,6 +2964,219 @@ internal static class PersistenceChecks
         ContinuationFixture.Value with { SnapshotFingerprint = snapshotFingerprint,
             Model = ContinuationFixture.Value.Model with {
                 CompiledSearch = ContinuationFixture.Value.Model.CompiledSearch with { SemanticFingerprint = semanticFingerprint } } };
+    private static void CheckStartingRelicEnvironment(StartingDeckCharacter ironclad, StartingDeckCharacter silent,
+        RuntimeAuthoritySnapshot global, SearchEnvironmentSignature baseline, Func<SearchEnvironmentSignature> observe,
+        Action<bool, string> check)
+    {
+        var statue = new ModelKey("RELIC", "WHITE_BEAST_STATUE");
+        var wheel = new ModelKey("RELIC", "PRAYER_WHEEL");
+        var candy = new ModelKey("RELIC", "LASTING_CANDY");
+        var gold = new ModelKey("RELIC", "AMETHYST_AUBERGINE");
+        var egg = new ModelKey("RELIC", "FROZEN_EGG");
+        var unknown = new ModelKey("RELIC", "FIXTURE_EXTENDED_EFFECT");
+        var active = new[] { wheel, statue, gold, candy, wheel };
+        var runtime = RolltheSpire2.Bootstrap.ModRuntimeSnapshot.NotInitialized;
+        EditorEnvironmentObservedInputs Slice()
+        {
+            using var cursor = new RuntimeAuthoritySnapshotCapture.CharacterStartingDeckObservation(typeof(StartingDeckModelDb));
+            while (cursor.MoveNext()) { }
+            return new(0, new() { UnlockedEpochs = [], EncountersSeen = [] }, cursor.Result, []);
+        }
+        var before = Slice();
+        ironclad.StartingRelics = [egg, unknown];
+        check(observe().Fingerprint == baseline.Fingerprint && before.SemanticEquals(Slice()) &&
+            before.Freshness(runtime, global) == Slice().Freshness(runtime, global),
+            "Unmodeled starters do not revise ordinary history or the editor cache");
+        foreach (var key in active.Distinct())
+        {
+            ironclad.StartingRelics = [key];
+            check(SearchEnvironmentIdentity.Compare(baseline, observe()).Reasons.SequenceEqual(["CharacterCatalogChanged"]),
+                "A supported starting relic on the non-probe character changes the character signature: " + key);
+        }
+        ironclad.StartingRelics = [wheel, egg, statue, gold, unknown, candy, wheel];
+        var first = observe();
+        var editor = Slice();
+        check(editor.StartingDecks![1].StartingRewardRelics!.SequenceEqual(active) &&
+            !editor.SemanticEquals(before) && editor.Freshness(runtime, global) != before.Freshness(runtime, global),
+            "Sliced capture retains order and copies while ignoring unsupported effects");
+        ironclad.StartingRelics = active.ToArray();
+        check(editor.SemanticEquals(Slice()) && first.Fingerprint == observe().Fingerprint,
+            "Equivalent observations share identity even with distinct backing arrays");
+        ironclad.StartingRelics[0] = statue;
+        ironclad.StartingRelics[1] = wheel;
+        check(editor.StartingDecks[1].StartingRewardRelics!.SequenceEqual(active) &&
+            !editor.SemanticEquals(Slice()) && first.Fingerprint != observe().Fingerprint,
+            "Reordering changes identity without mutating an earlier capture");
+        ironclad.StartingRelics = active[..^1];
+        check(first.Fingerprint != observe().Fingerprint, "A repeated copy cannot be discarded");
+        ironclad.StartingRelics = [];
+        silent.StartingRelics = active;
+        check(first.Fingerprint != observe().Fingerprint, "The same ordered effects held by another character differ");
+        silent.StartingRelics = [];
+        var dynamicCharacter = new DynamicStarterCharacter(ironclad.Id, ironclad.StartingDeck);
+        StartingDeckModelDb.AllCharacters = [silent, dynamicCharacter];
+        var unread = observe();
+        var unknownEditor = Slice();
+        check(dynamicCharacter.Invocations == 0 && !unread.CaptureComplete &&
+            unread.CaptureIssue == "CharacterStartingRelicsIncomplete" &&
+            SearchEnvironmentIdentity.Compare(baseline, unread).Status == SearchEnvironmentComparisonStatus.Unknown &&
+            unknownEditor.StartingDecks![1].OrderedDeck.Count == ironclad.StartingDeck.Length &&
+            !unknownEditor.SemanticEquals(Slice()), "An unread list preserves the deck without executing or reusing a getter");
+        var stored = new StoredStarterCharacter(ironclad.Id, ironclad.StartingDeck);
+        StartingDeckModelDb.AllCharacters = [silent, stored];
+        check(observe().Fingerprint == baseline.Fingerprint, "A copied empty game-model array is known empty");
+        var customCollection = new DynamicStarters();
+        stored.StartingRelics = customCollection;
+        check(!observe().CaptureComplete && customCollection.Invocations == 0,
+            "Do not query custom collection implementations even through a stored property");
+        StartingDeckModelDb.AllCharacters = [silent, ironclad];
+        ironclad.StartingRelics = [statue, default];
+        check(!observe().CaptureComplete, "A partial starting list is not evidence of complete inventory");
+        ironclad.StartingRelics = [];
+        check(observe().Fingerprint == baseline.Fingerprint, "Removing supported starters restores the old signature");
+    }
+
+    private static void CheckExtensionEnvironment(string directory, Action<bool, string> check)
+    {
+        // Only copied RT2 data. Keep the seven domains, unlock state, item IDs
+        // and module evidence fixed while changing a rule that uses those items.
+        if (!OrdinarySearchData.TryGet("0.115.0", out var data)) throw new InvalidOperationException("0.115.0");
+        var input = data.Solo(Character, 10);
+        var world = input.WorldAuthority!.Beta109Generation!;
+        var effect = input.EffectAuthority!;
+        var original = new NeowOfferCatalog(ModernNeowIdentityRules.PositiveCandidates,
+            ModernNeowIdentityRules.CurseCandidates, [.. BaseGameModelKeys.Relics.AllNeow]);
+        RuntimeContextAuthoritySnapshot Capture(NeowOfferCatalog? offers = null, Beta109WorldGenerationSnapshot? map = null,
+            NeowEffectAuthoritySnapshot? items = null, bool? vanilla = true) =>
+            new(input.Character, 10, 0, 1, true, vanilla, input.AllCharacterCardPoolsUnlocked, input.UnlockedCommonCards,
+                input.UnlockedUncommonCards, input.GameVersion, input.ProfileId, true, null, "sts2", input.SourceAuthority,
+                input.Completeness, input.ResolutionStatus, items ?? effect, input.WorldAuthority with { Beta109Generation = map ?? world },
+                input.PredictionGameMode, input.PredictionGameModeAuthority, capturedNeowOffers: offers);
+        SearchEnvironmentSignature Stamp(RuntimeContextAuthoritySnapshot sample, string diagnostics = "unchanged") =>
+            SearchEnvironmentSignatureBuilder.FromObservedInputs(sample, data.RuntimeAuthority,
+                data.FullUnlocks(), data.StartingDecks, diagnostics);
+        var normal = Stamp(input);
+        var wheel = new ModelKey("RELIC", "PRAYER_WHEEL");
+        var probe = Capture(items: effect with { StartingRelics = [wheel, wheel] });
+        SearchEnvironmentSignature WithDecks(RuntimeContextAuthoritySnapshot selected, ModelKey role, ModelKey[]? keys) =>
+            SearchEnvironmentSignatureBuilder.FromObservedInputs(selected, data.RuntimeAuthority, data.FullUnlocks(),
+                data.StartingDecks.Select(d => d.CharacterKey == role ? d.WithStartingRelics(keys) : d).ToArray(), "unchanged");
+        var restored = WithDecks(probe, Character, null);
+        check(restored.CaptureComplete && restored.Fingerprint != normal.Fingerprint &&
+            restored.Fingerprint == WithDecks(probe, Character, [wheel, wheel]).Fingerprint &&
+            restored.Fingerprint != WithDecks(probe, Character, [wheel]).Fingerprint,
+            "An existing same-character probe copy can complete an unread list with duplicate starters");
+        check(!WithDecks(probe, BaseGameModelKeys.Characters.Ironclad, null).CaptureComplete &&
+            !WithDecks(Capture(items: effect with { StartingRelics = null }), Character, null).CaptureComplete,
+            "Never borrow another character's starters or assume that an unread list was empty");
+        var positive = original with { Positives = [.. original.Positives.Reverse()] };
+        var curse = original with { Curses = [.. original.Curses.Reverse()] };
+        var first = Capture(positive, vanilla: false);
+        var second = Capture(curse, vanilla: false);
+        var a = Stamp(first);
+        var b = Stamp(second);
+        var duplicate = world with { SharedAncients = [Event, Event], SharedAncientReferenceIds = [4, 4] };
+        var distinct = duplicate with { SharedAncientReferenceIds = [4, 7] };
+        var alias = Stamp(Capture(map: duplicate));
+        var split = Stamp(Capture(map: distinct));
+        var extension = new NeowEffectRelicSnapshot(new ModelKey("RELIC", "EXTENDED"), 0,
+            EffectRelicRarity.Common, NestedRelicEffectKind.NoTrackedImmediateEffect, SourceModId: "fixture");
+        SearchEnvironmentSignature Bag(NeowEffectRelicSnapshot item) =>
+            Stamp(Capture(items: effect with { SharedRelicPoolSource = [item, item with { BagOrder = 1 }] }));
+        var inherited = extension with { UsesDefaultDropEligibility = true };
+        var conditional = extension with { UsesDefaultDropEligibility = false };
+        var draft = Workbench() with { Environment = SeedSearchEnvironment.Compatible };
+        var party = draft with { Mode = WorldGameMode.Multiplayer, Players = [
+            new(0, Character, data.FullUnlocks(), "fixture"),
+            new(1, BaseGameModelKeys.Characters.Ironclad, data.FullUnlocks(), "fixture")] };
+        var store = Workspace(directory);
+        store.EnsureEnvironment(a);
+        store.BindPreparedResultWorkspace(store.PrepareResultWorkspace("same-query", draft));
+        store.AppendResult(PersistableCandidate("000000000001"), "same-query");
+        store.FlushAll();
+        store = Workspace(directory);
+        store.EnsureEnvironment(b);
+        int leaked = store.ResultCountForQuery(draft);
+        check(Enumerable.Range(0, 64).Any(seed =>
+            !ModernNeowIdentityPredictor.PredictModernCore((ulong)seed, first, Beta111Profile.Instance, true).RelicKeys.SequenceEqual(
+                ModernNeowIdentityPredictor.PredictModernCore((ulong)seed, second, Beta111Profile.Instance, true).RelicKeys)),
+            "Same item universe can deal different Neow menus");
+        int Third(int seed, Beta109WorldGenerationSnapshot source) =>
+            Beta109WorldPredictionProvider.AssignSharedAncients([default, default, default], [], source.SharedAncients,
+                Beta109WorldRng.CreateNamed((ulong)seed, "up_front", world.RngSemantics), source.SharedAncientReferenceIds)[3].Count;
+        check(Enumerable.Range(0, 64).Any(seed => Third(seed, duplicate) != Third(seed, distinct)),
+            "Except can leave a second copy for Act 3");
+        check(leaked == 0 && store.RecentQueries.Single().EnvironmentSignature!.Fingerprint == a.Fingerprint,
+            "A different menu must not reuse the previous result or rewrite its origin");
+        check(Stamp(Capture(original)).Fingerprint == normal.Fingerprint &&
+            Stamp(first, "UI-only change").Fingerprint == a.Fingerprint, "Default and diagnostic-only equivalence");
+        void Difference(SearchEnvironmentSignature before, SearchEnvironmentSignature after, string reason,
+            [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(after))] string? change = null)
+        {
+            check(before.CaptureComplete && after.CaptureComplete && before.SemanticOverallHash == after.SemanticOverallHash &&
+                before.UnlockFingerprint == after.UnlockFingerprint && before.RuntimeContentFingerprint != after.RuntimeContentFingerprint &&
+                QueryHistoryIdentity.EnvironmentKey(draft, before) != QueryHistoryIdentity.EnvironmentKey(draft, after) &&
+                QueryHistoryIdentity.EnvironmentKey(party, before) != QueryHistoryIdentity.EnvironmentKey(party, after) &&
+                SearchEnvironmentIdentity.Compare(before, after).Reasons.SequenceEqual([reason]), reason + " " + change);
+        }
+        Difference(normal, restored, "CharacterCatalogChanged");
+        Difference(normal, WithDecks(input, BaseGameModelKeys.Characters.Ironclad, [wheel]), "CharacterCatalogChanged");
+        Difference(a, b, "RelicCatalogChanged");
+        Difference(a, normal, "RelicCatalogChanged");
+        Difference(b, normal, "RelicCatalogChanged");
+        Difference(a, Stamp(Capture(positive with { Positives = [.. positive.Positives, Relic] }, vanilla: false)), "RelicCatalogChanged");
+        Difference(a, Stamp(Capture(positive with { BinaryChoices = [] }, vanilla: false)), "RelicCatalogChanged");
+        Difference(normal, Stamp(Capture(vanilla: null)), "RelicCatalogChanged");
+        Difference(a, Stamp(Capture(positive with { UnresolvedEligibility = [Relic] }, vanilla: false)), "RelicCatalogChanged");
+        check(Stamp(Capture(positive with { UnresolvedEligibility = [Relic, Missing] }, vanilla: false)).Fingerprint ==
+            Stamp(Capture(positive with { UnresolvedEligibility = [Missing, Relic] }, vanilla: false)).Fingerprint,
+            "Unknown eligibility is a set, unlike the offer rows");
+        Difference(alias, split, "WorldCatalogChanged");
+        Difference(alias, Stamp(Capture(map: duplicate with { SharedAncientReferenceIds = null })), "WorldCatalogChanged");
+        check(alias.Fingerprint == Stamp(Capture(map: duplicate with { SharedAncientReferenceIds = [8, 8] })).Fingerprint,
+            "Reference labels are capture-local");
+        Difference(Bag(inherited), Bag(conditional), "RelicCatalogChanged");
+        Difference(Bag(inherited with { ModStackable = true }), Bag(inherited with { ModStackable = false }), "RelicCatalogChanged");
+        var bucket = world.SharedRelicBuckets.First(x => x.OrderedEntries.Count > 0);
+        var runRule = bucket with { OrderedEntries = [bucket.OrderedEntries[0] with { UnmodeledRunEligibility = true },
+            .. bucket.OrderedEntries.Skip(1)] };
+        Difference(normal, Stamp(Capture(map: world with { SharedRelicBuckets =
+            world.SharedRelicBuckets.Select(x => x == bucket ? runRule : x).ToArray() })), "RelicCatalogChanged");
+        var order = effect.NativeCharacterPoolOrder!;
+        var reordered = effect with { NativeCharacterPoolOrder = order.Reverse().ToArray() };
+        var stock = effect.MerchantPotionStock!;
+        var rotated = effect with { MerchantPotionStock = stock.Reverse().ToArray() };
+        var shuffled = world with { InitialRelicShuffleCount = world.InitialRelicShuffleCount + 1 };
+        var pool = CrystalSphereSearchSemantics.Pool(effect, 1, CrystalSphereSearchRelics.PrismaticGem, Character);
+        var reverse = CrystalSphereSearchSemantics.Pool(reordered, 1, CrystalSphereSearchRelics.PrismaticGem, Character);
+        check(pool != null && reverse != null && !pool.Select(c => c.CardKey).SequenceEqual(reverse.Select(c => c.CardKey)),
+            "Prismatic order can change without changing any one pool");
+        check(Beta109WorldPredictionProvider.CreateUpFront(world).CallCount + 1 ==
+            Beta109WorldPredictionProvider.CreateUpFront(shuffled).CallCount, "One extra bucket consumes a child seed");
+        Difference(normal, Stamp(Capture(items: reordered)), "CardCatalogChanged");
+        Difference(normal, Stamp(Capture(items: effect with { NativeCharacterPoolOrder = null })), "CardCatalogChanged");
+        Difference(normal, Stamp(Capture(items: effect with { ColorfulCandidateColors = [] })), "CardCatalogChanged");
+        Difference(normal, Stamp(Capture(items: rotated)), "PotionCatalogChanged");
+        Difference(normal, Stamp(Capture(items: effect with { MerchantPotionStock = null, ObservedMerchantPotionStock = null })),
+            "PotionCatalogChanged");
+        check(Stamp(Capture(items: rotated with { MerchantPotionStock = null,
+            ObservedMerchantPotionStock = rotated.MerchantPotionStock })).Fingerprint == Stamp(Capture(items: rotated)).Fingerprint,
+            "The same bottle order observed independently has the same stock identity");
+        Difference(normal, Stamp(Capture(items: effect with { MerchantPotionStock = [.. stock, stock[0]] })), "PotionCatalogChanged");
+        Difference(normal, Stamp(Capture(items: effect with { MerchantPotionStock =
+            [stock[0] with { MerchantCloneRuleExact = false }, .. stock.Skip(1)] })), "PotionCatalogChanged");
+        Difference(normal, Stamp(Capture(map: shuffled)), "WorldCatalogChanged");
+        store.BindPreparedResultWorkspace(store.PrepareResultWorkspace("same-query", draft));
+        store.AppendResult(PersistableCandidate("000000000002"), "same-query");
+        store.FlushAll();
+        store = Workspace(directory);
+        store.EnsureEnvironment(Stamp(first, "new build"));
+        store.ActivateQueryResults(draft);
+        check(store.RecentQueries.Count == 2 && store.ResultCountForQuery(draft) == 1 &&
+            store.ResultAssociation("000000000001") != null && store.ResultAssociation("000000000002") == null,
+            "Switching back to the first capture restores only its own results");
+    }
+
     private static SearchWorkspace Workspace(string directory) => new(directory, false);
 
     private static JsonObject LegacyWorkspaceJson(SearchWorkspace store)

@@ -134,6 +134,32 @@ internal sealed partial class PredictorRun
 
     private PredictorInputResult? TrySubmitCrystal(PredictorInput input, CancellationToken token)
     {
+        var result = TryApplyCrystalInput(input);
+        if (result == PredictorInputResult.Accepted && input is RevealCrystalCell && _crystalRemaining == 0)
+            CompleteCrystalReveals(token);
+        return result;
+    }
+
+    // Reward guidance already verifies the full settlement. For matching
+    // clicks, keep the final board before an empty finish clears it and its RNG.
+    internal static IEnumerable<PredictorCrystalSnapshot> CrystalGuidePrefixes(
+        PredictorCrystalSnapshot source, ImmutableArray<PredictorCrystalStep> steps)
+    {
+        if (source.Remaining <= 0 || steps.Length != source.Remaining)
+            throw new InvalidOperationException("CrystalGuideInvalidWitness");
+        var replay = FromCrystal(source);
+        yield return source;
+        foreach (var step in steps)
+        {
+            if (replay.TryApplyCrystalInput(new SelectCrystalTool(step.Tool)) != PredictorInputResult.Accepted ||
+                replay.TryApplyCrystalInput(new RevealCrystalCell(step.X, step.Y)) != PredictorInputResult.Accepted)
+                throw new InvalidOperationException("CrystalGuideInvalidWitness");
+            yield return replay.ExportCrystal();
+        }
+    }
+
+    private PredictorInputResult? TryApplyCrystalInput(PredictorInput input)
+    {
         if (!_crystalActive || Phase != PredictorPhase.EventChoice) return null;
         if (input is SelectCrystalTool tool)
         {
@@ -160,7 +186,6 @@ internal sealed partial class PredictorRun
                         ClearCrystalCell(click.X + dx, click.Y + dy);
             ClearCrystalCell(click.X, click.Y);
         }
-        if (_crystalRemaining == 0) CompleteCrystalReveals(token);
         return PredictorInputResult.Accepted;
     }
 

@@ -37,13 +37,13 @@ internal sealed partial class SearchWorkspace
         PreparedSearch plan, SeedLibraryContext? context)
     {
         var frozen = FreezeDraft(draft);
-        var resolution = ResolveSearchStart(frozen, plan);
+        var keys = QueryHistoryKeys.For(frozen, _environment);
+        var resolution = ResolveSearchStart(keys, plan);
         var prepared = PrepareResultRecord(resolution.Plan.Model.CompiledSearch.SemanticFingerprint, frozen, context,
-            resolution.Plan.RunOptions.SkipExactValidation, resolution.ExplicitOriginChangeId.Length > 0 &&
-                resolution.Continuation is null);
+            resolution.Plan.RunOptions.SkipExactValidation, resolution.ExplicitOriginChangeId.Length > 0, keys);
         var history = prepared.History;
         prepared.Batch.Start = new(prepared.Workspace.ResultDraft!, resolution.Plan, _environment.Snapshot(),
-            history?.QueryKey ?? QueryHistoryIdentity.Key(frozen), history?.EnvironmentFingerprint ?? "",
+            history?.QueryKey ?? keys.QueryKey, history?.EnvironmentFingerprint ?? "",
             history?.Id ?? "", prepared.Workspace.ResultBatchId, prepared.StartedAtUtc,
             prepared.Workspace.ResultContext, resolution);
         return prepared;
@@ -107,7 +107,7 @@ internal sealed partial class SearchWorkspace
         var recovery = history.ManualValidationCandidates.FirstOrDefault(item =>
             item.Original.Seed == pending.Seed && item.Continuation.PendingCandidates.Any(candidate => SameManualPending(candidate, pending)));
         var original = recovery?.Original ?? history.Results.FirstOrDefault(result => result.Seed == pending.Seed) ??
-            _processBatches.GetValueOrDefault(history.Id)?.Results.FirstOrDefault(result => result.Seed == pending.Seed);
+            _processBatches.GetValueOrDefault(history.Id)?.FindResult(pending.Seed);
         return original is null ? null : ResultAction(original, history.Id, pending);
     }
 
@@ -116,7 +116,7 @@ internal sealed partial class SearchWorkspace
         batch ??= _resultBatch;
         start ??= batch?.Start;
         if (batch is null || start is null) return;
-        var row = batch.Results.FirstOrDefault(result => result.Seed == candidate.Seed);
+        var row = batch.FindResult(candidate.Seed);
         // Display de-duplication can retain an earlier confirmed observation.
         // In that case its captured authority and plan must remain paired with it.
         if (row is null || row.IsUnverified != candidate.IsUnverified || row.QueryFingerprint != start.Plan.Model.CompiledSearch.SemanticFingerprint ||

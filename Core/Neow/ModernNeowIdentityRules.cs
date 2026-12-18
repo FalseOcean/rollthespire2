@@ -13,7 +13,16 @@ public sealed record NeowOfferCatalog(ImmutableArray<ModelKey> Positives, Immuta
     internal ImmutableArray<ModernNeowBinaryChoice> BinaryChoices { get; init; } = ModernNeowIdentityRules.BinaryChoices;
     public ImmutableArray<ModelKey> UnresolvedEligibility { get; init; } = [];
 
-    internal bool MatchesDefaultInputs => UnresolvedEligibility.IsEmpty &&
+    // Candidate order and the method drawing from it are independent inputs.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MenuGeneratorRewritten { get; init; }
+
+    // Registered only in AllPossibleOptions, outside the standard draws.
+    // A postprocessor can offer these without replacing the three draws.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ImmutableArray<ModelKey> PossibleExtraOffers { get; init; }
+
+    internal bool MatchesDefaultInputs => PossibleExtraOffers.IsDefaultOrEmpty && !MenuGeneratorRewritten && UnresolvedEligibility.IsEmpty &&
         Positives.SequenceEqual(ModernNeowIdentityRules.PositiveCandidates) &&
         Curses.SequenceEqual(ModernNeowIdentityRules.CurseCandidates) &&
         BinaryChoices.SequenceEqual(ModernNeowIdentityRules.BinaryChoices) &&
@@ -200,7 +209,8 @@ internal static class ModernNeowIdentityRules
     internal static bool TryVisitOfferSpace(RuntimeContextAuthoritySnapshot authority,
         Action<ModelKey, ModelKey, ModelKey, double> visit)
     {
-        if (!TryGetEligibleCursePool(authority, out var curses)) return false;
+        if (authority.CapturedNeowOffers is { PossibleExtraOffers.IsDefaultOrEmpty: false } ||
+            !TryGetEligibleCursePool(authority, out var curses)) return false;
         var preparation = authority.NeowPreparation;
         foreach (ModelKey curse in curses)
         {

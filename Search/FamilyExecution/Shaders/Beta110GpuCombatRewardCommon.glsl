@@ -287,6 +287,12 @@ bool cr_execute_non_capsule_relic(uint relic,uint64_t root_hash,inout RewardRout
 
 uint cr_combat_card_meta(uint rarity){return 20u+(rarity-1u)*2u;} uint cr_power_meta(uint rarity){return 26u+(rarity-1u)*2u;} uint cr_combat_potion_meta(uint rarity){return 32u+(rarity-1u)*2u;}
 uint cr_roll_combat_rarity(float value,uint asc,inout float offset){float baseRare=asc>=7u?0.0149f:0.03f,rareThreshold=baseRare+offset,uncommonThreshold=rareThreshold+0.37f;if(value<rareThreshold){offset=-0.05f;return 3u;}offset=min(0.4f,offset+(asc>=7u?0.005f:0.01f));return value<uncommonThreshold?2u:1u;}
+// Lasting Candy consumes no draw when the captured character has no Powers.
+bool cr_has_power_cards(){
+    return (pool_meta.values[cr_power_meta(1u)+1u] |
+            pool_meta.values[cr_power_meta(2u)+1u] |
+            pool_meta.values[cr_power_meta(3u)+1u]) != 0u;
+}
 uint cr_generate_combat_card(bool power,uint asc,uint selected[12],uint selected_count,inout RewardRouteState state){uint exclusions=selected_count;
 if(power){
     uint total=0u,available=0u;
@@ -311,7 +317,7 @@ bool cr_evaluate_rewards(inout RewardRouteState state){
         if(drop){float p=cr_next_float(state.rewards);uint rarity=p<=0.1f?3u:(p<=0.35f?2u:1u);uint off=pool_meta.values[cr_combat_potion_meta(rarity)],len=pool_meta.values[cr_combat_potion_meta(rarity)+1u];if(len==0u)return true;potions[battle]=dense_ids.ids[off+cr_next_int(state.rewards,len)];}
         uint group_selected[12];for(uint i=0u;i<12u;++i)group_selected[i]=0xffffffffu;uint group_count=0u;
         for(uint i=0u;i<3u;++i){uint v=cr_generate_combat_card(false,asc,group_selected,group_count,state);if(v==0xffffffffu)return true;group_selected[group_count++]=v;cards[battle*12u+counts[battle]++]=v;}
-        if((state.influence_flags&4u)!=0u&&(state.lasting_candy_counter&1u)==1u){uint excluded[12];for(uint i=0u;i<12u;++i)excluded[i]=i<counts[battle]?cards[battle*12u+i]:0xffffffffu;uint v=cr_generate_combat_card(true,asc,excluded,counts[battle],state);if(v!=0xffffffffu)cards[battle*12u+counts[battle]++]=v;}
+        if((state.influence_flags&4u)!=0u&&(state.lasting_candy_counter&1u)==1u&&cr_has_power_cards()){uint excluded[12];for(uint i=0u;i<12u;++i)excluded[i]=i<counts[battle]?cards[battle*12u+i]:0xffffffffu;uint v=cr_generate_combat_card(true,asc,excluded,counts[battle],state);if(v!=0xffffffffu)cards[battle*12u+counts[battle]++]=v;}
         for(uint reward=0u;reward<state.additional_card_rewards;++reward){for(uint i=0u;i<12u;++i)group_selected[i]=0xffffffffu;group_count=0u;for(uint i=0u;i<3u;++i){uint v=cr_generate_combat_card(false,asc,group_selected,group_count,state);if(v==0xffffffffu||counts[battle]>=12u)return true;group_selected[group_count++]=v;cards[battle*12u+counts[battle]++]=v;}}
         if((state.influence_flags&4u)!=0u)state.lasting_candy_counter++;
     }

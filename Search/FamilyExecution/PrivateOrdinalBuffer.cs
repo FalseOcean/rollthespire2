@@ -54,11 +54,26 @@ internal sealed class PrivateOrdinalBuffer : IDisposable
     {
         if (!SmallCandidateExactPolicy.ShouldHandoff(count))
             throw new InvalidDataException("PrivateOrdinal.ExactHandoffCountOutsidePolicy");
+        return ReadAbi1ForCpuTail(batch, count);
+    }
+    internal FamilyCandidateSet ReadAbi1ForCpuTail(SearchBatch batch, int count)
+    {
+        if (count is <= 0 or > SmallCandidateExactPolicy.MaximumCpuTail)
+            throw new InvalidDataException("PrivateOrdinal.CpuTailCountOutsidePolicy");
         CheckPopulation(batch, count);
         if (!_smallReadbackBank.IsValid)
         {
-            _smallReadbackBank = FamilyGpuComputeUtility.AllocateStorageBuffer(_rd,
-                SmallCandidateExactPolicy.MaximumCandidates * sizeof(uint), "PrivateOrdinal.ExactHandoff");
+            // No copy has been recorded yet. A wide window can release its large
+            // ports and replay this same batch on a smaller storage budget.
+            try
+            {
+                _smallReadbackBank = FamilyGpuComputeUtility.AllocateStorageBuffer(_rd,
+                    SmallCandidateExactPolicy.MaximumCpuTail * sizeof(uint), "PrivateOrdinal.ExactHandoff");
+            }
+            catch (GpuStorageAllocationRefused refusal) when (GpuRootStorageBudget.Current is { RootCapacity: > Capacity })
+            {
+                throw new GpuRootWindowBindingRefused("PrivateOrdinal.ExactHandoff", refusal);
+            }
             _owned.Add(_smallReadbackBank);
         }
         uint byteCount = checked((uint)count * sizeof(uint));
@@ -110,7 +125,7 @@ internal sealed class PrivateOrdinalBuffer : IDisposable
         finally { _smallReadbackPending = null; }
         double downloadCollectMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         if (Bootstrap.RuntimeLog.DetailEnabled)
-            Bootstrap.RuntimeLog.TryBackgroundDetail($"privateOrdinalHandoff=true;batchBase={batch.BatchBase};count={count};copyMs={copyMs};submitMs={submitMs};syncMs={syncMs};downloadCollectMs={downloadCollectMs};downloadSourceCapacityBytes={SmallCandidateExactPolicy.MaximumCandidates * sizeof(uint)};requestedBytes={byteCount};transport={FamilyGpuReadback.Revision}");
+            Bootstrap.RuntimeLog.TryBackgroundDetail($"privateOrdinalHandoff=true;batchBase={batch.BatchBase};count={count};copyMs={copyMs};submitMs={submitMs};syncMs={syncMs};downloadCollectMs={downloadCollectMs};downloadSourceCapacityBytes={SmallCandidateExactPolicy.MaximumCpuTail * sizeof(uint)};requestedBytes={byteCount};transport={FamilyGpuReadback.Revision}");
         return DecodeOrderedAbi1(batch, count, bytes);
     }
 

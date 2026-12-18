@@ -123,6 +123,8 @@ internal static class MainMenuPatchInstaller
         catch (Exception ex) { RuntimeLog.WarnException("runPredictionLauncherAttachFailed=true", ex); }
         try { RolltheSpire2.Ui.InRunConsole.InRunConsoleLauncher.EnsureAttached(__instance, runState, ModRuntime.Snapshot, preferences); }
         catch (Exception ex) { RuntimeLog.WarnException("inRunConsoleAttachFailed=true", ex); }
+        try { RolltheSpire2.Ui.InRunOperations.NextRoomBar.EnsureAttached(__instance, runState, ModRuntime.Snapshot.Detection.NormalizedVersion); }
+        catch (Exception ex) { RuntimeLog.WarnException("nextRoomBarAttachFailed=true", ex); }
         try { FeedbackPlayObservation.Bind(__instance, runState); }
         catch (Exception ex) { RuntimeLog.WarnException("feedbackPlayObservationAttachFailed=true", ex); }
     }

@@ -1,3 +1,4 @@
+using RolltheSpire2.Presentation.Localization;
 using Godot;
 using RolltheSpire2.Ui.Theme;
 
@@ -67,15 +68,15 @@ internal sealed partial class SeedLibraryNoteOverlay : Control
 
     public void Open(string language, string title, string context, string note, string notice = "", string seedTitle = "")
     {
-        bool zh = language == "zh";
+        var labels = JsonUiTextProvider.CreateUi13(language);
         _title.Text = title; _context.Text = context;
         _notice.Text = notice; _notice.Visible = !string.IsNullOrWhiteSpace(notice);
-        _titleLabel.Text = zh ? "标题" : "Title";
-        _titleInput.PlaceholderText = zh ? "给种子起个名字；留空则显示种子码。" : "Name this seed; leave blank to show its seed code.";
+        _titleLabel.Text = labels.Get("library.note.title");
+        _titleInput.PlaceholderText = labels.Get("library.note.title_placeholder");
         _titleInput.Text = seedTitle;
-        _noteLabel.Text = zh ? "备注" : "Note";
-        _note.PlaceholderText = zh ? "记录玩法、亮点或提醒，可留空。" : "Add ideas, highlights or reminders. Optional.";
-        _cancel.Text = zh ? "取消" : "Cancel"; _save.Text = zh ? "保存" : "Save";
+        _noteLabel.Text = labels.Get("library.note.note");
+        _note.PlaceholderText = labels.Get("library.note.note_placeholder");
+        _cancel.Text = labels.Get("library.note.cancel"); _save.Text = labels.Get("library.note.save");
         _note.Text = note;
         ShowIssue(""); Visible = true; _titleInput.GrabFocus();
     }

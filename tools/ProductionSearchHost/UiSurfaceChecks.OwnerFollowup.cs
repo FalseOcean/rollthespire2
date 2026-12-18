@@ -49,14 +49,30 @@ internal static partial class UiSurfaceChecks
                     if (!aboutOnly || chapter != "archive") continue;
                     var renderer = Field<DeveloperNotesArticleRenderer>(notes, "_renderer");
                     var buttons = Field<List<Button>>(notes, "_sectionButtons");
-                    int manual = renderer.Sections.ToList().FindIndex(section => section.Title.Contains("家族", StringComparison.Ordinal) ||
-                        section.Title.Contains("family", StringComparison.OrdinalIgnoreCase));
-                    Check(manual >= 0, "manual order has its own reachable section " + locale);
-                    buttons[manual].EmitSignal(BaseButton.SignalName.Pressed);
+                    // Archive links target releases. The order guide is a subheading within 1.4.0.
+                    var scroll = Field<ScrollContainer>(notes, "_articleScroll");
+                    int release = renderer.Sections.ToList().FindIndex(section =>
+                        section.Title.StartsWith("RT2 1.4.0", StringComparison.Ordinal));
+                    Check(release >= 0 && buttons[release].IsVisibleInTree() && !buttons[release].Disabled,
+                        "the archive offers the release containing manual order " + locale);
+                    buttons[release].EmitSignal(BaseButton.SignalName.Pressed);
+                    await Frames();
+                    var anchor = renderer.Sections[release].Anchor;
+                    Check(scroll.GetGlobalRect().Intersects(anchor.GetGlobalRect()),
+                        "the release link scrolls to its heading " + locale);
+                    string heading = locale == "zh" ? "手动调整筛选家族的顺序" : "Manual adjustment of family execution order";
+                    var manual = Descendants(renderer).OfType<RichTextLabel>().Single(label => label.Text == heading);
+                    int index = manual.GetParent().GetIndex();
+                    Check(manual.GetParent().GetParent() == renderer && index > anchor.GetIndex() &&
+                        (release + 1 == renderer.Sections.Count || index < renderer.Sections[release + 1].Anchor.GetIndex()),
+                        "the manual order guide belongs to 1.4.0 " + locale);
+                    scroll.EnsureControlVisible(manual);
+                    await Frames();
+                    Check(manual.IsVisibleInTree() && scroll.GetGlobalRect().HasPoint(manual.GetGlobalRect().GetCenter()),
+                        "manual order can be read in the archive " + locale);
                     await Shot("about-release-manual-" + locale);
                     buttons[^1].EmitSignal(BaseButton.SignalName.Pressed);
                     await Shot("about-release-credits-" + locale);
-                    var scroll = Field<ScrollContainer>(notes, "_articleScroll");
                     scroll.ScrollVertical = (int)Math.Max(0, scroll.GetVScrollBar().MaxValue - scroll.GetVScrollBar().Page);
                     await Shot("about-release-end-" + locale);
                 }
@@ -195,15 +211,12 @@ internal static partial class UiSurfaceChecks
             !store.Preferences.ShowInRunPredictionEntry && !store.Preferences.ShowInRunConsole, "fresh persisted defaults are all off");
         Field<Button>("_settings").EmitSignal(BaseButton.SignalName.Pressed);
         await AwaitPageReady(root, shell);
-        string[] toggles = ["_operationPrediction", "_mapPrediction", "_runPredictionEntry", "_consoleEnabled"];
+        string[] toggles = ["_mapPrediction", "_runPredictionEntry", "_consoleEnabled"];
         foreach (string locale in new[] { "zh", "en" })
         {
             store.SetLanguageOverride(locale); Refresh(); await AwaitPageReady(root, shell);
-            Check(toggles.All(name => !Field<CheckButton>(name).ButtonPressed), "all four displayed switches are off " + locale);
-            ((Button)shell.FindChild("SettingsCategory0", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
-            await Shot(locale + "-features");
-            ((Button)shell.FindChild("SettingsCategory1", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
-            await AwaitPageReady(root, shell);
+            Check(toggles.All(name => !Field<CheckButton>(name).ButtonPressed) &&
+                ((Button)shell.FindChild("SettingsOperationOff", true, false)).ButtonPressed, "all four features are off " + locale);
             Check(shell.FindChild("SettingsColorScheme", true, false) is null &&
                 !Nodes(Field<Control>("_settingsPage")).OfType<ColorPickerButton>().Any(), "no retired color editor " + locale);
             var font = Field<OptionButton>("_fontChoice");
@@ -216,7 +229,8 @@ internal static partial class UiSurfaceChecks
         }
         store.SetOperationPredictionEnabled(true); store.SetMapPredictionEnabled(true);
         store.SetShowInRunPredictionEntry(true); store.SetInRunConsole(true, 50, 100); Refresh();
-        Check(toggles.All(name => Field<CheckButton>(name).ButtonPressed), "explicit existing opt-ins still display enabled");
+        Check(toggles.All(name => Field<CheckButton>(name).ButtonPressed) &&
+            ((Button)shell.FindChild("SettingsOperationFull", true, false)).ButtonPressed, "existing opt-ins still display enabled");
         Check(store.Preferences.Appearance is null, "no old appearance remains in preferences");
         File.WriteAllText(Path.Combine(output, "candidate-defaults.json"), JsonSerializer.Serialize(
             new { Passed = true, Checks = checks, Screenshots = screenshots, SearchStarted = false }, new JsonSerializerOptions { WriteIndented = true }));

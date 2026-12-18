@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Text.Json;
 using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Tooltips;
@@ -8,141 +10,175 @@ namespace RolltheSpire2.Ui.Pages.Search;
 
 internal sealed partial class QueryWorkbenchFrame
 {
-    private Button? _clearConditions, _undoClearConditions;
-    private HBoxContainer? _clearConditionsNotice;
+    private ClearConditionsButton? _clearConditions, _clearCategory;
+    private (string Domain, bool Chest, int Seat)? _clearedPage;
     private Action? _restoreClearedConditions;
     private string _clearConditionsContext = "";
-    private string? _clearUndoStamp;
-    private Button? _clearCategory;
-    private string? ConditionUndoStamp()
+    private byte[]? _clearUndoStamp;
+    private readonly ArrayBufferWriter<byte> _undoScratch = new();
+    private (string Domain, bool Chest, int Seat) CurrentClearPage =>
+        (_selectedDomain, _selectedDomain == "relics" && _relicEditor.TreasurePage,
+            _multiplayer && IsSeatSpecificPage ? _seat : -1);
+
+    private void DiscardClearUndo()
+    {
+        _restoreClearedConditions = null;
+        _clearUndoStamp = null;
+        _clearedPage = null;
+    }
+
+    // Read the values that undo could overwrite. The editing grammar includes
+    // unfinished targets and suspended alternatives that no SearchQuery can hold.
+    // Only the receipt needs a copy of this reusable buffer.
+    private ReadOnlyMemory<byte>? ConditionUndoStamp()
     {
         try
         {
-            if (_multiplayer) return System.Text.Json.JsonSerializer.Serialize(CapturePartyDraft());
-            // Undo compares authored state, including incomplete T declarations.
-            // Compiling T here would collapse every missing-source edit into the
-            // same failure stamp and allow an old snapshot to overwrite new work.
-            var query = _neowEditor.ExportQuery() with
+            _undoScratch.ResetWrittenCount();
+            using var writer = new Utf8JsonWriter(_undoScratch);
+            writer.WriteStartArray();
+            CurrentDrafts.WriteInputs(writer);
+            JsonSerializer.Serialize(writer, ActiveCustomRun);
+            JsonSerializer.Serialize(writer, _actInformationEditor.AuthoredInputs);
+            if (_multiplayer)
             {
-                CustomRun = CurrentCustomRun, CustomOpeningCardGoals = ExportGoals(-1), CombatRelicRewards = _combatEditor.ExportRelicCondition(),
-                RelicSequenceConstraints = _relicEditor.BuildConditions(),
-                TreasureRelics = _relicEditor.BuildTreasureCondition(),
-                CombatCardRewards = _combatEditor.ExportCondition(),
-                CombatPotionRewards = _combatEditor.ExportPotionCondition(),
-                CombatCardExclusion = _combatEditor.ExportExclusionCondition(),
-                FishingRodDrawResearch = _fishingRodDrawResearch,
-                FishingRodDrawRequirements = _fishingRodDrawRequirements
-            };
-            query = _shopEditor.ExportQuery(_actInformationEditor.ExportQuery(
-                _eventEditor.ExportQuery(_ancientEditor.ExportQuery(query))));
-            return System.Text.Json.JsonSerializer.Serialize(new
+                JsonSerializer.Serialize(writer, _ancientEditor.ExportSharedPartyEditorState());
+                JsonSerializer.Serialize(writer, _eventEditor.SharedInputs);
+                JsonSerializer.Serialize(writer, _relicEditor.SharedChestInputs);
+            }
+            else
             {
-                Query = query,
-                AncientPremises = _ancientEditor.OptionConditions,
-                Neow = _neowEditor.ExportEditorState(), Ancient = _ancientEditor.ExportEditorState(),
-                Events = _eventEditor.ExportEditorState(), Transformation = _transformationEditor.ExportEditorState(),
-                CombatRewardEditor = _combatEditor.ExportEditorState(), MapEditor = _actInformationEditor.ExportMapState()
-            });
+                writer.WriteBooleanValue(_fishingRodDrawResearch);
+                JsonSerializer.Serialize(writer, _fishingRodDrawRequirements);
+            }
+            writer.WriteEndArray();
+            writer.Flush();
+            return _undoScratch.WrittenMemory;
         }
-        catch { return null; }
+        catch (Exception error)
+        {
+            _persistence.RecordPresentationFailure(error, "ConditionUndo");
+            return null;
+        }
     }
 
     // EditorPartyKey owns cache reuse and deliberately changes on every read
     // when an observation is incomplete. Undo owns authored state instead.
     // OrderedPartyAuthority's semantic fingerprint includes version, roster,
     // unlock provenance/sources and shared world; retain effect semantics too.
-    // The full draft stamp below separately checks actual unlocks and sidecars.
+    // The draft stamp separately checks the player-authored inputs.
     private string ClearConditionsContext() => _multiplayer
         ? $"party:{_runtime.Profile.ProfileId}:{_runtime.Detection.NormalizedVersion}:{_playerCount}:{_partyAscension}:" +
             $"{string.Join(",", _seatCharacters.Take(_playerCount))}:{_editorParty?.Fingerprint}:" +
             string.Join(",", _editorParty?.Players.Select(player => player.EffectSnapshotFingerprint) ?? [])
         : $"solo:{_runtime.Profile.ProfileId}:{_runtime.Detection.NormalizedVersion}:{_soloCharacter}:{_soloAscension}";
 
-    private bool HasAuthoredConditions() => _openingGoals.Any(p => (p.Key >= 0) == _multiplayer && p.Value.Length > 0) || _neowEditor.HasConditions(_multiplayer) ||
+    private bool HasAuthoredConditions() => CurrentDrafts.HasOpeningGoals || _neowEditor.HasConditions(_multiplayer) ||
         _combatEditor.HasConditions(_multiplayer) || _shopEditor.HasConditions(_multiplayer) ||
         _relicEditor.HasConditions(_multiplayer) || _ancientEditor.HasConditions(_multiplayer) ||
         _eventEditor.HasConditions(_multiplayer) || _actInformationEditor.HasConditions(_multiplayer) ||
-        !_multiplayer && (_transformationEditor.HasConditions() || HasFishingRodResearchDraft);
+        CurrentTransformations.HasConditions() || !_multiplayer && HasFishingRodResearchDraft;
 
     private bool CanChangeConditions => !_persistence.Runtime.Receiving && _presetBlocked.Count == 0;
 
-    private void BuildConditionActions()
-    {
-        _clearConditions = new ClearConditionsButton(_text.Get("workflow.conditions.clear"), lightAction: true);
-        _clearConditions.Name = "ClearAllConditions";
-        _clearConditions.CustomMinimumSize = new(88, ConditionActionsHeight);
-        SearchTooltip.Set(_clearConditions, _text.Get(_multiplayer ? "workflow.conditions.clear.party_hint" : "workflow.conditions.clear.hint"));
-        _clearConditions.Pressed += ClearAllConditions;
-        Place(_clearConditions, ColumnInset, ConditionActionsTop, RailContentWidth, ConditionActionsHeight);
-        _clearConditionsNotice = new HBoxContainer { Name = "ConditionsClearedNotice" };
-        _clearConditionsNotice.AddThemeConstantOverride("separation", 8);
-        Place(_clearConditionsNotice, ColumnInset, ConditionActionsTop, RailContentWidth, ConditionActionsHeight);
-        var notice = _p.Label(_text.Get("workflow.conditions.cleared"), 14, true);
-        notice.SizeFlagsHorizontal = SizeFlags.ExpandFill; notice.VerticalAlignment = VerticalAlignment.Center;
-        notice.ClipText = true; notice.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-        _clearConditionsNotice.AddChild(notice);
-        _undoClearConditions = _p.CompactButton(_text.Get("workflow.conditions.undo"), ConditionActionsHeight, 14);
-        _undoClearConditions.Name = "UndoClearConditions";
-        _undoClearConditions.TooltipText = "";
-        _undoClearConditions.CustomMinimumSize = new(72, ConditionActionsHeight);
-        _undoClearConditions.Pressed += UndoClearConditions; _clearConditionsNotice.AddChild(_undoClearConditions);
-        UpdateConditionActions();
-    }
-
-    // Match the existing compact action style; tooltip presentation is shared by SearchTooltip.
+    // Keep position, hit area and keyboard focus stable when the action switches.
     private sealed partial class ClearConditionsButton : Button
     {
-        public ClearConditionsButton(string text, bool lightAction = false)
+        private readonly string _actionName;
+        private bool _undo;
+        private string? _hint;
+
+        public ClearConditionsButton(string actionName, Action clear, Action undo)
         {
+            _actionName = actionName;
+            Name = actionName;
             var palette = WorkspacePalette.MainPanel;
-            Text = text; ClipText = true;
+            ClipText = true;
             TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
-            using var donor = palette.CompactButton(text, ConditionActionsHeight, 16);
-            foreach (string state in new[] { "normal", "hover", "pressed", "disabled", "focus" })
+            using var donor = palette.CompactButton("", ConditionActionsHeight, 15);
+            foreach (string state in new[] { "hover", "pressed", "focus" })
                 AddThemeStyleboxOverride(state, donor.GetThemeStylebox(state));
-            foreach (string state in new[] { "font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_disabled_color" })
+            foreach (string state in new[] { "normal", "disabled" })
+                AddThemeStyleboxOverride(state, new StyleBoxEmpty());
+            foreach (string state in new[] { "font_hover_color", "font_pressed_color", "font_focus_color", "font_disabled_color" })
                 AddThemeColorOverride(state, donor.GetThemeColor(state));
-            if (lightAction)
+            AddThemeFontSizeOverride("font_size", 15);
+            Pressed += () => { if (_undo) undo(); else clear(); };
+        }
+
+        internal void Present(bool undo, string label, string hint, bool enabled)
+        {
+            if (_hint is null || _undo != undo)
             {
-                foreach (string state in new[] { "normal", "hover", "pressed", "disabled" })
-                {
-                    var box = (StyleBoxFlat)donor.GetThemeStylebox(state).Duplicate();
-                    box.DrawCenter = false;
-                    box.BorderWidthLeft = box.BorderWidthTop = box.BorderWidthRight = box.BorderWidthBottom = 0;
-                    AddThemeStyleboxOverride(state, box);
-                }
-                MainPanelTheme.SetColor(this, "font_color", palette.Secondary);
+                _undo = undo;
+                Name = undo ? "UndoClearConditions" : _actionName;
+                var palette = WorkspacePalette.MainPanel;
+                MainPanelTheme.SetColor(this, "font_color", undo ? palette.Selected : palette.Secondary);
             }
-            AddThemeFontSizeOverride("font_size", 16);
+            if (Text != label) Text = label;
+            if (_hint != hint) UiTooltip.Set(this, _hint = hint);
+            Disabled = !enabled;
         }
     }
 
     private void UpdateConditionActions()
     {
-        bool hasConditions = HasAuthoredConditions();
+        if (_restoreClearedConditions is not null &&
+            (_persistence.Runtime.Receiving || _clearConditionsContext != ClearConditionsContext() ||
+             _clearUndoStamp is null || ConditionUndoStamp() is not { } current || !current.Span.SequenceEqual(_clearUndoStamp)))
+            DiscardClearUndo();
+
+        bool research = _selectedDomain == ResearchDomain;
+        bool ideas = _selectedDomain == ResearchIdeasDomain;
+        // A legacy research entry can disappear when its last condition is cleared.
+        bool undoAll = _restoreClearedConditions is not null && (_clearedPage is null ||
+            _clearedPage.Value.Domain == ResearchIdeasDomain && !HasFishingRodResearchDraft ||
+            _clearedPage.Value.Domain == ResearchDomain && !ResearchVisible);
+        bool undoPage = _restoreClearedConditions is not null && !undoAll && _clearedPage == CurrentClearPage;
         if (_clearCategory is not null)
         {
+            bool shared = _multiplayer && CurrentClearPage.Seat < 0;
+            bool standalone = research || ideas || _selectedDomain == "neow" && UsesCustomOpening;
+            if (_multiplayer && _selectedDomain == "relics" && _currentDomain is not null &&
+                _showingSharedRelics != shared)
+            {
+                _showingSharedRelics = shared;
+                _currentDomain.Text = PartyScopeCaption(_selectedDomain);
+            }
             _clearCategory.Visible = !_showResults;
-            bool research = _selectedDomain == ResearchDomain;
-            _clearCategory.Disabled = !CanChangeConditions || research && !HasResearchDraft ||
-                _selectedDomain == "combat" && ActiveCustomRun?.PausesCombatRewardFilters == true ||
-                _selectedDomain == "transform" && ActiveCustomRun?.ClearsStarterDeck == true ||
-                _selectedDomain == ResearchIdeasDomain && !HasFishingRodResearchDraft;
-            _clearCategory.Text = _text.Get(research ? "query.dead_seed.clear" : "workflow.conditions.clear_category");
-            SearchTooltip.Set(_clearCategory, research ? string.Empty : _text.Get(_multiplayer && _selectedDomain is "ancient" or "events" or "boss" or "map"
-                ? "workflow.conditions.clear_category.shared" : "workflow.conditions.clear_category.personal"));
+            float actionTop = standalone ? CenterTop : EditorTop;
+            if (_clearCategory.Position.Y != actionTop) _clearCategory.Position = new(_clearCategory.Position.X, actionTop);
+            _clearCategory.Present(undoPage,
+                _text.Get(undoPage ? "workflow.conditions.undo" : research ? "query.dead_seed.clear" : "workflow.conditions.clear_category"),
+                undoPage || research ? "" : _text.Get(shared ? "workflow.conditions.clear_category.shared" : "workflow.conditions.clear_category.personal"),
+                CanChangeConditions && (undoPage || CanClearPage()));
         }
-        if (_restoreClearedConditions is not null &&
-            (_clearConditionsContext != ClearConditionsContext() || _persistence.Runtime.Receiving || _clearUndoStamp is not null && _clearUndoStamp != ConditionUndoStamp()))
-            _restoreClearedConditions = null;
         if (_clearConditions is not null)
         {
-            _clearConditions.Disabled = !CanChangeConditions || !hasConditions;
-            _clearConditions.Visible = _restoreClearedConditions is null;
+            _clearConditions.Visible = !_showResults;
+            _clearConditions.Present(undoAll, _text.Get(undoAll ? "workflow.conditions.undo" : "workflow.conditions.clear"),
+                undoAll ? "" : _text.Get(_multiplayer ? "workflow.conditions.clear.party_hint" : "workflow.conditions.clear.hint"),
+                CanChangeConditions && (undoAll || HasAuthoredConditions()));
         }
-        if (_clearConditionsNotice is not null) _clearConditionsNotice.Visible = _restoreClearedConditions is not null;
-        if (_undoClearConditions is not null) _undoClearConditions.Disabled = !CanChangeConditions || _restoreClearedConditions is null;
     }
+
+    private bool CanClearPage() => _selectedDomain switch
+    {
+        ResearchDomain => HasResearchDraft,
+        ResearchIdeasDomain => HasFishingRodResearchDraft,
+        "neow" => UsesCustomOpening
+            ? Goals(GoalSeat).Any(g => CustomRunPredicates.HasOpeningSource(ActiveCustomRun, g))
+            : _neowEditor.HasPageConditions,
+        "ancient" => _ancientEditor.HasConditions(_multiplayer, includeResearch: false),
+        "shop" => _shopEditor.HasPageConditions,
+        "combat" => ActiveCustomRun?.PausesCombatRewardFilters != true && _combatEditor.HasPageConditions,
+        "events" => _eventEditor.HasConditions(_multiplayer),
+        "boss" => _actInformationEditor.BossVariantConditionCount() > 0,
+        "map" => _actInformationEditor.MapConditionCount() > 0 || _eventEditor.UnknownRoomPrefix.HasConditions,
+        "transform" => ActiveCustomRun?.ClearsStarterDeck != true && CurrentTransformations.HasPageConditions,
+        "relics" => _relicEditor.HasPageConditions,
+        _ => false
+    };
 
     internal void ClearAllConditions()
     {
@@ -154,10 +190,8 @@ internal sealed partial class QueryWorkbenchFrame
             _ancientEditor.ClearConditions(_multiplayer), _eventEditor.ClearConditions(_multiplayer),
             _actInformationEditor.ClearConditions(_multiplayer)
         };
-        var cleared = _openingGoals.Where(p => (p.Key >= 0) == _multiplayer).ToArray();
-        foreach (var p in cleared) _openingGoals.Remove(p.Key);
-        restores.Add(() => { foreach (var p in cleared) _openingGoals[p.Key] = p.Value; });
-        if (!_multiplayer) restores.Add(_transformationEditor.ClearConditions());
+        restores.Add(CurrentDrafts.ClearOpeningGoals());
+        restores.Add(CurrentTransformations.ClearConditions());
         if (!_multiplayer && ClearResearchIdeasCondition() is { } restoreIdeas) restores.Add(restoreIdeas);
         RefreshAfterConditionChange(() => { foreach (var restore in restores) restore(); });
     }
@@ -166,7 +200,7 @@ internal sealed partial class QueryWorkbenchFrame
     {
         UpdateConditionActions();
         if (!CanChangeConditions || _restoreClearedConditions is not { } restore) return;
-        _restoreClearedConditions = null;
+        DiscardClearUndo();
         restore();
         RefreshAfterConditionChange();
         Receipt("workflow.conditions.restored");
@@ -174,7 +208,8 @@ internal sealed partial class QueryWorkbenchFrame
 
     internal void ClearCategoryConditions()
     {
-        if (!CanChangeConditions) return;
+        if (!CanChangeConditions || !CanClearPage()) return;
+        var page = CurrentClearPage;
         bool customPage = _selectedDomain == "neow" && UsesCustomOpening;
         var restoreTransformation = !_multiplayer && !customPage && _selectedDomain is ("neow" or "events" or "ancient")
             ? _transformationEditor.PreserveConditionsForUndo() : null;
@@ -185,14 +220,14 @@ internal sealed partial class QueryWorkbenchFrame
             "neow" => _neowEditor.ClearConditions(_multiplayer, slot),
             "combat" => _combatEditor.ClearConditions(_multiplayer, slot),
             "shop" => _shopEditor.ClearConditions(_multiplayer, slot),
-            "relics" => _relicEditor.ClearConditions(_multiplayer, slot),
+            "relics" => _relicEditor.ClearPageConditions(),
             "ancient" => _ancientEditor.ClearConditions(_multiplayer, keepResearch: true),
             "events" => _eventEditor.ClearConditions(_multiplayer),
             "map" => _actInformationEditor.ClearPageConditions(_multiplayer, true),
             "boss" => _actInformationEditor.ClearPageConditions(_multiplayer, false),
             ResearchDomain => ClearResearchConditions(),
             ResearchIdeasDomain => ClearResearchIdeasCondition(),
-            "transform" => _transformationEditor.ClearConditions(),
+            "transform" => CurrentTransformations.ClearConditions(_multiplayer ? slot : null),
             _ => null
         };
         if (restoreTransformation is not null && restoreCategory is { } restorePage)
@@ -202,7 +237,7 @@ internal sealed partial class QueryWorkbenchFrame
             var restorePrefix = _eventEditor.ClearUnknownRoomPrefixes(_multiplayer);
             restoreCategory = () => { restoreMap(); restorePrefix(); };
         }
-        RefreshAfterConditionChange(restoreCategory);
+        RefreshAfterConditionChange(restoreCategory, page);
     }
 
     private Action? ClearCustomOpeningPage()
@@ -211,8 +246,9 @@ internal sealed partial class QueryWorkbenchFrame
         var previous = Goals(seat);
         var retained = previous.Where(g => !CustomRunPredicates.HasOpeningSource(ActiveCustomRun, g)).ToArray();
         if (previous.Length == retained.Length) return null;
-        _openingGoals[seat] = retained;
-        return () => _openingGoals[seat] = previous;
+        var row = OpeningFor(seat);
+        row.Goals = retained;
+        return () => row.Goals = previous;
     }
 
     private Action ClearResearchConditions()
@@ -222,12 +258,12 @@ internal sealed partial class QueryWorkbenchFrame
         return () => { neow(); map(); };
     }
 
-    private void RefreshAfterConditionChange(Action? restoreCleared = null)
+    private void RefreshAfterConditionChange(Action? restoreCleared = null, (string Domain, bool Chest, int Seat)? page = null)
     {
         // Do not publish an undo receipt while dictionary owners, active editor
         // bindings and context projections are being replaced. Their final
         // authored state is the comparison boundary, not an intermediate frame.
-        _restoreClearedConditions = null; _clearUndoStamp = null;
+        DiscardClearUndo();
         _probabilityPreview.Invalidate(); _probabilityPending = false; _analysisKey = "";
         _familyEntries.Clear(); _draftCompileIssue = ""; _lastIssue = ""; _restoreAdjusted = false;
         _showResults = false;
@@ -236,8 +272,9 @@ internal sealed partial class QueryWorkbenchFrame
         _persistence.FlushAll();
         if (restoreCleared is not null)
         {
+            _clearedPage = page;
             _clearConditionsContext = ClearConditionsContext();
-            _clearUndoStamp = ConditionUndoStamp();
+            _clearUndoStamp = ConditionUndoStamp()?.ToArray();
             if (_clearUndoStamp is not null) _restoreClearedConditions = restoreCleared;
         }
         UpdateConditionActions();

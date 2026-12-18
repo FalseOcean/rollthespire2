@@ -65,7 +65,7 @@ internal static class SmallCandidateExactGpuChecks
         var executorsField = gpuType.GetField("_executors", Members)!;
         IDisposable NewSerial(FixtureFamily prefix, FixtureFamily tail) =>
             (IDisposable)Activator.CreateInstance(gpuType, Members, null,
-                [rd, new FilterBodyDescription[] { prefix.Body, tail.Body }, new FilterCostObserver(), null], null)!;
+                [rd, new FilterBodyDescription[] { prefix.Body, tail.Body }, new FilterCostObserver(), null, PrivateOrdinalBuffer.Capacity], null)!;
         FamilyCandidateSet Execute(IDisposable serial, SearchBatch inputBatch, SmallCandidateExactPolicy? policy,
             CancellationToken token = default) =>
             ((ValueTuple<FamilyCandidateSet, double, FamilyCandidateSet[]>)execute.Invoke(serial,

@@ -16,12 +16,26 @@ internal sealed partial class NeowFamilyGpuExecutor
         (!compact && _directFirstDrawGate is not null ? NeowFamilyGpuPlan.DirectFirstDrawRevision : "") +
         (!compact && _densePrefixTable ? NeowFamilyGpuPlan.DenseDirectPrefixRevision : "");
 
+    private static string DecideFirstDraw(NeowStaticDrawGateCompiler.Gate gate)
+    {
+        if (gate.Intervals is not [var interval] || XoshiroDrawHighWord.DecisionRange(interval) is not { } range)
+            return "";
+        // Use unsigned wraparound for intervals that start at rank zero.
+        // A disagreement leaves the entire 53-bit comparison below intact.
+        return FormattableString.Invariant($$"""
+            uint distance = uint(s1 >> 32u) * 5760u - {{range.Start}}u;
+            bool possible = distance < {{range.Possible}}u;
+            if (possible == (distance - {{XoshiroDrawHighWord.Margin}}u < {{range.Certain}}u)) return possible;
+            """);
+    }
+
     internal static string TerminalCurseGateShader(NeowFamilyGpuPlan plan, NeowStaticDrawGateCompiler.Gate gate) =>
         FormattableString.Invariant($$"""
             bool direct_first_draw_matches(uint64_t root) {
                 // The first xoshiro output reads only the second SplitMix word.
                 uint64_t state = root + make_u64(0x{{plan.Meta[31]:x8}}u,0x{{plan.Meta[32]:x8}}u) + make_u64(0x7f4a7c15u,0x9e3779b9u);
                 uint64_t s1 = splitmix_next(state);
+                {{DecideFirstDraw(gate)}}
                 uint64_t mantissa = (rotl64(s1 * uint64_t(5u), 7u) * uint64_t(9u)) >> 11u;
                 return {{gate.GlslExpression("mantissa")}};
             }
@@ -73,15 +87,15 @@ internal sealed partial class NeowFamilyGpuExecutor
         NeowStaticDrawGateCompiler.TryCompilePool(plan.Defend, (int)plan.Meta[59], [plan.Conditions[22]], 2, out var d1)
             ? new(s0!, s1!, d0!, d1!) : null;
 
-    private string ApplyOptimizations(string source, int stage)
+    private string ApplyOptimizations(string source, int stage, bool directSuffix)
     {
         if (_plan.IsMultiplayer) return source;
         if (stage is 2 or 3 && _plan.LocalObservationRevision.Length != 0)
             source = source.Replace("#define N_LOCAL_OBSERVATIONS 0", FormattableString.Invariant(
                 $"#define N_LOCAL_OBSERVATIONS {_plan.Meta[NeowLocalObservationPacking.UniquePools]}"), StringComparison.Ordinal);
-        if (_optimizations.GpuPrefix && stage == 0)
+        if (_optimizations.GpuPrefix && (stage == 0 || directSuffix))
             source = source.Replace("#define RT2_PREFIX_HASH_CACHE 0", "#define RT2_PREFIX_HASH_CACHE 1", StringComparison.Ordinal);
-        if (_optimizations.SuffixProducts && stage == 0)
+        if (_optimizations.SuffixProducts && (stage == 0 || directSuffix))
         {
             const string entry = "#else\nvoid main() {\n    uint first=gl_GlobalInvocationID.x*8u;";
             source = source.Replace("\r\n", "\n", StringComparison.Ordinal);
@@ -96,7 +110,10 @@ internal sealed partial class NeowFamilyGpuExecutor
             else
             {
                 string traversal = FamilyGpuComputeUtility.LoadEmbeddedShader(_optimizations.SuffixTiles ? "NeowSuffixTiles.glsl" : "NeowSuffixStride.glsl");
-                string helpers = _optimizations.FourSuffixTiles ? FamilyGpuComputeUtility.LoadEmbeddedShader("NeowFourSuffixTiles.glsl") : "";
+                string predicate = directSuffix ? "direct_first_draw_matches" :
+                    _optimizations.LeafyStrikeCheckpoint ? "rt2_interval_leafy" : "rt2_interval_curse";
+                string helpers = _optimizations.FourSuffixTiles ? FamilyGpuComputeUtility.LoadEmbeddedShader("NeowFourSuffixTiles.glsl")
+                    .Replace("__RT2_SUFFIX_PREDICATE__", predicate, StringComparison.Ordinal) : "";
                 string fourTiles = _optimizations.FourSuffixTiles ? "    if (check_four_suffix_tiles(group, offset, count, firstLowPair, prefix)) return;\n" : "";
                 body = FamilyGpuComputeUtility.LoadEmbeddedShader("NeowDenseSuffixProducts.glsl")
                     .Replace("__RT2_SUFFIX_ENUMERATION__", traversal.TrimEnd('\r', '\n'), StringComparison.Ordinal)
@@ -104,14 +121,18 @@ internal sealed partial class NeowFamilyGpuExecutor
                     .Replace("__RT2_CHECK_FOUR_TILES__", fourTiles, StringComparison.Ordinal);
                 root = "        uint64_t root = prefix ^ (upperProduct + (suffix_product(lowPair) << 16u));\n        root = rotl64(root, 23u) * prime2() + prime3();";
             }
+            if (directSuffix && _plan.TransformCountPrefix is { } prefix)
+                body = "#define N_TRANSFORM_COUNT_PREFIX\n" +
+                    prefix.Shader(_plan.Meta.Length, "plan_meta.values") + "\n" + body;
             string candidate = FamilyGpuComputeUtility.LoadEmbeddedShader("NeowSuffixCandidate.glsl")
                 .Replace("__RT2_SUFFIX_ROOT__", root, StringComparison.Ordinal);
             body = body
                 .Replace("__RT2_SUFFIX_CANDIDATE__", candidate.TrimEnd('\r', '\n'), StringComparison.Ordinal)
                 .Replace("__RT2_SUFFIX_AVALANCHE__", FamilyGpuComputeUtility.LoadEmbeddedShader("NeowSuffixAvalanche.glsl").TrimEnd('\r', '\n'), StringComparison.Ordinal)
-                .Replace("__RT2_SUFFIX_WRITE__", FamilyGpuComputeUtility.LoadEmbeddedShader("NeowSuffixWrite.glsl").TrimEnd('\r', '\n'), StringComparison.Ordinal)
+                .Replace("__RT2_SUFFIX_WRITE__", FamilyGpuComputeUtility.LoadEmbeddedShader(directSuffix ? "NeowDirectSuffixWrite.glsl" : "NeowSuffixWrite.glsl").TrimEnd('\r', '\n'), StringComparison.Ordinal)
                 .Replace("__RT2_SUFFIX_TABLE_OFFSET__", NeowPrefixHashCache.SuffixProducts.Offset.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
-            source = source.Replace(entry, "#elif N_STAGE == 0\n" + body + "\n" + entry, StringComparison.Ordinal);
+            string selector = directSuffix ? "#elif N_DIRECT_FIRST_DRAW\n" : "#elif N_STAGE == 0\n";
+            source = source.Replace(entry, selector + body + "\n" + entry, StringComparison.Ordinal);
         }
         if (CurseFirstEnabled)
             source = source.Replace("#define N_INTERNAL_ORDER 0", "#define N_INTERNAL_ORDER 1", StringComparison.Ordinal);

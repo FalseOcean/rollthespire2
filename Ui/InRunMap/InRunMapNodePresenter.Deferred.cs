@@ -6,6 +6,24 @@ namespace RolltheSpire2.Ui.InRunMap;
 
 internal sealed partial class InRunMapNodePresenter
 {
+    // The room where a dependency is first read can be far from the input.
+    // Redirect only when one earlier source is identified on the same route.
+    internal PredictorPosition? EarlierInput()
+    {
+        var forecast = _session.Forecast;
+        if (forecast?.Nodes.LastOrDefault() is not { } last || forecast.Fault != null) return null;
+        var pending = forecast.TerminalBoundary is { } boundary
+            ? PredictorRouteCauseEvidence.OriginalCauses(boundary.PendingCauses).AsEnumerable()
+            : last is { Advanced: false, Shop: { } shop }
+                ? InRunMapPrerequisiteProjection.AutomaticPurchaseInputs(shop) : [];
+        var sources = pending.Where(c => c.Code == "StolenCardIdentity" ||
+                c.ReasonKind is PredictorPendingReasonKind.UserChoice or PredictorPendingReasonKind.PlanBinding)
+            .Select(c => c.NodeId).Distinct().Take(2).ToArray();
+        if (sources.Length != 1 || sources[0] == null) return null;
+        return forecast.Nodes.FirstOrDefault(n => n.Position.Act == last.Position.Act &&
+            n.Position.NodeId == sources[0])?.Position;
+    }
+
     // A presentation receipt for an uncomputed drawn suffix. It is not a
     // simulated room, encounter, RNG state or actionable node plan.
     internal ImmutableDictionary<(int ActIndex, MapPosition Point), InRunMapNodeDetailData> DeferredDetails(
@@ -30,7 +48,7 @@ internal sealed partial class InRunMapNodePresenter
         var pending = fault != null ? [] : terminal?.PendingCauses ?? last!.PendingCauses.Where(cause =>
             (cause.AffectedDomains & PredictorCombatDomain.Continuation) != 0).ToImmutableArray();
         var reasons = PendingLines(pending).Distinct().ToArray();
-        string sourceLabel = Source(source.NodeId);
+        string sourceLabel = Source(EarlierInput()?.NodeId ?? source.NodeId);
         string waiting = fault != null ? _text.Format("predictor.map.forecast_fault_source", fault.Position.Floor) :
             _text.Format("predictor.map.deferred_source", sourceLabel);
         long revision = _session.Revision, localization = _localizationRevision;
@@ -43,7 +61,7 @@ internal sealed partial class InRunMapNodePresenter
             result[location] = new($"deferred-view:{actIndex}:{point.Column}:{point.Row}:{revision}",
                 M("deferred_title"), "", [waiting, .. reasons], [], [])
             {
-                PrerequisiteSummary = waiting,
+                PrerequisiteSummary = fault != null ? waiting : _text.Format("predictor.map.deferred_short", sourceLabel),
                 IsCurrent = () => revision == _session.Revision && localization == _localizationRevision &&
                     ReferenceEquals(forecast, _session.Forecast)
             };

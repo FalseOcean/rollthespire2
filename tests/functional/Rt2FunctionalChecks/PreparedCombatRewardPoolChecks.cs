@@ -26,6 +26,12 @@ internal static class PreparedCombatRewardPoolChecks
         var source = context.Authority.EffectAuthority!;
         var world = context.Authority.WorldAuthority;
         var profile = RuntimeProfileRegistry.Select(context.Detection);
+        foreach (var id in Enum.GetValues<RuntimeProfileId>().Distinct().Append((RuntimeProfileId)999))
+        {
+            Check(OpeningCombatRewardImpactAdapterRegistry.BuildImpactFingerprint(id, []) ==
+                OpeningCombatRewardImpactAdapterRegistry.BuildImpactFingerprint(id, [default]),
+                "empty and all-invalid impact sources give the same profile-specific neutral fingerprint");
+        }
         CheckRewardPrefix(context, Check);
         CheckFirstDrop(context, Check);
         string? old = Environment.GetEnvironmentVariable("RT2_C_PREPARED_REWARD_POOLS");
@@ -108,6 +114,27 @@ internal static class PreparedCombatRewardPoolChecks
                 Check(baselineRewards.Length > 0 && JsonSerializer.Serialize(baselineRewards) == JsonSerializer.Serialize(preparedRewards),
                     "complete Core reward outputs, continuation, RNG counts and diagnostics remain identical");
                 projectedRoutes += preparedRewards.Sum(r => r!.Routes.Count(route => route.Battles.Count > 0));
+                if (i == 0)
+                {
+                    foreach (int poolSize in new[] { 2, 3 })
+                    {
+                        var narrow = source with { CharacterRewardPool = pools.Cards
+                            .Where(card => card.Rarity == EffectCardRarity.Common).Take(poolSize).ToArray() };
+                        var prep = new CombatRewardPoolPreparation(true);
+                        prep.Prepare(profile.ProfileId, narrow, world);
+                        NormalCombatRewardSequencePredictionResult Replay(NeowEffectAuthoritySnapshot authority,
+                            CombatRewardPoolPreparation? owner) => NormalCombatRewardSequencePredictor.PredictFromRootHash(
+                                profile, input.RootHash, seed, 0, context.Ascension, a.Neow!.Choices,
+                                authority, world, NormalCombatRewardProjectionRequest.RichAnalysis, owner);
+                        var narrowResult = Replay(prep.Pools!.OwnedAuthority, prep);
+                        Check(JsonSerializer.Serialize(narrowResult) == JsonSerializer.Serialize(Replay(narrow, null)) &&
+                            (poolSize == 2
+                                ? narrowResult.Routes.Any(route => route.IssueCode.StartsWith("CardRewardPoolExhausted:"))
+                                : narrowResult.Routes.Any(route => route.Battles.Any(battle =>
+                                    battle.Cards.Select(card => card.CardKey).Distinct().Count() == 3))),
+                            "one-rarity pools preserve source-order ranks, exclusions, fallback and exhaustion");
+                    }
+                }
                 var exactA = ProductionExactSearchEvaluator.Evaluate(off.Model, input);
                 var exactB = ProductionExactSearchEvaluator.Evaluate(on.Model, input);
                 Check(exactA.FailureCode == exactB.FailureCode &&
@@ -131,7 +158,8 @@ internal static class PreparedCombatRewardPoolChecks
             foreach (var invalid in new NeowEffectAuthoritySnapshot?[] { null,
                 source with { CapturedProfileId = RuntimeProfileId.Unsupported },
                 source with { CharacterRewardPool = null }, source with { PotionPool = null },
-                source with { CharacterRewardPoolExact = false },
+                source with { CharacterRewardPoolExact = false, CharacterRewardIdentityPoolExact = false },
+                source with { RewardCardOptionsUnobserved = true },
                 source with { CharacterRewardPool = source.CharacterRewardPool!.Concat([source.CharacterRewardPool![0]]).ToArray() } })
             {
                 var rejectedPreparation = new CombatRewardPoolPreparation(true);
@@ -140,6 +168,21 @@ internal static class PreparedCombatRewardPoolChecks
                     JsonSerializer.Serialize(Predict(invalid, null)) == JsonSerializer.Serialize(Predict(invalid, rejectedPreparation)),
                     "missing/invalid source preserves the original failure result and precedence");
             }
+            var identityOnly = source with { CharacterRewardPoolExact = false, CharacterRewardIdentityPoolExact = true };
+            var partial = new CombatRewardPoolPreparation(true);
+            partial.Prepare(profile.ProfileId, identityOnly, world);
+            Check(partial.Pools is { } prepared && prepared.Cards.Count == pools.Cards.Count &&
+                !prepared.OwnedAuthority.CharacterRewardPoolExact &&
+                JsonSerializer.Serialize(Predict(identityOnly, null)) == JsonSerializer.Serialize(Predict(prepared.OwnedAuthority, partial)),
+                "identity-only inputs preserve order without claiming upgrade behavior");
+            var repeat = pools.Potions.First();
+            var weighted = source with { PotionPool = [.. source.PotionPool!, repeat with
+                { PoolOrder = source.PotionPool!.Max(p => p.PoolOrder) + 1 }] };
+            var weightedPreparation = new CombatRewardPoolPreparation(true);
+            weightedPreparation.Prepare(profile.ProfileId, weighted, world);
+            Check(weightedPreparation.Pools is { } weightedPools && weightedPools.Potions.Count == pools.Potions.Count + 1 &&
+                weightedPools.Potions.Last().PotionKey == repeat.PotionKey && weightedPools.PotionPoolFingerprint != pools.PotionPoolFingerprint,
+                "a second position of the same potion is retained, including in the fingerprint");
             var emptyPotions = source with { PotionPool = [] };
             var emptyPreparation = new CombatRewardPoolPreparation(true);
             emptyPreparation.Prepare(profile.ProfileId, emptyPotions, world);
@@ -325,6 +368,17 @@ internal static class PreparedCombatRewardPoolChecks
             check(Exact(CombatRewardSequenceOrderMode.Unordered, noDrop, noDrop, neutral) == SearchDisposition.Match &&
                   Exact(CombatRewardSequenceOrderMode.Unordered, drop, drop, neutral) == SearchDisposition.NoMatch,
                 "Two known no-drops already prove the unordered pair, and one unknown fight cannot supply two drops");
+            var current = CombatRewardWindow.From(prefix);
+            var noGate = CombatRewardWindow.From(prefix with { Battles = [prefix.Battles[0] with
+                { Potion = prefix.Battles[0].Potion with { Precision = PredictionPrecision.Unknown } }, prefix.Battles[2]] });
+            check(current.Potions(new(3, CombatRewardSequenceOrderMode.Unordered, [drop, noDrop, noDrop]))
+                    is { Disposition: SearchDisposition.Match, Battles: [3, 1, 2] } &&
+                noGate.Potions(new(3, CombatRewardSequenceOrderMode.Ordered, [neutral, neutral, drop]))
+                    is { Disposition: SearchDisposition.Match, Battles: [3] } &&
+                noGate.Potions(new(3, CombatRewardSequenceOrderMode.Unordered, [noDrop, noDrop, neutral])).Disposition == SearchDisposition.Unknown &&
+                noGate[1].Potion(noDrop) == SearchDisposition.Unknown && noGate[1].Potion(drop) == SearchDisposition.Unknown &&
+                noGate[3].Potion(noDrop) == SearchDisposition.NoMatch && noGate[3].Potion(drop) == SearchDisposition.Match,
+                "Keep gaps in place and do not confuse an unavailable drop gate with a known drop of unknown identity");
             var withoutCards = source with { CharacterRewardPool = null };
             var partial = NormalCombatRewardSequencePredictor.PredictFromRootHash(profile, input.RootHash, seed, 0,
                 context.Ascension, original.Neow!.Choices, withoutCards, world,

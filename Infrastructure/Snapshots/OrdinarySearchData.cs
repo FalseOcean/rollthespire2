@@ -1,12 +1,13 @@
 using System.Collections.Concurrent;
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Text.Json;
-using System.Text.Json.Nodes;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Authority.Runtime;
 using RolltheSpire2.Core.Events;
+using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.World.Snapshots;
@@ -27,7 +28,7 @@ internal sealed class OrdinarySearchData
     internal sealed record Variants(JsonElement Template, Dictionary<string,Change[]> Changes);
 
     private static readonly ConcurrentDictionary<string,OrdinarySearchData> Loaded = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<(ModelKey,bool),Variants> _variants = new();
+    private readonly ConcurrentDictionary<(ModelKey,bool),PersonalTemplate> _variants = new();
     // Switching seats or reopening estimates commonly asks for the same large DTO.
     // Keep a bounded number of immutable native captures, independently per version.
     private readonly Dictionary<(ModelKey,int,int,int),RuntimeContextAuthoritySnapshot> _recent = new();
@@ -57,6 +58,7 @@ internal sealed class OrdinarySearchData
         return true;
     }
 
+    internal string GameAssemblySha256 => _header.GameAssemblySha256;
     internal RuntimeAuthoritySnapshot RuntimeAuthority => _header.RuntimeAuthority;
     internal RuntimeEncounterCatalogSnapshot Encounters => _header.Encounters;
     internal IReadOnlyList<ModelKey> Characters => _header.Characters;
@@ -116,16 +118,9 @@ internal sealed class OrdinarySearchData
         var variants = _variants.GetOrAdd((character,players > 1), key =>
         {
             using var input = _open(VariantFile(key.Item1, key.Item2));
-            return Read<Variants>(input);
+            return new PersonalTemplate(Read<Variants>(input));
         });
-        var node = JsonNode.Parse(variants.Template.GetRawText())!;
-        foreach (var change in variants.Changes[VariantKey(players, slot, ascension)])
-        {
-            var parent = node;
-            foreach (string member in change.Path[..^1]) parent = parent[member]!;
-            parent[change.Path[^1]] = JsonNode.Parse(change.Value.GetRawText());
-        }
-        var authority = node.Deserialize<RuntimeContextAuthoritySnapshot>(ProductionSearchReplay.JsonOptions)
+        var authority = variants.Read(VariantKey(players, slot, ascension))
             ?? throw new InvalidDataException("Missing ordinary player authority");
         if (authority.Character.CharacterKey != character || authority.Ascension != ascension || authority.PlayersCount != players ||
             authority.PlayerSlotIndex != slot || authority.GameVersion != RuntimeAuthority.GameVersion)
@@ -138,6 +133,129 @@ internal sealed class OrdinarySearchData
             _order.Enqueue(request);
         }
         return authority;
+    }
+
+    // The same template serves many ascensions and seats. Only share ordered lists
+    // inside that resource. Version, character, mode and native source never cross
+    // this boundary, even if their counts and catalogue fingerprints happen to agree.
+    private sealed class PersonalTemplate(Variants source)
+    {
+        private static readonly string[] PoolNames =
+        [
+            nameof(NeowEffectAuthoritySnapshot.CharacterRewardPool),
+            nameof(NeowEffectAuthoritySnapshot.TransformPool),
+            nameof(NeowEffectAuthoritySnapshot.ColorlessRewardPool),
+            nameof(NeowEffectAuthoritySnapshot.MerchantColorlessOrderedPool),
+            nameof(NeowEffectAuthoritySnapshot.OtherCharacterPools)
+        ];
+        private static readonly Change[] OmitPools = PoolNames.Select(name =>
+            new Change(["EffectAuthority", name], JsonSerializer.SerializeToElement<object?>(null))).ToArray();
+
+        private CardPools? _pools;
+
+        private sealed record CardPools(
+            IReadOnlyList<NeowEffectCardSnapshot> Character,
+            IReadOnlyList<NeowEffectCardSnapshot> Transform,
+            IReadOnlyList<NeowEffectCardSnapshot> Colorless,
+            IReadOnlyList<NeowEffectCardSnapshot> Merchant,
+            IReadOnlyList<CharacterCardPoolSnapshot> Others);
+
+        private static CardPools? Capture(NeowEffectAuthoritySnapshot effects)
+        {
+            if (effects.CharacterRewardPool is not { } own || effects.TransformPool is not { } transform ||
+                effects.ColorlessRewardPool is not { } neutral || effects.MerchantColorlessOrderedPool is not { } merchant ||
+                effects.OtherCharacterPools is not { } others || others.Any(p => p?.Cards is null)) return null;
+            // Only share complete ordered records. A different instance ID or a
+            // changed eligibility flag also makes two projections distinct.
+            var character = Freeze(own);
+            var colorless = Freeze(neutral);
+            return new CardPools(character, own.SequenceEqual(transform) ? character : Freeze(transform),
+                colorless, neutral.SequenceEqual(merchant) ? colorless : Freeze(merchant),
+                Array.AsReadOnly(others.Select(p => p with { Cards = Freeze(p.Cards) }).ToArray()));
+
+            static IReadOnlyList<NeowEffectCardSnapshot> Freeze(IReadOnlyList<NeowEffectCardSnapshot> cards) =>
+                Array.AsReadOnly(cards.ToArray());
+        }
+
+        private static bool ChangesPoolInputs(Change change) => change.Path switch
+        {
+            [] or ["EffectAuthority"] => true,
+            ["EffectAuthority", var field, ..] => PoolNames.Contains(field) || field == "UnlockFingerprint",
+            ["SupportEvidence" or "AllCharacterCardPoolsUnlocked" or "SourceAuthority" or "IsVanilla", ..] => true,
+            _ => false
+        };
+
+        public RuntimeContextAuthoritySnapshot? Read(string key)
+        {
+            var changes = source.Changes[key];
+            if (changes.Any(ChangesPoolInputs))
+                return ReadPlayer(source.Template, changes);
+
+            // Decode a first seat normally. Later seats can omit the same five
+            // unchanged arrays when applying their native differences.
+            var pools = Volatile.Read(ref _pools);
+            var seat = ReadPlayer(source.Template, pools is null ? changes : [.. changes, .. OmitPools]);
+            if (seat?.EffectAuthority is not { } effects) return seat;
+            if (pools is null)
+            {
+                if (!seat.IsVanilla || Capture(effects) is not { } observed) return seat;
+                pools = Interlocked.CompareExchange(ref _pools, observed, null) ?? observed;
+            }
+            effects = effects with
+            {
+                CharacterRewardPool = pools.Character, TransformPool = pools.Transform,
+                ColorlessRewardPool = pools.Colorless, MerchantColorlessOrderedPool = pools.Merchant,
+                OtherCharacterPools = pools.Others
+            };
+            // This is the original capture. WithEffectAuthority would instead retain a
+            // projection origin with missing pools for diagnostics and later replay.
+            return new RuntimeContextAuthoritySnapshot(seat.Character, seat.Ascension, seat.PlayerSlotIndex,
+                seat.PlayersCount, seat.NoRunModifiers, seat.VanillaNeowCatalogExact, seat.AllCharacterCardPoolsUnlocked,
+                seat.UnlockedCommonCards, seat.UnlockedUncommonCards, seat.GameVersion, seat.ProfileId, seat.IsVanilla,
+                seat.SourceModId, seat.SourceAssembly, seat.SourceAuthority, seat.Completeness, seat.ResolutionStatus,
+                effects, seat.WorldAuthority, seat.PredictionGameMode, seat.PredictionGameModeAuthority,
+                seat.SupportEvidence, seat.AvailableCardIdentities, seat.CapturedNeowOffers);
+        }
+    }
+
+    private static RuntimeContextAuthoritySnapshot? ReadPlayer(JsonElement template, Change[] changes)
+    {
+        ReadOnlySpan<byte> original = JsonMarshal.GetRawUtf8Value(template);
+        var options = ProductionSearchReplay.JsonOptions;
+        if (changes.Length == 0) return JsonSerializer.Deserialize<RuntimeContextAuthoritySnapshot>(original, options);
+
+        // The pack generator replaces disjoint members of the template. Locate
+        // their encoded ranges before copying, so unchanged pools pass through
+        // as UTF-8 and the serializer reads the requested native capture once.
+        var patches = new (int Offset, int Length, JsonElement Value)[changes.Length];
+        int size = original.Length;
+        for (int i = 0; i < changes.Length; i++)
+        {
+            var change = changes[i];
+            var member = template;
+            foreach (var name in change.Path) member = member.GetProperty(name);
+            var old = JsonMarshal.GetRawUtf8Value(member);
+            if (!original.Overlaps(old, out int offset))
+                throw new InvalidDataException("Ordinary change outside its template");
+            patches[i] = (offset, old.Length, change.Value);
+            size = checked(size - old.Length + JsonMarshal.GetRawUtf8Value(change.Value).Length);
+        }
+        Array.Sort(patches, static (left, right) => left.Offset.CompareTo(right.Offset));
+        var encoded = GC.AllocateUninitializedArray<byte>(size);
+        Span<byte> destination = encoded;
+        int copied = 0;
+        foreach (var patch in patches)
+        {
+            if (patch.Offset < copied) throw new InvalidDataException("Overlapping ordinary snapshot changes");
+            var unchanged = original[copied..patch.Offset];
+            unchanged.CopyTo(destination);
+            var replacement = JsonMarshal.GetRawUtf8Value(patch.Value);
+            replacement.CopyTo(destination[unchanged.Length..]);
+            destination = destination[(unchanged.Length + replacement.Length)..];
+            copied = patch.Offset + patch.Length;
+        }
+        original[copied..].CopyTo(destination);
+        return JsonSerializer.Deserialize<RuntimeContextAuthoritySnapshot>(encoded, options);
     }
 
     internal static string VariantFile(ModelKey key, bool party) => key.Entry + (party ? "-party" : "-solo");

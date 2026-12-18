@@ -25,6 +25,16 @@ public static class CardRarityRules
             rare, uncommon);
     }
 
+    // CardFactory wraps until it reaches a rarity with an available card.
+    // Pity is advanced with the rolled rarity, before this availability check.
+    internal static EffectCardRarity NextEncounterRarity(EffectCardRarity rolled) => rolled switch
+    {
+        EffectCardRarity.Common => EffectCardRarity.Uncommon,
+        EffectCardRarity.Uncommon => EffectCardRarity.Rare,
+        EffectCardRarity.Rare => EffectCardRarity.Common,
+        _ => throw new ArgumentOutOfRangeException(nameof(rolled))
+    };
+
     public static float AdvanceOffset(float currentOffset, EffectCardRarity rolledRarity, int ascension) =>
         rolledRarity == EffectCardRarity.Rare
             ? InitialOffset

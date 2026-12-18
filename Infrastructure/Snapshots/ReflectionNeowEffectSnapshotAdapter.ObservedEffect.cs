@@ -26,6 +26,8 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         public PoolCapture SelectedCards { get; init; } = new(null, false, false, "unobserved");
         public PoolCapture ColorlessCards { get; init; } = new(null, false, false, "unobserved");
         public PoolCapture CurseCards { get; init; } = new(null, false, false, "unobserved");
+        public bool RewardCardOptionsUnobserved { get; init; }
+        public PotionGenerationGap PotionGap { get; init; }
         public PoolCapture CharacterPotions { get; init; } = new(null, false, false, "unobserved");
         public PoolCapture SharedPotions { get; init; } = new(null, false, false, "unobserved");
         public PoolCapture CharacterRelics { get; init; } = new(null, false, false, "unobserved");
@@ -100,7 +102,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         bool transformExact = selectedCards.Exact;
 
         IReadOnlyList<NeowEffectPotionSnapshot>? potionPool = MergePotions(characterPotions, sharedPotions);
-        bool potionExact = characterPotions.Exact && sharedPotions.Exact && potionPool is not null;
+        bool potionExact = observed.PotionGap == PotionGenerationGap.None && characterPotions.Exact && sharedPotions.Exact && potionPool is not null;
         bool characterRewardHooksExact =
             selectedCards.Cards is not null && selectedCards.Cards.All(IsAuditedBaseGameCardSnapshot);
         bool colorlessRewardHooksExact =
@@ -109,7 +111,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             otherCharacterPools is not null &&
             otherCharacterPools.SelectMany(pool => pool.Cards).All(IsAuditedBaseGameCardSnapshot);
         bool cardRewardHooksExact =
-            characterRewardHooksExact && colorlessRewardHooksExact && otherCharacterRewardHooksExact;
+            !observed.RewardCardOptionsUnobserved && characterRewardHooksExact && colorlessRewardHooksExact && otherCharacterRewardHooksExact;
         bool potionProcurementHooksExact =
             potionPool is not null && potionPool.All(IsAuditedBaseGamePotionSnapshot);
 
@@ -170,7 +172,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             merchantColorlessOrderedPool.Any(card => card.Rarity == EffectCardRarity.Uncommon) &&
             merchantColorlessOrderedPool.Any(card => card.Rarity == EffectCardRarity.Rare);
         bool modernMerchant = RuntimeVersionCompatibility.Resolve(capturedGameVersion).SemanticProfileId == RngSemanticProfileId.Modern113;
-        var observedMerchantPotionStock = modernMerchant &&
+        var observedMerchantPotionStock = observed.PotionGap == PotionGenerationGap.None &&
             observed.CharacterPotions is { Exact: true, Potions: { } personal } &&
             observed.SharedPotions is { Exact: true, Potions: { } shared }
             ? personal.Concat(shared).ToArray() : null;
@@ -241,7 +243,9 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                     : new[] { "native-character-pool-order=unobserved" }));
         string deckFingerprint = Fingerprint("effect-deck-v1", deck?.Select(CardDescriptor));
         string relicBagFingerprint = Fingerprint("effect-relic-bag-v1", orderedRelicBag?.Select(RelicDescriptor));
-        string potionFingerprint = Fingerprint("effect-potions-v1", potionPool?.Select(PotionDescriptor));
+        string potionFingerprint = Fingerprint(
+            observed.PotionGap == PotionGenerationGap.None ? "effect-potions-v1" : "effect-potions-v1:" + observed.PotionGap,
+            potionPool?.Select(PotionDescriptor));
         string catalogFingerprint = Fingerprint(
             RuntimeProfilePolicies.CatalogFingerprintPrefix(profile.ProfileId) + "-v2",
             new[]
@@ -255,7 +259,8 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             Fingerprint("effect-curses-v1", generatedCursePool?.Select(key => key.Serialized)),
             Fingerprint("effect-bones-v1", bonesEligibleRelics?.Select(key => key.Serialized))
         });
-        string snapshotFingerprint = Fingerprint("effect-authority-v2", new[]
+        string snapshotFingerprint = Fingerprint(
+            observed.RewardCardOptionsUnobserved ? "effect-authority-reward-options-unobserved" : "effect-authority-v2", new[]
         {
             RuntimeProfilePolicies.AuthorityId(profile.ProfileId),
             RuntimeProfilePolicies.AuditFingerprint(profile.ProfileId),
@@ -269,7 +274,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             selectedCards.IdentityExact.ToString(), colorlessCards.IdentityExact.ToString(), observed.OtherIdentityExact.ToString(),
             merchantColorlessOrderedPoolExact.ToString(), merchantColorlessPoolIdentityHooksExact.ToString(),
             merchantColorlessRarityIdentityHooksExact.ToString(), merchantInitialInventoryShapeExact.ToString(),
-            observedMerchantPotionStock == null ? "merchant-potions-unobserved" :
+            !modernMerchant || observedMerchantPotionStock == null ? "merchant-potions-unobserved" :
                 string.Join("|", observedMerchantPotionStock.Select(p => p.PotionKey.Serialized + ":" + p.Rarity + ":" + p.MerchantCloneRuleExact)),
             completeness.ToString(), sourceAuthority.ToString()
         });
@@ -337,6 +342,8 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             NativeCharacterPoolOrder: observed.NativeCharacterPoolOrder)
         {
             ColorlessRewardIdentityPoolExact = colorlessCards.IdentityExact,
+            RewardCardOptionsUnobserved = observed.RewardCardOptionsUnobserved,
+            PotionGap = observed.PotionGap,
             MerchantPotionStock = merchantPotionStock,
             ObservedMerchantPotionStock = observedMerchantPotionStock,
             OtherCharacterIdentityPoolsExact = observed.OtherIdentityExact,
@@ -442,8 +449,13 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         var curses = await Pool(StaticPool("CardPool","CardPools","CurseCardPool"), "curse", ConvertCardModel).ConfigureAwait(false);
         var (others, otherExact, otherIdentityExact) = await ObserveOtherCharacterPools(unlockState, character.CharacterKey, playersCount,
             rules, schedule).ConfigureAwait(false);
-        var kaleidoscope = await ObserveKaleidoscopePools(model, unlockState, others, playersCount, ascension,
-            playerSlotIndex, canonicalSeed, schedule, partyRoster).ConfigureAwait(false);
+        // The detached Kaleidoscope probe calls GetPossibleCards once per
+        // other color. An intercepted selector is not a read-only catalog.
+        bool rewardOptionsUnobserved = RewardOptionObservation.CardsUnobserved();
+        (IReadOnlyList<CharacterCardPoolSnapshot>? Pools, string? Issue) kaleidoscope = rewardOptionsUnobserved
+            ? (null, "CardFactoryOptionsUnobserved")
+            : await ObserveKaleidoscopePools(model, unlockState, others, playersCount, ascension,
+                playerSlotIndex, canonicalSeed, schedule, partyRoster).ConfigureAwait(false);
         var nativeOrder = ObserveNativeCharacterPoolOrder(unlockState);
         var (deck, deckExact) = await ObserveStartingDeck(model, character.CharacterKey, audited, schedule).ConfigureAwait(false);
         var characterPotions = await ObservePoolObject(PropertyPool("PotionPool","CharacterPotionPool","Potions"), unlockState,
@@ -476,6 +488,8 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             descriptors.Add(descriptor);
         }
         return new() { Rules=rules, ObservedAtUtc=DateTimeOffset.UtcNow, CanonicalSeed=canonicalSeed, IsAuditedVanilla=audited, SelectedCharacterUnlocked=unlocked,
+            RewardCardOptionsUnobserved = rewardOptionsUnobserved,
+            PotionGap = RewardOptionObservation.PotionGap(),
             StartingRelics = (model as MegaCrit.Sts2.Core.Models.CharacterModel)?.StartingRelics
                 .Select(r => new ModelKey(r.Id.Category, r.Id.Entry)).ToArray(),
             SelectedCards=selected, ColorlessCards=colorless, CurseCards=curses, OtherCharacterPools=others,

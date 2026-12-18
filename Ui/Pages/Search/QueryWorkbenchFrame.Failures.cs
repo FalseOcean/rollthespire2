@@ -1,6 +1,7 @@
 using RolltheSpire2.Presentation.Ui1;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Shell;
+using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Workspace;
 using Godot;
 using RolltheSpire2.Search.Contracts;
@@ -88,9 +89,35 @@ internal sealed partial class QueryWorkbenchFrame
     {
         // Pending execution faults are separate evidence, never results or target credit.
         var owner = _persistence.ActiveHistory;
-        var candidates = _persistence.DisplayPendingCandidates;
+        // Loading an earlier search may select today's batch for the same query.
+        // Its manual retries still belong to the record the player opened, even
+        // after that record's original row has fallen out of the last 30 results.
+        bool showSource = false;
+        if (_persistence.PreferredHistoryId is { } id && id != owner?.Id &&
+            _persistence.Workspace.QueryHistory.FirstOrDefault(record => record.Id == id) is { } loaded &&
+            (owner?.Draft ?? _persistence.ResultBatch?.Draft ?? _persistence.Workspace.ResultDraft) is { } draft &&
+            loaded.QueryKey == (owner?.QueryKey ?? QueryHistoryIdentity.Key(draft)))
+        {
+            var manual = SearchWorkspace.PendingForHistory(loaded).Where(item => item.Stage == "ManualCandidateCheck").ToArray();
+            if (manual.Length > 0)
+            {
+                showSource = true;
+                RenderPendingList(parent, loaded, manual, _text.Get("workflow.pending_loaded_search"), loadedRecord: true);
+            }
+        }
+        RenderPendingList(parent, owner, _persistence.DisplayPendingCandidates,
+            showSource ? _text.Get("workflow.pending_current_search") : "");
+    }
+
+    private void RenderPendingList(VBoxContainer parent, QueryHistoryEntry? owner,
+        IReadOnlyList<SearchPendingCandidate> candidates, string source, bool loadedRecord = false)
+    {
         if (candidates.Count == 0) return;
-        var title = _p.Label(_text.Format("workflow.pending_count", candidates.Count), 18);
+        string caption = _text.Format("workflow.pending_count", candidates.Count);
+        if (source.Length > 0 && owner is not null)
+            caption = $"{source} · {owner.EnvironmentSignature?.GameVersionIdentity ?? owner.Draft.GameVersion} · " +
+                $"{owner.LastUsedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm} · {caption}";
+        var title = _p.Label(caption, 18);
         parent.AddChild(title);
         foreach (var pending in candidates)
         {
@@ -104,7 +131,7 @@ internal sealed partial class QueryWorkbenchFrame
                 "; attempts=" + pending.Attempts);
             if (!manual || owner is null) continue;
             var retry = _p.Button(delivery ? _text.Get("issues.retry_save") : _text.Get("workflow.validate"));
-            retry.Name = "RetryManualPending_" + pending.Ordinal;
+            retry.Name = (loadedRecord ? "RetrySavedManualPending_" : "RetryManualPending_") + pending.Ordinal;
             retry.AddThemeFontSizeOverride("font_size", 14);
             retry.Disabled = _persistence.Runtime.Receiving || _persistence.Runtime.HasManualCandidateValidation ||
                 _persistence.Runtime.HasSearchInFlight || _persistence.Runtime.HasManualCandidateDelivery(owner.Id, pending.Seed);

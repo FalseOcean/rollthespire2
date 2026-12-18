@@ -14,11 +14,24 @@ namespace RolltheSpire2.Ui.Components;
 
 internal sealed partial class SearchConditionSummary
 {
+    // An abbreviated history title can hide the only difference between
+    // two matching filters, such as the fourth and sixth reward slots.
+    internal static string LinkedConditions(WorkbenchSearchDraft draft, string language, IGameContentNameResolver names)
+    {
+        var content = new ConditionText(JsonUiTextProvider.CreatePredictorUi13(language),
+            JsonUiTextProvider.CreateUi13(language), names);
+        var shared = content.QueryLines(draft.Query, null, draft.CombatRewardEditor?.ExcludedCollection);
+        var seats = draft.Query.Players.OrderBy(p => p.Slot).SelectMany(p => content.QueryLines(
+            p.Conditions, content.OfferLines(p), draft.Players.FirstOrDefault(player => player.Slot == p.Slot)
+                ?.CombatRewardEditor?.ExcludedCollection).Select(line => $"P{p.Slot + 1} · {line}"));
+        return string.Join("\n", shared.Concat(seats));
+    }
+
     internal static string HistoryTitle(WorkbenchSearchDraft draft, string language, IGameContentNameResolver names)
     {
         var text = JsonUiTextProvider.CreatePredictorUi13(language);
         var content = new ConditionText(text, JsonUiTextProvider.CreateUi13(language), names, compact: true);
-        int limit = text.LanguageCode == "zh" ? 38 : 72;
+        int limit = UiLanguages.Compact(text.LanguageCode) ? 38 : 72;
         const string separator = " / ";
         using var candidates = Fragments().Distinct(StringComparer.Ordinal).GetEnumerator();
         if (!candidates.MoveNext()) return "";
@@ -61,10 +74,9 @@ internal sealed partial class SearchConditionSummary
         return sample.Length > 2 ? joined + separator + "…" : joined;
     }
 
-    private sealed class ConditionText(IUiTextProvider _text, IUiTextProvider _workbenchText, IGameContentNameResolver _names,
-        bool compact = false)
+    internal sealed class ConditionText(IUiTextProvider _text, IUiTextProvider _workbenchText, IGameContentNameResolver _names,
+        bool compact = false, bool plainSingleTarget = false)
     {
-        private string Local(string zh, string en) => _text.LanguageCode == "zh" ? zh : en;
         private string Names(IEnumerable<ModelKey> keys, GameContentKind kind, string separator) =>
             JoinTargets(keys, separator, key => _names.Resolve(key, kind), compact);
 
@@ -80,11 +92,11 @@ internal sealed partial class SearchConditionSummary
             foreach (string line in extra ?? []) yield return line;
             foreach (var goal in query.CustomOpeningCardGoals ?? [])
             {
-                string source = goal.Source is null ? Local("开局合计", "All starting cards") :
+                string source = goal.Source is null ? _workbenchText.Get("summary.all_starting_cards") :
                     _names.Resolve(new("MODIFIER", goal.Source), GameContentKind.Modifier);
                 var targets = goal.Cards.Select(c => _names.Resolve(c.Card, GameContentKind.Card) + " ×" + c.Minimum);
-                if (goal.MinimumRare > 0) targets = targets.Append(Local("稀有牌", "Rare cards") + " ×" + goal.MinimumRare);
-                yield return "N · " + source + " · " + (goal.CandidatesOnly ? Local("候选", "Offered") : Local("能带走", "Can take")) +
+                if (goal.MinimumRare > 0) targets = targets.Append(_workbenchText.Get("summary.rare_cards") + " ×" + goal.MinimumRare);
+                yield return "N · " + source + " · " + (goal.CandidatesOnly ? _workbenchText.Get("summary.offered") : _workbenchText.Get("summary.can_take")) +
                     " · " + string.Join(" + ", targets);
             }
             if (query.OpeningRoute is { } route && (!compact || query.OpeningRouteRelicRequirement is null && query.StructuredOpeningEffects.Count == 0))
@@ -96,21 +108,9 @@ internal sealed partial class SearchConditionSummary
                 if (!compact || !effect.IsEmpty) yield return FormatStructuredEffect(effect);
             if (!query.LegacyNeow.NeowRelics.IsEmpty) yield return "N · " + FormatKeyFilter(query.LegacyNeow.NeowRelics, GameContentKind.Relic);
             if (query.NeowOfferWhitelist is { } allowed)
-                yield return "A · " + _workbenchText.Get("query.ancient.neow.only") + " · " +
-                    (allowed.AllowedKeys.Count == 0 ? _workbenchText.Get("query.ancient.neow.empty_only") :
-                        Names(allowed.AllowedKeys, GameContentKind.Relic, " / "));
+                yield return "A · " + FormatNeowWhitelist(allowed);
             if (query.LegacyNeow.RequiredFinalCurse is { } curse) yield return "N · " + _text.Get(Ui1TextKey.SearchFinalCurse) + " · " + _names.Resolve(curse, GameContentKind.Card);
-            foreach (string line in query.RelicSequenceConstraints.Select(c => "R · " + FormatRelicCondition(c))) yield return line;
-            if (query.TreasureRelics is { IsEmpty: false } treasure)
-            {
-                string mode = _workbenchText.Get(treasure.OrderMode == TreasureRelicOrderMode.Ordered ? "query.treasure.ordered" : "query.treasure.unordered");
-                string targets = string.Join(" / ", treasure.Slots.Take(treasure.Count).Select((key, index) =>
-                    _workbenchText.Format("query.treasure.target", index + 1) + ": " +
-                    (key is { } relic ? _names.Resolve(relic, GameContentKind.Relic) : "—")));
-                yield return "R · " + _workbenchText.Get("query.relic.tab.treasure") + " · " +
-                    _workbenchText.Format("query.treasure.encounter", treasure.StartOrdinal) + " · " +
-                    _workbenchText.Get("query.treasure.range") + " " + treasure.Count + " · " + mode + " · " + targets;
-            }
+            foreach (var line in RelicLines(query)) yield return "R · " + line;
             if (query.FirstActUnknownEventPrefixCount > 0)
                 yield return "E · " + _workbenchText.Get("query.event.unknown.title") + " · " +
                     _workbenchText.Get("query.event.unknown.option_" + query.FirstActUnknownEventPrefixCount);
@@ -118,87 +118,105 @@ internal sealed partial class SearchConditionSummary
                 yield return "E · " + _workbenchText.Get("query.event.unknown.title") + " · " +
                     _workbenchText.Get("query.unknown.monster.option_" + query.FirstActUnknownMonsterPrefixCount);
             foreach (string line in query.EventSequenceConstraints.Select(c => "E · " + FormatEventCondition(c))) yield return line;
-            foreach (string line in query.EventResultConditions.Select(c => "E · " + FormatEventResult(c))) yield return line;
-            foreach (string line in query.AncientBranches.Select(c => $"A · {_text.Format(Ui1TextKey.SearchPresetSummaryAct, c.Act)} · {_names.Resolve(c.AncientKey, GameContentKind.Ancient)}" +
-                (c.OptionAny.Count > 0 ? " · " + string.Join(" / ", c.OptionAny.Select(k => _names.Resolve(k, GameContentKind.Relic))) : "") +
-                (c.SeaGlassTargetAny.Count > 0 ? " · " + string.Join(" / ", c.SeaGlassTargetAny.Select(k => _names.Resolve(k, GameContentKind.Character))) : ""))) yield return line;
+            foreach (var result in query.EventResultConditions)
+                yield return "E · " + EventOpportunityPresentation.DescribeResult(_workbenchText, _names, result);
+            foreach (var c in query.AncientBranches)
+                yield return $"A · {_text.Format(Ui1TextKey.SearchPresetSummaryAct, c.Act)} · " + FormatAncientBranch(c);
             foreach (string line in query.LegacyWorld.AncientIdentityFilters.Select(c => $"A · {_text.Format(Ui1TextKey.SearchPresetSummaryAct, c.Act)} · {FormatKeyFilter(c.Keys, GameContentKind.Ancient)}")) yield return line;
             foreach (string line in query.LegacyWorld.AncientOptionFilters.Select(c => $"A · {_text.Format(Ui1TextKey.SearchPresetSummaryAct, c.Act)} · {FormatKeyFilter(c.Keys, GameContentKind.Relic)}")) yield return line;
-            foreach (string line in query.VariantBossBranches.Select(c => $"W · {_text.Format(Ui1TextKey.SearchPresetSummaryAct, c.Act)} · {_names.Resolve(c.VariantKey, GameContentKind.Act)}" +
-                (!c.FirstBoss.IsEmpty ? " · " + FormatKeyFilter(c.FirstBoss, GameContentKind.Encounter) : "") +
-                (!c.SecondBoss.IsEmpty ? " · #2 " + FormatKeyFilter(c.SecondBoss, GameContentKind.Encounter) : ""))) yield return line;
-            foreach (string line in query.LegacyWorld.BossFilters.Select(c => $"W · {_text.Format(Ui1TextKey.SearchPresetSummaryAct, c.Act)} · {FormatKeyFilter(c.Keys, GameContentKind.Encounter)}")) yield return line;
-            foreach (string line in query.LegacyWorld.BossOrdinalFilters.Select(c => $"W · {_text.Format(Ui1TextKey.SearchPresetSummaryAct, c.Act)} · #{c.Ordinal} · {FormatKeyFilter(c.Keys, GameContentKind.Encounter)}")) yield return line;
-            foreach (var queue in query.EncounterQueues)
-            {
-                string range = _workbenchText.Format(queue.RangeMode == SearchSequenceRangeMode.FirstN
-                    ? "query.dead_seed.encounters.first" : "query.dead_seed.encounters.position", queue.RangeValue);
-                string variant = queue.VariantKey is { } variantKey ? " · " + _names.Resolve(variantKey, GameContentKind.Act) : "";
-                yield return $"W · {_text.Format(Ui1TextKey.SearchPresetSummaryAct, queue.Act)} · " +
-                    _workbenchText.Get("query.encounter.kind." + queue.Kind) + " · " + range + variant + " · " +
-                    Names(queue.AllowedKeys, GameContentKind.Encounter, " / ");
-            }
-            foreach (string line in query.StandardMaps.Select(FormatMapCondition)) yield return line;
+            foreach (var c in query.LegacyWorld.AncientSeaGlassTargetFilters.Where(c => c.Act > 1 && !c.IsEmpty))
+                yield return $"A · {_text.Format(Ui1TextKey.SearchPresetSummaryAct, c.Act)} · " + FormatSeaGlassRefinement(c);
+            foreach (var line in BossLines(query)) yield return "W · " + line;
+            foreach (var condition in query.StandardMaps) yield return "M · " + FormatMapCondition(condition);
             if (query.FishingRodDrawResearch)
                 yield return _workbenchText.Get("query.ideas.fishing_rod.title") + " · " +
                     QueryWorkbenchFrame.FishingRodDrawSummary(_workbenchText, query);
-            if (query.ElitePrefixResearch is { } research)
-                yield return "M · " + (research.Mode == ElitePrefixResearchMode.FloorSeven
-                    ? _workbenchText.Get("query.map.elite_research.floor_seven.summary")
-                    : _workbenchText.Format("query.map.elite_research.summary", research.ExtraMonsters, research.Unknowns));
+            if (query.ElitePrefixResearch is { } research) yield return "M · " + FormatMapPrefix(research);
             foreach (var drawingRoute in query.StandardMapRoutes)
-            {
-                string Room(StandardMapRoomType room) => room switch
-                {
-                    StandardMapRoomType.Monster => Local("小怪", "Monster"),
-                    StandardMapRoomType.Elite => Local("精英", "Elite"),
-                    StandardMapRoomType.RestSite => Local("火堆", "Rest Site"),
-                    StandardMapRoomType.Shop => Local("商店", "Shop"),
-                    StandardMapRoomType.Unknown => Local("问号", "Unknown"),
-                    _ => room.ToString()
-                };
-                string groups = string.Join(" → ", drawingRoute.Groups.Select(group => group.Nodes.Count == 1
-                    ? Room(group.Nodes[0]) : "[" + string.Join(" / ", group.Nodes.Select(Room)) + "]"));
                 yield return $"M · {_workbenchText.Get($"query.map.scope.act{drawingRoute.Act}")} · " +
-                    Local("绘画路线", "Drawn route") + " · " + groups + " · " +
-                    Local("组内无序，允许间隔；不含固定节点", "Unordered within groups, gaps allowed; fixed rooms excluded");
-            }
+                    FormatMapRoute(drawingRoute) + " · " +
+                    _workbenchText.Get("summary.drawn_route_rules");
             foreach (var condition in query.MerchantRelicConditions)
                 yield return ShopSearchEditor.DescribeOrdinaryRelic(condition, _workbenchText, _names);
+            foreach (var condition in query.MerchantPotionConditions ?? [])
+                yield return ShopSearchEditor.DescribePotion(condition, _workbenchText, _names);
             foreach (string line in query.RelicShopSequenceConditions.Select(c => "S · " + _text.Get(Ui1TextKey.SearchRelicLaneShop) + " · " + FormatOrderMode(c.OrderMode) + " · " + FormatSlots(c.Slots.Take(c.Count), GameContentKind.Relic, order: c.OrderMode))) yield return line;
             foreach (string line in query.MerchantColorlessSequenceConditions.Select(c => "S · " + _text.Get(c.Slot == MerchantColorlessSlot.Uncommon ? Ui1TextKey.SearchShopUncommon : Ui1TextKey.SearchShopRare) + " · " + FormatOrderMode(c.OrderMode) + " · " + FormatSlots(c.Slots.Take(c.Count), GameContentKind.Card, order: c.OrderMode))) yield return line;
             foreach (string line in query.MerchantColorlessConditions.Select(c => $"S · #{c.MerchantOrdinal} · " + _text.Get(c.Slot == MerchantColorlessSlot.Uncommon ? Ui1TextKey.SearchShopUncommon : Ui1TextKey.SearchShopRare) + " · " + _names.Resolve(c.TargetCardKey, GameContentKind.Card))) yield return line;
+            foreach (var line in CombatLines(query, collection)) yield return "C · " + line;
+            foreach (string group in DescribeTransformation(query, _workbenchText, _names, compact)) yield return "T · " + group;
+            if (query.CustomRun is { ChangesRules: true } config)
+            {
+                string Name(CustomRunModifier m) => m.Character is null ? _names.Resolve(new("MODIFIER", m.Id), GameContentKind.Modifier)
+                    : _workbenchText.Get("summary.additional_card_pool") + " · " + _names.Resolve(new("CHARACTER", m.Character), GameContentKind.Character);
+                var mode = DreadSearchRules.IsDread(config) ? "Dread" : config.BaseMode;
+                string modeLabel = _workbenchText.TryGet("query.context.base_mode." + mode, out var localized) ? localized : mode;
+                yield return _workbenchText.Get("summary.custom") + (mode == "Standard" ? "" : " · " + modeLabel) +
+                    (config.Modifiers.Length == 0 ? "" : " · " + JoinTargets(config.Modifiers, " / ", Name, compact));
+            }
+        }
+
+        internal IEnumerable<string> RelicLines(SearchQuery query)
+        {
+            foreach (string line in query.RelicSequenceConstraints.Select(c => FormatRelicCondition(c))) yield return line;
+            foreach (string line in TreasureLines(query)) yield return line;
+        }
+
+        internal IEnumerable<string> TreasureLines(SearchQuery query)
+        {
+            if (query.TreasureRelics is not { IsEmpty: false } chest) yield break;
+            string Name(ModelKey key) => _names.Resolve(key, GameContentKind.Relic);
+            bool party = query.Players.Count > 0 && chest.IsPartyFirstChest;
+            if (party || chest.Count > 1 && chest.OrderMode == TreasureRelicOrderMode.Unordered)
+            {
+                string scope = party ? _workbenchText.Get("query.treasure.party.title") :
+                    _workbenchText.Get("query.treasure.window.both") + " · " + _workbenchText.Get("query.treasure.unordered");
+                yield return scope + " · " + string.Join(" + ", chest.Slots.Take(chest.Count).OfType<ModelKey>().Select(Name));
+                yield break;
+            }
+            for (int i = 0; i < chest.Count; i++)
+                if (chest.Slots[i] is { } key)
+                    yield return _workbenchText.Format("query.treasure.encounter", chest.StartOrdinal + i) + " · " + Name(key);
+        }
+
+        internal IEnumerable<string> CombatLines(SearchQuery query, CardCollectionSnapshot? collection = null)
+        {
             if (query.CombatCardRewards is { } cards && (!compact || !cards.IsEmpty))
-                yield return "C · " + _text.Format(Ui1TextKey.SearchPresetSummaryRewardCards, cards.Count, FormatOrderMode(cards.OrderMode)) +
+                yield return _text.Format(Ui1TextKey.SearchPresetSummaryRewardCards, cards.Count, FormatOrderMode(cards.OrderMode)) +
                     " · " + FormatSlots(cards.Slots.Take(cards.Count), GameContentKind.Card, order: cards.OrderMode);
             if (query.CombatRelicRewards is { } relics)
-                yield return "C · " + Local($"前 {relics.Count} 战遗物", $"First {relics.Count} battle relics") +
+                yield return _workbenchText.Format("summary.first_battle_relics", relics.Count) +
                     " · " + FormatOrderMode(relics.OrderMode) + " · " + FormatSlots(relics.Slots, GameContentKind.Relic, order: relics.OrderMode);
             if (query.CombatCardExclusion is { } excluded && (!compact || !excluded.IsEmpty))
-                yield return "C · " + _workbenchText.Get(excluded.Mode == CombatCardCollectionMode.Whitelist
-                    ? "query.combat.collection.whitelist" : "query.combat.collection.blacklist") + " · " +
-                    (compact ? Local($"前 {excluded.BattleCount} 战", $"First {excluded.BattleCount} battles") :
+                yield return _workbenchText.Get(excluded.Mode switch
+                {
+                    CombatCardCollectionMode.Whitelist => "query.combat.collection.whitelist",
+                    CombatCardCollectionMode.AnyOffered => "query.combat.collection.any_offered",
+                    _ => "query.combat.collection.blacklist"
+                }) + " · " +
+                    (compact ? _workbenchText.Format("summary.first_battles", excluded.BattleCount) :
                         _workbenchText.Format("query.combat.exclusion.summary", excluded.BattleCount) + " · " +
                         (collection is null ? _workbenchText.Format("query.combat.exclusion.imported", excluded.CardKeys.Count)
                             : _workbenchText.Format("query.combat.exclusion.snapshot", collection.Name, collection.Revision, collection.Cards.Count))) +
                     " · " + Names(excluded.CardKeys, GameContentKind.Card, " / ");
             if (query.CombatPotionRewards is { } potions && (!compact || !potions.IsEmpty))
-                yield return "C · " + _text.Format(Ui1TextKey.SearchPresetSummaryRewardPotions, potions.Count, FormatOrderMode(potions.OrderMode)) + " · " +
+                yield return _text.Format(Ui1TextKey.SearchPresetSummaryRewardPotions, potions.Count, FormatOrderMode(potions.OrderMode)) + " · " +
                     string.Join(" / ", potions.Slots.Take(potions.Count).Select(s => s.PotionKey is { } key ? _names.Resolve(key, GameContentKind.Potion) :
                         s.Requirement == CombatPotionSlotRequirement.NoDrop ? _text.Get(Ui1TextKey.SearchCombatRewardPotionNoDrop) :
                         s.Requirement == CombatPotionSlotRequirement.DropAny ? _text.Get(Ui1TextKey.SearchCombatRewardPotionDrop) : "—"));
-            if (query.TransformationAggregate is { } transform)
-                foreach (string group in DescribeTransformation(transform, _workbenchText, _names, compact)) yield return "T · " + group;
-            if (query.CustomRun is { ChangesRules: true } config)
-            {
-                string Name(CustomRunModifier m) => m.Character is null ? _names.Resolve(new("MODIFIER", m.Id), GameContentKind.Modifier)
-                    : Local("额外牌池", "Additional card pool") + " · " + _names.Resolve(new("CHARACTER", m.Character), GameContentKind.Character);
-                yield return Local("自定义", "Custom") + (config.BaseMode == "Standard" ? "" : " · " + config.BaseMode) +
-                    (config.Modifiers.Length == 0 ? "" : " · " + JoinTargets(config.Modifiers, " / ", Name, compact));
-            }
         }
 
-        private string FormatStructuredEffect(NeowStructuredEffectSearchCondition effect)
+        internal IEnumerable<string> BossLines(SearchQuery query)
+        {
+            foreach (var branch in query.VariantBossBranches)
+                yield return $"{_text.Format(Ui1TextKey.SearchPresetSummaryAct, branch.Act)} · " + FormatBossBranch(branch);
+            foreach (string line in query.LegacyWorld.BossFilters.Select(c => $"{_text.Format(Ui1TextKey.SearchPresetSummaryAct, c.Act)} · {FormatKeyFilter(c.Keys, GameContentKind.Encounter)}")) yield return line;
+            foreach (string line in query.LegacyWorld.BossOrdinalFilters.Select(c => $"{_text.Format(Ui1TextKey.SearchPresetSummaryAct, c.Act)} · #{c.Ordinal} · {FormatKeyFilter(c.Keys, GameContentKind.Encounter)}")) yield return line;
+            foreach (var queue in query.EncounterQueues)
+                yield return $"{_text.Format(Ui1TextKey.SearchPresetSummaryAct, queue.Act)} · " + FormatEncounterCondition(queue);
+        }
+
+        internal string FormatStructuredEffect(NeowStructuredEffectSearchCondition effect, bool includeFamily = true)
         {
             GameContentKind kind = effect.OutputKind == NeowStructuredOutputKind.Relic ? GameContentKind.Relic :
                 effect.OutputKind == NeowStructuredOutputKind.Potion ? GameContentKind.Potion : GameContentKind.Card;
@@ -207,45 +225,31 @@ internal sealed partial class SearchConditionSummary
                 : Names(effect.OutputKeys, kind, " + ");
             if (effect.SpecialOffer == NeowSpecialOfferKind.ScrollBoxesTripleClaw)
                 targets = _names.Resolve(BaseGameModelKeys.Cards.Claw, GameContentKind.Card) + " ×3";
-            return $"N · {_names.Resolve(effect.SourceRelicKey, GameContentKind.Relic)} · {targets}";
+            return (includeFamily ? "N · " : "") + _names.Resolve(effect.SourceRelicKey, GameContentKind.Relic) + " · " + targets;
         }
 
-        private string FormatEventResult(EventResultSearchCondition condition)
+        internal string FormatMapPrefix(ElitePrefixResearchCondition research) =>
+            research.Mode == ElitePrefixResearchMode.FloorSeven
+                ? _workbenchText.Get("query.map.elite_research.floor_seven.summary")
+                : _workbenchText.Format("query.map.elite_research.summary", research.ExtraMonsters, research.Unknowns);
+
+        internal string FormatMapRoute(StandardMapRouteCondition route)
         {
-            if (EventOpportunityPresentation.TryDescribe(_workbenchText, _names, condition, out string description))
-                return description;
-            string eventId = condition.Kind switch
+            string Room(StandardMapRoomType room) => room switch
             {
-                EventResultConditionKind.TrashHeapGrabCard or EventResultConditionKind.TrashHeapDiveRelic => "TRASH_HEAP",
-                EventResultConditionKind.ColorfulPhilosophersOfferedColor => "COLORFUL_PHILOSOPHERS",
-                EventResultConditionKind.FakeMerchantOfferedFakeRelic => "FAKE_MERCHANT",
-                EventResultConditionKind.MorphicGroveGroupInitialBasicsContains => "MORPHIC_GROVE",
-                EventResultConditionKind.SymbioteInitialBasicTransform => "SYMBIOTE",
-                EventResultConditionKind.AromaOfChaosInitialBasicTransform => "AROMA_OF_CHAOS",
-                EventResultConditionKind.WhisperingHollowInitialBasicTransform => "WHISPERING_HOLLOW",
-                EventResultConditionKind.TrialCase or EventResultConditionKind.TrialNondescriptInitialBasicsContains => "TRIAL",
-                _ => "TINKER_TIME"
+                StandardMapRoomType.Monster => _workbenchText.Get("summary.monster"),
+                StandardMapRoomType.Elite => _workbenchText.Get("summary.elite"),
+                StandardMapRoomType.RestSite => _workbenchText.Get("summary.rest_site"),
+                StandardMapRoomType.Shop => _workbenchText.Get("summary.shop"),
+                StandardMapRoomType.Unknown => _workbenchText.Get("summary.unknown"),
+                _ => room.ToString()
             };
-            string target;
-            if (condition.TrialCase is { } trial)
-                target = _workbenchText.Get($"query.event.results.case_{(int)trial + 1}");
-            else if (condition.TinkerCardType is { } cardType)
-                target = _workbenchText.Get($"query.event.results.card_type_{(int)cardType + 1}") +
-                    (condition.TinkerRider is { } rider ? " · " + _workbenchText.Get("query.event.results.rider." + rider.ToString().ToLowerInvariant()) : "");
-            else
-            {
-                GameContentKind kind = condition.Kind switch
-                {
-                    EventResultConditionKind.TrashHeapDiveRelic or EventResultConditionKind.FakeMerchantOfferedFakeRelic => GameContentKind.Relic,
-                    EventResultConditionKind.ColorfulPhilosophersOfferedColor => GameContentKind.Character,
-                    _ => GameContentKind.Card
-                };
-                target = _names.Resolve(condition.TargetKey, kind) + (condition.MorphicGroveSecondCard is { } second ? " + " + _names.Resolve(second, GameContentKind.Card) : "");
-            }
-            return _names.Resolve(new ModelKey("EVENT", eventId), GameContentKind.Event) + " · " + target;
+            string groups = string.Join(" → ", route.Groups.Where(group => group.Nodes.Count > 0)
+                .Select(group => group.Nodes.Count == 1 ? Room(group.Nodes[0]) : "[" + string.Join(" / ", group.Nodes.Select(Room)) + "]"));
+            return _workbenchText.Get("summary.drawn_route") + " · " + groups;
         }
 
-        private string FormatMapCondition(StandardMapSearchCondition condition)
+        internal string FormatMapCondition(StandardMapSearchCondition condition)
         {
             string metric = condition.Metric switch
             {
@@ -257,7 +261,7 @@ internal sealed partial class SearchConditionSummary
             string scope = _workbenchText.Get(condition.Scope == 0 ? "query.map.scope.total" : $"query.map.scope.act{condition.Scope}");
             string kind = compact && !condition.RouteObjective ? "" :
                 _workbenchText.Get(condition.RouteObjective ? "query.map.route" : "query.map.property") + " · ";
-            return $"M · {scope} · {kind}{_workbenchText.Get("query.map.property." + metric)} {(condition.Comparison == StandardMapComparison.AtLeast ? "≥" : "≤")} {condition.Value}";
+            return $"{scope} · {kind}{_workbenchText.Get("query.map.property." + metric)} {(condition.Comparison == StandardMapComparison.AtLeast ? "≥" : "≤")} {condition.Value}";
         }
 
         private string FormatSlots(IEnumerable<ModelKey?> slots, GameContentKind kind, string separator = " / ",
@@ -272,7 +276,7 @@ internal sealed partial class SearchConditionSummary
                 _names.Resolve(slot.Key!.Value, kind), compact);
         }
 
-        private string FormatRelicCondition(RelicSequenceSearchCondition condition)
+        internal string FormatRelicCondition(RelicSequenceSearchCondition condition)
         {
             string lane = condition.Lane switch
             {
@@ -287,17 +291,50 @@ internal sealed partial class SearchConditionSummary
                 : _text.Format(Ui1TextKey.SearchRelicConditionExactSlot, lane, condition.RangeValue, FormatKeyFilter(condition.Keys, GameContentKind.Relic));
         }
 
-        private string FormatEventCondition(EventSequenceSearchCondition condition)
+        internal string FormatEventCondition(EventSequenceSearchCondition condition)
         {
             string act = _text.Format(Ui1TextKey.SearchPresetSummaryAct, condition.Act);
+            if (condition.Source is { } source)
+                act += " · " + _workbenchText.Get(source == Core.Events.EventPoolSourceKind.Shared
+                    ? "query.event.pool.shared" : "predictor.events.search.local");
             string targets = FormatKeyFilter(condition.Keys, GameContentKind.Event);
             return condition.RangeMode == SearchSequenceRangeMode.FirstN
                 ? _text.Format(Ui1TextKey.SearchEventConditionFirstN, act, condition.RangeValue, targets)
                 : _text.Format(Ui1TextKey.SearchEventConditionExactSlot, act, condition.RangeValue, targets);
         }
 
-        private string FormatKeyFilter(ModelKeySetFilter filter, GameContentKind kind)
+        internal string FormatEncounterCondition(EncounterQueueSearchCondition queue)
         {
+            string range = _workbenchText.Format(queue.RangeMode == SearchSequenceRangeMode.FirstN
+                ? "query.dead_seed.encounters.first" : "query.dead_seed.encounters.position", queue.RangeValue);
+            string variant = queue.VariantKey is { } variantKey ? " · " + _names.Resolve(variantKey, GameContentKind.Act) : "";
+            return _workbenchText.Get("query.encounter.kind." + queue.Kind) + " · " + range + variant + " · " +
+                Names(queue.AllowedKeys, queue.Kind == EncounterQueueKind.TrainEvent ? GameContentKind.Event : GameContentKind.Encounter, " / ");
+        }
+
+        internal string FormatBossBranch(VariantScopedBossBranch branch) =>
+            _names.Resolve(branch.VariantKey, GameContentKind.Act) +
+            (!branch.FirstBoss.IsEmpty ? " · #1 " + FormatKeyFilter(branch.FirstBoss, GameContentKind.Encounter) : "") +
+            (!branch.SecondBoss.IsEmpty ? " · #2 " + FormatKeyFilter(branch.SecondBoss, GameContentKind.Encounter)
+                : branch.IncludesSecondBoss ? " · " + _workbenchText.Get("predictor.world.search.second_boss") : "");
+
+        internal string FormatNeowWhitelist(NeowOfferWhitelistSearchCondition allowed) =>
+            _workbenchText.Get("query.ancient.neow.only") + " · " +
+            (allowed.AllowedKeys.Count == 0 ? _workbenchText.Get("query.ancient.neow.empty_only") :
+                Names(allowed.AllowedKeys, GameContentKind.Relic, " / "));
+
+        internal string FormatAncientBranch(AncientSearchBranchCondition c) =>
+            _names.Resolve(c.AncientKey, GameContentKind.Ancient) +
+            (c.OptionAny.Count > 0 ? " · " + string.Join(" / ", c.OptionAny.Select(k => _names.Resolve(k, GameContentKind.Relic))) : "") +
+            (c.SeaGlassTargetAny.Count > 0 ? " · " + string.Join(" / ", c.SeaGlassTargetAny.Select(k => _names.Resolve(k, GameContentKind.Character))) : "");
+
+        internal string FormatSeaGlassRefinement(ActModelKeySetFilter c) =>
+            _workbenchText.Get("predictor.ancient.offers.if_sea_glass") + " · " + FormatKeyFilter(c.Keys, GameContentKind.Character);
+
+        internal string FormatKeyFilter(ModelKeySetFilter filter, GameContentKind kind)
+        {
+            if (plainSingleTarget && filter.Ban.Count == 0 && filter.Any.Count + filter.All.Count == 1)
+                return _names.Resolve(filter.Any.Concat(filter.All).Single(), kind);
             var parts = new List<string>();
             AddMode(_text.Get(Ui1TextKey.SearchAny), filter.Any);
             AddMode(_text.Get(Ui1TextKey.SearchAll), filter.All);

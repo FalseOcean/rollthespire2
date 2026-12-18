@@ -22,6 +22,14 @@ internal static class HextechRuneAvailabilityChecks
             false, false, true, "TEST", 0, 1, 0, "local", 0, 1, -1, [], null, null) { FullState = state };
 
         var direct = HextechRuneRerollPrediction.Step(snapshot, state, 0);
+        var firstLayer = HextechRuneRerollSequence.Predict(snapshot, out var first, maxDepth: 1);
+        Check(first.NextPanel.SequenceEqual(direct.Result.NextPanel) && firstLayer.Truncated &&
+            firstLayer.Groups.Single().Orders.Single().SequenceEqual([0]),
+            "the silver slot can still precede the hovered click at the depth boundary");
+        var lastClick = HextechRuneRerollSequence.Predict(snapshot with
+            { FullState = state with { Counts = [0, 1] } }, maxDepth: 1);
+        Check(!lastClick.Truncated && !lastClick.Unknown,
+            "a final legal click must not imply another reachable sequence");
         Check(direct.Result.NextPanel[0] == known.Key && direct.Result.KnownPoolOnly, "known gold replacement lost");
         Check(!HextechRuneRerollPrediction.Step(snapshot, state, 1).Result.KnownPoolOnly,
             "independent silver result marked conditional");

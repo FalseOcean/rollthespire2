@@ -5,6 +5,8 @@ using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Authority.Runtime;
 using RolltheSpire2.Core.Effects.Snapshots;
+using RolltheSpire2.Core.Events;
+using RolltheSpire2.Core.Neow;
 using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Infrastructure.Snapshots.RuntimeAuthority;
 
@@ -104,7 +106,9 @@ internal static partial class SearchEnvironmentSignatureBuilder
     // identities and confidence/evidence labels remain diagnostics.
     internal static SearchEnvironmentSignature FromCapturedInputs(string gameVersion, RuntimeAuthoritySnapshot runtime,
         NeowEffectAuthoritySnapshot? effect, Beta109WorldGenerationSnapshot? world, SerializableUnlockState unlocks,
-        string moduleDiagnostics = "", IReadOnlyList<CharacterStartingDeckSnapshot>? startingDecks = null)
+        string moduleDiagnostics = "", IReadOnlyList<CharacterStartingDeckSnapshot>? startingDecks = null,
+        NeowOfferCatalog? neowOffers = null, bool? vanillaNeowCatalogExact = true,
+        IReadOnlyList<NeowEffectPotionSnapshot>? potionStock = null)
     {
         var semantic = runtime.Fingerprint;
         object? Cards(IReadOnlyList<NeowEffectCardSnapshot>? cards) => cards?.Select(c => new {
@@ -123,6 +127,11 @@ internal static partial class SearchEnvironmentSignatureBuilder
             Order = world?.AllCharactersInSourceOrder,
             StartingDecks = startingDecks?.OrderBy(d => d.CharacterKey.Serialized, StringComparer.Ordinal)
                 .Select(d => new { d.CharacterKey, Deck = Cards(d.OrderedDeck) }).ToArray() });
+        if (startingDecks?.Any(d => d.StartingRewardRelics is { Count: > 0 }) == true)
+            characters = IdentityHash(new { Characters = characters, StartingRewards = startingDecks
+                .Where(d => d.StartingRewardRelics is { Count: > 0 })
+                .OrderBy(d => d.CharacterKey.Serialized, StringComparer.Ordinal)
+                .Select(d => new { d.CharacterKey, d.StartingRewardRelics }) });
         string cards = IdentityHash(new { Semantic = semantic.GetDomainHash(RuntimeAuthorityDomains.Cards),
             Deck = Cards(effect?.OrderedDeck), Character = Cards(effect?.CharacterRewardPool),
             Colorless = Cards(effect?.ColorlessRewardPool), Merchant = Cards(effect?.MerchantColorlessOrderedPool),
@@ -132,14 +141,45 @@ internal static partial class SearchEnvironmentSignatureBuilder
         if (effect?.KaleidoscopePools is not null || effect?.KaleidoscopePoolIssue is not null)
             cards = IdentityHash(new { Cards = cards, effect.KaleidoscopePoolIssue, Kaleidoscope = effect.KaleidoscopePools?.Select(p =>
                 new { p.CharacterKey, p.PoolId, p.PoolOrder, p.CandidateCaptureIssue, Cards = Cards(p.Cards) }).ToArray() });
+        if (effect is not null && world is not null)
+            cards = IncludeCharacterPoolOrder(cards, effect, world);
         string relics = IdentityHash(new { Semantic = semantic.GetDomainHash(RuntimeAuthorityDomains.Relics),
             Bag = Relics(effect?.OrderedRelicBag), Shared = Relics(effect?.SharedRelicPoolSource),
             Character = Relics(effect?.CharacterRelicPoolSource), effect?.BonesEligibleRelics,
             SharedBuckets = world is null ? null : Buckets(world.SharedRelicBuckets),
             PersonalBuckets = world is null ? null : Buckets(world.PlayerRelicBuckets) });
+        // The same relic universe and Bones pool can deal different opening menus.
+        // Keep the ordinary v3 bytes when no extra inputs are needed. The eligible
+        // Bones sequence above already accounts for AllPossibleRelics separately.
+        if (neowOffers is not null || vanillaNeowCatalogExact != true)
+            relics = IdentityHash(new {
+                Relics = relics,
+                Neow = neowOffers is null ? null : new {
+                    neowOffers.Positives, neowOffers.Curses,
+                    Choices = neowOffers.BinaryChoices.Select(c => new { c.TrueCandidate, c.FalseCandidate, c.SuppressedByCurse }),
+                    Unresolved = neowOffers.UnresolvedEligibility.Distinct().OrderBy(k => k.Serialized, StringComparer.Ordinal)
+                }
+            });
+        if (neowOffers is { PossibleExtraOffers.IsDefaultOrEmpty: false })
+            relics = IdentityHash(new { Relics = relics, neowOffers.PossibleExtraOffers });
+        if (neowOffers?.MenuGeneratorRewritten == true)
+            relics = IdentityHash(new { Relics = relics, neowOffers.MenuGeneratorRewritten });
+        if (HasDropFacts(effect?.OrderedRelicBag) || HasDropFacts(effect?.SharedRelicPoolSource) ||
+            HasDropFacts(effect?.CharacterRelicPoolSource))
+            relics = IdentityHash(new { Relics = relics, Bag = DropFacts(effect?.OrderedRelicBag),
+                Shared = DropFacts(effect?.SharedRelicPoolSource), Character = DropFacts(effect?.CharacterRelicPoolSource) });
+        if (world is not null && (HasRunPredicates(world.SharedRelicBuckets) || HasRunPredicates(world.PlayerRelicBuckets)))
+            relics = IdentityHash(new { Relics = relics, SharedPredicates = Predicates(world.SharedRelicBuckets),
+                PersonalPredicates = Predicates(world.PlayerRelicBuckets) });
         string potions = IdentityHash(new { Semantic = semantic.GetDomainHash(RuntimeAuthorityDomains.Potions),
             Pool = effect?.PotionPool?.Select(p => new { p.PotionKey, p.PoolOrder, p.Rarity,
                 p.AllowedOutOfCombat, p.IsMultiplayerOnly }).ToArray() });
+        if (effect is not null)
+            potions = IncludePotionStock(potions, effect.PotionPool, potionStock);
+        if (effect?.RewardCardOptionsUnobserved == true)
+            cards = IdentityHash(new { Catalog = cards, effect.RewardCardOptionsUnobserved });
+        if (effect?.PotionOptionsUnobserved == true)
+            potions = IdentityHash(new { Catalog = potions, effect.PotionGap });
         string worldCatalog = IdentityHash(new {
             Events = semantic.GetDomainHash(RuntimeAuthorityDomains.Events),
             Ancients = semantic.GetDomainHash(RuntimeAuthorityDomains.Ancients),
@@ -160,6 +200,15 @@ internal static partial class SearchEnvironmentSignatureBuilder
                     p.IsDynamicProjection, p.OrderedOptions }).ToArray(),
                 Variants = c.Catalog?.VariantData.OrderBy(p => p.Key, StringComparer.Ordinal).ToArray() }).ToArray()
         });
+        // AssignSharedAncients removes by object identity after taking a prefix.
+        // Only equality between occurrences matters; numeric IDs are capture-local.
+        if (world is not null && (!world.HasUnambiguousSharedAncientAllocation ||
+            world.SharedAncients.Distinct().Count() != world.SharedAncients.Count))
+            worldCatalog = IdentityHash(new { World = worldCatalog, SharedAncientGroups = ReferenceGroups(world) });
+        // A rarity can allocate a child stream even when its items couldn't be copied.
+        if (world is { HasCountedChildRelicShuffles: true } &&
+            world.InitialRelicShuffleCount != world.SharedRelicBuckets.Count + world.PlayerRelicBuckets.Count)
+            worldCatalog = IdentityHash(new { World = worldCatalog, world.InitialRelicShuffleCount });
         string unlock = IdentityHash(new { semantic.UnlockUniverseHash,
             State = runtime.CurrentUnlockState.OrderBy(d => d.Domain, StringComparer.Ordinal).Select(d => new {
                 d.Domain, Values = d.CurrentUnlocked.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray() }).ToArray(),
@@ -173,7 +222,8 @@ internal static partial class SearchEnvironmentSignatureBuilder
             startingDecks.All(d => d.CharacterKey.IsValid && d.OrderedDeck.Count > 0) &&
             startingDecks.Select(d => d.CharacterKey).Distinct().Count() == startingDecks.Count &&
             startingDecks.Select(d => d.CharacterKey).ToHashSet().SetEquals(world.AllCharactersInSourceOrder);
-        bool complete = GameVersionIdentity.From(gameVersion).IsExact && semantic.Complete && effect is not null && world is not null && decksComplete &&
+        bool startersUnavailable = startingDecks?.Any(d => d.StartingRelicsUnavailable) == true;
+        bool complete = GameVersionIdentity.From(gameVersion).IsExact && semantic.Complete && effect is not null && world is not null && decksComplete && !startersUnavailable &&
             runtime.CurrentUnlockState.Count > 0 && runtime.CurrentUnlockState.All(d => d.StateComplete);
         string rngRuleIdentity = SearchEnvironmentIdentity.RngRuleIdentity(RuntimeVersionCompatibility.Resolve(gameVersion));
         string fingerprint = !complete ? "" : rngRuleIdentity.Length == 0
@@ -187,11 +237,69 @@ internal static partial class SearchEnvironmentSignatureBuilder
             Fingerprint = fingerprint,
             RuntimeModuleDiagnostics = moduleDiagnostics, CaptureComplete = complete,
             CaptureIssue = complete ? "" : !decksComplete ? "CharacterStartingDecksIncomplete" :
+                startersUnavailable ? "CharacterStartingRelicsIncomplete" :
                 semantic.Complete ? "CapturedEnvironmentInputsIncomplete" : semantic.EvidenceCode
         };
         RecordSemanticContent(signature, runtime);
         return signature;
     }
+
+    private static string IncludeCharacterPoolOrder(string cards, NeowEffectAuthoritySnapshot effect,
+        Beta109WorldGenerationSnapshot world)
+    {
+        // The old signature already binds the roster and individual card pools.
+        // Prismatic Gem visits unlocked characters in native order. Colorful
+        // selects from the unlocked colors, which can differ from characters.
+        var members = (effect.OtherCharacterPools ?? []).Select(p => p.CharacterKey).ToHashSet();
+        members.Add(world.CharacterKey);
+        if (effect.NativeCharacterPoolOrder is not { } order ||
+            !order.SequenceEqual(world.AllCharactersInSourceOrder.Where(members.Contains)))
+            cards = IdentityHash(new { Cards = cards, effect.NativeCharacterPoolOrder });
+        var colors = effect.ColorfulCandidateColors ?? Beta111EventRules.ColorfulCandidates(world.CharacterKey,
+            effect.UnlockedCharacterCardPoolKeys ?? [], world.RngSemantics);
+        if (!colors.SequenceEqual(Beta111EventRules.ColorfulCandidates(world.CharacterKey, members, world.RngSemantics)))
+            cards = IdentityHash(new { Cards = cards, Colors = colors });
+        return cards;
+    }
+
+    private static string IncludePotionStock(string potions, IReadOnlyList<NeowEffectPotionSnapshot>? pool,
+        IReadOnlyList<NeowEffectPotionSnapshot>? stock)
+    {
+        // Legacy ordinary captures use the reward pool. A separate shop source
+        // can preserve duplicate bottles and a different order within a rarity.
+        if (stock is not null && pool is not null && stock.Count == pool.Count &&
+            stock.Zip(pool).All(p => p.First.PotionKey == p.Second.PotionKey &&
+                p.First.Rarity == p.Second.Rarity && p.First.MerchantCloneRuleExact)) return potions;
+        return IdentityHash(new { Potions = potions, Stock = stock?.Select(p => new {
+            p.PotionKey, p.Rarity, p.MerchantCloneRuleExact }) });
+    }
+
+    private static int[]? ReferenceGroups(Beta109WorldGenerationSnapshot world)
+    {
+        if (!world.HasUnambiguousSharedAncientAllocation || world.SharedAncientReferenceIds is not { } ids) return null;
+        var first = new Dictionary<int, int>();
+        var groups = new int[ids.Count];
+        for (int i = 0; i < ids.Count; ++i)
+        {
+            first.TryAdd(ids[i], i);
+            groups[i] = first[ids[i]];
+        }
+        return groups;
+    }
+
+    // Keep per-occurrence facts in source order, including duplicate copies.
+    // A custom eligibility predicate remains unresolved. Never invoke it here.
+    private static bool HasDropFacts(IReadOnlyList<NeowEffectRelicSnapshot>? relics) =>
+        relics?.Any(r => r.UsesDefaultDropEligibility.HasValue || r.ModStackable.HasValue) == true;
+
+    private static object? DropFacts(IReadOnlyList<NeowEffectRelicSnapshot>? relics) =>
+        relics?.Select(r => new { r.UsesDefaultDropEligibility, r.ModStackable });
+
+    private static bool HasRunPredicates(IReadOnlyList<Beta109RelicBucketSnapshot> buckets) =>
+        buckets.Any(b => b.OrderedEntries.Any(e => e.UnmodeledRunEligibility));
+
+    private static object Predicates(IReadOnlyList<Beta109RelicBucketSnapshot> buckets) =>
+        buckets.Select(b => b.OrderedEntries.Select(e => e.UnmodeledRunEligibility));
 
     internal static void RecordSemanticContent(SearchEnvironmentSignature signature, RuntimeAuthoritySnapshot runtime)
     {

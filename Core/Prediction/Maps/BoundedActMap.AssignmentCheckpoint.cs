@@ -2,12 +2,12 @@ namespace RolltheSpire2.Core.Prediction.Maps;
 
 internal sealed partial class BoundedActMap
 {
-    private uint[] _assignmentProgramScratch = [];
+    private uint[] _programScratch = [];
 
     // Private lossy checkpoint only. Never marks or publishes a completed map.
     internal void ReplayAssignmentRound1Root(ulong rootHash, CancellationToken cancellationToken = default)
     {
-        _complete = false;
+        _checkpoint = Checkpoint.None;
         _token = cancellationToken; _token.ThrowIfCancellationRequested();
         _rng = new BoundedMapRng(unchecked(rootHash + _streamOffset));
         Array.Clear(_type); Array.Clear(_degree); Array.Clear(_parents); Array.Fill(_grid, -1);
@@ -26,18 +26,33 @@ internal sealed partial class BoundedActMap
         Topology();
         Assignment(stopAfterFirstRound: true);
         cancellationToken.ThrowIfCancellationRequested();
+        _checkpoint = Checkpoint.Assignment;
     }
 
-    internal bool MatchAssignmentProgram(MapDrawingProgram program, CancellationToken token = default)
+    private void RequireAssignment()
+    {
+        if (_checkpoint != Checkpoint.Assignment)
+            throw new InvalidOperationException("Expected completed Assignment checkpoint.");
+    }
+
+    internal bool MatchAssignmentProgram(MapDrawingProgram program, CancellationToken token = default) =>
+        MatchProgram(program, projectUnassigned: true, token);
+
+    internal bool MatchFinalProgram(MapDrawingProgram program, CancellationToken token = default) =>
+        MatchProgram(program, projectUnassigned: false, token);
+
+    private bool MatchProgram(MapDrawingProgram program, bool projectUnassigned, CancellationToken token)
     {
         ArgumentNullException.ThrowIfNull(program);
+        if (projectUnassigned) RequireAssignment();
+        else if (!Complete) throw new InvalidOperationException("Route matching requires a complete Final replay.");
         token.ThrowIfCancellationRequested();
         if (program.AlwaysReject) return false;
         int size = checked(Slots * program.WordCount);
-        if (_assignmentProgramScratch.Length < size) _assignmentProgramScratch = new uint[size];
+        if (_programScratch.Length < size) _programScratch = new uint[size];
         // Assignment Round1 intentionally leaves Monster slots unassigned. Only
         // this proposal match projects them; _type and RNG state stay untouched.
         return program.Match(_type, _degree, _children, _modifiable, _boss,
-            _assignmentProgramScratch, projectUnassignedToMonster: true, token);
+            _programScratch, projectUnassignedToMonster: projectUnassigned, token);
     }
 }

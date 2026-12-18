@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
 
@@ -14,6 +15,7 @@ internal sealed record PredictorCombatEntry(PredictorCombatKind Kind, PredictorE
     ImmutableArray<PredictorPotionAttempt> PotionAttempts)
 {
     public ImmutableArray<PredictorRewardPlan> ExtraRewards { get; init; } = [];
+    public ImmutableArray<PredictorRewardPlan>? ReplacementRewards { get; init; }
     public bool FurCoatMarkedEnemies { get; init; }
 }
 
@@ -94,8 +96,9 @@ internal sealed partial class PredictorRun
             Acts = Working.Acts.SetItem(actIndex, queue) };
         if (!initialEnemiesAlreadyCreated)
         {
-            int initialEnemies = PredictorEncounterEntry.InitialEnemyCount(encounter,
-                Context.RuntimeProfile.ComputeRootSeed(Context.Seed), floor);
+            int initialEnemies = Context.NextRoom?.InitialEnemies.TryGetValue(encounter, out int observed) == true
+                ? observed : PredictorEncounterEntry.InitialEnemyCount(encounter,
+                    Context.RuntimeProfile.ComputeRootSeed(Context.Seed), floor);
             state = PredictorEncounterEntry.ConsumeInitialEnemyHp(state, initialEnemies);
         }
         var entrance = PredictorPotionEffects.BeforeCombat(Context, state, cancellationToken);
@@ -254,16 +257,20 @@ internal sealed partial class PredictorRun
         if (seal != null)
             state = state with { GoldBudget = Math.Max(0, state.GoldBudget - Context.SealOfGoldFixedDeduction!.Value) };
         var plans = new List<PredictorRewardPlan>();
-        var tutorial = entry.Encounter.ShouldGiveRewards ? TryTutorialRewardPlans(kind, definition) : null;
-        if (tutorial is { } fixedPlans) plans.AddRange(fixedPlans);
-        else if (entry.Encounter.ShouldGiveRewards && !(kind == PredictorCombatKind.Boss && act == 3))
+        bool finalActBoss = kind == PredictorCombatKind.Boss && act == 3;
+        var replacement = entry.Encounter.ShouldGiveRewards
+            ? entry.ReplacementRewards ?? TryTutorialRewardPlans(kind, definition) : null;
+        if (replacement is { } fixedPlans) plans.AddRange(fixedPlans);
+        else if (entry.Encounter.ShouldGiveRewards && !finalActBoss)
         {
             if (kind != PredictorCombatKind.Monster || goldProportion > 0)
                 plans.Add(new(PredictorRewardKind.Gold, (int)Math.Round(definition.MinimumGold * (kind == PredictorCombatKind.Monster ? goldProportion : 1f)),
                     (int)Math.Round(definition.MaximumGold * (kind == PredictorCombatKind.Monster ? goldProportion : 1f))));
             PredictorRewardGeneration.AddEncounterDrops(ref state, plans, kind);
         }
-        if (!(kind == PredictorCombatKind.Boss && act == 3))
+        // Before 0.113 RewardsSet returned early on both Act 3 bosses. It now
+        // skips only the default set and still appends CombatRoom.ExtraRewards.
+        if (!finalActBoss || Context.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113)
         {
             var extras = entry.ExtraRewards.AddRange(PredictorCombatRewardFacts.Order(
                 consequences.Extras, stolenRewards, facts.GremlinGold, facts.ExtraRewardOrder));

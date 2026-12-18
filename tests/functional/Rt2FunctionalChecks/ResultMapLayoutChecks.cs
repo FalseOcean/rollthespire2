@@ -16,15 +16,7 @@ internal static class ResultMapLayoutChecks
 {
     public static async Task<int> RunAsync()
     {
-        if (!ClassDB.ClassExists("SpineSprite") && OperatingSystem.IsWindows())
-        {
-            var pck = System.Environment.GetEnvironmentVariable("RT2_NATIVE_GAME_PCK")!;
-            var library = Path.Combine(Path.GetDirectoryName(pck)!, "libspine_godot.windows.template_release.x86_64.dll");
-            var extension = Path.Combine(OS.GetUserDataDir(), "result-map-spine.gdextension");
-            File.WriteAllText(extension, "[configuration]\nentry_symbol = \"spine_godot_library_init\"\ncompatibility_minimum = \"4.1\"\n[libraries]\nwindows.x86_64 = \"" + library.Replace('\\', '/') + "\"\n");
-            GDExtensionManager.LoadExtension(extension);
-        }
-        Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(typeof(MegaCrit.Sts2.Core.Nodes.Cards.NCard).Assembly);
+        NativeWorkbenchCheckEnvironment.RegisterCardScenes();
         var runtime = NativeWorkbenchCheckEnvironment.Initialize("ResultMapLayout") with
         {
             Detection = new("0.114.0", "0.114.0", "beta", "ResultMapLayout", true, "")
@@ -76,11 +68,15 @@ internal static class ResultMapLayoutChecks
             var result = new PersistedSearchResult { Seed = "8JNASNC77LTL", CharacterKey = character.Serialized, Ascension = 10, Context = context };
 
             var page = (AnalysisPage)AccessTools.Field(typeof(WorkspaceShell), "_predictor").GetValue(shell)!;
-            ((Button)page.FindChild("OverviewTab", owned: false)).EmitSignal(Button.SignalName.Pressed);
+            if (page.FindChild("EventQueue", owned: false) is null || page.FindChild("OpeningBattleRewards", owned: false) is null)
+                throw new Exception("Opening and world data must share the first Act");
             var surface = (Control)page.FindChild("Act1OverviewMap", owned: false);
             for (int i = 0; i < 600 && surface.GetChildCount() == 0; i++) await Frames(1);
             if (surface.GetChildCount() == 0) throw new Exception("Search result map did not render");
             await Frames(8);
+            if (page.FindChild("MapRouteCombinations", owned: false) is not null ||
+                page.FindChild("MapCombinationPanel", owned: false) is not null)
+                throw new Exception("Dormant comparison must not create a player control");
             var bounds = ((Control)AccessTools.Field(typeof(WorkspaceShell), "_content").GetValue(shell)!).GetGlobalRect();
             GD.Print($"RESULT_MAP_LAYOUT initial={surface.GetGlobalRect()} canvas={bounds}");
             if (!bounds.Encloses(surface.GetGlobalRect())) throw new Exception("Settled result map exceeds canvas");

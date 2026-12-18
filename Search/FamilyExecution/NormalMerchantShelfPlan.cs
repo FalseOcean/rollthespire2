@@ -4,7 +4,6 @@ using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Merchant;
 using RolltheSpire2.Core.Relics;
 using RolltheSpire2.Core.World;
-using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Semantics;
 
@@ -22,14 +21,16 @@ internal sealed class NormalMerchantShelfPlan
     private readonly RuntimeContextAuthoritySnapshot _authority;
     private readonly MerchantRelicCondition[] _rows;
     private readonly int _maximumLane;
+    internal bool UsesShortTailShader { get; }
 
-    private NormalMerchantShelfPlan(uint[][] buffers, int maximumLane, bool mayRetainUnknown, bool usesRawTailGate, double? rawTailSurvival,
+    private NormalMerchantShelfPlan(uint[][] buffers, int maximumLane, bool mayRetainUnknown, bool usesRawTailGate, bool shortTailShader, double? rawTailSurvival,
         RuntimeContextAuthoritySnapshot authority, MerchantRelicCondition[] rows)
     {
         Buffers = buffers;
         _maximumLane = maximumLane;
         MayRetainUnknown = mayRetainUnknown;
         UsesRawTailGate = usesRawTailGate;
+        UsesShortTailShader = shortTailShader;
         RawTailSurvival = rawTailSurvival;
         _authority = authority;
         _rows = rows;
@@ -38,17 +39,17 @@ internal sealed class NormalMerchantShelfPlan
     internal bool Reference(ulong root) =>
         MerchantRelicQueryEvaluator.Evaluate(_rows, _authority, root).Disposition != SearchDisposition.NoMatch;
 
-    internal static bool TryCompile(SearchModel model, out NormalMerchantShelfPlan? plan, out string issue)
+    internal static bool TryCompile(SearchModel model, out NormalMerchantShelfPlan? plan, out string issue,
+        bool allowPartyCpu = false)
     {
         plan = null;
         var authority = model.Authority;
         var rows = model.CompiledSearch.NormalizedQuery.MerchantRelicConditions.ToArray();
-        issue = "NormalMerchantShelf.RequiresSoloModernRows";
+        issue = "NormalMerchantShelf.RequiresModernSeatRows";
         if (rows.Length == 0 || rows.Any(row => row.FirstMerchant < 1 || row.FirstMerchant > row.LastMerchant ||
             row.LastMerchant > NormalMerchantRelicProjector.MerchantCount || !row.TargetRelicKey.IsValid) ||
-            authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113 ||
-            authority.WorldAuthority?.Beta109Generation?.RngSemantics != RngSemanticProfileId.Modern113 ||
-            authority.PlayersCount != 1 || authority.PlayerSlotIndex != 0 || authority.PredictionGameMode != WorldGameMode.Singleplayer)
+            !NormalMerchantRelicProjector.HasInitialSeat(authority) || authority.PlayersCount > 1 && !allowPartyCpu ||
+            authority.WorldAuthority?.Beta109Generation is not { RngSemantics: RngSemanticProfileId.Modern113 } generation)
             return false;
         if (!RelicFamilyPlanCompiler.TryCompilePool(model, out var pool, out var ids, out _, out issue)) return false;
 
@@ -74,21 +75,16 @@ internal sealed class NormalMerchantShelfPlan
         // An added character pool can blacklist colorless identities. If a
         // future inventory could fail to populate, its successor has no known
         // Shops cursor. The first visit rolls its two relics before cards.
-        bool cardStockKnown = CustomWorldRules.PreservesColorlessShelf(model.CompiledSearch.Context, authority, verifyAddedCharacterPools: true);
-        if (!cardStockKnown)
-        {
-            // Even if five colored offers take colorless identities, a large
-            // enough pool still guarantees both draws at their usual cost.
-            var cards = Beta111MerchantColorlessAuthority.From(authority);
-            cardStockKnown = cards.HasColorlessInputs && cards.UncommonPool.Distinct().Count() > 5 &&
-                (cards.RarePool.Except(cards.UncommonPool).Count() > 5 || cards.RarePool.Distinct().Count() > 6);
-        }
+        bool cardStockKnown = CustomWorldRules.HasMerchantCardStock(model.CompiledSearch.Context.AppliedCustomRun, authority);
         var potions = cardStockKnown ? authority.EffectAuthority?.MerchantPotionStock : null;
         bool shapeExact = cardStockKnown && (authority.EffectAuthority?.MerchantInitialInventoryShapeExact == true ||
             Beta111NormalMerchantShopsContinuation.HasUnconditionalPotionStock(potions));
         meta[4] = shapeExact ? 0u : potions is null ? 1u : 2u;
         bool uncertain = meta[0] > 1 && (!shapeExact || shop.Certain != shop.Possible && shop.Certain < meta[0] - 1);
-        var removed = authority.WorldAuthority!.Beta109Generation!.RemovedOpeningBagRelics;
+        // The compiler prefixes this seat's buckets with the shared shuffle
+        // and every preceding seat. Fork numbers stay absolute in UpFront.
+        int firstPersonal = pool.BucketCount - generation.PlayerRelicBuckets.Count;
+        var removed = generation.RemovedOpeningBagRelics;
         int maximumLane = 1;
         for (int lane = 0; lane < 3; lane++)
         {
@@ -99,17 +95,14 @@ internal sealed class NormalMerchantShelfPlan
                 return false;
             }
             var eligible = contents.FullEntries.ToDictionary(entry => entry.RelicKey, entry =>
-                entry.RelicKey == BaseGameModelKeys.Relics.MassiveScroll ? false :
-                entry.RelicKey == StandardOpeningRelicEligibility.LastingCandy
-                    ? entry.ShopEligible & projection.EarlyLastingCandyEligible : entry.ShopEligible, ModelKeyComparer.Instance);
+                NormalMerchantRelicProjector.Eligible(entry, authority.PlayersCount, projection.EarlyLastingCandyEligible), ModelKeyComparer.Instance);
             int bucket = Enumerable.Range(0, pool.BucketCount).FirstOrDefault(i =>
                 pool.BucketScopes[i] == 1 && pool.BucketKinds[i] == lane + 1, -1);
             int at = LaneOffset(lane);
             meta[at] = (uint)data.Count;
             meta[at + 2] = bucket < 0 ? uint.MaxValue : (uint)bucket;
             if (bucket < 0) continue;
-            var raw = authority.WorldAuthority!.Beta109Generation!.PlayerRelicBuckets[
-                bucket - authority.WorldAuthority.Beta109Generation.SharedRelicBuckets.Count].OrderedEntries;
+            var raw = generation.PlayerRelicBuckets[bucket - firstPersonal].OrderedEntries;
             if (raw.Count > 128) { issue = "NormalMerchantShelf.LocalLaneCapacity"; return false; }
             maximumLane = Math.Max(maximumLane, raw.Count);
             meta[at + 1] = (uint)raw.Count;
@@ -153,10 +146,11 @@ internal sealed class NormalMerchantShelfPlan
                 ids.TryGetValue(row.TargetRelicKey, out var target) ? (uint)target + 1u : uint.MaxValue;
         }
         double? rawTailSurvival = null;
+        bool shortTailShader = false;
         uint[] tail = !uncertain && shapeExact && shop.Certain == shop.Possible
-            ? PackRawTailGate(meta, data, RowsOffset, rows.Length, out rawTailSurvival) : [];
+            ? PackRawTailGate(meta, data, RowsOffset, rows.Length, out rawTailSurvival, out shortTailShader) : [];
         if (tail.Length != 0) meta = [..meta, ..tail];
-        plan = new([meta, data.ToArray()], maximumLane, uncertain, tail.Length != 0, rawTailSurvival, authority, rows);
+        plan = new([meta, data.ToArray()], maximumLane, uncertain, tail.Length != 0, shortTailShader, rawTailSurvival, authority, rows);
         issue = "";
         return true;
     }
@@ -166,9 +160,10 @@ internal sealed class NormalMerchantShelfPlan
     // have consumed its lane. All excluded entries may precede it in the raw
     // shuffle. A miss in this enlarged raw prefix proves the target cannot
     // appear. A hit still needs the complete Shops replay.
-    private static uint[] PackRawTailGate(uint[] meta, List<uint> data, int rowsOffset, int rowCount, out double? gatePass)
+    private static uint[] PackRawTailGate(uint[] meta, List<uint> data, int rowsOffset, int rowCount, out double? gatePass, out bool shortTailShader)
     {
         gatePass = null;
+        shortTailShader = false;
         const int maxTargets = 6, maxRawDraws = 12;
         var entries = new Dictionary<uint, (int Lane, int Position)>();
         var duplicates = new HashSet<uint>();
@@ -215,6 +210,7 @@ internal sealed class NormalMerchantShelfPlan
         var words = new List<uint>();
         var groups = targets.OrderBy(item => item.Value).GroupBy(item => item.Key.Lane).ToArray();
         words.Add((uint)groups.Length);
+        shortTailShader = true;
         double pass = 1;
         // Distinct tracked entries occupy distinct ranks in a uniform permutation.
         // Earlier deadlines reserve ranks inside every later deadline in that lane.
@@ -225,6 +221,13 @@ internal sealed class NormalMerchantShelfPlan
             words.Add(meta[9 + 5 * group.Key]);
             var ordered = group.ToArray();
             words.Add((uint)ordered.Length);
+            // When the deadline is shared, only membership matters. The full
+            // shelf replay still decides which shop contains each identity.
+            uint mask = 0;
+            if (meta[9 + 5 * group.Key] <= 32 && ordered[0].Value == ordered[^1].Value)
+                foreach (var item in ordered) mask |= 1u << item.Key.Position;
+            shortTailShader &= ordered.Length == 1 || mask != 0;
+            words.Add(mask);
             for (int i = 0; i < ordered.Length; i++)
             {
                 var item = ordered[i];
@@ -249,7 +252,11 @@ internal sealed class NormalMerchantShelfPlan
             .Replace("__LANE_CAPACITY__", _maximumLane.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
             .Replace("__SHOPS_HASH__", NamedStream("shops"), StringComparison.Ordinal)
             .Replace("__UPFRONT_HASH__", NamedStream("up_front"), StringComparison.Ordinal);
-        if (UsesRawTailGate) source = source.Replace("const uint ROWS_OFFSET", "#define SHELF_RAW_TAIL_GATE 1\nconst uint ROWS_OFFSET", StringComparison.Ordinal);
+        if (UsesRawTailGate)
+        {
+            string defines = UsesShortTailShader ? "#define SHELF_RAW_TAIL_GATE 1\n#define SHELF_SHORT_TAILS 1\n" : "#define SHELF_RAW_TAIL_GATE 1\n";
+            source = source.Replace("const uint ROWS_OFFSET", defines + "const uint ROWS_OFFSET", StringComparison.Ordinal);
+        }
         return InitialRoomsGpuNumericalSource.Adapt(source);
     }
 }

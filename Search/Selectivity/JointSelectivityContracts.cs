@@ -115,6 +115,9 @@ internal sealed record JointSelectivityResult(
     /// </summary>
     public IReadOnlyList<string> ProbabilitySemanticDiagnostics { get; init; } = Array.Empty<string>();
 
+    // One measured map frequency. Cross-Act approximations have no joint denominator.
+    internal (int Hits, int Seeds)? MapSample { get; init; }
+
     public bool JointlyPriced => Priced && Probability.HasValue;
     public double PlanningUpperBoundRate => JointlyPriced ? Math.Clamp(Probability!.Value, 0d, 1d) : 1d;
 

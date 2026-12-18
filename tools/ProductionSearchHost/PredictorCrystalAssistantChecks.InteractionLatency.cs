@@ -455,7 +455,7 @@ internal static partial class PredictorCrystalAssistantChecks
             nativeSnapshotParity = true;
             var net = new NetSingleplayerGameService();
             sync = new EventSynchronizer(new RunLocationTargetedMessageBuffer(net), net, run, run, player.NetId, run.Rng.Seed);
-            ((List<EventModel>)typeof(EventSynchronizer).GetField("_events", flags)!.GetValue(sync)!).Add(ev);
+            NativeGameFixture.SetEvents(sync, ev);
             syncProperty.SetValue(RunManager.Instance, sync);
             run.PushRoom(new EventRoom(ModelDb.Event<CrystalSphere>())); roomPushed = true;
             fingerprint = CrystalSphereLiveCapture.Fingerprint(run, host);

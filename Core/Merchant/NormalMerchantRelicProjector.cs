@@ -27,16 +27,29 @@ public static class NormalMerchantRelicProjector
         RelicSequencePredictionResult initialSequences, int merchantCount = MerchantCount)
     {
         if (merchantCount is < 1 or > MerchantCount) throw new ArgumentOutOfRangeException(nameof(merchantCount));
-        if (authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113 ||
-            authority.PlayersCount != 1 || authority.PlayerSlotIndex != 0 || authority.PredictionGameMode != WorldGameMode.Singleplayer)
-            return new([], "NormalMerchantRelicsRequiresSolo113");
+        if (!HasInitialSeat(authority)) return new([], "NormalMerchantRelicsSeatUnavailable");
         return ProjectForSeat(rootHash, authority, initialSequences, merchantCount, null);
     }
+
+    // An ordered roster alone cannot bind P2's Shops stream to P2's bag.
+    // Check the owner here. RelicSequencePredictor verifies bag completeness.
+    internal static bool HasInitialSeat(RuntimeContextAuthoritySnapshot authority) =>
+        authority.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113 &&
+        (authority.PlayersCount == 1
+            ? authority.PlayerSlotIndex == 0 && authority.PredictionGameMode == WorldGameMode.Singleplayer
+            : authority.PredictionGameMode == WorldGameMode.Multiplayer &&
+              authority.WorldAuthority?.Beta109Generation is { IsMultiplayer: true } generation &&
+              generation.PlayerCount == authority.PlayersCount && generation.PersonalPlayerSlot == authority.PlayerSlotIndex &&
+              generation.CharacterKey == authority.Character.CharacterKey);
+
+    internal static bool? Eligible(RelicSequenceEntryResult entry, int players, bool? allowsLastingCandy)
+        => entry.ShopEligible & StandardOpeningRelicEligibility.AllowsEarly(
+            entry.RelicKey, players, allowsLastingCandy, entry.UnmodeledRunEligibility);
 
     internal static NormalMerchantRelicProjection ProjectForSeat(ulong rootHash, RuntimeContextAuthoritySnapshot authority,
         RelicSequencePredictionResult initialSequences, int merchantCount, Func<ModelKey, int?>? merchantCost)
     {
-        if (merchantCount is < 1 or > MerchantCount) throw new ArgumentOutOfRangeException(nameof(merchantCount));
+        if (merchantCount is < 1 or > Beta111NormalMerchantColorlessSequenceProjector.PreviewMerchantCount) throw new ArgumentOutOfRangeException(nameof(merchantCount));
         if (authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113 ||
             authority.PlayerSlotIndex < 0 || authority.PlayerSlotIndex >= authority.PlayersCount)
             return new([], "NormalMerchantRelicsSeatUnavailable");
@@ -174,11 +187,7 @@ public static class NormalMerchantRelicProjector
             foreach (var entry in lane.FullEntries)
             {
                 var key = entry.RelicKey;
-                if (players == 1 && key == BaseGameModelKeys.Relics.MassiveScroll ||
-                    players > 1 && (key == BaseGameModelKeys.Relics.SilverCrucible || key == BaseGameModelKeys.Relics.WingedBoots)) continue;
-                bool? allowed = entry.ShopEligible;
-                if (key == StandardOpeningRelicEligibility.LastingCandy)
-                    allowed &= sequence.EarlyLastingCandyEligible;
+                bool? allowed = Eligible(entry, players, sequence.EarlyLastingCandyEligible);
                 if (allowed != false) bags.Possible[(int)lane.Kind].Push((entry.Position, key));
                 if (allowed == true) bags.Certain[(int)lane.Kind].Push((entry.Position, key));
             }

@@ -14,10 +14,16 @@ internal static class HextechRuneRerollSequence
 {
     private sealed record Prefix(HextechRuneRerollState State, ImmutableArray<int> Order);
     internal static HextechRuneRerollSequenceResult Predict(HextechRuneRerollSnapshot snapshot,
-        CancellationToken token = default, int maxDepth = 5, int maxRows = 8)
+        CancellationToken token = default, int maxDepth = 5, int maxRows = 8) =>
+        Predict(snapshot, out _, token, maxDepth, maxRows);
+
+    internal static HextechRuneRerollSequenceResult Predict(HextechRuneRerollSnapshot snapshot,
+        out HextechRuneRerollResult first, CancellationToken token = default, int maxDepth = 5, int maxRows = 8)
     {
         token.ThrowIfCancellationRequested();
         var initial = snapshot.FullState ?? throw new InvalidOperationException("HextechRuneRerollFullStateMissing");
+        var root = HextechRuneRerollPrediction.Step(snapshot, initial, snapshot.Slot, token);
+        first = root.Result;
         var groups = ImmutableArray.CreateBuilder<HextechRuneRerollSequenceGroup>();
         var prefixes = new List<Prefix> { new(initial, []) };
         bool unknown = false;
@@ -25,11 +31,17 @@ internal static class HextechRuneRerollSequence
         {
             token.ThrowIfCancellationRequested();
             var outcomes = new List<(ImmutableArray<int> Order, HextechRuneRerollResult Result)>();
-            foreach (var prefix in prefixes)
+            // A hovered click is both an answer at this depth and a prefix
+            // of the next. Reuse that exact step, never a representative
+            // from a group with the same icon but a different RNG or panel.
+            var hovered = new HextechRuneRerollStep?[prefixes.Count];
+            for (int i = 0; i < prefixes.Count; i++)
             {
                 token.ThrowIfCancellationRequested();
+                var prefix = prefixes[i];
                 if (!HextechRuneRerollPrediction.IsLegal(snapshot, prefix.State, snapshot.Slot)) continue;
-                var step = HextechRuneRerollPrediction.Step(snapshot, prefix.State, snapshot.Slot, token);
+                var step = hovered[i] = depth == 1 ? root :
+                    HextechRuneRerollPrediction.Step(snapshot, prefix.State, snapshot.Slot, token);
                 if (step.Result.Outcome == HextechRuneRerollOutcome.Unknown) unknown = true;
                 else outcomes.Add((prefix.Order.Add(snapshot.Slot), step.Result));
             }
@@ -39,21 +51,25 @@ internal static class HextechRuneRerollSequence
             if (groups.Count + level.Length > maxRows) return new(groups.ToImmutable(), true, unknown);
             groups.AddRange(level);
             var following = new List<Prefix>();
-            foreach (var prefix in prefixes)
-            for (int slot = 0; slot < prefix.State.Panel.Length; slot++)
+            bool canContinue = false;
+            for (int i = 0; i < prefixes.Count; i++)
+            for (int slot = 0; slot < prefixes[i].State.Panel.Length; slot++)
             {
                 token.ThrowIfCancellationRequested();
+                var prefix = prefixes[i];
                 if (!HextechRuneRerollPrediction.IsLegal(snapshot, prefix.State, slot)) continue;
-                var step = HextechRuneRerollPrediction.Step(snapshot, prefix.State, slot, token);
+                var step = slot == snapshot.Slot ? hovered[i]! :
+                    HextechRuneRerollPrediction.Step(snapshot, prefix.State, slot, token);
                 // An unknown prefix cannot establish whether a following click
                 // is legal. Only its own descendants depend on that click.
                 if (step.Result.Outcome == HextechRuneRerollOutcome.Unknown)
                 { unknown = true; continue; }
-                following.Add(new(step.State, prefix.Order.Add(slot)));
+                if (depth == maxDepth)
+                    canContinue |= HextechRuneRerollPrediction.IsLegal(snapshot, step.State, snapshot.Slot);
+                else following.Add(new(step.State, prefix.Order.Add(slot)));
             }
             if (depth == maxDepth)
-                return new(groups.ToImmutable(), following.Any(prefix =>
-                    HextechRuneRerollPrediction.IsLegal(snapshot, prefix.State, snapshot.Slot)), unknown);
+                return new(groups.ToImmutable(), canContinue, unknown);
             prefixes = following;
             if (prefixes.Count == 0) break;
         }

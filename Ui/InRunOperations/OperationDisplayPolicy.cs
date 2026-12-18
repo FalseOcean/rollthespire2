@@ -104,7 +104,8 @@ internal static class OperationDisplayPolicy
 
     internal static bool HiddenSource(ModelKey source) => source.Entry is "ROYAL_STAMP" or "PAELS_LEGION";
 
-    internal static bool TransformOnly(OperationPreview preview) => preview.Source.Entry is
+    internal static bool TransformOnly(OperationPreview preview) =>
+        preview.Source == Core.PredictorRuntime.TransformSelectionForecast.BlitzMerchant || preview.Source.Entry is
         "ASTROLABE" or "NEW_LEAF" or "PANDORAS_BOX" or "MORPHIC_GROVE" or "AROMA_OF_CHAOS" or "SYMBIOTE" ||
         preview.Source.Entry == "WHISPERING_HOLLOW" && preview.OptionKey == "HUG" ||
         preview.Source.Entry == "TRIAL" && preview.OptionKey == "NONDESCRIPT_INNOCENT" ||

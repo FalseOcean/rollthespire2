@@ -19,6 +19,8 @@ internal sealed partial class NeowFamily
     {
         body = null;
         if (!model.CompiledSearch.NormalizedQuery.Players.Any(PartyInitial.HasConditions)) return false;
+        if (model.CompiledSearch.Context.Party?.Players.Any(p =>
+            p.CapturedNeowOffers is { PossibleExtraOffers.IsDefaultOrEmpty: false }) == true) return false;
         try { body = new PartyInitial(model, preferences, preferGpu, gpuPlanFactory: gpuPlanFactory).Describe(); return true; }
         catch (InvalidOperationException error) when (error.Message is "NeowFamilyReplayAuthorityUnavailable" or "NeowFamilyUnmappedIdentity" ||
             error.Message.StartsWith("DonorContinuationAuthorityUnavailable:", StringComparison.Ordinal))
@@ -419,7 +421,8 @@ internal sealed partial class NeowFamily
                     (UsesCompatibilityGpu ? "GpuNumericalVariant=IntegerUnitFloat;PhysicalQuoteUnavailable=UnmeasuredVariant" : "BoundedLocalPhysicalQuote"),
                 usesGpu: _gpuStages.Any(s => s.Family.ConditionPerformance.UsesGpu));
         private FamilyConditionPerformanceProjection CpuCondition(bool compact) =>
-            CpuFilterExecution.Describe(FamilyId, CpuRevision + _rulesRevision + (_program.UsesCurseGate ? ".RequiredCurseFirst.v1" : ""),
+            CpuFilterExecution.Describe(FamilyId, CpuRevision + _rulesRevision + (_program.UsesCurseGate ? ".RequiredCurseFirst.v1" : "") +
+                (_program.CurseOnlySlots != 0 ? ".CurseOnlyOffers.v1" : ""),
                 _workers, CpuCapacity, true, _program.FourWay is not null, compact, _program.FourWay is { Enabled: true } gate ? gate : null);
         public FamilySurvivalProjection Survival => _survival;
         internal bool MatchesInitialOffers(ulong root) => _program.MatchesInitialOffers(root);

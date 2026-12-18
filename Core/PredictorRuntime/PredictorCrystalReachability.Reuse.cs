@@ -23,6 +23,16 @@ internal sealed partial class PredictorCrystalReachability
     internal CrystalOptionProjection PeekKnown(ImmutableArray<CrystalRewardOption> selected) =>
         _published.TryGetValue(SelectionKey(selected),out var result)?result:new(ImmutableDictionary<CrystalRewardOption,PredictorCrystalSolution>.Empty,null,0);
 
+    // Switching to a compared entry can seed its own goal proof, never the
+    // other branch's candidate list or a solver for a different frozen board.
+    internal void ImportEntryAnswer(PredictorCrystalSnapshot board, ImmutableArray<CrystalRewardOption> selected,
+        CrystalOptionProjection answer)
+    {
+        if(!ReferenceEquals(source,board) || !answer.Available.IsEmpty)
+            throw new InvalidOperationException("CrystalEntryProofScope");
+        PublishKnown(SelectionKey(selected),answer,selected);
+    }
+
     private CrystalOptionProjection PublishKnown(string key,CrystalOptionProjection incoming,ImmutableArray<CrystalRewardOption> selected)
     {
         // Discovery publishes positives only. The retained gold frontier owns

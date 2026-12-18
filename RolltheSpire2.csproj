@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
-    <Version>1.5.2</Version>
+    <Version>1.6.0</Version>
     <InformationalVersion>$(Version)+$(Configuration)</InformationalVersion>
     <NoWarn>$(NoWarn);MSB3270;STS002</NoWarn>
   </PropertyGroup>
@@ -43,6 +43,8 @@
     <EmbeddedResource Include="Texts\**\*.md" WithCulture="false" />
     <EmbeddedResource Include="Assets\Icons\Rt2Launcher.png"
                       LogicalName="RolltheSpire2.Assets.Icons.Rt2Launcher.png" />
+    <EmbeddedResource Include="Assets\Icons\Rt2Header.png"
+                      LogicalName="RolltheSpire2.Assets.Icons.Rt2Header.png" />
     <EmbeddedResource Include="Infrastructure\DeveloperNotes\index.json" WithCulture="false"
                       LogicalName="RolltheSpire2.Infrastructure.DeveloperNotes.index.json" />
     <EmbeddedResource Include="Infrastructure\Snapshots\OrdinarySearchData\*.br"
@@ -52,7 +54,7 @@
     <EmbeddedResource Include="DeveloperSeeds\*.json"
                       LogicalName="RolltheSpire2.DeveloperSeeds.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Search\Selectivity\MapEvidence\*.hist.gz" LogicalName="RolltheSpire2.MapEvidence.%(Filename)%(Extension)" />
-    <EmbeddedResource Include="Search\Selectivity\MapEvidence\*.signatures.gz" LogicalName="RolltheSpire2.MapEvidence.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Search\Selectivity\MapEvidence\*.paired.br" LogicalName="RolltheSpire2.MapEvidence.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Search\FamilyExecution\Shaders\*.glsl"
                       LogicalName="RolltheSpire2.Search.FamilyExecution.Shaders.%(Filename)%(Extension)" />
   </ItemGroup>

@@ -20,7 +20,7 @@ internal static class WorkspaceToolIcons
             "status" => "<path d='M3 13h4l3-8 4 14 3-8h4'/>",
             "about" => "<circle cx='12' cy='12' r='9'/><path d='M12 11v6m0-10v.2'/>",
             "feedback" => "<path d='M4 4h16v12H9l-5 4zM8 8h8M8 12h5'/>",
-            "settings" => "<path d='M4 6h16M4 12h16M4 18h16'/><circle cx='9' cy='6' r='2'/><circle cx='16' cy='12' r='2'/><circle cx='8' cy='18' r='2'/>",
+            "settings" => "<path d='M10 2h4l.6 2.5 1.6.7 2.2-1.3 2.8 2.8-1.3 2.2.7 1.6 2.4.5v3l-2.4.5-.7 1.6 1.3 2.2-2.8 2.8-2.2-1.3-1.6.7L14 23h-4l-.6-2.5-1.6-.7-2.2 1.3-2.8-2.8 1.3-2.2-.7-1.6L1 14v-3l2.4-.5.7-1.6-1.3-2.2 2.8-2.8 2.2 1.3 1.6-.7Z'/><circle cx='12' cy='12.5' r='3.7'/>",
             _ => throw new ArgumentOutOfRangeException(nameof(key), key, "Unknown workspace tool icon")
         };
         using var image = new Image();

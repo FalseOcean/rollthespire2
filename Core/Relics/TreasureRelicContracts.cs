@@ -10,7 +10,8 @@ public enum TreasureRelicSource
 {
     SharedBag,
     ExhaustedBagCirclet,
-    SilverCrucibleSuppression
+    SilverCrucibleSuppression,
+    Unresolved
 }
 
 public sealed record TreasureRelicEntryResult(

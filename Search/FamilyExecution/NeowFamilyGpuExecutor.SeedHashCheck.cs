@@ -17,25 +17,26 @@ internal sealed partial class NeowFamilyGpuExecutor
     // belong to the device which created them, including rejected attempts.
     private readonly record struct SeedHashKey(string Backend, string Device, string PipelineUuid, string ShaderDigest);
     private static readonly Dictionary<SeedHashKey, string?> SeedHashChecks = new();
-    private const string HashStageName = "NeowFamilyPreBones0";
     private static volatile bool _autoSelectedCompatibleSeedHash;
     internal static bool AutoSelectedCompatibleSeedHash => _autoSelectedCompatibleSeedHash;
 
-    private void InitializeCheckedSeedHashStage()
+    private void InitializeCheckedSeedHashStage(bool direct = false)
     {
-        if (TryBindHashStage() is not { } first) return;
+        if (TryBindHashStage(direct) is not { } first) return;
         if (_optimizations.CompatibleSeedHash)
             throw new GpuSeedHashMismatch("Compatible=" + first);
         _optimizations = _optimizations with { CompatibleSeedHash = true, SuffixTiles = false, FourSuffixTiles = false };
-        if (TryBindHashStage() is { } second)
+        if (TryBindHashStage(direct) is { } second)
             throw new GpuSeedHashMismatch($"Fast={first};Compatible={second}");
         _autoSelectedCompatibleSeedHash = true;
         RuntimeLog.TryBackgroundWarning($"neowSeedHashAutoSelected=Compatible;device={Device};fastFailure={first}");
     }
 
-    private string? TryBindHashStage()
+    private string? TryBindHashStage(bool direct)
     {
-        string source = ModuleSource(0);
+        string name = direct ? "NeowFamilyDirectFirstDraw" : "NeowFamilyPreBones0";
+        string source = direct ? ModuleSource(3, specializedDense: true) : ModuleSource(0);
+        Rid[] buffers = direct ? _buffers : _stagedBuffers!;
         var key = new SeedHashKey(RenderingServer.GetCurrentRenderingDriverName(), Device, _rd.GetDevicePipelineCacheUuid(),
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
         bool cacheable = !string.IsNullOrWhiteSpace(key.PipelineUuid);
@@ -50,12 +51,12 @@ internal sealed partial class NeowFamilyGpuExecutor
         try
         {
             var table = Own(FamilyGpuComputeUtility.CreateStorageBuffer(_rd, FamilyGpuComputeUtility.ToBytesNonEmpty(SuffixTable), "N.PrefixAndSuffix"));
-            var shader = Own(FamilyGpuComputeUtility.CompileShader(_rd, source, HashStageName));
-            var pipeline = Own(FamilyGpuComputeUtility.CreateComputePipeline(_rd, shader, HashStageName));
-            var uniforms = Own(FamilyGpuComputeUtility.CreateUniformSet(_rd, shader, [.. _stagedBuffers!, table], HashStageName));
+            var shader = Own(FamilyGpuComputeUtility.CompileShader(_rd, source, name));
+            var pipeline = Own(FamilyGpuComputeUtility.CreateComputePipeline(_rd, shader, name));
+            var uniforms = Own(FamilyGpuComputeUtility.CreateUniformSet(_rd, shader, [.. buffers, table], name));
             if (!cached)
             {
-                mismatch = CompareSeedHash(pipeline, uniforms, table);
+                mismatch = CompareSeedHash(pipeline, uniforms, table, direct ? _output : buffers[_buffers.Length]);
                 if (cacheable)
                     lock (SeedHashChecks) SeedHashChecks[key] = mismatch;
                 string evidence = $"neowSeedHashCheck=true;device={Device};backend={key.Backend};source={key.ShaderDigest};compatible={_optimizations.CompatibleSeedHash};tiles={_optimizations.SuffixTiles};fourTiles={_optimizations.FourSuffixTiles};result={mismatch ?? "Pass"}";
@@ -66,21 +67,30 @@ internal sealed partial class NeowFamilyGpuExecutor
             {
                 _owned.AddRange(attempt);
                 _prefixHashTable = table;
-                _stageShaders[0] = shader;
-                _stages.Add((pipeline, uniforms));
+                if (direct)
+                {
+                    _denseShader = shader;
+                    _densePipeline = pipeline;
+                    _denseUniforms = uniforms;
+                }
+                else
+                {
+                    _stageShaders[0] = shader;
+                    _stages.Add((pipeline, uniforms));
+                }
                 return null;
             }
         }
         catch (Exception error)
         {
-            FamilyGpuComputeUtility.CleanupAfterFailure(error, () => FamilyGpuComputeUtility.FreeAll(_rd, attempt), HashStageName);
+            FamilyGpuComputeUtility.CleanupAfterFailure(error, () => FamilyGpuComputeUtility.FreeAll(_rd, attempt), name);
             throw;
         }
         FamilyGpuComputeUtility.FreeAll(_rd, attempt);
         return mismatch;
     }
 
-    private string? CompareSeedHash(Rid pipeline, Rid uniforms, Rid table)
+    private string? CompareSeedHash(Rid pipeline, Rid uniforms, Rid table, Rid records)
     {
         // Exercise the real selected pipeline across a prefix carry. Four full
         // tiles plus a partial tile cover the vector and scalar paths together.
@@ -100,7 +110,7 @@ internal sealed partial class NeowFamilyGpuExecutor
         var counters = FamilyGpuComputeUtility.UInt32Span(_rd.BufferGetData(_header));
         if (counters.Length < 7 || counters[3] != 0 || counters[4] != count || counters[6] != count)
             return $"CheckpointCount:expected={count};header={string.Join(',', counters.ToArray())}";
-        var bytes = _rd.BufferGetData(_stagedBuffers![_buffers.Length], 0, (uint)(count * CurseRecordBytes));
+        var bytes = _rd.BufferGetData(records, 0, (uint)(count * CurseRecordBytes));
         return CompareRoots(batchBase, count, FamilyGpuComputeUtility.UInt32Span(bytes));
     }
 

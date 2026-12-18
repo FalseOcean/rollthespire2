@@ -17,6 +17,19 @@ using RolltheSpire2.Ui.Workspace;
 
 internal static partial class UiSurfaceChecks
 {
+    private static Action InstallResultFixture(SearchWorkspace store, WorkbenchSearchDraft draft, IEnumerable<PersistedSearchResult> rows)
+    {
+        var previous = store.ResultBatch;
+        var saved = store.Workspace;
+        var batch = new SearchResultBatch(previous?.Id ?? saved.ResultBatchId, previous?.HistoryId ?? saved.ActiveHistoryId,
+            previous?.Draft ?? saved.ResultDraft ?? draft, previous?.Context ?? saved.ResultContext, rows) { Start = previous?.Start };
+        if (previous is not null)
+            foreach (var pair in previous.LiveResults) batch.LiveResults.Add(pair.Key, pair.Value);
+        var field = typeof(SearchWorkspace).GetField("_resultBatch", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        field.SetValue(store, batch);
+        return () => field.SetValue(store, previous);
+    }
+
     private static async Task RunOwnerCharacterChangeChecksAsync(Node root, WorkspaceShell shell, string output)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
@@ -31,9 +44,9 @@ internal static partial class UiSurfaceChecks
         var store = Field<SearchWorkspace>(shell, "_persistence");
         var neow = Field<NeowSearchEditor>(frame, "_neowEditor");
         var original = frame.CaptureDraft();
-        var history = store.ResultBatch?.Results ?? store.Workspace.Results;
         var sentinel = new PersistedSearchResult { Seed = "000000001717", CharacterKey = BaseGameModelKeys.Characters.Ironclad.Serialized, Ascension = 10 };
-        history.Add(sentinel);
+        var restoreRows = InstallResultFixture(store, original, store.DisplayResults.Append(sentinel));
+        var history = store.DisplayResults;
         string historyBefore = JsonSerializer.Serialize(history);
         var screenshots = new List<string>();
         var blank = new WorkbenchSearchDraft(BaseGameModelKeys.Characters.Ironclad, 10, SearchQuery.Empty, AncientOptionConditionProfile.BroadDefault);
@@ -111,7 +124,7 @@ internal static partial class UiSurfaceChecks
                 draft.GetType().GetField("Catalog", flags)!.SetValue(draft, complete with { CompleteCandidatePools = new HashSet<NeowCandidatePoolKind>() });
                 try
                 {
-                    Check(neow.RemoveUnavailableSelectionsAfterCharacterChange().Count == 0 &&
+                    Check(neow.RemoveUnavailableSelectionsAfterCharacterChange(key => key == target).Count == 0 &&
                         frame.CaptureDraft().Query.StructuredOpeningEffects.Single().OutputKeys.Contains(target),
                         "Partial pool metadata cannot establish a negative membership proof");
                 }
@@ -122,6 +135,6 @@ internal static partial class UiSurfaceChecks
                 nativeCharacterSignal = true, partialFixture = "complete captured catalog with only negative-proof set removed" }, new JsonSerializerOptions { WriteIndented = true }));
             GD.Print($"OWNER_CHARACTER_CHANGE_PASS checks={checks};screenshots={screenshots.Count}");
         }
-        finally { history.Remove(sentinel); frame.RestoreDraft(original); await Frames(); }
+        finally { restoreRows(); frame.RestoreDraft(original); await Frames(); }
     }
 }

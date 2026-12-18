@@ -1,3 +1,4 @@
+using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Workspace;
 using RolltheSpire2.Search.Contracts;
 using Godot;
@@ -23,13 +24,16 @@ internal sealed partial class SeedLibraryCanvas
     private readonly Dictionary<LibrarySection, Button> _tabs = [];
     private Label? _scope;
     private HBoxContainer _viewModes = null!;
-    private HBoxContainer? _rangeControls;
-    private (RecordDisplayPage Page, RecordDisplayRange Range, string Language)? _rangeState;
+    private CheckBox? _olderFavorites;
     private Button? _clearScope;
     internal LibrarySection Section => _section;
     internal Func<bool>? SearchBusy { get; set; }
     public event Action<QueryHistoryEntry, string>? QueryLoadRequested;
-    public event Action<SearchResultBrowse<PersistedSearchResult>>? HistoryResultsOpenRequested;
+    public event Action<SearchResultBrowse<PersistedSearchResult>, WorkbenchSearchDraft, SearchEnvironmentSignature?>? HistoryResultsOpenRequested;
+
+    internal WorkbenchSearchDraft? RecheckedQuery(PersistedSearchResult result) =>
+        result.SourceAssociation is { QueryKey.Length: > 0 } link
+            ? _favoriteDrafts.GetValueOrDefault(link.QueryKey) ?? FindLinkedDraft(link.QueryKey) : null;
 
     public override void _Process(double delta)
     {
@@ -50,10 +54,18 @@ internal sealed partial class SeedLibraryCanvas
             label.Text = HistoryCoverageText(query);
     }
 
+    private HBoxContainer? _retention;
+    private Label? _retentionTitle;
+    private SpinBox? _historyLimit;
+
     private void BuildHistoryToolbar(VBoxContainer body)
     {
         var row = new HBoxContainer { Name = "SeedLibraryTabs" };
         row.AddThemeConstantOverride("separation", 12); body.AddChild(row);
+        body.MoveChild(row, 0);
+        _title.SizeFlagsVertical = SizeFlags.ShrinkCenter;
+        row.AddChild(_title);
+        row.AddChild(new Control { CustomMinimumSize = new(12, 0) });
         foreach (var section in Enum.GetValues<LibrarySection>())
         {
             var button = AddAction(row, "", () => ShowSection(section));
@@ -76,23 +88,25 @@ internal sealed partial class SeedLibraryCanvas
         _returnFromCollections = AddAction(row, "", () => { _collectionReturnToSearch = false; CardCollectionReturnRequested?.Invoke(); });
         _returnFromCollections.Name = "ReturnToSearchFromCollections";
         _viewModes = new HBoxContainer { Name = "LibraryViewModes" };
-        _viewModes.AddThemeConstantOverride("separation", 12); body.AddChild(_viewModes);
+        _viewModes.AddThemeConstantOverride("separation", 12); row.AddChild(_viewModes);
+        if (_historyStore is not null)
+        {
+            _retention = new HBoxContainer { Visible = false, SizeFlagsHorizontal = SizeFlags.ExpandFill,
+                Alignment = BoxContainer.AlignmentMode.End };
+            _viewModes.AddChild(_retention);
+            _retentionTitle = _palette.Label("", 16, true);
+            _retention.AddThemeConstantOverride("separation", 10);
+            _retention.AddChild(_retentionTitle);
+            _historyLimit = new SpinBox { Name = "SettingsQueryHistoryLimit", MinValue = 1,
+                MaxValue = RolltheSpire2.Ui.Workspace.SearchWorkspace.MaximumQueryHistoryLimit,
+                Step = 1, CustomMinimumSize = new(106, 38) };
+            _retention.AddChild(_historyLimit);
+            _historyLimit.ValueChanged += value => _historyStore.SetQueryHistoryLimit((int)value);
+        }
     }
 
-    private RecordDisplayPage DisplayPage => _section == LibrarySection.History ? RecordDisplayPage.History : RecordDisplayPage.Favorites;
-    // Following a specific source may temporarily show an archived record.
-    // The page preference still belongs to the unscoped history list.
-    private RecordDisplayRange DisplayRange => _sourceHistoryId.Length > 0 && _sourceNeedsAll
-        ? RecordDisplayRange.All : _historyStore?.GetDisplayRange(DisplayPage) ?? RecordDisplayRange.All;
-    private bool _sourceNeedsAll;
-
-    private void SwitchRange(RecordDisplayRange range)
-    {
-        _sourceHistoryId = "";
-        _historyStore!.SetDisplayRange(DisplayPage, range);
-        ResetChecks();
-        HideReceipt(); RefreshEntries();
-    }
+    private bool ShowOlderFavorites =>
+        _historyStore?.GetDisplayRange(RecordDisplayPage.Favorites) == RecordDisplayRange.All;
 
     internal void OpenLibraryView()
     {
@@ -116,37 +130,54 @@ internal sealed partial class SeedLibraryCanvas
 
     private void RefreshHistoryToolbar()
     {
-        _tabs[LibrarySection.Favorites].Text = T("种子收藏", "Favorite seeds");
-        _tabs[LibrarySection.Presets].Text = T("预设搜索", "Search presets");
-        _tabs[LibrarySection.History].Text = T("历史搜索", "Search history");
-        _tabs[LibrarySection.CardCollections].Text = T("牌集", "Card collections");
+        _tabs[LibrarySection.Favorites].Text = _labels.Get("library.favorite_seeds");
+        _tabs[LibrarySection.Presets].Text = _labels.Get("library.search_presets");
+        _tabs[LibrarySection.History].Text = _labels.Get("library.search_history");
+        _tabs[LibrarySection.CardCollections].Text = _labels.Get("library.card_collections");
         _viewModes.Visible = HasCurrentView;
-        if (HasCurrentView && _rangeState != (DisplayPage, DisplayRange, _language))
+        if (_retention is not null)
         {
-            if (_rangeControls is not null) { _viewModes.RemoveChild(_rangeControls); _rangeControls.QueueFree(); }
-            _rangeControls = RecordDisplayControls.Create(DisplayRange, _language, SwitchRange);
-            _viewModes.AddChild(_rangeControls);
-            _viewModes.MoveChild(_rangeControls, 0);
-            _rangeState = (DisplayPage, DisplayRange, _language);
+            _retention.Visible = _section == LibrarySection.History;
+            _retentionTitle!.Text = _labels.Get("library.recent_queries_to_keep");
+            _historyLimit!.SetValueNoSignal(_historyStore!.Preferences.QueryHistoryLimit);
         }
-        _importShare.Text = T("从剪贴板导入", "Import from clipboard");
+        if (_historyStore is not null)
+        {
+            if (_olderFavorites is null)
+            {
+                _olderFavorites = new CheckBox { Name = "ShowOlderFavorites" };
+                _olderFavorites.Toggled += show =>
+                {
+                    _historyStore.SetDisplayRange(RecordDisplayPage.Favorites,
+                        show ? RecordDisplayRange.All : RecordDisplayRange.SameRules);
+                    ResetChecks();
+                    HideReceipt(); RefreshEntries();
+                };
+                _viewModes.AddChild(_olderFavorites);
+                _viewModes.MoveChild(_olderFavorites, 0);
+            }
+            _olderFavorites.Visible = _section == LibrarySection.Favorites;
+            _olderFavorites.Text = _labels.Get("library.show_older_favorites");
+            _olderFavorites.SetPressedNoSignal(ShowOlderFavorites);
+        }
+        _importShare.Text = _labels.Get("library.import_from_clipboard");
         _importShare.Visible = _section == LibrarySection.Presets;
-        _newCardCollection!.Text = T("新建牌集", "New collection");
+        _newCardCollection!.Text = _labels.Get("library.new_collection");
         _newCardCollection.Visible = _section == LibrarySection.CardCollections && _cardCollections is not null;
-        _returnFromCollections!.Text = T("返回筛种", "Back to Search");
+        _returnFromCollections!.Text = _labels.Get("library.back_to_search");
         _returnFromCollections.Visible = _section == LibrarySection.CardCollections && _collectionReturnToSearch;
         foreach (var (section, button) in _tabs) { button.Disabled = false; _palette.SetActive(button, section == _section); }
         _filter.PlaceholderText = _section switch
         {
-            LibrarySection.CardCollections => T("查找牌集名称", "Find a collection"),
-            LibrarySection.Favorites => T("查找标题、种子或备注", "Find a title, seed or note"),
-            LibrarySection.History => T("查找种子、名称或角色", "Find a seed, name or character"),
-            _ => T("查找名称或角色", "Find a name or character")
+            LibrarySection.CardCollections => _labels.Get("library.find_a_collection"),
+            LibrarySection.Favorites => _labels.Get("library.favorite.placeholder"),
+            LibrarySection.History => _labels.Get("library.history.placeholder"),
+            _ => _labels.Get("library.find_a_name_or_character")
         };
         bool filtered = _section == LibrarySection.History && (_queryFilter is not null || _sourceHistoryId.Length > 0);
         _scope!.Visible = _clearScope!.Visible = filtered;
-        _scope.Text = filtered ? _queryFilter?.TitleFor(_language) ?? T("来源记录", "Source search") : "";
-        _clearScope.Text = T("全部历史", "All history");
+        _scope.Text = filtered ? _queryFilter?.TitleFor(_language) ?? _labels.Get("library.source_search") : "";
+        _clearScope.Text = _labels.Get("library.all_history");
     }
 
     internal void ShowPresetResults(SearchPresetDefinition preset)
@@ -171,7 +202,7 @@ internal sealed partial class SeedLibraryCanvas
         if (!string.IsNullOrWhiteSpace(title)) return title;
         if (preset.Workbench is { } draft && SearchConditionSummary.HistoryTitle(draft, _language, _names) is { Length: > 0 } summary)
             return summary;
-        return T("旧版搜索条件", "Legacy search conditions");
+        return _labels.Get("library.legacy_search_conditions");
     }
 
     private string QueryContext(QueryHistoryEntry query)
@@ -187,13 +218,14 @@ internal sealed partial class SeedLibraryCanvas
 
     private string HistoryCoverageText(QueryHistoryEntry query)
     {
-        string runs = T($"已搜索 {query.RunCount} 次", query.RunCount == 1 ? "1 search" : $"{query.RunCount} searches");
+        string runs = query.RunCount == 1 ? _labels.Get("library.1_search") : _labels.Format("library.searches", query.RunCount);
         if (query.SeedCoverage is not { } coverage)
-            return runs + T(" · 尚无种子覆盖记录", " · Seed coverage unrecorded");
+            return runs + _labels.Get("library.seed_coverage_unrecorded");
         ulong distinct = coverage.Count;
-        string count = distinct.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
-        return runs + T($" · 自启用统计以来，已完成的扫描区间覆盖 {count} 个不同种子",
-            $" · Completed scan ranges since tracking began cover {count} distinct " + (distinct == 1 ? "seed" : "seeds"));
+        string count = distinct.ToString("N0", UiLanguages.Culture(_language));
+        return runs + (distinct == 1
+            ? _labels.Format("library.history.coverage_one", count)
+            : _labels.Format("library.history.coverage_many", count));
     }
 
     private SearchPresetDefinition? RenderQueryHistory(out bool showOriginal)
@@ -203,31 +235,33 @@ internal sealed partial class SeedLibraryCanvas
         var old = _visibleLegacyQueries.FirstOrDefault(p => p.Id == _selectedHistory);
         if (selected is null && old is null)
         {
-            bool hasOlder = DisplayRange != RecordDisplayRange.All &&
-                HistoriesInScope().Any(q => (q.RunCount > 0 || q.Results.Count > 0) && !HistoryInRange(q));
-            EmptyDetail(hasOlder
-                ? T("此范围内没有搜索记录。选择「全部记录」可查看旧搜索。", "No searches in this range. Choose All records to see older searches.")
-                : T("尚无对应的搜索记录。", "No matching search history yet."));
+            EmptyDetail(_labels.Get("library.no_matching_search_history_yet"));
             return null;
         }
         string title = selected is null ? LegacyTitle(old!) : QueryTitle(selected);
         var definition = selected?.AsPreset(title) ?? old!;
-        var primary = DetailHeading(title,
+        string heading = selected is not null && _historyStore!.PresetsForQuery(selected.QueryKey).Count == 0
+            ? HistoryTime(selected) : title;
+        var primary = DetailHeading(heading,
             selected is null ? SavedVersion(definition.Provenance.GameVersion) + " · " + PresetContext(definition) : QueryContext(selected));
-        var load = AddAction(primary, T("重载条件", "Load conditions"), () =>
+        var load = AddAction(primary, _labels.Get("library.load_conditions"), () =>
         {
             if (selected is not null) QueryLoadRequested?.Invoke(selected, title);
             else PresetUseRequested?.Invoke(definition);
         }, true); load.Name = "ReloadHistory";
-        bool canUse = CanUse(definition, out string issue); RequireIdle(load, !canUse);
-        if (selected is not null || !canUse && (definition.UnresolvedAsset is not null || issue.Contains('\n')))
+        bool canUse = CanUse(definition, out string issue, out var replacement); RequireIdle(load, !canUse);
+        if (definition.QueryResolved)
+            AddAction(primary, _labels.Get("library.history.copy_conditions"), () =>
+                CopySharedPreset(definition, fromHistory: true)).Name = "CopyHistoryConditions";
+        if (selected is not null || !canUse && definition.UnresolvedAsset is not null)
             showOriginal = AddOriginalRecordToggle(primary, selected?.Id ?? definition.Id);
         if (selected is null && !string.IsNullOrWhiteSpace(definition.DescriptionFor(_language)))
             _detail.AddChild(Text(definition.DescriptionFor(_language), 19));
-        if (!canUse) AddLoadIssue(definition, issue, showOriginal);
+        if (!canUse) AddLoadIssue(definition, issue, showOriginal, replacement);
         if (selected is not null && showOriginal)
         {
-            _detail.AddChild(Text(T("最近搜索 · ", "Last search · ") + selected.LastUsedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"), 17, true));
+            if (HistoryStart(selected) is { } last && heading != HistoryTime(selected))
+                _detail.AddChild(Text(_labels.Format("library.last_search", last.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")), 17, true));
             var coverage = Text(HistoryCoverageText(selected), 17, true);
             coverage.Name = "HistorySeedCoverage"; _detail.AddChild(coverage);
             AddEnvironmentNotice(selected);
@@ -246,14 +280,21 @@ internal sealed partial class SeedLibraryCanvas
         if (showOriginal && query is not null)
             foreach (bool step in RenderHistoryPending(query)) yield return step;
         if (query is null || query.Results.Count == 0)
-        { _detail.AddChild(Text(T("这条记录没有保存的结果。", "This record has no saved results."), 18, true)); yield break; }
+        { _detail.AddChild(Text(_labels.Get("library.history.no_results"), 18, true)); yield break; }
         // Search can append while this view spans frames. Copy record references,
         // retaining their provenance; a changed revision schedules a fresh view.
         var results = query.Results.ToArray();
-        _detail.AddChild(Text(T($"结果（{results.Length}）", $"Results ({results.Length})"), 19));
+        bool showBatchTimes = results.Any(result => result.SearchStartedAtUtc != results[0].SearchStartedAtUtc) ||
+            (results[0].SearchStartedAtUtc is { } first && first != HistoryStart(query));
+        _detail.AddChild(Text(_labels.Format("library.results", results.Length), 19));
         for (int index = results.Length - 1; index >= 0; index--)
         {
             var archived = results[index];
+            if (showBatchTimes && (index == results.Length - 1 ||
+                results[index + 1].SearchStartedAtUtc != archived.SearchStartedAtUtc))
+                _detail.AddChild(Text(archived.SearchStartedAtUtc is { } time && time != default
+                    ? time.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")
+                    : _labels.Get("library.history.start_unknown"), 16, true));
             RenderHistoryResult(query, archived, showOriginal);
             yield return true;
         }
@@ -271,17 +312,16 @@ internal sealed partial class SeedLibraryCanvas
 
         var pending = new VBoxContainer { Name = "HistoryPendingSeeds" };
         _detail.AddChild(pending);
-        pending.AddChild(Text(T("待重试的种子", "Seeds to retry"), 19));
+        pending.AddChild(Text(_labels.Get("library.seeds_to_retry"), 19));
         if (scans.Length > 0)
         {
-            pending.AddChild(Text(T("重载条件后，使用原来的设置从上次位置继续。每次续搜只重试与当时设置一致的记录。",
-                "Load the conditions, then resume from the last position with the original settings. Each resume retries only the records with matching settings."), 16, true));
+            pending.AddChild(Text(_labels.Get("library.history.resume_help"), 16, true));
             foreach (var candidates in scans)
             {
                 if (scans.Length > 1)
                 {
                     string firstFailure = candidates.Min(candidate => candidate.FirstFailedAtUtc).ToLocalTime().ToString("g");
-                    pending.AddChild(Text(T("首次失败 · ", "First failure · ") + firstFailure, 16, true));
+                    pending.AddChild(Text(_labels.Format("library.first_failure", firstFailure), 16, true));
                     yield return true;
                 }
                 foreach (var candidate in candidates)
@@ -293,8 +333,7 @@ internal sealed partial class SeedLibraryCanvas
         }
         if (manual.Length > 0)
         {
-            pending.AddChild(Text(T("手动核验未完成。重载条件后，可从筛种结果的待重试列表再次核验。",
-                "Manual validation did not finish. Load the conditions and retry from the pending list in Search results."), 16, true));
+            pending.AddChild(Text(_labels.Get("library.history.manual_check_failed"), 16, true));
             foreach (var seed in manual)
             {
                 pending.AddChild(Text(seed, 17));
@@ -314,19 +353,38 @@ internal sealed partial class SeedLibraryCanvas
         bool historicalTrial = origin?.Kind == SeedQueryAssociationKind.HistoricalFromSearch;
         var mark = _palette.Label("", 17);
         mark.Name = "HistorySeedStatus" + saved.Seed; row.AddChild(mark);
+        bool Eligible() => window == SavedSeedCheckWindow.Recent ||
+            (_selectedHistory == query.Id && _requestedHistorySeeds.Contains(saved.Seed));
+        Button? check = null;
+        if (window != SavedSeedCheckWindow.Recent)
+        {
+            check = AddAction(row, CheckSeedLabel(window), () =>
+            {
+                if (_section != LibrarySection.History || _selectedHistory != query.Id ||
+                    !_requestedHistorySeeds.Add(saved.Seed)) return;
+                _planNeeded = _verdictsChanged = true;
+            });
+            check.Name = "CheckHistorySeed" + saved.Seed;
+        }
         row.AddChild(Text(saved.Seed, 19));
         if (showOriginal)
-            row.AddChild(Text(T("当时", "Originally ") + text.Get(SearchResultValidationDisplay.StatusKey(saved, historicalTrial)), 17, true));
-        PersistedSearchResult? Current() => window == SavedSeedCheckWindow.Recent ? _verdicts.GetValueOrDefault((key, saved.Seed)) : null;
-        AddAction(row, T("复制", "Copy"), () => CopySeed(saved.Seed));
-        var predict = AddAction(row, T("按当前规则预测", "Predict with current rules"), () =>
+            row.AddChild(Text(_labels.Format("library.originally", text.Get(SearchResultValidationDisplay.StatusKey(saved, historicalTrial))), 17, true));
+        PersistedSearchResult? Current() => Eligible() ? _verdicts.GetValueOrDefault((key, saved.Seed)) : null;
+        AddAction(row, _labels.Get("library.copy"), () => CopySeed(saved.Seed));
+        if (showOriginal && SearchQueryProjection.CountConditions(query.Draft.Query) > 0)
+            AddAction(row, text.Get("workflow.seed_check.copy_pair"), () =>
+                CopySeedAndConditions(saved.Seed, query.Draft)).Name = "CopyHistoryExample" + saved.Seed;
+        var predict = AddAction(row, _labels.Get("integration.analyze"), () =>
         {
             if (HistoryResultsOpenRequested is null) return;
             var selected = Current() is { Context: not null } fresh ? fresh :
                 historicalTrial ? _historyStore.ResultAction(saved, query.Id).Result : saved;
-            HistoryResultsOpenRequested(SearchResultBrowse.FromRows(selected, saved, query.Results.AsEnumerable().Reverse()));
+            // A current recheck carries the authored query key but intentionally
+            // has no old record id. Pass the row's actual query for display only.
+            HistoryResultsOpenRequested(SearchResultBrowse.FromRows(selected, saved, query.Results.AsEnumerable().Reverse()), query.Draft, null);
         });
-        var favorite = AddAction(row, T("收藏", "Favorite"), () =>
+        predict.Name = "AnalyzeHistorySeed" + saved.Seed;
+        var favorite = AddAction(row, _labels.Get("library.favorite"), () =>
         {
             var fresh = Current();
             bool useCurrent = fresh is { ValidationDisposition: SearchDisposition.Match, Context: not null };
@@ -338,21 +396,24 @@ internal sealed partial class SeedLibraryCanvas
                     { RecordedEnvironment = (useCurrent ? _historyStore.Environment : query.EnvironmentSignature)?.Snapshot() },
                 queryIntent: query.Draft);
         });
-        if (showOriginal) SearchResultValidationDisplay.AddReason(_detail, saved, _palette, text);
+        if (showOriginal) SearchResultValidationDisplay.AddReason(_detail, saved, _palette, text, includeOpening: false);
         var evidence = new VBoxContainer { Visible = false };
         _detail.AddChild(evidence);
         PersistedSearchResult? displayed = null;
         void Update()
         {
             var fresh = Current();
-            mark.Text = window != SavedSeedCheckWindow.Recent ? UncheckedLabel(window) : fresh?.ValidationDisposition switch
+            bool eligible = Eligible();
+            mark.Visible = eligible && (showOriginal || fresh?.EffectiveValidationDisposition != SearchDisposition.Match);
+            if (check is not null) check.Visible = !eligible;
+            mark.Text = !eligible ? "" : fresh?.EffectiveValidationDisposition switch
             {
-                SearchDisposition.Match => T("仍符合", "Matches now"),
-                SearchDisposition.NoMatch => T("不符合", "No longer matches"),
-                null => T("核验中…", "Checking…"),
+                SearchDisposition.Match => _labels.Get("library.matches_now"),
+                SearchDisposition.NoMatch => _labels.Get("library.no_longer_matches"),
+                null => _labels.Get("library.history.verifying"),
                 _ => IssueText("issues.history_check_unconfirmed")
             };
-            mark.AddThemeColorOverride("font_color", fresh?.ValidationDisposition switch
+            mark.AddThemeColorOverride("font_color", fresh?.EffectiveValidationDisposition switch
             {
                 SearchDisposition.Match => _palette.Confirmed,
                 SearchDisposition.NoMatch => _palette.Warning,
@@ -364,10 +425,19 @@ internal sealed partial class SeedLibraryCanvas
             displayed = fresh;
             foreach (var child in evidence.GetChildren()) { evidence.RemoveChild(child); child.QueueFree(); }
             evidence.Hide();
-            if (fresh is not null && (fresh.HasIncompleteValidation || fresh.ExecutionWarnings.Count > 0))
+            // This area belongs to the independent current check. The
+            // original record above only renders its own saved observation.
+            if (fresh?.EffectiveValidationDisposition == SearchDisposition.NoMatch)
+            {
+                evidence.AddChild(Text(text.Format("workflow.mismatch.current",
+                    SearchMismatchText.Describe(text, fresh.ValidationIssue)), 16, true));
+                if (showOriginal) SearchResultValidationDisplay.AddWarnings(evidence, fresh, _palette, text);
+                evidence.Show();
+            }
+            else if (fresh is not null && (fresh.HasIncompleteValidation || fresh.ExecutionWarnings.Count > 0))
             {
                 if (DescribeSavedIssue(fresh.ValidationIssue) is { } issue) evidence.AddChild(Text(issue, 16, true));
-                else if (showOriginal) SearchResultValidationDisplay.AddReason(evidence, fresh, _palette, text);
+                else if (showOriginal) SearchResultValidationDisplay.AddReason(evidence, fresh, _palette, text, includeOpening: false);
                 else if (fresh.HasIncompleteValidation) evidence.AddChild(Text(IssueText("workflow.incomplete_detail"), 16, true));
                 evidence.Visible = evidence.GetChildCount() > 0;
             }
@@ -380,7 +450,7 @@ internal sealed partial class SeedLibraryCanvas
     {
         if (_historyStore is null) return;
         var presets = entry.QueryKeys.SelectMany(_historyStore.PresetsForQuery).DistinctBy(p => p.Id).ToArray();
-        if (presets.Length > 0) _detail.AddChild(Text(T("关联预设 · ", "Linked presets · ") + string.Join(" / ", presets.Select(p => p.TitleFor(_language))), 17, true));
+        if (presets.Length > 0) _detail.AddChild(Text(_labels.Format("library.linked_presets", string.Join(" / ", presets.Select(p => p.TitleFor(_language)))), 17, true));
         var source = entry.ResultProvenance is { SearchRecordId.Length: > 0 } origin
             ? _historyStore.Workspace.QueryHistory.FirstOrDefault(q => q.Id == origin.SearchRecordId)
             : _historyStore.Workspace.QueryHistory.FirstOrDefault(q => entry.QueryAssociations.Any(a => a.SearchRecordId == q.Id));
@@ -389,14 +459,14 @@ internal sealed partial class SeedLibraryCanvas
             AddRecordedEnvironment(receiptEnvironment, entry.Context?.GameVersion);
         if (source is not null)
         {
-            var go = AddAction(Actions(), T("查看来源记录", "View source search"), () =>
+            var go = AddAction(Actions(), _labels.Get("library.view_source_search"), () =>
             { ShowOriginalRecord(source); });
             go.Name = "ViewFavoriteSource";
         }
         else if (entry.ResultProvenance?.SearchRecordId.Length > 0 ||
             entry.QueryAssociations.Any(a => a.SearchRecordId.Length > 0))
         {
-            _detail.AddChild(Text(T("原搜索记录已不在近期历史中，收藏仍然保留。", "The original search is no longer in recent history. This favorite is retained."), 16, true));
+            _detail.AddChild(Text(_labels.Get("library.history.source_removed"), 16, true));
             if (receiptEnvironment is null) AddEnvironmentNotice(null);
         }
     }
@@ -404,18 +474,18 @@ internal sealed partial class SeedLibraryCanvas
     private void AddRecordedEnvironment(SearchEnvironmentSignature? environment, string? fallbackVersion)
     {
         string? version = string.IsNullOrWhiteSpace(environment?.GameVersionIdentity) ? fallbackVersion : environment.GameVersionIdentity;
-        var parts = new List<string> { string.IsNullOrWhiteSpace(version) ? T("版本未记录", "Version unrecorded") : version };
+        var parts = new List<string> { string.IsNullOrWhiteSpace(version) ? _labels.Get("library.version_unrecorded") : version };
         if (RecordDisplayEnvironment.VanillaClass(environment) is { } vanilla)
-            parts.Add(vanilla ? T("原版数据", "Vanilla data") : T("非原版数据", "Modified data"));
-        _detail.AddChild(Text(T("记录时的环境 · ", "Recorded environment · ") + string.Join(" · ", parts), 16, true));
+            parts.Add(vanilla ? _labels.Get("library.vanilla_data") : _labels.Get("library.modified_data"));
+        _detail.AddChild(Text(_labels.Format("library.recorded_environment", string.Join(" · ", parts)), 16, true));
         if (_historyStore is { } workspace)
         {
             string change = workspace.DisplayContentChange(environment, _language);
             if (change.Length > 0) _detail.AddChild(Text(change, 16, true));
             if (!RecordDisplayEnvironment.HasAllDomains(environment))
-                _detail.AddChild(Text(T("原记录的七类内容数据不完整。", "The record has incomplete data for the seven content categories."), 16, true));
+                _detail.AddChild(Text(_labels.Get("library.history.record_missing_data"), 16, true));
             else if (!RecordDisplayEnvironment.HasAllDomains(workspace.Environment))
-                _detail.AddChild(Text(T("当前七类内容数据读取不完整。", "Current data for the seven content categories is incomplete."), 16, true));
+                _detail.AddChild(Text(_labels.Get("library.history.current_missing_data"), 16, true));
             else if (!RecordDisplayEnvironment.SameContentSchema(environment, workspace.Environment))
                 _detail.AddChild(Text(IssueText("issues.history_format_mismatch"), 16, true));
         }
@@ -428,12 +498,12 @@ internal sealed partial class SeedLibraryCanvas
                 if (json.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
                     json.RootElement.TryGetProperty("Mods", out var mods) && mods.ValueKind == System.Text.Json.JsonValueKind.Array)
                 {
-                    if (mods.GetArrayLength() == 0) parts.Add(T("无已加载模组", "No loaded mods"));
+                    if (mods.GetArrayLength() == 0) parts.Add(_labels.Get("library.no_loaded_mods"));
                     foreach (var mod in mods.EnumerateArray())
                         if (mod.ValueKind == System.Text.Json.JsonValueKind.Object && mod.TryGetProperty("id", out var id))
                             parts.Add(id + (mod.TryGetProperty("version", out var v) ? " " + v : ""));
                 }
-                else parts.Add(T("模组清单未记录", "Mod list unrecorded"));
+                else parts.Add(_labels.Get("library.mod_list_unrecorded"));
             }
             catch (System.Text.Json.JsonException error)
             {
@@ -441,8 +511,8 @@ internal sealed partial class SeedLibraryCanvas
                 parts.Add(IssueText("issues.history_mods_unreadable"));
             }
         }
-        else parts.Add(T("模组清单未记录", "Mod list unrecorded"));
-        _detail.AddChild(Text(T("记录时的模组 · ", "Recorded mods · ") + string.Join(" · ", parts), 16, true));
+        else parts.Add(_labels.Get("library.mod_list_unrecorded"));
+        _detail.AddChild(Text(_labels.Format("library.recorded_mods", string.Join(" · ", parts)), 16, true));
     }
 
     private void AddEnvironmentNotice(QueryHistoryEntry? record)
@@ -451,9 +521,9 @@ internal sealed partial class SeedLibraryCanvas
         if (record is null || _historyStore is null) return;
         var reasons = _historyStore.EnvironmentComparison(record).Reasons;
         if (reasons.Contains(SearchEnvironmentIdentity.RngRulesChanged))
-            _detail.AddChild(Text(T("原记录使用旧随机规则。", "The record used earlier RNG rules."), 16, true));
+            _detail.AddChild(Text(_labels.Get("library.history.old_rng"), 16, true));
         if (reasons.Contains("TreasureClaimRuleChanged"))
-            _detail.AddChild(Text(T("原记录使用旧宝箱领取规则。", "The record used earlier treasure claim rules."), 16, true));
+            _detail.AddChild(Text(_labels.Get("library.history.old_treasure"), 16, true));
     }
 
     private void RequireIdle(Button button, bool unavailable = false)

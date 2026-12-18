@@ -25,197 +25,160 @@ internal sealed partial class EncyclopediaCanvas : Control
     private const string FamiliesId = "families";
     private const string FaqId = "faq";
     private const string CrystalSphereId = "crystal-sphere";
-    private const string IntroductionTitle = "为什么未来可以被预测？";
     private const string NeowOfferId = "neow-offer";
-    private const string NeowOfferTitle = "为什么骨骰需要领取顺序？";
     private const string NeowKaleidoscopeId = "neow-kaleidoscope";
-    private const string NeowKaleidoscopeTitle = "为什么区分万花筒两组牌的生成顺序？";
     private const string NeowSilkenTressId = "neow-silken-tress";
-    private const string NeowSilkenTressTitle = "华美发束：下一组卡牌奖励";
     private const string NeowCapsuleId = "neow-capsule";
-    private const string NeowCapsuleTitle = "扭蛋：从涅奥进入遗物袋";
     private const string NeowTransformId = "neow-transform";
-    private const string NeowTransformTitle = "为什么新叶默认选择初始牌？";
     private const string NeowBonesCurseId = "neow-bones-curse";
-    private const string NeowBonesCurseTitle = "为什么最终诅咒还要结合前面的选择？";
     private const string AncientDarvId = "ancient-darv";
-    private const string AncientDarvTitle = "达弗：共享池先古与先古遗物";
     private const string AncientPaelId = "ancient-pael";
-    private const string AncientPaelTitle = "佩尔：三个候选池与不均匀权重";
     private const string AncientTezcataraId = "ancient-tezcatara";
-    private const string AncientTezcataraTitle = "特兹卡塔拉：三个独立的遗物位置";
     private const string AncientOrobasId = "ancient-orobas";
-    private const string AncientOrobasTitle = "欧洛巴斯：分支候选与条件选项";
     private const string AncientAct3Id = "ancient-act3";
-    private const string AncientAct3Title = "第三幕先古：总池与固定位置";
     private const string ShopStabilityId = "shop-stability";
-    private const string ShopStabilityTitle = "稳定与不稳定：商店预测的三个层级";
     private const string CombatNeowId = "combat-neow";
-    private const string CombatNeowTitle = "Neow：开局如何改变后续战斗奖励？";
     private const string CombatRarityRelicsId = "combat-rarity-relics";
-    private const string CombatRarityRelicsTitle = "战斗奖励：稀有牌与改变奖励的遗物";
     private const string EventAppearanceId = "event-appearance";
-    private const string EventAppearanceTitle = "事件出现性：一个问号房到底会遇到什么？";
     private const string EventResultsId = "event-results";
-    private const string EventResultsTitle = "事件结果：哪些结果值得预测？";
     private const string StableEventResultsId = "event-stable-results";
-    private const string StableEventResultsTitle = "稳定事件结果：色彩哲学家、假商人与垃圾堆";
     private const string TransformEventResultsId = "event-transform-results";
-    private const string TransformEventResultsTitle = "变牌事件：默认变化初始牌";
     private const string MultiplayerSharedId = "multiplayer-shared";
     private const string MapRoutesId = "map-routes";
-    private const string MapRoutesTitle = "地图路线：最好与最坏能到什么程度？";
     private const string MapGenerationId = "map-generation";
-    private const string MapGenerationTitle = "地图生成：剪枝与修补";
     private const string ChestRelicsId = "relic-chests";
-    private const string ChestRelicsTitle = "宝箱房的遗物";
     private const string ShopRelicConsumptionId = "relic-shop-consumption";
-    private const string ShopRelicConsumptionTitle = "商店如何消费遗物队列？";
     private sealed record Topic(string Id, string TextKey, SearchCategoryKey Icon);
-    private sealed record AdditionalTopic(string Id, string ZhName, string EnName, string SearchTerms);
+    private sealed record AdditionalTopic(string Id, string NameKey, string SearchTerms);
     private sealed record ArticleChild(
-        string Id, string ZhLabel, string EnLabel, string Title, string SearchTerms, ModelKey[] IconKeys,
+        string Id, string NameKey, string TitleKey, string SearchTerms, ModelKey[] IconKeys,
         GameContentKind IconKind = GameContentKind.Relic, IconVariant IconVariant = IconVariant.Small,
         bool UseMapUnknownIcon = false, int Indent = 1);
     private sealed record ArticleDefinition(
-        string Id, string ResourceStem, string ZhName, string EnName,
+        string Id, string ResourceStem, string NameKey,
         string? ParentId, string? NextId, string[] RelatedIds,
         bool ReturnToSearch = true);
 
-    private enum Edition { Auto, Beta111, Beta113 }
+    private enum Edition { Auto, Beta111, Beta113, Beta115 }
     private Edition _edition = Edition.Auto;
     private Edition? _detectedEdition;
     private string _detectedVersion = string.Empty;
     private bool ReadBeta113 => (_edition == Edition.Auto ? _detectedEdition : _edition) == Edition.Beta113;
-    private static readonly ArticleDefinition[] Articles =
+    private static readonly ArticleDefinition[] LegacyArticles =
     [
-        new(ReadingGuideId, "reading_guide", "阅读引导", "Reading guide", null, DefaultEnvironmentId,
+        new(ReadingGuideId, "reading_guide", "encyclopedia.article.reading_guide", null, DefaultEnvironmentId,
             [DefaultEnvironmentId, SeedHistoryId, IntroductionId, FamiliesId, FaqId], false),
-        new(DefaultEnvironmentId, "default_environment", "默认环境", "Default environment", null, "neow",
+        new(DefaultEnvironmentId, "default_environment", "encyclopedia.article.default_environment", null, "neow",
             [ReadingGuideId, "multiplayer", "mods"], false),
-        new(SeedHistoryId, "seed_history", "种子：我们到底在搜索什么？", "Seeds: What Are We Searching?", ReadingGuideId, IntroductionId,
+        new(SeedHistoryId, "seed_history", "encyclopedia.article.seed_history", ReadingGuideId, IntroductionId,
             [ReadingGuideId, IntroductionId, FaqId], false),
-        new(FaqId, "faq", "种子问题快查", "Seed FAQ", null, null,
+        new(FaqId, "faq", "encyclopedia.article.faq", null, null,
             [ReadingGuideId, IntroductionId, "events", "shop", "combat", "multiplayer"], false),
-        new(IntroductionId, "why_future_can_be_predicted", "为什么未来可以被预测？",
-            "Why can the future be predicted?", ReadingGuideId, FamiliesId, [SeedHistoryId, FamiliesId, ReadingGuideId, FaqId, "neow", "ancient"], false),
-        new(FamiliesId, "families", "家族", "Families", ReadingGuideId, null,
+        new(IntroductionId, "why_future_can_be_predicted", "encyclopedia.article.why_future_can_be_predicted", ReadingGuideId, FamiliesId, [SeedHistoryId, FamiliesId, ReadingGuideId, FaqId, "neow", "ancient"], false),
+        new(FamiliesId, "families", "encyclopedia.article.families", ReadingGuideId, null,
             [ReadingGuideId, SeedHistoryId, IntroductionId, CombatRarityRelicsId, NeowCapsuleId], false),
-        new("neow", "neow", "涅奥", "Neow", DefaultEnvironmentId, null,
+        new("neow", "neow", "encyclopedia.article.neow", DefaultEnvironmentId, null,
             [NeowOfferId, NeowKaleidoscopeId, "ancient"]),
-        new(NeowOfferId, "neow_offer", "骨骰的领取顺序", "Bones pickup order", "neow",
+        new(NeowOfferId, "neow_offer", "encyclopedia.article.neow_offer", "neow",
             null, [NeowBonesCurseId]),
-        new(NeowKaleidoscopeId, "neow_kaleidoscope", "万花筒的生成顺序", "Kaleidoscope generation order", "neow",
+        new(NeowKaleidoscopeId, "neow_kaleidoscope", "encyclopedia.article.neow_kaleidoscope", "neow",
             null, [NeowSilkenTressId, NeowCapsuleId]),
-        new(NeowSilkenTressId, "neow_silken_tress", "华美发束", "Silken Tress", "neow",
+        new(NeowSilkenTressId, "neow_silken_tress", "encyclopedia.article.neow_silken_tress", "neow",
             null, [NeowKaleidoscopeId, NeowBonesCurseId]),
-        new(NeowCapsuleId, "neow_capsule", "扭蛋", "Capsules", "neow",
+        new(NeowCapsuleId, "neow_capsule", "encyclopedia.article.neow_capsule", "neow",
             null, [NeowKaleidoscopeId, NeowBonesCurseId]),
-        new(NeowTransformId, "neow_transform", "新叶的初始牌约定", "New Leaf's starting-card convention",
+        new(NeowTransformId, "neow_transform", "encyclopedia.article.neow_transform",
             "neow", null, [NeowOfferId, "transform"]),
-        new(NeowBonesCurseId, "neow_bones_curse", "最终诅咒与前面的选择", "Final curse and earlier choices",
+        new(NeowBonesCurseId, "neow_bones_curse", "encyclopedia.article.neow_bones_curse",
             "neow", null, [NeowOfferId, NeowCapsuleId]),
-        new("ancient", "ancient", "先古之民", "Ancients", DefaultEnvironmentId, null,
+        new("ancient", "ancient", "encyclopedia.article.ancient", DefaultEnvironmentId, null,
             [AncientDarvId, AncientPaelId, AncientTezcataraId, AncientOrobasId, AncientAct3Id,
                 "neow", NeowOfferId]),
-        new(AncientDarvId, "ancient_darv", "达弗", "Darv", "ancient", null,
+        new(AncientDarvId, "ancient_darv", "encyclopedia.article.ancient_darv", "ancient", null,
             ["ancient", AncientPaelId]),
-        new(AncientPaelId, "ancient_pael", "佩尔", "Pael", "ancient", null,
+        new(AncientPaelId, "ancient_pael", "encyclopedia.article.ancient_pael", "ancient", null,
             ["ancient", AncientDarvId, AncientTezcataraId]),
-        new(AncientTezcataraId, "ancient_tezcatara", "特兹卡塔拉", "Tezcatara", "ancient",
+        new(AncientTezcataraId, "ancient_tezcatara", "encyclopedia.article.ancient_tezcatara", "ancient",
             null, ["ancient", AncientPaelId, AncientOrobasId]),
-        new(AncientOrobasId, "ancient_orobas", "欧洛巴斯", "Orobas", "ancient",
+        new(AncientOrobasId, "ancient_orobas", "encyclopedia.article.ancient_orobas", "ancient",
             null, ["ancient", AncientTezcataraId, AncientAct3Id]),
-        new(AncientAct3Id, "ancient_act3", "第三幕先古", "Act 3 Ancients", "ancient", null,
+        new(AncientAct3Id, "ancient_act3", "encyclopedia.article.ancient_act3", "ancient", null,
             ["ancient", AncientOrobasId]),
-        new("shop", "shop", "商店", "Shop", DefaultEnvironmentId, null,
+        new("shop", "shop", "encyclopedia.article.shop", DefaultEnvironmentId, null,
             [ShopStabilityId, ShopRelicConsumptionId, IntroductionId]),
-        new(ShopStabilityId, "shop_stability", "稳定与不稳定", "Stable & unstable",
+        new(ShopStabilityId, "shop_stability", "encyclopedia.article.shop_stability",
             "shop", null, ["shop", "combat"]),
-        new("combat", "combat", "战斗奖励", "Combat rewards", DefaultEnvironmentId, null,
+        new("combat", "combat", "encyclopedia.article.combat", DefaultEnvironmentId, null,
             [CombatNeowId, CombatRarityRelicsId, IntroductionId, ShopStabilityId]),
-        new(CombatNeowId, "combat_neow", "涅奥与战斗奖励", "Neow & combat rewards",
+        new(CombatNeowId, "combat_neow", "encyclopedia.article.combat_neow",
             "combat", null, ["combat", CombatRarityRelicsId, "neow"]),
-        new(CombatRarityRelicsId, "combat_rarity_relics", "稀有牌与遗物",
-            "Rare cards & relics", "combat", null, ["combat", CombatNeowId, "events"]),
-        new("events", "events", "事件", "Events", DefaultEnvironmentId, null,
+        new(CombatRarityRelicsId, "combat_rarity_relics", "encyclopedia.article.combat_rarity_relics", "combat", null, ["combat", CombatNeowId, "events"]),
+        new("events", "events", "encyclopedia.article.events", DefaultEnvironmentId, null,
             [EventAppearanceId, EventResultsId, StableEventResultsId,
                 TransformEventResultsId, CrystalSphereId, IntroductionId, "combat"]),
-        new(EventAppearanceId, "event_appearance", "事件出现性", "Event appearance",
+        new(EventAppearanceId, "event_appearance", "encyclopedia.article.event_appearance",
             "events", null, ["events", EventResultsId, "map"]),
-        new(EventResultsId, "event_results", "事件结果", "Event results",
+        new(EventResultsId, "event_results", "encyclopedia.article.event_results",
             "events", null,
             [StableEventResultsId, TransformEventResultsId, "events", EventAppearanceId]),
-        new(StableEventResultsId, "event_stable_results", "稳定事件结果", "Stable event results",
+        new(StableEventResultsId, "event_stable_results", "encyclopedia.article.event_stable_results",
             EventResultsId, null,
             [EventResultsId, TransformEventResultsId, EventAppearanceId]),
-        new(TransformEventResultsId, "event_transform_results", "变牌事件", "Transform events",
+        new(TransformEventResultsId, "event_transform_results", "encyclopedia.article.event_transform_results",
             EventResultsId, null, [EventResultsId, StableEventResultsId, "transform", MultiplayerSharedId]),
-        new(CrystalSphereId, "crystal_sphere", "水晶球", "Crystal Sphere", ReadingGuideId, null,
+        new(CrystalSphereId, "crystal_sphere", "encyclopedia.article.crystal_sphere", ReadingGuideId, null,
             ["events", FaqId, ReadingGuideId], false),
-        new("boss", "boss", "首领 / 变体", "Bosses & Act variants", DefaultEnvironmentId, null,
+        new("boss", "boss", "encyclopedia.article.boss", DefaultEnvironmentId, null,
             ["map", IntroductionId, "ancient", "events"]),
-        new("map", "map", "地图节点", "Map nodes", DefaultEnvironmentId, null,
+        new("map", "map", "encyclopedia.article.map", DefaultEnvironmentId, null,
             [MapRoutesId, MapGenerationId, "boss", "events", EventAppearanceId]),
-        new(MapRoutesId, "map_routes", "地图路线", "Map routes", "map", null,
+        new(MapRoutesId, "map_routes", "encyclopedia.article.map_routes", "map", null,
             ["map", MapGenerationId, EventAppearanceId]),
-        new(MapGenerationId, "map_generation", "地图生成", "Map generation", "map", null,
+        new(MapGenerationId, "map_generation", "encyclopedia.article.map_generation", "map", null,
             ["map", MapRoutesId]),
-        new("relics", "relics", "遗物序列", "Relic sequences", DefaultEnvironmentId, null,
+        new("relics", "relics", "encyclopedia.article.relics", DefaultEnvironmentId, null,
             [ChestRelicsId, ShopRelicConsumptionId, "shop", "neow", IntroductionId]),
-        new(ChestRelicsId, "relic_chests", "宝箱房", "Treasure chests",
+        new(ChestRelicsId, "relic_chests", "encyclopedia.article.relic_chests",
             "relics", null, ["relics", ShopRelicConsumptionId]),
-        new(ShopRelicConsumptionId, "relic_shop_consumption", "商店与遗物队列",
-            "Shops & relic bags", "relics", null, ["relics", "shop", ShopStabilityId]),
-        new("transform", "transform", "变牌组合", "Combined transformations", DefaultEnvironmentId, null,
+        new(ShopRelicConsumptionId, "relic_shop_consumption", "encyclopedia.article.relic_shop_consumption", "relics", null, ["relics", "shop", ShopStabilityId]),
+        new("transform", "transform", "encyclopedia.article.transform", DefaultEnvironmentId, null,
             [NeowTransformId, TransformEventResultsId, IntroductionId]),
-        new("multiplayer", "multiplayer", "多人", "Multiplayer", null, "mods",
+        new("multiplayer", "multiplayer", "encyclopedia.article.multiplayer", null, "mods",
             [MultiplayerSharedId, "mods", "ancient", "map", "neow"], ReturnToSearch: false),
-        new(MultiplayerSharedId, "multiplayer_shared", "多人共享条件", "Shared party conditions", "multiplayer", null,
+        new(MultiplayerSharedId, "multiplayer_shared", "encyclopedia.article.multiplayer_shared", "multiplayer", null,
             ["multiplayer", EventAppearanceId, TransformEventResultsId, StableEventResultsId], ReturnToSearch: false),
-        new("mods", "mods", "模组", "Mods", null, null,
+        new("mods", "mods", "encyclopedia.article.mods", null, null,
             ["multiplayer", IntroductionId], ReturnToSearch: false)
     ];
 
     private static readonly ArticleChild[] NeowChildren =
     [
-        new(NeowOfferId, "骨骰的领取顺序", "Bones pickup order", NeowOfferTitle,
-            "Offer 骨骰 Neow 领取 顺序 不限", [BaseGameModelKeys.Relics.NeowsBones]),
-        new(NeowKaleidoscopeId, "万花筒的生成顺序", "Kaleidoscope generation order", NeowKaleidoscopeTitle,
-            "万花筒 Kaleidoscope 跨角色 金卡 Neow", [BaseGameModelKeys.Relics.Kaleidoscope]),
-        new(NeowSilkenTressId, "华美发束", "Silken Tress", NeowSilkenTressTitle,
-            "华美发束 丝绸发束 Silken Tress 华彩 卡牌奖励 Neow", [BaseGameModelKeys.Relics.SilkenTress]),
-        new(NeowCapsuleId, "扭蛋", "Capsules", NeowCapsuleTitle,
-            "扭蛋 巨大扭蛋 小扭蛋 Large Capsule Small Capsule 遗物袋 Neow",
+        new(NeowOfferId, "encyclopedia.topic.NeowOffer", "encyclopedia.topic.NeowOffer.title", "encyclopedia.topic.NeowOffer.search", [BaseGameModelKeys.Relics.NeowsBones]),
+        new(NeowKaleidoscopeId, "encyclopedia.topic.NeowKaleidoscope", "encyclopedia.topic.NeowKaleidoscope.title", "encyclopedia.topic.NeowKaleidoscope.search", [BaseGameModelKeys.Relics.Kaleidoscope]),
+        new(NeowSilkenTressId, "encyclopedia.topic.NeowSilkenTress", "encyclopedia.topic.NeowSilkenTress.title", "encyclopedia.topic.NeowSilkenTress.search", [BaseGameModelKeys.Relics.SilkenTress]),
+        new(NeowCapsuleId, "encyclopedia.topic.NeowCapsule", "encyclopedia.topic.NeowCapsule.title", "encyclopedia.topic.NeowCapsule.search",
             [BaseGameModelKeys.Relics.SmallCapsule, BaseGameModelKeys.Relics.LargeCapsule]),
-        new(NeowTransformId, "新叶的初始牌约定", "New Leaf's starting-card convention", NeowTransformTitle,
-            "树叶药膏 新叶 Leafy Poultice New Leaf 变牌 Transformations Niche Neow",
+        new(NeowTransformId, "encyclopedia.topic.NeowTransform", "encyclopedia.topic.NeowTransform.title", "encyclopedia.topic.NeowTransform.search",
             [BaseGameModelKeys.Relics.LeafyPoultice, BaseGameModelKeys.Relics.NewLeaf]),
-        new(NeowBonesCurseId, "最终诅咒与前面的选择", "Final curse and earlier choices", NeowBonesCurseTitle,
-            "骨骰 最终诅咒 Neow's Bones Curse Niche Whetstone War Paint 玩家选择",
+        new(NeowBonesCurseId, "encyclopedia.topic.NeowBonesCurse", "encyclopedia.topic.NeowBonesCurse.title", "encyclopedia.topic.NeowBonesCurse.search",
             [BaseGameModelKeys.Relics.NeowsBones])
     ];
 
     private static readonly ArticleChild[] AncientChildren =
     [
-        new(AncientDarvId, "达弗", "Darv", AncientDarvTitle,
-            "达弗 Darv 共享池 先古遗物 Dusty Tome Beta 0.111.0",
+        new(AncientDarvId, "encyclopedia.topic.AncientDarv", "encyclopedia.topic.AncientDarv.title", "encyclopedia.topic.AncientDarv.search",
             [new ModelKey(BaseGameModelKeys.Categories.Event, "DARV")],
             GameContentKind.Ancient, IconVariant.WorldCompendiumAncientIcon),
-        new(AncientPaelId, "佩尔", "Pael", AncientPaelTitle,
-            "佩尔 Pael 三个候选池 权重 Goopy IsRemovable Event Pet Beta 0.111.0",
+        new(AncientPaelId, "encyclopedia.topic.AncientPael", "encyclopedia.topic.AncientPael.title", "encyclopedia.topic.AncientPael.search",
             [new ModelKey(BaseGameModelKeys.Categories.Event, "PAEL")],
             GameContentKind.Ancient, IconVariant.WorldCompendiumAncientIcon),
-        new(AncientTezcataraId, "特兹卡塔拉", "Tezcatara", AncientTezcataraTitle,
-            "特兹卡塔拉 Tezcatara 三个位置 Nutritious Soup Strike Beta 0.111.0",
+        new(AncientTezcataraId, "encyclopedia.topic.AncientTezcatara", "encyclopedia.topic.AncientTezcatara.title", "encyclopedia.topic.AncientTezcatara.search",
             [new ModelKey(BaseGameModelKeys.Categories.Event, "TEZCATARA")],
             GameContentKind.Ancient, IconVariant.WorldCompendiumAncientIcon),
-        new(AncientOrobasId, "欧洛巴斯", "Orobas", AncientOrobasTitle,
-            "欧洛巴斯 Orobas Sea Glass Prismatic Gem Touch of Orobas Archaic Tooth Beta 0.111.0",
+        new(AncientOrobasId, "encyclopedia.topic.AncientOrobas", "encyclopedia.topic.AncientOrobas.title", "encyclopedia.topic.AncientOrobas.search",
             [new ModelKey(BaseGameModelKeys.Categories.Event, "OROBAS")],
             GameContentKind.Ancient, IconVariant.WorldCompendiumAncientIcon),
-        new(AncientAct3Id, "第三幕先古", "Act 3 Ancients", AncientAct3Title,
-            "Act 3 第三幕 Nonupeipe Tanx Vakuu Swift Instinct Beautiful Bracelet Tri-Boomerang",
+        new(AncientAct3Id, "encyclopedia.topic.AncientAct3", "encyclopedia.topic.AncientAct3.title", "encyclopedia.topic.AncientAct3.search",
             [new ModelKey(BaseGameModelKeys.Categories.Event, "NONUPEIPE"),
                 new ModelKey(BaseGameModelKeys.Categories.Event, "TANX"),
                 new ModelKey(BaseGameModelKeys.Categories.Event, "VAKUU")],
@@ -224,54 +187,42 @@ internal sealed partial class EncyclopediaCanvas : Control
 
     private static readonly ArticleChild[] ShopChildren =
     [
-        new(ShopStabilityId, "稳定与不稳定", "Stable & unstable", ShopStabilityTitle,
-            "假商人 送货员 Fake Merchant Courier 商店 Shops RNG 遗物队列 稳定 不稳定",
+        new(ShopStabilityId, "encyclopedia.topic.ShopStability", "encyclopedia.topic.ShopStability.title", "encyclopedia.topic.ShopStability.search",
             [new ModelKey(BaseGameModelKeys.Categories.Relic, "THE_COURIER")])
     ];
 
     private static readonly ArticleChild[] CombatChildren =
     [
-        new(CombatNeowId, "涅奥与战斗奖励", "Neow & combat rewards", CombatNeowTitle,
-            "Neow 涅奥 开局 战斗奖励 Rewards RNG 连续 骨骰",
+        new(CombatNeowId, "encyclopedia.topic.CombatNeow", "encyclopedia.topic.CombatNeow.title", "encyclopedia.topic.CombatNeow.search",
             [new ModelKey(BaseGameModelKeys.Categories.Event, "NEOW")],
             GameContentKind.Ancient, IconVariant.WorldCompendiumAncientIcon),
-        new(CombatRarityRelicsId, "稀有牌与遗物", "Rare cards & relics", CombatRarityRelicsTitle,
-            "战斗奖励 稀有牌 Rare Prayer Wheel 转经轮 Lasting Candy 吃不完的糖 White Beast Statue",
+        new(CombatRarityRelicsId, "encyclopedia.topic.CombatRarityRelics", "encyclopedia.topic.CombatRarityRelics.title", "encyclopedia.topic.CombatRarityRelics.search",
             [new ModelKey(BaseGameModelKeys.Categories.Relic, "PRAYER_WHEEL"),
                 new ModelKey(BaseGameModelKeys.Categories.Relic, "LASTING_CANDY")])
     ];
 
     private static readonly ArticleChild[] EventChildren =
     [
-        new(EventAppearanceId, "事件出现性", "Event appearance", EventAppearanceTitle,
-            "事件 问号 地图 出现性 Event Unknown Room Shared 队列",
+        new(EventAppearanceId, "encyclopedia.topic.EventAppearance", "encyclopedia.topic.EventAppearance.title", "encyclopedia.topic.EventAppearance.search",
             [], UseMapUnknownIcon: true),
-        new(EventResultsId, "事件结果", "Event results", EventResultsTitle,
-            "事件 随机 结果 变牌 Event Result RNG", []),
-        new(StableEventResultsId, "稳定事件结果", "Stable event results", StableEventResultsTitle,
-            "色彩哲学家 假商人 垃圾堆 Colorful Philosophers Fake Merchant Junk Heap",
+        new(EventResultsId, "encyclopedia.topic.EventResults", "encyclopedia.topic.EventResults.title", "encyclopedia.topic.EventResults.search", []),
+        new(StableEventResultsId, "encyclopedia.topic.StableEventResults", "encyclopedia.topic.StableEventResults.title", "encyclopedia.topic.StableEventResults.search",
             [], Indent: 2),
-        new(TransformEventResultsId, "变牌事件", "Transform events", TransformEventResultsTitle,
-            "事件结果 变牌 初始牌 Strike Defend Transformation Group",
+        new(TransformEventResultsId, "encyclopedia.topic.TransformEventResults", "encyclopedia.topic.TransformEventResults.title", "encyclopedia.topic.TransformEventResults.search",
             [], Indent: 2),
-        new(CrystalSphereId, "水晶球", "Crystal Sphere", "水晶球：当前事件的奖励与点击路线",
-            "水晶球 Crystal Sphere 局内 预测 奖励 点击 翻牌 金币", [])
+        new(CrystalSphereId, "encyclopedia.topic.CrystalSphere", "encyclopedia.topic.CrystalSphere.title", "encyclopedia.topic.CrystalSphere.search", [])
     ];
 
     private static readonly ArticleChild[] MapChildren =
     [
-        new(MapRoutesId, "地图路线", "Map routes", MapRoutesTitle,
-            "Guaranteed Reachable Max Forced Monster Prefix 精英 火堆 问号 最好 最坏", []),
-        new(MapGenerationId, "地图生成", "Map generation", MapGenerationTitle,
-            "Prune Repair 地图生成 剪枝 修复 路线 房间", [])
+        new(MapRoutesId, "encyclopedia.topic.MapRoutes", "encyclopedia.topic.MapRoutes.title", "encyclopedia.topic.MapRoutes.search", []),
+        new(MapGenerationId, "encyclopedia.topic.MapGeneration", "encyclopedia.topic.MapGeneration.title", "encyclopedia.topic.MapGeneration.search", [])
     ];
 
     private static readonly ArticleChild[] RelicChildren =
     [
-        new(ChestRelicsId, "宝箱房", "Treasure chests", ChestRelicsTitle,
-            "宝箱 Shared Relic Bag 共享遗物袋 Common Uncommon Rare", []),
-        new(ShopRelicConsumptionId, "商店与遗物队列", "Shops & relic bags",
-            ShopRelicConsumptionTitle, "商店 遗物队列 后端 Back Courier 可出售 Shop", [])
+        new(ChestRelicsId, "encyclopedia.topic.ChestRelics", "encyclopedia.topic.ChestRelics.title", "encyclopedia.topic.ChestRelics.search", []),
+        new(ShopRelicConsumptionId, "encyclopedia.topic.ShopRelicConsumption", "encyclopedia.topic.ShopRelicConsumption.title", "encyclopedia.topic.ShopRelicConsumption.search", [])
     ];
 
     private static readonly Topic[] FilterTopics =
@@ -289,31 +240,21 @@ internal sealed partial class EncyclopediaCanvas : Control
 
     private static readonly AdditionalTopic[] GuideTopics =
     [
-        new(ReadingGuideId, "阅读引导", "Reading guide",
-            "开始使用 适用 前提 解锁 版本 原版 单人 reading scope unlocks version baseline"),
-        new(DefaultEnvironmentId, "默认环境", "Default environment",
-            "默认 原版 单人 全解锁 Epoch 承诺 确认 vanilla single player baseline promise"),
-        new(SeedHistoryId, "种子与搜索", "Seeds & search",
-            "种子 Seed Hash 哈希 搜索 筛选 预测 字符 空间 碰撞 历史 版本 107 109 111 GPU filtering prediction history collision"),
-        new(FamiliesId, "家族", "Families",
-            "家族 计算 优化 筛选 排序 成本 排除 生存率 前提 未指定 校验 估计 漏种 概率 family families computation optimization filtering ordering cost survival premises unspecified verification estimation Planner CPU GPU ETA"),
-        new(FaqId, "种子问题快查", "Seed FAQ",
-            "常见问题 FAQ 结果不同 偏移 错误 反馈 bug feedback mismatch troubleshooting Developer Notes 开发者笔记")
+        new(ReadingGuideId, "encyclopedia.topic.ReadingGuide", "encyclopedia.topic.ReadingGuide.search"),
+        new(DefaultEnvironmentId, "encyclopedia.topic.DefaultEnvironment", "encyclopedia.topic.DefaultEnvironment.search"),
+        new(SeedHistoryId, "encyclopedia.topic.SeedHistory", "encyclopedia.topic.SeedHistory.search"),
+        new(FamiliesId, "encyclopedia.topic.Families", "encyclopedia.topic.Families.search"),
+        new(FaqId, "encyclopedia.topic.Faq", "encyclopedia.topic.Faq.search")
     ];
 
     private static readonly AdditionalTopic[] AdditionalTopics =
     [
-        new("multiplayer", "多人", "Multiplayer",
-            "多人 玩家 Slot P1 P2 P3 P4 共享状态 世界 随机 Multiplayer"),
-        new(MultiplayerSharedId, "多人共享条件", "Shared party conditions",
-            "多人 共享 条件 事件 变形灵林谷 变牌 同角色 双铁甲 黑拥 无惧 Morphic Grove shared events transforms party"),
-        new("mods", "模组", "Mods",
-            "Mod 模组 兼容 运行时 候选池 随机机制 第三方")
+        new("multiplayer", "encyclopedia.topic.multiplayer", "encyclopedia.topic.multiplayer.search"),
+        new(MultiplayerSharedId, "encyclopedia.topic.MultiplayerShared", "encyclopedia.topic.MultiplayerShared.search"),
+        new("mods", "encyclopedia.topic.mods", "encyclopedia.topic.mods.search")
     ];
 
     private readonly WorkspacePalette _palette = WorkspacePalette.MainPanel;
-    private readonly IUiTextProvider _zhText = JsonUiTextProvider.CreateUi13("zh");
-    private readonly IUiTextProvider _enText = JsonUiTextProvider.CreateUi13("en");
     private readonly ISearchCategoryTabIconProvider _icons =
         new SearchCategoryTabIconProvider(new ReflectionGameIconResolver("encyclopedia-categories"));
     private readonly IGameIconResolver _entryIcons =
@@ -323,6 +264,7 @@ internal sealed partial class EncyclopediaCanvas : Control
     private readonly AnchoredTooltipHost _tooltip;
     private readonly Control _rail = new() { MouseFilter = MouseFilterEnum.Ignore };
     private LineEdit? _search;
+    private IUiTextProvider _labels = JsonUiTextProvider.CreateUi13("zh");
     private string _language = "zh";
     private string _query = string.Empty;
     private string? _articleId;
@@ -330,39 +272,57 @@ internal sealed partial class EncyclopediaCanvas : Control
     public event Action? ReturnToSearchRequested;
     public event Action<string>? OpenSeedRequested;
 
-    public EncyclopediaCanvas()
+    public EncyclopediaCanvas() : this("zh", null) { Render(); }
+
+    internal EncyclopediaCanvas(string language, GameVersionDetection? detection)
     {
         Name = "EncyclopediaCanvas";
         Theme = MainPanelTheme.Create();
         AddChild(_rail);
         AddChild(_main);
-        _tooltip = new AnchoredTooltipHost(new RuntimeRelicTooltipResolver(), new RuntimePotionTooltipResolver(), new RuntimeCardTooltipResolver());
+        _tooltip = AnchoredTooltipHost.CreateDefault();
         AddChild(_tooltip);
-        SearchTooltip.AttachScope(this, _tooltip);
+        UiTooltip.AttachScope(this, _tooltip);
         _rail.Position = new Vector2(0, 72);
         _rail.Size = new Vector2(268, 700);
         _main.Position = new Vector2(296, 72);
         _main.Size = new Vector2(1240, 700);
-        Render();
+        if (detection is not null) SetEditionAndLanguage(language, detection);
+        else SetLanguage(language);
     }
 
     public void Refresh(string language, GameVersionDetection detection)
+    {
+        SetEditionAndLanguage(language, detection);
+        Render();
+    }
+
+    private void SetEditionAndLanguage(string language, GameVersionDetection detection)
     {
         _detectedVersion = detection.NormalizedVersion;
         // A supported release can use an earlier edition's rules. Unmapped
         // series still require the reader to choose an edition explicitly.
         var rules = RuntimeProfileRegistry.Resolve(detection);
-        string editionVersion = rules.IsReleaseSupported ? rules.ReferenceVersion : _detectedVersion;
+        // The 0.115 guide covers newer tools even though the RNG profile is shared with 0.113.
+        bool hasOwnEdition = rules.IsReleaseSupported && _detectedVersion == RuntimeVersionCompatibility.Beta115Version;
+        string editionVersion = rules.IsReleaseSupported && !hasOwnEdition ? rules.ReferenceVersion : _detectedVersion;
         _detectedEdition = detection.IsExact && Version.TryParse(editionVersion, out var version)
             ? version switch
             {
                 { Major: 0, Minor: 111 } => Edition.Beta111,
+                { Major: 0, Minor: 115 } when hasOwnEdition => Edition.Beta115,
                 { Major: 0, Minor: 113 } => Edition.Beta113,
                 _ => null
             } : null;
-        _language = language == "en" ? "en" : "zh";
+        SetLanguage(language);
+    }
+
+    private void SetLanguage(string language)
+    {
+        _language = UiLanguages.Normalize(language);
+        _labels = JsonUiTextProvider.CreateUi13(_language);
         _contentNames = RuntimeGameContentNameResolver.Create(_language);
-        Render();
+        _searchableText115.Clear();
     }
 
     public void Open(string? topicId)
@@ -371,38 +331,34 @@ internal sealed partial class EncyclopediaCanvas : Control
                      FilterTopics.Any(topic => topic.Id == topicId)
             ? topicId : null;
         _query = string.Empty;
+        _revealArticle = _articleId is not null;
         Render();
     }
 
-    private string T(string zh, string en) => _language == "zh" ? zh : en;
-    private string NameOf(Topic topic) => (_language == "zh" ? _zhText : _enText).Get(topic.TextKey);
+    private string NameOf(Topic topic) => _labels.Get(topic.TextKey);
     private string ChildName(ArticleChild child) => child.Id switch
     {
         NeowSilkenTressId => _contentNames.Resolve(BaseGameModelKeys.Relics.SilkenTress, GameContentKind.Relic),
-        _ => T(child.ZhLabel, child.EnLabel)
+        _ => _labels.Get(child.NameKey)
     };
 
-    private bool Matches(Topic topic) => string.IsNullOrWhiteSpace(_query) ||
-        _zhText.Get(topic.TextKey).Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase) ||
-        _enText.Get(topic.TextKey).Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase);
+    // Search across installed translations, including the original bilingual aliases.
+    private bool MatchesKey(string key) => UiLanguages.All.Any(language =>
+        JsonUiTextProvider.CreateUi13(language.Code).TryGet(key, out var text) &&
+        text.Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    private bool Matches(Topic topic) => string.IsNullOrWhiteSpace(_query) || MatchesKey(topic.TextKey);
 
     private bool IntroductionMatches() => string.IsNullOrWhiteSpace(_query) ||
-        IntroductionTitle.Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase) ||
-        "Why can the future be predicted?".Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase) ||
-        "预测为何可行 Seed RNG 随机 未来".Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase);
+        MatchesKey("encyclopedia.article.why_future_can_be_predicted") || MatchesKey("encyclopedia.introduction.search");
 
     private bool ChildMatches(ArticleChild child) => !string.IsNullOrWhiteSpace(_query) &&
-        (child.Title.Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase) ||
-         child.ZhLabel.Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase) ||
-         child.EnLabel.Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase) ||
-         child.SearchTerms.Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase) ||
+        (MatchesKey(child.TitleKey) || MatchesKey(child.NameKey) || MatchesKey(child.SearchTerms) ||
          child.IconKeys.Any(key => _contentNames.Resolve(key, child.IconKind)
              .Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase)));
 
     private bool AdditionalMatches(AdditionalTopic topic) => !string.IsNullOrWhiteSpace(_query) &&
-        (topic.ZhName.Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase) ||
-         topic.EnName.Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase) ||
-         topic.SearchTerms.Contains(_query.Trim(), StringComparison.OrdinalIgnoreCase));
+        (MatchesKey(topic.NameKey) || MatchesKey(topic.SearchTerms));
 
     private Label Label(Control parent, string text, int size, float x, float y, bool secondary = false)
     {

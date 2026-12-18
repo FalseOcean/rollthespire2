@@ -56,8 +56,54 @@ internal static class EncyclopediaEditionChecks
                 Check(Shows("0.111.0") && Body().Contains("Niche"), "Manual111OnAdaptedBeta." + language);
                 Select(Picker().GetItemText(0));
                 canvas.Refresh(language, Version("0.115.0"));
-                Check(Picker().Selected == 0 && Picker().Text.Contains("0.115.0") && Shows("0.113") &&
-                    Body().Contains("NonCombatGeneration"), "LatestBetaUsesReferenceEdition." + language);
+                Check(Picker().Selected == 0 && Picker().Text.Contains("0.115.0") && Shows("0.115") &&
+                    Body().Contains("NonCombatGeneration"), "LatestBetaUsesOwnEdition." + language);
+                Select("0.113");
+                Check(Body() == current, "CompareLatestWith113." + language);
+                Select(Picker().GetItemText(0));
+                var book = typeof(EncyclopediaCanvas).Assembly;
+                string prefix = $"RolltheSpire2.Texts.{language}.Encyclopedia.v115.";
+                var pages = book.GetManifestResourceNames().Where(key => key.StartsWith(prefix, StringComparison.Ordinal))
+                    .ToDictionary(key => key[prefix.Length..^3] is "why_future_can_be_predicted"
+                        ? "why-predictable" : key[prefix.Length..^3].Replace('_', '-'));
+                Check(pages.Count == 59, "CompleteEdition." + language);
+                foreach (var (id, key) in pages)
+                {
+                    using var reader = new StreamReader(book.GetManifestResourceStream(key)!);
+                    string markdown = reader.ReadToEnd();
+                    Check(markdown.StartsWith("# ") && markdown.Length > 100, "ArticleSource." + key);
+                    foreach (System.Text.RegularExpressions.Match link in
+                        System.Text.RegularExpressions.Regex.Matches(markdown, @"\[\[([a-z0-9-]+)(?:\||\]\])"))
+                        Check(pages.ContainsKey(link.Groups[1].Value), "ArticleLink." + key + "." + link.Value);
+                    canvas.Open(id);
+                    string body = Body();
+                    Check(Shows("0.115") && body.Length > 100 && !body.Contains("[[") && !body.Contains("{{"),
+                        "OpenLatest." + key);
+                }
+                canvas.Open(null);
+                var exampleSearch = canvas.GetChildren().OfType<LineEdit>().Single();
+                const string seed = "001W48N6QUWB";
+                exampleSearch.EmitSignal(LineEdit.SignalName.TextChanged, seed);
+                exampleSearch.EmitSignal(LineEdit.SignalName.TextSubmitted, seed);
+                Check(Shows("0.115") && Body().Contains(seed), "SearchByExample." + language);
+                string? opened = null;
+                void OnSeed(string value) => opened = value;
+                canvas.OpenSeedRequested += OnSeed;
+                Labels().First(l => l.GetParsedText().Contains(seed)).EmitSignal(RichTextLabel.SignalName.MetaClicked, "seed:" + seed);
+                canvas.OpenSeedRequested -= OnSeed;
+                Check(opened == seed, "OpenAnalysis." + language);
+                // The test game uses English model names even in the Chinese workbench.
+                var itemSearch = canvas.GetChildren().OfType<LineEdit>().Single();
+                const string relic = "Dingy Rug";
+                itemSearch.EmitSignal(LineEdit.SignalName.TextChanged, relic);
+                itemSearch.EmitSignal(LineEdit.SignalName.TextSubmitted, relic);
+                Check(Shows("0.115") && Body().Contains(relic), "SearchRenderedRelicName." + language);
+                Labels()[0].EmitSignal(RichTextLabel.SignalName.MetaClicked, "article:crystal-assistant");
+                Check(Shows("0.115") && Body().Contains("1.3.3"), "NewArticleLink." + language);
+                Select("0.111");
+                Check(!Shows("0.115") && !Shows("0.111.0"), "MissingLegacyTopicGoesHome." + language);
+                Select(Picker().GetItemText(0));
+                canvas.Open("neow-bones-curse");
                 canvas.Refresh(language, Version("0.115.1"));
                 Check(Shows("0.111.0") && !Picker().Text.Contains("0.115.1"), "NoAutomaticEditionForProvisionalSeries." + language);
                 canvas.Refresh(language, modern);

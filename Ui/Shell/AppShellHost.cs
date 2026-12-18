@@ -199,9 +199,7 @@ internal sealed partial class AppShellHostRoot : Control
         _menuWorkspace = SearchWorkspace.Open(OS.GetUserDataDir());
         MegaCrit.Sts2.Core.Saves.SaveManager.Instance.ProfileIdChanged += HandleProfileChanged;
         var preferences = _menuWorkspace.Preferences;
-        string language = preferences.LanguageOverride is "zh" or "en"
-            ? preferences.LanguageOverride
-            : TranslationServer.GetLocale().StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
+        string language = RolltheSpire2.Ui.Settings.UiLanguagePreferences.Resolve(preferences.LanguageOverride);
         IUiTextProvider text = JsonUiTextProvider.CreateUi13(language);
         MouseFilter = MouseFilterEnum.Ignore;
         // This node owns only the main-menu launcher. Stay in the menu's base
@@ -240,8 +238,8 @@ internal sealed partial class AppShellHostRoot : Control
             PreferVerticalPlacement = true
         };
         _launcher.AddChild(tooltip);
-        SearchTooltip.AttachScope(_launcher, tooltip, this);
-        SearchTooltip.Set(_launcher, _launcher.AccessibilityName);
+        UiTooltip.AttachScope(_launcher, tooltip, this);
+        UiTooltip.Set(_launcher, _launcher.AccessibilityName);
         _launcher.Pressed += HandleLauncherPressed;
         _launcher.GuiInput += BeginLauncherGesture;
         AddChild(_launcher);
@@ -262,16 +260,7 @@ internal sealed partial class AppShellHostRoot : Control
     {
         try
         {
-            using Stream stream = typeof(AppShellHostRoot).Assembly.GetManifestResourceStream(Rt2LauncherIconResource)
-                ?? throw new InvalidOperationException($"Embedded launcher icon is missing: {Rt2LauncherIconResource}");
-            using var buffer = new MemoryStream();
-            stream.CopyTo(buffer);
-            using var image = new Image();
-            // The approved SVG uses masks/filters; its verified PNG preserves
-            // the accepted art without depending on Godot's SVG renderer.
-            Error error = image.LoadPngFromBuffer(buffer.ToArray());
-            if (error != Error.Ok)
-                throw new InvalidOperationException($"Embedded launcher icon could not decode: {Rt2LauncherIconResource};error={error}");
+            using var image = Rt2Artwork.LoadPng(Rt2LauncherIconResource);
             Texture2D texture = ImageTexture.CreateFromImage(image);
             RuntimeLog.Info($"launcherIconResolved=Rt2Launcher;missing=false;evidence=embedded-png:{Rt2LauncherIconResource}");
             return texture;

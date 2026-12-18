@@ -154,7 +154,9 @@ internal static partial class UiSurfaceChecks
             var tabs = Field<List<Button>>(page, "_wbTabs");
             Press(tabs[1]);
             CheckButton Bracelet() => (CheckButton)page.FindChild("UnknownJuzuToggle", true, false);
-            Check(Bracelet().IsVisibleInTree() && !Bracelet().ButtonPressed, "Act 2 opens with the bracelet preview off");
+            Check(!Bracelet().ButtonPressed, "Act 2 opens with the bracelet preview off");
+            Press((Button)page.FindChild("UnknownSequenceToggle", true, false));
+            Check(Bracelet().IsVisibleInTree(), "three-act details expose the bracelet control");
             Bracelet().ButtonPressed = true;
             Check(Bracelet().ButtonPressed, "player enables the bracelet preview");
             int currentChoice = page.PreferredOpeningChoiceSlotIndex ?? throw new InvalidDataException("Current opening missing");
@@ -188,7 +190,8 @@ internal static partial class UiSurfaceChecks
             var historyRows = library.FindChildren("HistoryResultRow*", "HBoxContainer", true, false).OfType<HBoxContainer>().ToArray();
             Check(historyRows.Select(row => row.Name.ToString()).SequenceEqual(history.Results.AsEnumerable().Reverse()
                 .Select(row => "HistoryResultRow" + row.Seed)), "history displays reverse record order");
-            var predict = historyRows[0].GetChildren().OfType<Button>().Single(b => b.Text.Contains("预测") || b.Text.Contains("Predict"));
+            var predict = historyRows[0].GetNode<Button>("AnalyzeHistorySeed" + history.Results[^1].Seed);
+            Check(predict.Text is "Analyze" or "分析", "short history analysis action");
             Press(predict);
             await Predicted(Seed(6), 7, 2, 0, 1);
             var seat = (OptionButton)page.FindChild("PredictorPlayer", true, false);

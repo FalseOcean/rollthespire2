@@ -11,8 +11,7 @@ internal static class HextechRuneRerollOperationPreview
     internal static OperationPreview Build(HextechRuneRerollSnapshot snapshot, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
-        var result = HextechRuneRerollPrediction.Predict(snapshot);
-        var sequence = HextechRuneRerollSequence.Predict(snapshot, token);
+        var sequence = HextechRuneRerollSequence.Predict(snapshot, out var result, token);
         token.ThrowIfCancellationRequested();
         var notices = ImmutableArray.CreateBuilder<string>();
         if (result.Outcome == HextechRuneRerollOutcome.Unavailable)
@@ -61,13 +60,12 @@ internal static class HextechRuneRerollOperationPreview
         // alternatives remain in the sequence model for independent continuation.
         string Slot(int slot) => slot is >= 0 and < 10
             ? char.ConvertFromUtf32(0x2460 + slot) : "(" + (slot + 1) + ")";
-        string zh = string.Join("→", order.Select(Slot)), en = zh;
-        if (outcome == HextechRuneRerollOutcome.NoiseRestored)
-        { zh += "（恢复原选项）"; en += " (restore original option)"; }
-        else if (outcome == HextechRuneRerollOutcome.Unchanged)
-        { zh += "（不变）"; en += " (unchanged)"; }
-        // Existing overlay localization selects this authored bilingual label
-        // on the main thread; detached calculation never reads live language.
-        return zh == en ? zh : zh + " / " + en;
+        string route = string.Join("→", order.Select(Slot));
+        return outcome switch
+        {
+            HextechRuneRerollOutcome.NoiseRestored => "HextechRestore:" + route,
+            HextechRuneRerollOutcome.Unchanged => "HextechUnchanged:" + route,
+            _ => route
+        };
     }
 }

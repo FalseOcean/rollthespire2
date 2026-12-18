@@ -12,13 +12,14 @@ internal static class FamilyGpuComputeUtility
     private const string VisibleSeedRootHashCommonSuffix = "VisibleSeedRootHashCommon.glsl";
 
     [ThreadStatic] private static ShaderReuse? _shaderReuse;
-    [ThreadStatic] private static Dictionary<(RenderingDevice, Rid), ShaderReuse>? _borrowedShaders;
+    [ThreadStatic] private static Dictionary<(RenderingDevice, Rid), ShaderReuse>? _borrowedResources;
 
-    // Owner-thread, search-local module reuse. Executors still own their pipelines
-    // and uniforms; dispose every borrower before disposing this module owner.
+    // Only exact source matches on this device share modules and the default
+    // compute pipeline. Each binding still owns its uniforms, counters and buffers.
     internal sealed class ShaderReuse(RenderingDevice rd) : IDisposable
     {
         private readonly Dictionary<string, Rid> _modules = new(StringComparer.Ordinal);
+        private readonly Dictionary<Rid, Rid> _pipelines = [];
         private readonly Dictionary<Rid, int> _borrowers = [];
         internal IDisposable Activate()
         {
@@ -34,23 +35,36 @@ internal static class FamilyGpuComputeUtility
         internal void Add(string source, Rid shader)
         {
             _modules.Add(source, shader); _borrowers.Add(shader, 1);
-            (_borrowedShaders ??= []).Add((rd, shader), this);
+            (_borrowedResources ??= []).Add((rd, shader), this);
         }
-        internal void Release(Rid shader)
+        internal bool TryBorrowPipeline(Rid shader, out Rid pipeline)
         {
-            if (--_borrowers[shader] < 0) throw new InvalidOperationException("ShaderReuse.DoubleRelease");
+            if (!_pipelines.TryGetValue(shader, out pipeline)) return false;
+            _borrowers[pipeline]++;
+            return true;
+        }
+        internal void AddPipeline(Rid shader, Rid pipeline)
+        {
+            if (!_borrowers.ContainsKey(shader)) return;
+            _pipelines.Add(shader, pipeline);
+            _borrowers.Add(pipeline, 1);
+            _borrowedResources!.Add((rd, pipeline), this);
+        }
+        internal void Release(Rid resource)
+        {
+            if (--_borrowers[resource] < 0) throw new InvalidOperationException("ShaderReuse.DoubleRelease");
         }
         public void Dispose()
         {
             if (_borrowers.Values.Any(count => count != 0)) throw new InvalidOperationException("ShaderReuse.LiveBorrower");
             List<Exception>? failures = null;
-            foreach (Rid shader in _modules.Values)
+            foreach (Rid resource in _pipelines.Values.Concat(_modules.Values))
             {
-                try { rd.FreeRid(shader); }
+                try { rd.FreeRid(resource); }
                 catch (Exception ex) { (failures ??= []).Add(ex); }
-                finally { _borrowedShaders!.Remove((rd, shader)); }
+                finally { _borrowedResources!.Remove((rd, resource)); }
             }
-            _modules.Clear(); _borrowers.Clear();
+            _pipelines.Clear(); _modules.Clear(); _borrowers.Clear();
             if (failures is not null) throw new AggregateException("ShaderReuse.ResourceReleaseFailed", failures);
         }
         private sealed class Scope(Action close) : IDisposable
@@ -59,7 +73,7 @@ internal static class FamilyGpuComputeUtility
         }
     }
 
-    public static Rid CompileShader(RenderingDevice rd, string sourceText, string name, bool persistAcrossRuns = true)
+    public static Rid CompileShader(RenderingDevice rd, string sourceText, string name)
     {
         var reuse = _shaderReuse is { } current && current.Applies(rd) ? current : null;
         if (reuse is not null && reuse.TryBorrow(sourceText, out var cached))
@@ -76,7 +90,7 @@ internal static class FamilyGpuComputeUtility
         {
             RuntimeLog.TryBackgroundWarning($"shaderBinaryCacheUnavailable=true;name={Sanitize(name)};failure={Sanitize(cacheError.ToString())};creation=NormalEnginePath");
         }
-        if (binaryKey is { } hitKey && FamilyShaderBinaryCache.TryGet(hitKey, persistAcrossRuns, out var binary, out string origin))
+        if (binaryKey is { } hitKey && FamilyShaderBinaryCache.TryGet(hitKey, out var binary, out string origin))
         {
             Rid restored = default;
             try
@@ -86,7 +100,7 @@ internal static class FamilyGpuComputeUtility
             }
             catch (Exception restoreError)
             {
-                FamilyShaderBinaryCache.Remove(hitKey, persistAcrossRuns);
+                FamilyShaderBinaryCache.Remove(hitKey);
                 RuntimeLog.TryBackgroundWarning($"shaderBinaryRestoreRejected=true;name={Sanitize(name)};cache={origin};exceptionJson={RuntimeLog.SafeJson(restoreError.ToString())}");
             }
             if (restored.IsValid)
@@ -133,7 +147,7 @@ internal static class FamilyGpuComputeUtility
         // The creation API returns an empty RID on failure. IsValid only tests
         // that fresh result; it must never be used to prove a RID is still owned.
         if (!shader.IsValid) throw CreationFailure("ShaderModule", name, "EmptyRid;seeGodotNativeLog=true");
-        if (compiledBinary is not null && binaryKey is { } storeKey) FamilyShaderBinaryCache.Add(storeKey, compiledBinary, persistAcrossRuns);
+        if (compiledBinary is not null && binaryKey is { } storeKey) FamilyShaderBinaryCache.Add(storeKey, compiledBinary);
         RuntimeLog.TryBackgroundInfo($"searchStartup=true;phase=ShaderModuleReady;name={Sanitize(name)};stage=Compute;ownerThreadId={System.Environment.CurrentManagedThreadId};sourceSha256={sourceHash};spirvSha256={spirvHash};compileSpirvMs={compileMs:F4};moduleMs={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F4};driverCompileMs={driverCompileMs:F4};shaderCreateMs={shaderCreateMs:F4};allowCache=true;engineCacheHit=Unknown");
         reuse?.Add(sourceText, shader);
         return shader;
@@ -141,11 +155,18 @@ internal static class FamilyGpuComputeUtility
 
     internal static Rid CreateComputePipeline(RenderingDevice rd,Rid shader, string name = "Family")
     {
+        var reuse = _shaderReuse is { } current && current.Applies(rd) ? current : null;
+        if (reuse is not null && reuse.TryBorrowPipeline(shader, out var existing))
+        {
+            RuntimeLog.TryBackgroundInfo($"searchStartup=true;phase=ComputePipelineReused;name={Sanitize(name)};ownerThreadId={System.Environment.CurrentManagedThreadId}");
+            return existing;
+        }
         long started=System.Diagnostics.Stopwatch.GetTimestamp();
         RuntimeLog.TryBackgroundInfo($"searchStartup=true;phase=ComputePipelineCreateStarted;name={Sanitize(name)};stage=Compute;ownerThreadId={System.Environment.CurrentManagedThreadId}");
         Rid pipeline=rd.ComputePipelineCreate(shader);
         if (!rd.ComputePipelineIsValid(pipeline)) throw CreationFailure("ComputePipeline", name, "InvalidPipeline;seeGodotNativeLog=true");
         RuntimeLog.TryBackgroundInfo($"searchStartup=true;phase=ComputePipelineReady;name={Sanitize(name)};stage=Compute;ownerThreadId={System.Environment.CurrentManagedThreadId};elapsedMs={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F4}");
+        reuse?.AddPipeline(shader, pipeline);
         return pipeline;
     }
 
@@ -224,7 +245,12 @@ internal static class FamilyGpuComputeUtility
 
     private static string Sanitize(string value) => value.Replace(';', ',').Replace('\r', ' ').Replace('\n', ' ');
 
-    public static string LoadEmbeddedShader(string suffix)
+    // Only embedded source and its fixed includes are process-immutable.
+    // Per-query substitutions and driver resources stay outside this cache.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> Embedded = new(StringComparer.Ordinal);
+    public static string LoadEmbeddedShader(string suffix) => Embedded.GetOrAdd(suffix, ReadEmbeddedShader);
+
+    private static string ReadEmbeddedShader(string suffix)
     {
         Assembly assembly = typeof(FamilyGpuComputeUtility).Assembly;
         string resource = assembly.GetManifestResourceNames().Single(name => name.EndsWith(suffix, StringComparison.Ordinal));
@@ -321,7 +347,7 @@ internal static class FamilyGpuComputeUtility
         {
             try
             {
-                if (_borrowedShaders is not null && _borrowedShaders.TryGetValue((rd, owned[index]), out var owner)) owner.Release(owned[index]);
+                if (_borrowedResources is not null && _borrowedResources.TryGetValue((rd, owned[index]), out var owner)) owner.Release(owned[index]);
                 else { rd.FreeRid(owned[index]); GpuRootStorageBudget.Release(rd, owned[index]); }
             }
             catch (Exception ex)

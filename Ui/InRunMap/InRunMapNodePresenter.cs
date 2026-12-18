@@ -140,6 +140,11 @@ internal sealed partial class InRunMapNodePresenter
         string subtitle = node.Shop is { } shopBalance ? ShopGoldBalance(shopBalance) : "";
         if (node.Event?.SelectedOccurrence != null && context.Plan.Event?.Occurrence == null)
             subtitle = M("default_event");
+        if (node.WingedBootsUsesAfterCrossing is { } left)
+        {
+            var crossing = _text.Format("predictor.map.boots_crossed", left + 1, left);
+            subtitle = subtitle.Length == 0 ? crossing : crossing + " · " + subtitle;
+        }
         // Actual missing inputs name their source and affected results here;
         // optional precision inputs remain in the premise panel below.
         var prerequisites = PrerequisiteViews(node);

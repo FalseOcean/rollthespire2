@@ -29,7 +29,7 @@ internal sealed record FamilyGpuInitializationSnapshot(
     // Metal's shader language separately establishes an unsupported case.
     // https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf
     // Godot 4.5 thirdparty/spirv-cross/spirv_msl.cpp: SPIRType::Double.
-    private bool IsMetal => string.Equals(RenderingBackend, "metal", StringComparison.OrdinalIgnoreCase);
+    internal bool IsMetal => string.Equals(RenderingBackend, "metal", StringComparison.OrdinalIgnoreCase);
     public string Float64Support => IsMetal ? "KnownUnsupported" : "Unverified";
     public string Float64Reason => IsMetal ? "MetalMslDoubleUnsupported" : "GodotLocalDeviceFloat64Unreported";
 }
@@ -62,10 +62,15 @@ internal sealed class FamilyGpuInitialization
         }
     }
 
-    internal long BeginCreation(bool explicitRetry = false)
+    internal long BeginCreation(bool explicitRetry = false) => BeginCreation(explicitRetry, out _);
+
+    // Tie the owner's numeric identity and abort state to the same attempt
+    // even if the renderer changes immediately after admission.
+    internal long BeginCreation(bool explicitRetry, out FamilyGpuInitializationSnapshot environment)
     {
         lock (_gate)
         {
+            environment = _snapshot;
             if (!_snapshot.MainDeviceAvailable)
                 throw new InvalidOperationException("FamilyGpuMainRenderingDeviceUnavailable");
             if (explicitRetry && _snapshot.ActiveOwners != 0)

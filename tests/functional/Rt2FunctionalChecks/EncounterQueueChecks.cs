@@ -44,7 +44,7 @@ internal static class EncounterQueueChecks
             {
                 var act = world.Beta109Generation!.OrderedActCatalog.Single(a => a.Act == sequence.Act && a.ActKey == sequence.ActKey);
                 Check(sequence.Precision == PredictionPrecision.Exact, "source queue authority");
-                foreach (var kind in Enum.GetValues<EncounterQueueKind>())
+                foreach (var kind in new[] { EncounterQueueKind.Weak, EncounterQueueKind.Strong, EncounterQueueKind.Elite })
                 {
                     var entries = (kind == EncounterQueueKind.Elite ? sequence.Elite : kind == EncounterQueueKind.Weak
                         ? sequence.Normal.Take(act.WeakEncounterSlots) : sequence.Normal.Skip(act.WeakEncounterSlots)).ToArray();
@@ -95,6 +95,8 @@ internal static class EncounterQueueChecks
             var model = new SearchModel(compiled, CompiledSearchEvaluationProjector.Project(compiled).Evaluation,
                 CombatRewardRoutePolicyContract.None, compiled.SemanticFingerprint);
             var replay = new WorldFamilyReplay(model);
+            if (name == cases[0].Name)
+                CheckUnobservedEncounterDraws(replay.Plan.Acts, Check);
             var gpu = new WorldFamilyGpuPlan(replay, specializeSolo: true);
             Check(gpu.Revision(false).Contains("EncounterQueues"), "dedicated GPU revision");
             string shader = name + ".glsl";
@@ -134,6 +136,41 @@ internal static class EncounterQueueChecks
         Console.WriteLine($"ENCOUNTER_QUEUE_PASS checks={checks};cases={cases.Count};gpuFixtures={fixtures.Count}");
         return 0;
     }
+    private static void CheckUnobservedEncounterDraws(WorldFastActPlan[] acts, Action<bool, string> check)
+    {
+        var sample = acts[0];
+        // All entries here share reference identity, so the ordinary GrabBag
+        // fallback must take the first draw. Include a 64th bit and an empty
+        // queue, whose fallback still consumes one draw per requested slot.
+        var repeated = Enumerable.Range(0, 64)
+            .Select(i => new WorldFastEncounterEntry((ushort)i, i, 77, 0, 0)).ToArray();
+        var edge = sample with { WeakEncounters = repeated, WeakEncounterSlots = 65,
+            RegularEncounters = [], RegularEncounterSlots = 3, EliteEncounters = [repeated[0]], EliteEncounterSlots = 3 };
+        foreach (var original in acts.Append(edge))
+        {
+            var act = original with { EncounterPredicates = [] };
+            var compact = WorldCpuEncounterReplay.TryCreate(act);
+            if (compact is null) continue;
+            for (ulong root = 0; root < 512; root++)
+            {
+                var expected = new Beta110FastRng(root);
+                var actual = expected;
+                int referenceDraws = 0, compactDraws = 0;
+                WorldFastEncounterEntry? previous = null;
+                Beta110WorldFastStage.ConsumeEncounterQueue(act.WeakEncounters, act.WeakEncounterSlots,
+                    act.EncounterConflictSourceOrdinals, ref expected, ref previous, ref referenceDraws);
+                Beta110WorldFastStage.ConsumeEncounterQueue(act.RegularEncounters, act.RegularEncounterSlots,
+                    act.EncounterConflictSourceOrdinals, ref expected, ref previous, ref referenceDraws);
+                previous = null;
+                Beta110WorldFastStage.ConsumeEncounterQueue(act.EliteEncounters, act.EliteEncounterSlots,
+                    act.EncounterConflictSourceOrdinals, ref expected, ref previous, ref referenceDraws);
+                compact.Consume(ref actual, ref compactDraws);
+                check(expected.CaptureCheckpoint() == actual.CaptureCheckpoint() && referenceDraws == compactDraws,
+                    "unobserved encounters preserve all draws into the boss and later acts");
+            }
+        }
+    }
+
     internal static int RunSchema()
     {
         var context = ProductionSearchReplay.Read<ProductionSearchReplayContext>("tools/ProductionSearchHost/Corpus/v1/context.json").Context;
@@ -195,6 +232,9 @@ internal static class EncounterQueueChecks
         check(!Payload(blacklist)["CombatCardExclusion"]!.AsObject().ContainsKey("Mode") &&
             Payload(blacklist with { CombatCardExclusion = blacklist.CombatCardExclusion! with { Mode = CombatCardCollectionMode.Whitelist } })
                 ["CombatCardExclusion"]!.AsObject().ContainsKey("Mode"), "legacy blacklist mode stays absent and authored whitelist stays explicit");
+        check(Enum.GetValues<CombatCardCollectionMode>().Select(mode => Identity(blacklist with {
+            CombatCardExclusion = blacklist.CombatCardExclusion! with { Mode = mode }
+        })).Distinct().Count() == 3, "each collection mode has a distinct resume identity");
     }
 
 }

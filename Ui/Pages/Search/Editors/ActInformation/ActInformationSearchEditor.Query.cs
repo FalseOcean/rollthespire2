@@ -95,7 +95,8 @@ internal sealed partial class ActInformationSearchEditor
         _draft.EliteResearchCounts = q.ElitePrefixResearch ??
             (mapState?.EliteResearchDraft is { IsValid: true } savedResearch ? savedResearch : ElitePrefixResearchCondition.FloorSeven);
         _draft.Routes.Clear(); _draft.Properties.Clear();
-        _draft.Drawings.Clear(); _draft.DailyMetrics.Clear(); Array.Clear(_draft.DrawingModes);
+        _draft.Drawings.Clear(); _draft.DrawingUndo.Clear();
+        _draft.DailyMetrics.Clear(); Array.Clear(_draft.DrawingModes);
         _draft.Scope = mapState?.SelectedScope is >= 0 and <= 3 ? mapState.SelectedScope : 0;
         foreach (var act in mapState?.Acts ?? [])
         {

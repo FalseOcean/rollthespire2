@@ -33,7 +33,8 @@ internal sealed partial class NeowEffectProjectionEngine
         return [valid[0], valid[1]];
     }
 
-    private NeowEffectProjection ProjectBones(ModelKey relicKey, NeowEffectWorkingState? state, int recursionDepth)
+    private NeowEffectProjection ProjectBones(ModelKey relicKey, NeowEffectWorkingState? state, int recursionDepth,
+        Lazy<IReadOnlyList<NeowEffectRelicSnapshot>>? preparedRelicBag)
     {
         if (state is null ||
             !_analysisAuthority.HasExactModernNeowIdentityInputs ||
@@ -45,6 +46,13 @@ internal sealed partial class NeowEffectProjectionEngine
 
         var offered = RollBonesOffer(state.Authority.BonesEligibleRelics, state.Rng.NonCombatGeneration ?? state.Rng.Rewards, _rngSemantics);
         if (offered is null) return Unknown(relicKey, "bones-relic-pool-too-small");
+        // Decide from the actual offer. Both orders fork the same post-offer
+        // RNG and, only for a Capsule, the same root-local bag.
+        if (recursionDepth == 0 && offered.Any(UsesCapsuleBag))
+        {
+            var bound = BindBag(state.Authority, preparedRelicBag);
+            state = new(bound, state.Deck, CopyBag(bound), state.Rng);
+        }
         IReadOnlyList<ModelKey>[] acquisitionOrders =
         {
             new[] { offered[0], offered[1] },
@@ -323,15 +331,22 @@ internal sealed partial class NeowEffectProjectionEngine
         bool producesPlayerChoiceDeckMutation =
             (capabilities & NeowEffectTraits.ProducesPlayerChoiceDeckMutation) != 0;
 
+        NeowEffectProjection ProjectPickup(NeowEffectWorkingState state)
+        {
+            if (!branch.Continuity.RewardsRng.IsExact &&
+                VanillaRelicRewardEffects.TryGet(_profileId, selected, out var effect, _rngSemantics) &&
+                (effect.OnObtainCapabilities & RelicOnObtainRewardEffects.ConsumesRewardsRng) != 0)
+                return selected == BaseGameModelKeys.Relics.HeftyTablet ? ProjectHeftyTablet(selected, state, rewardsStateKnown: false) :
+                    Unknown(selected, "earlier-reward-continuation-unavailable");
+            return ProjectInternal(selected, state, recursionDepth + 1);
+        }
+
         if (producesPlayerChoiceDeckMutation)
         {
             // Base relic projection is always evaluated. The complex switch gates
             // only continuation through the player's chosen shadow deck.
             NeowEffectWorkingState objectiveState = branch.State.Clone();
-            NeowEffectProjection objectiveProjection = ProjectInternal(
-                selected,
-                objectiveState,
-                recursionDepth + 1);
+            NeowEffectProjection objectiveProjection = ProjectPickup(objectiveState);
             string objectiveRouteId = branch.RouteId + "." + selected.Entry.ToLowerInvariant();
             BonesRelicScopedResult objectiveScoped = BuildBonesRelicScopedResult(
                 selected,
@@ -503,11 +518,13 @@ internal sealed partial class NeowEffectProjectionEngine
         NeowEffectProjection nested = nonCombatDependent ? Unknown(selected, "non-combat-generation-continuation-unavailable")
             : selected == BaseGameModelKeys.Relics.SmallCapsule
             ? ProjectCapsule(selected, working, count: 1, includeFixedCards: false, recursionDepth: recursionDepth + 1,
-                executeNestedAutomaticEffects: !objectiveOnlyCapsule, nonCombatStateKnown: !nonCombatUnknown)
+                executeNestedAutomaticEffects: !objectiveOnlyCapsule, nonCombatStateKnown: !nonCombatUnknown,
+                rewardsStateKnown: branch.Continuity.RewardsRng.IsExact)
             : selected == BaseGameModelKeys.Relics.LargeCapsule
                 ? ProjectCapsule(selected, working, count: 2, includeFixedCards: true, recursionDepth: recursionDepth + 1,
-                    executeNestedAutomaticEffects: !objectiveOnlyCapsule, nonCombatStateKnown: !nonCombatUnknown)
-                : ProjectInternal(selected, working, recursionDepth + 1);
+                    executeNestedAutomaticEffects: !objectiveOnlyCapsule, nonCombatStateKnown: !nonCombatUnknown,
+                    rewardsStateKnown: branch.Continuity.RewardsRng.IsExact)
+                : ProjectPickup(working);
         string nestedRouteId = branch.RouteId + "." + selected.Entry.ToLowerInvariant();
         BonesRelicScopedResult nestedScoped = BuildBonesRelicScopedResult(
             selected,
@@ -792,8 +809,13 @@ internal sealed partial class NeowEffectProjectionEngine
             ? projection.Warnings[0].Code
             : PredictionWarningCode.EffectAuthorityIncomplete;
         evidence = Evidence(relicKey, "bones-continuation-unclassified-product-impact");
+        bool consumesRewards = UsesCapsuleBag(relicKey) ||
+            !VanillaRelicRewardEffects.TryGet(_profileId, relicKey, out var effect, _rngSemantics) ||
+            (effect.OnObtainCapabilities & RelicOnObtainRewardEffects.ConsumesRewardsRng) != 0;
         return EffectDependencyImpact.ConservativeUnknownImmediateHook(warning, evidence) with
         {
+            RewardsRng = consumesRewards ? BonesContinuationDomainState.Unknown(warning, evidence) :
+                BonesContinuationDomainState.Exact(evidence),
             NonCombatGenerationRng = UsesNonCombatGeneration ? BonesContinuationDomainState.Unknown(warning, evidence) : null
         };
     }
@@ -1357,11 +1379,7 @@ internal sealed partial class NeowEffectProjectionEngine
             {
                 $"silken-tress:{state.HasSilkenTress}:{state.SilkenTressConsumed}",
                 state.Deck is null ? "deck:missing" : deckFingerprint,
-                state.RelicBag is null
-                    ? "bag:missing"
-                    : string.Join("|", state.RelicBag
-                        .OrderBy(relic => relic.BagOrder)
-                        .Select(relic => relic.RelicKey.Serialized + ":" + relic.BagOrder))
+                state.RelicBagDescriptor
             });
 
     // General branch consumers have no terminal-state snapshot to reuse.

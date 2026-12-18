@@ -30,7 +30,8 @@ internal sealed record PredictorOperationRestRewardsScene(PredictorOperationRest
 
 internal sealed partial class PredictorRun
 {
-    private ImmutableArray<long> _operationNewLeafCandidates;
+    private ImmutableArray<long> _operationTransformCandidates;
+    private bool _merchantTransform;
     private PredictorObtainCompletion? _operationBoundDeckObtain;
     private int _operationDeckMinimum, _operationDeckMaximum;
     private bool _operationDeckCancelable;
@@ -102,7 +103,8 @@ internal sealed partial class PredictorRun
         return selection;
     }
 
-    internal bool OperationChoiceCancelable => Phase == PredictorPhase.RewardRemoveCards && _operationRewardRemoval is { } removal && _rewardRemovalId == removal.RewardId
+    internal bool OperationChoiceCancelable => Phase == PredictorPhase.TransformCards ? _merchantTransform :
+        Phase == PredictorPhase.RewardRemoveCards && _operationRewardRemoval is { } removal && _rewardRemovalId == removal.RewardId
         ? removal.Cancelable : Phase == PredictorPhase.Shop && _shopRemovalEntry != null && !_operationShopRemovalCandidates.IsDefault
         ? _operationShopRemovalCancelable : Phase == PredictorPhase.ObtainDeckCards && _operationBoundDeckObtain != null &&
         _operationBoundDeckObtain == _obtainDeckPending ? _operationDeckCancelable :
@@ -121,11 +123,11 @@ internal sealed partial class PredictorRun
 
     private ImmutableArray<long> OperationTransformCandidates()
     {
-        if (Phase == PredictorPhase.TransformCards && !_operationNewLeafCandidates.IsDefault)
-            return _operationNewLeafCandidates;
+        if (Phase == PredictorPhase.TransformCards && !_operationTransformCandidates.IsDefault)
+            return _operationTransformCandidates;
         // A future BeginNewLeaf asks before entering TransformCards. Its
         // candidate set belongs to that new operation, not an imported picker.
-        _operationNewLeafCandidates = default;
+        _operationTransformCandidates = default;
         return PredictorCardChanges.TransformCandidates(Context, Working);
     }
 
@@ -211,7 +213,7 @@ internal sealed partial class PredictorRun
             case PredictorOperationObtainChildKind.NewLeaf:
                 _newLeafObtain = completion;
                 _parentReward = scene.Destination == PredictorObtainReturn.Reward ? scene.SourceId : null;
-                _operationNewLeafCandidates = scene.NewLeafCandidates;
+                _operationTransformCandidates = scene.NewLeafCandidates;
                 Phase = PredictorPhase.TransformCards;
                 break;
             case PredictorOperationObtainChildKind.ChooseCard:

@@ -10,11 +10,12 @@ namespace RolltheSpire2.Ui.Pages.Search.Editors;
 
 internal sealed partial class NeowSearchEditor
 {
-    private const float ResultObjectWidth = WorkspaceResultTile.TileWidth, ResultObjectHeight = WorkspaceResultTile.CompactHeight;
+    private float ResultObjectWidth => _language == "en" ? 152 : WorkspaceResultTile.TileWidth;
+    private const float ResultObjectHeight = WorkspaceResultTile.CompactHeight;
 
     private void ResultContents(Control tile, ModelKey value, NeowStructuredOutputKind kind)
     {
-        SearchTooltip.Set(tile, NameOf(value));
+        UiTooltip.BindItem(tile, value, Kind(value), NameOf(value));
         var name = Text(tile, NameOf(value), 44, 8, ResultObjectWidth - 50, 14);
         name.Size = new(ResultObjectWidth - 50, 48);
         name.AutowrapMode = TextServer.AutowrapMode.WordSmart;

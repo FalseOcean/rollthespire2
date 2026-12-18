@@ -70,8 +70,8 @@ public static class SearchPreparationCompiler
 
         string? contextIssue = ValidateContext(compiled);
         if (contextIssue is not null) return Reject(SearchDisposition.Unknown, contextIssue);
-        if (CustomRunPredicates.Unsupported(compiled.NormalizedQuery.CustomRun) is { } unsupported)
-            return Reject(SearchDisposition.Unsupported, unsupported);
+        if (CustomRunPredicates.Admission(compiled) is { } rejection)
+            return Reject(rejection.Disposition, rejection.FailureCode);
         if (CustomRunPredicates.Conflict(compiled) is { } conflict) return Reject(SearchDisposition.NoMatch, conflict);
 
         if (context.Party is not null)
@@ -131,7 +131,9 @@ public static class SearchPreparationCompiler
 
         ExactSearchEvaluationProjection evaluation = projection.Evaluation;
         CompatibilityDomainMask requiredDomains = RequiredCompatibilityDomains(evaluation);
-        if (compiled.NormalizedQuery.MerchantRelicConditions.Count > 0) requiredDomains |= CompatibilityDomainMask.RelicSequence;
+        if (compiled.NormalizedQuery.MerchantRelicConditions.Count > 0 ||
+            compiled.NormalizedQuery.Players.Any(p => p.Conditions.MerchantRelicConditions.Count > 0))
+            requiredDomains |= CompatibilityDomainMask.RelicSequence;
         if (compatibility.Blocks(requiredDomains))
             return Reject(SearchDisposition.Unknown,
                 $"CompatibilityDomainFailClosed:required={requiredDomains};blocked={compatibility.BlockedDomains};evidence={compatibility.EvidenceCode}");

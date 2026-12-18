@@ -566,7 +566,7 @@ internal sealed partial class NeowOperationOverlay : Control
             {
                 var row = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
                 row.AddThemeConstantOverride("separation", 7);
-                row.AddChild(Text(action));
+                row.AddChild(SummaryText(action));
                 var identity = Identity(key, NameOf(key), 24);
                 foreach (var label in identity.GetChildren().OfType<Label>())
                     label.CustomMinimumSize = new(Math.Min(260, label.CustomMinimumSize.X), 0);
@@ -577,25 +577,30 @@ internal sealed partial class NeowOperationOverlay : Control
         }
         var line = new HFlowContainer { MouseFilter = MouseFilterEnum.Ignore };
         line.AddThemeConstantOverride("h_separation", 7); line.AddThemeConstantOverride("v_separation", 2);
-        line.AddChild(Text(action));
+        line.AddChild(SummaryText(action));
         foreach (var key in models) line.AddChild(Identity(key, NameOf(key), 24));
         block.AddChild(line);
     }
 
-    private static float NaturalWidth(Control control, int wrapWidth = 318)
+    private static float NaturalWidth(Control control, int wrapWidth = 318, bool summed = false)
     {
         if (control is Label label)
         {
+            bool wraps = label.AutowrapMode != TextServer.AutowrapMode.Off && label.CustomMinimumSize.X == 0;
+            // The summary is already at least 318 + 42 wide (or viewport
+            // limited). Shaping a long premise to clamp it to 318 cannot
+            // increase that width. A horizontal row still needs each term.
+            if (wraps && !summed && wrapWidth <= 318) return 0;
             float width = label.Text.Split('\n').Select(line => label.GetThemeFont("font")
                 .GetStringSize(line, fontSize: label.GetThemeFontSize("font_size")).X).DefaultIfEmpty().Max();
             // Explanations and card-name lists already wrap. They should grow
             // vertically, not force every otherwise compact panel to 620px.
-            return label.AutowrapMode != TextServer.AutowrapMode.Off && label.CustomMinimumSize.X == 0
-                ? Math.Min(wrapWidth, width) : width;
+            return wraps ? Math.Min(wrapWidth, width) : width;
         }
         var children = control.GetChildren().OfType<Control>().ToArray();
-        var widths = children.Select(child => NaturalWidth(child, wrapWidth));
-        if (control is HBoxContainer or HFlowContainer) return widths.Sum() + Math.Max(0, children.Length - 1) * 9;
+        bool row = control is HBoxContainer or HFlowContainer;
+        var widths = children.Select(child => NaturalWidth(child, wrapWidth, summed || row));
+        if (row) return widths.Sum() + Math.Max(0, children.Length - 1) * 9;
         return Math.Max(control.CustomMinimumSize.X, widths.DefaultIfEmpty().Max());
     }
 
@@ -607,7 +612,7 @@ internal sealed partial class NeowOperationOverlay : Control
             preview.Branches.SelectMany(branch => branch.Sections).Any(section =>
                 OperationDisplayPolicy.Resolve(preview, section).Text != OperationTextMode.None)));
 
-    private static void AddOutcomeNotices(VBoxContainer target, OperationPreview preview)
+    private void AddOutcomeNotices(VBoxContainer target, OperationPreview preview)
     {
         foreach (string notice in DisplayNotices(preview).Select(notice => preview.NoticesAreLocalized ? notice : NoticeText(notice))
             .Where(s => s.Length > 0).Distinct()) target.AddChild(WrappedText(notice));
@@ -666,10 +671,11 @@ internal sealed partial class NeowOperationOverlay : Control
         }
         if (notice == "BridgeAlternativeRemovalProposals") return UiText.Get("operation.notice.bridgeRemovalProposals");
         if (notice.Contains(':') && notice.All(c => c < 128)) return PendingText(notice);
-        return LocalizedBilingual(notice);
+        return LegacyBilingualLabel(notice);
     }
 
-    private static string LocalizedBilingual(string value)
+    // Compatibility with old external labels carrying two literal alternatives. New labels use keys.
+    private static string LegacyBilingualLabel(string value)
     {
         int divider = value.IndexOf(" / ", StringComparison.Ordinal);
         return divider < 0 ? value : UiText.LanguageCode == "zh" ? value[..divider] : value[(divider + 3)..];
@@ -677,6 +683,10 @@ internal sealed partial class NeowOperationOverlay : Control
 
     private static string LocalizedLabel(ModelKey source, string? value)
     {
+        if (value?.StartsWith("HextechRestore:", StringComparison.Ordinal) == true)
+            return UiText.Format("operation.hextech.restore", value["HextechRestore:".Length..]);
+        if (value?.StartsWith("HextechUnchanged:", StringComparison.Ordinal) == true)
+            return UiText.Format("operation.hextech.unchanged", value["HextechUnchanged:".Length..]);
         if (value?.StartsWith("KaleidoscopeGroup:", StringComparison.Ordinal) == true &&
             int.TryParse(value.AsSpan("KaleidoscopeGroup:".Length), out int group))
             return UiText.Format("operation.group", group);
@@ -739,7 +749,7 @@ internal sealed partial class NeowOperationOverlay : Control
         if (value == "EventCombatDamageTaken") return UiText.Get("operation.damage.taken");
         if (int.TryParse(value, out int step)) return UiText.Format("operation.step", step);
         if (value == "EventTransformTargets") return UiText.Get("operation.selected.original.cards");
-        if (value.Contains(" / ", StringComparison.Ordinal)) return LocalizedBilingual(value);
+        if (value.Contains(" / ", StringComparison.Ordinal)) return LegacyBilingualLabel(value);
         if (value.All(c => char.IsUpper(c) || c is '_' or '/' || char.IsDigit(c)))
         {
             var table = LocManager.Instance?.GetTable("events");

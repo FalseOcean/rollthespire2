@@ -17,10 +17,9 @@ internal sealed partial class WorkspaceShell
     private string _pageTextContext = "";
     private Action? _pendingPageNavigation;
     private Workspace _preparationReturn;
-    private int _preparationCategoryReturn;
     private PanelContainer? _pagePreparationNotice;
     private Label? _pagePreparationLabel;
-    private bool _preparingSettingsCategory, _pageNavigationApplied, _buildingPageView;
+    private bool _pageNavigationApplied, _buildingPageView;
     private Action? _pageLayoutPreDraw, _pageLayoutPostDraw;
     private ulong _lastPageBuildFrame = ulong.MaxValue;
     private long _pageNavigationVersion;
@@ -41,28 +40,17 @@ internal sealed partial class WorkspaceShell
         if (_applyingPreparedPage) return false;
         CancelPageNavigation();
         RefreshPageTextContext();
-        int page = workspace switch { Workspace.Settings => _settingsCategory, Workspace.Feedback => 4, _ => -1 };
+        int page = workspace switch { Workspace.Settings => 0, Workspace.Feedback => 4, _ => -1 };
         return page >= 0 && !_presentedPageViews.Contains(page) && DeferPage(page, workspace, navigate);
     }
 
-    private bool DeferSettingsCategory(int index)
-    {
-        if (_applyingPreparedPage) return false;
-        CancelPageNavigation();
-        RefreshPageTextContext();
-        return !_presentedPageViews.Contains(index) &&
-            DeferPage(index, Workspace.Settings, () => SelectSettingsCategory(index), category: true);
-    }
-
-    private bool DeferPage(int page, Workspace workspace, Action navigate, bool category = false)
+    private bool DeferPage(int page, Workspace workspace, Action navigate)
     {
         // Explicit pre-tree construction has no frame pump. Player navigation
         // reaches this pipeline after tree attachment.
         if (!IsInsideTree()) return false;
         RefreshPageTextContext();
         _preparationReturn = _workspace;
-        _preparationCategoryReturn = _settingsCategory;
-        _preparingSettingsCategory = category;
         _requestedPage = page;
         _notesPage?.SetPresentationActive(false);
         _pendingPageNavigation = navigate;
@@ -91,14 +79,7 @@ internal sealed partial class WorkspaceShell
         var text = JsonUiTextProvider.CreateUi13(_languageCode);
         _pagePreparationLabel!.Text = _pageBuildFailures.ContainsKey(_requestedPage)
             ? text.Get("shell.page_failed") : text.Get("shell.preparing_page");
-        if (_preparingSettingsCategory && _settingsPage is not null)
-        {
-            _pagePreparationNotice.SetAnchorsAndOffsetsPreset(LayoutPreset.TopLeft);
-            Transform2D transform = _content.GetGlobalTransformWithCanvas().AffineInverse() * _settingsPages.GetGlobalTransformWithCanvas();
-            _pagePreparationNotice.Position = transform.Origin;
-            _pagePreparationNotice.Size = _settingsPages.Size * transform.Scale;
-        }
-        else _pagePreparationNotice.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        _pagePreparationNotice.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         _content.MoveChild(_pagePreparationNotice, _content.GetChildCount() - 1);
         _pagePreparationNotice.Show();
         _pagePreparationNotice.GrabFocus();
@@ -119,16 +100,10 @@ internal sealed partial class WorkspaceShell
             _applyingPreparedPage = true;
             try
             {
-                if (_preparingSettingsCategory && _builtPageViews.Contains(_preparationCategoryReturn))
-                    SelectSettingsCategory(_preparationCategoryReturn);
                 SelectTask(_preparationReturn);
             }
             finally { _applyingPreparedPage = false; }
         }
-        if (_preparingSettingsCategory)
-            for (int i = 0; i < _settingsCategories.Count; i++)
-                _settingsCategories[i].Button.SetPressedNoSignal(i == _settingsCategory);
-        _preparingSettingsCategory = false;
     }
 
     private void StopPagePreparation(bool retire = false)
@@ -210,7 +185,6 @@ internal sealed partial class WorkspaceShell
         {
             _settingsText = JsonUiTextProvider.CreateUi13(_languageCode);
             if (_settingsPage is null) { BuildSettings(); yield return null; }
-            foreach (var step in BuildSettingsCategory(page)) yield return step;
         }
         else foreach (var step in BuildFeedback()) yield return step;
     }
@@ -306,8 +280,7 @@ internal sealed partial class WorkspaceShell
             _requestedPage = -1;
             _pageNavigationApplied = false;
             DeferIdlePagePreparation();
-            if (_workspace == Workspace.Settings) _settingsCategories[_settingsCategory].Button.GrabFocus();
-            _preparingSettingsCategory = false;
+            if (_workspace == Workspace.Settings) _settingsBack.GrabFocus();
         };
         // Register at admission, before an awaiting caller can subscribe to the
         // same boundary. Completion is not delayed by that observer's ordering.
@@ -325,7 +298,7 @@ internal sealed partial class WorkspaceShell
             // the global frame delta that also contains this shell's startup.
             if (!IsCurrentPageReady) { DeferIdlePagePreparation(); return; }
             if (System.Diagnostics.Stopwatch.GetElapsedTime(_pagePreparationIdleAt).TotalSeconds < 1) return;
-            int next = new[] { 0, 4, 1, 2, 3 }.FirstOrDefault(x => _builtPageViews.Contains(x) && !_preparedPageText.Contains(x), -1);
+            int next = new[] { 0, 4 }.FirstOrDefault(x => _builtPageViews.Contains(x) && !_preparedPageText.Contains(x), -1);
             if (next >= 0) AdvancePageText(next);
             return;
         }

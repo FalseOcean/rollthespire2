@@ -316,11 +316,14 @@ internal static partial class UiSurfaceChecks
             string colorlessOption = "pool:" + new ModelKey(strictColorless.Id.Category, strictColorless.Id.Entry).Serialized;
             var expectedPools = ModelDb.AllCharacters.Select(character => "character:" + new ModelKey(character.Id.Category, character.Id.Entry).Serialized)
                 .Append(colorlessOption).Prepend("").ToArray();
-            // A native English title may legitimately equal its model token
-            // (FTL/TURBO). The current name policy then displays the full ID;
-            // that visible fallback is distinct from the blank-grid regression.
-            string ExpectedCardName(ModelKey key) => RolltheSpire2.Presentation.ContentNames.GameContentNameResolutionPolicy
-                .PreferRuntimeLocalizedName(key, actualCards[key].Title);
+            string ExpectedCardName(ModelKey key)
+            {
+                var card = actualCards[key];
+                // The game's localized titles include FTL and TURBO verbatim.
+                return card.TitleLocString.Exists() ? card.Title :
+                    RolltheSpire2.Presentation.ContentNames.GameContentNameResolutionPolicy
+                        .PreferRuntimeLocalizedName(key, card.Title);
+            }
             var poolMembers = ModelDb.AllCharacters.ToDictionary(
                 character => "character:" + new ModelKey(character.Id.Category, character.Id.Entry).Serialized,
                 character => new HashSet<ModelKey>(character.CardPool.AllCards.Concat(character.StartingDeck).Select(CardKey), ModelKeyComparer.Instance),

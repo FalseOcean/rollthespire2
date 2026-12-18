@@ -53,6 +53,9 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         string DiagnosticCode)
     {
         public int? InitialRelicShuffleCount { get; init; }
+        public int? ObservedPersonalRelicBucketCount { get; init; }
+        public bool? StartedWithNeow { get; init; }
+        public int? KnownActCount { get; init; }
         public IReadOnlyList<int>? SharedAncientReferenceIds { get; init; }
         public Beta109AncientRuleObservation? AncientRules { get; init; }
     }
@@ -112,8 +115,12 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         bool multiplayerExact = modeResolution.IsExact;
         string multiplayerEvidence = modeResolution.EvidenceCode;
         (bool testModeIsOff, bool testModeExact) = CaptureBeta109TestMode(assembly);
-        IReadOnlyList<Beta109ActSourceGroup> sourceGroups = CaptureBeta109ActSourceGroups(modelDb);
-        (HashSet<ModelKey> discoveredActs, bool discoveredExact) = explicitDiscoveredActs == null
+        var patchedMethods = WorldRoomPatchObservation.ActiveTargets();
+        var things = ThingsWorldObservation.Capture(patchedMethods);
+        bool selectorControlled = WorldRoomPatchObservation.SelectorControlled(patchedMethods);
+        IReadOnlyList<Beta109ActSourceGroup> sourceGroups = CaptureBeta109ActSourceGroups(modelDb, patchedMethods);
+        (HashSet<ModelKey> discoveredActs, bool discoveredExact) = isMultiplayer || !testModeIsOff
+            ? ([], true) : explicitDiscoveredActs == null
             ? CaptureBeta109DiscoveredActs(assembly)
             : CaptureDeclaredDiscoveredActs(explicitDiscoveredActs, sourceGroups);
         bool sourceGroupsExact = sourceGroups.Count > 0 && sourceGroups.All(group => group.SourceOrderExact);
@@ -126,38 +133,40 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             {
                 object model = group.Models[ordinal];
                 bool keyExact = TryModelKey(model, out ModelKey actKey);
-                int? directIndex = TryReadInt(model, "Index", "ActIndex");
-                bool? isDefault = TryReadBool(model, "IsDefault", "Default");
-                (bool isUnlocked, bool unlockPredicateExact) = TryInvokeOfficialBooleanPredicate(
-                    model,
-                    "IsUnlocked",
-                    unlockState);
+                var type = model.GetType();
+                var unlockedMethod = type.GetMethod("IsUnlocked", [typeof(MegaCrit.Sts2.Core.Unlocks.UnlockState)]);
                 bool discovered = keyExact && discoveredActs.Contains(actKey);
-                bool predicateExact = keyExact &&
-                                      directIndex.HasValue &&
-                                      directIndex.Value == group.SourceActIndex &&
-                                      isDefault.HasValue &&
-                                      unlockPredicateExact &&
-                                      discoveredExact &&
-                                      multiplayerExact &&
-                                      testModeExact;
+                // GetRandomList consumes outer grouping and inner order as-is.
+                // Index is not queried, and IsDefault cannot change the answer
+                // for an already discovered candidate.
+                bool needDefault = !isMultiplayer && testModeIsOff && !discovered;
+                var defaultProperty = type.GetProperty("IsDefault");
+                bool? isDefault = WorldRoomPatchObservation.Trusted(defaultProperty, patchedMethods)
+                    ? TryReadBool(model, "IsDefault") : needDefault
+                        ? WorldRoomPatchObservation.Literal(defaultProperty?.GetMethod, patchedMethods) : null;
+                (bool isUnlocked, bool unlockPredicateExact) = WorldRoomPatchObservation.Trusted(unlockedMethod, patchedMethods)
+                    ? TryInvokeOfficialBooleanPredicate(model, unlockedMethod, unlockState)
+                    : WorldRoomPatchObservation.Literal(unlockedMethod, patchedMethods) is { } literal
+                        ? (literal, true) : (false, false);
+                bool needsDiscovery = isUnlocked && needDefault;
+                bool predicateExact = keyExact && unlockPredicateExact &&
+                                      (!needsDiscovery || isDefault == true || isDefault == false && discoveredExact) &&
+                                      multiplayerExact && testModeExact;
                 bool deterministic = predicateExact &&
                                      isUnlocked &&
-                                     !isDefault!.Value &&
+                                     isDefault == false &&
                                      !isMultiplayer &&
                                      !discovered &&
                                      testModeIsOff;
                 var candidateIssues = new List<string>();
                 if (!keyExact) candidateIssues.Add("MissingActKey");
-                if (!directIndex.HasValue || directIndex.Value != group.SourceActIndex)
-                    candidateIssues.Add("MissingOrMismatchedActIndex");
-                if (!isDefault.HasValue) candidateIssues.Add("MissingActIsDefault");
+                if (needsDiscovery && !isDefault.HasValue) candidateIssues.Add("MissingActIsDefault");
                 if (!unlockPredicateExact) candidateIssues.Add("MissingActUnlockPredicate");
-                if (!discoveredExact) candidateIssues.Add("MissingDiscoveredActs");
+                if (needsDiscovery && isDefault == false && !discoveredExact) candidateIssues.Add("MissingDiscoveredActs");
                 if (!multiplayerExact) candidateIssues.Add(multiplayerEvidence);
                 if (!testModeExact) candidateIssues.Add("MissingTestMode");
                 candidates.Add(new Beta109ActSelectionCandidateSnapshot(
-                    SourceActIndex: directIndex ?? group.SourceActIndex,
+                    SourceActIndex: group.SourceActIndex,
                     CandidateOrdinal: ordinal,
                     ActKey: actKey,
                     IsDefault: isDefault ?? false,
@@ -171,38 +180,24 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                         : string.Join("+", candidateIssues)));
             }
 
-            Beta109ActSelectionCandidateSnapshot? deterministicFirst = candidates
-                .FirstOrDefault(candidate => candidate.DeterministicFirstEligible);
-            IReadOnlyList<ModelKey> eligible;
-            Beta109ActSelectionMode mode;
-            if (deterministicFirst is not null)
+            var selection = DescribeActGroup(group.ActNumber, candidates, group.SourceOrderExact,
+                selectorControlled, isMultiplayer || !testModeIsOff, group.ActNumber == sourceGroups.Count);
+            if (things != null && group.Models.FirstOrDefault(m => things.IsAct(m.GetType())) is { } extra &&
+                TryModelKey(extra, out var forced))
             {
-                eligible = new[] { deterministicFirst.ActKey };
-                mode = Beta109ActSelectionMode.DeterministicFirst;
+                try
+                {
+                    if (things.Forced(group.ActNumber, isMultiplayer))
+                        selection = selection with { Replacement = forced };
+                }
+                catch (Exception ex)
+                {
+                    RecordCaptureFailure(ex, "Things.ActSelection");
+                    selection = selection with { EligibilityAndOrderExact = false };
+                }
             }
-            else
-            {
-                eligible = candidates
-                    .Where(candidate => candidate.IsUnlocked)
-                    .Select(candidate => candidate.ActKey)
-                    .Where(key => key.IsValid)
-                    .ToArray();
-                mode = eligible.Count > 0
-                    ? Beta109ActSelectionMode.RandomNextItem
-                    : Beta109ActSelectionMode.Unsupported;
-            }
+            selectionGroups.Add(selection);
 
-            bool groupExact = group.SourceOrderExact &&
-                              candidates.Count == group.Models.Count &&
-                              candidates.All(candidate => candidate.PredicateExact) &&
-                              eligible.Count > 0 &&
-                              mode != Beta109ActSelectionMode.Unsupported;
-            selectionGroups.Add(new Beta109ActSelectionGroupSnapshot(
-                group.ActNumber,
-                eligible,
-                groupExact,
-                mode,
-                candidates));
         }
 
         await schedule.Checkpoint("WorldCharacters").ConfigureAwait(false);
@@ -265,12 +260,14 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             assembly,
             unlockState,
             sharedEventsRawCapture);
+        var progress = (unlockState as MegaCrit.Sts2.Core.Unlocks.UnlockState)?.ToSerializable();
+        var seen = progress?.EncountersSeen.Select(id => new ModelKey(id.Category, id.Entry)).ToHashSet();
         var orderedActs = await ObserveBeta109ActGenerationSnapshots(
             sourceGroups,
             unlockState,
             isMultiplayer,
             modeFactsExact,
-            eventAuthority, schedule).ConfigureAwait(false);
+            eventAuthority, seen, patchedMethods, things, schedule).ConfigureAwait(false);
         bool eventCatalogExact = eventAuthority.HasExactFilteringAuthority &&
                                  orderedActs.Count > 0 &&
                                  orderedActs.All(act => act.EventRngConsumptionExact);
@@ -321,13 +318,18 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             sharedRelics.ObservedRarities is { } sharedRarities && characterRelics.ObservedRarities is { } characterRarities
             ? sharedRarities.Count + sharedRarities.Union(characterRarities).Count(Beta109RelicBagInitializer.IsPlayerGrabBagRarity)
             : null;
-        var patchedMethods = HarmonyLib.Harmony.GetAllPatchedMethods().ToHashSet();
         eventAuthority = eventAuthority with
         {
             LockedEventsAfterShuffle = WorldRoomPatchObservation.CaptureLockedEvents(patchedMethods,
                 unlockState as MegaCrit.Sts2.Core.Unlocks.UnlockState,
                 orderedActs.SelectMany(act => act.OrderedEligibleEvents).ToHashSet())
         };
+        if (things != null)
+            eventAuthority = eventAuthority with
+            {
+                ThingsRemovedEvents = things.RemovedAfterShuffle(orderedActs, 2, isMultiplayer, eventAuthority.LockedEventsAfterShuffle),
+                JourneyRemovedEvents = things.RemovedAfterShuffle(orderedActs, 3, isMultiplayer, eventAuthority.LockedEventsAfterShuffle)
+            };
         bool relicInitializationExact = playerRelicPoolCompositionExact &&
                                         relicRarityAuthorityExact &&
                                         relicBucketOrderExact;
@@ -346,25 +348,25 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         });
 
         bool actsExact = orderedActs.Count > 0 && orderedActs.All(act => act.HasExactGenerationInputs);
-        bool actSelectionExact = sourceGroupsExact &&
+        bool knownCount = !selectorControlled && sourceGroupsExact &&
                                  unlockStateExact &&
-                                 discoveredExact &&
                                  multiplayerExact &&
                                  testModeExact &&
                                  act1OverrideExact &&
                                  lobbyPlayersExact &&
-                                 selectionGroups.Count > 0 &&
-                                 selectionGroups.All(group => group.EligibilityAndOrderExact);
+                                 selectionGroups.Count > 0;
+        bool actSelectionExact = knownCount && selectionGroups.All(group => group.EligibilityAndOrderExact);
         // World unlock authority is intentionally independent from relic-bag
         // initialization. A missing relic rarity or pool order must not be reported
         // as MissingUnlockAuthority and must not contaminate otherwise exact Act,
         // Event, or Ancient unlock facts.
-        bool unlockFactsExact = unlockStateExact && actSelectionExact;
+        bool unlockFactsExact = unlockStateExact && knownCount;
         var issues = new List<string>();
+        if (selectorControlled) issues.Add("ActSelectionControlUnknown");
         if (sourceGroups.Count == 0) issues.Add("MissingActCatalog");
         else if (!sourceGroupsExact) issues.Add("MissingActsByIndexOrder");
         if (!unlockStateExact) issues.Add("MissingUnlockState");
-        if (!discoveredExact) issues.Add("MissingDiscoveredActs");
+        if (!discoveredExact && !actSelectionExact) issues.Add("MissingDiscoveredActs");
         if (!multiplayerExact) issues.Add(multiplayerEvidence);
         if (!testModeExact) issues.Add("MissingTestMode");
         if (!act1OverrideExact) issues.Add("MissingAct1Override");
@@ -382,7 +384,8 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         }
         if (!actSelectionExact && issues.Count == 0) issues.Add("ActSelectionAuthorityIncomplete");
         if (!modeFactsExact) issues.Add("ModeFactsIncomplete");
-        issues.Add("MissingTutorialBossOverrideAuthority");
+        bool discoveryKnown = testModeExact && (!testModeIsOff || orderedActs.All(a => a.BossDiscovery?.Order is not null));
+        if (!discoveryKnown) issues.Add("MissingTutorialBossOverrideAuthority");
         if (!actsExact) issues.Add(DetermineBeta109ActCatalogIssue(orderedActs));
         if (!eventAuthority.SharedRawOrderExact) issues.Add("MissingSharedEventCatalog");
         if (!eventAuthority.RequiredEpochMembershipExact) issues.Add("MissingEventEpochMembership");
@@ -408,8 +411,8 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             IsMultiplayerExact: multiplayerExact,
             TestModeIsOff: testModeIsOff,
             TestModeFactExact: testModeExact,
-            TutorialBossOverrideWillApply: false,
-            TutorialBossOverrideAuthorityExact: false,
+            TutorialBossOverrideWillApply: testModeIsOff && orderedActs.Any(a => a.BossDiscovery?.Replacement != null),
+            TutorialBossOverrideAuthorityExact: discoveryKnown,
             Act1OverrideRaw: normalizedOverride,
             Act1OverrideResolvedKey: overrideKey,
             Act1OverrideExact: act1OverrideExact,
@@ -450,79 +453,64 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                 : string.Join("|", issues.Distinct(StringComparer.Ordinal)))
         {
             InitialRelicShuffleCount = initialRelicShuffleCount,
+            ObservedPersonalRelicBucketCount = multiplayerExact && isMultiplayer && characterAuthorityExact &&
+                sharedRelics.ObservedRarities is { } personalShared && characterRelics.ObservedRarities is { } own
+                ? personalShared.Union(own).Count(Beta109RelicBagInitializer.IsPlayerGrabBagRarity) : null,
+            StartedWithNeow = progress?.UnlockedEpochs.Contains("NEOW_EPOCH"),
+            KnownActCount = knownCount && !actSelectionExact ? selectionGroups.Count : null,
             SharedAncientReferenceIds = unlockedSharedAncientsCapture.ReferenceIds,
             AncientRules = ObserveAncientRules(modelDb, unlockedSharedAncientsCapture.UnknownAncientGenerators)
         };
     }
 
-    private static IReadOnlyList<Beta109ActSourceGroup> CaptureBeta109ActSourceGroups(Type modelDb)
+    internal static Beta109ActSelectionGroupSnapshot DescribeActGroup(int act,
+        IReadOnlyList<Beta109ActSelectionCandidateSnapshot> candidates, bool ordered,
+        bool selectorControlled, bool skipsDiscovery, bool finalGroup)
     {
-        // ActModel.GetRandomList consumes ModelDb.ActsByIndex directly. Reading the
-        // flat Acts catalog and regrouping it is not equivalent authority: it can
-        // lose the exact inner-list order and, on some runtime builds, the flat
-        // property is not exposed under the reflected alias at all.
-        object? actsByIndex = ReadStaticMemberWorld(modelDb, "ActsByIndex");
-        if (actsByIndex is not null)
+        var forced = candidates.FirstOrDefault(c => c.DeterministicFirstEligible);
+        bool exact = ordered && !selectorControlled &&
+            candidates.Take((forced?.CandidateOrdinal ?? candidates.Count) + 1).All(c => c.PredicateExact);
+        ModelKey[] eligible = forced is not null ? [forced.ActKey] :
+            candidates.Where(c => c.IsUnlocked && c.ActKey.IsValid).Select(c => c.ActKey).ToArray();
+        var mode = forced is not null ? Beta109ActSelectionMode.DeterministicFirst :
+            Beta109ActSelectionMode.RandomNextItem;
+        if (!exact && ordered && !selectorControlled)
         {
-            var captured = new List<(int SourceIndex, int OuterOrdinal, IReadOnlyList<object> Models, bool Exact)>();
-            int outerOrdinal = 0;
+            // If this group has one possible member, a successful native run
+            // necessarily selected it. Do not turn this into an unlock fact.
+            // For later groups the draw count must also be established.
+            var possible = candidates.Where(c => !c.PredicateExact || c.IsUnlocked).Take(2).ToArray();
+            if (possible is [{ ActKey.IsValid: true } only] &&
+                (finalGroup || skipsDiscovery || only.DiscoveredInSingleplayer || only.IsDefault))
+            {
+                eligible = [only.ActKey];
+                mode = skipsDiscovery || only.DiscoveredInSingleplayer || only.IsDefault
+                    ? Beta109ActSelectionMode.RandomNextItem : Beta109ActSelectionMode.DeterministicFirst;
+                exact = true;
+            }
+        }
+        return new(act, eligible, exact && eligible.Length != 0,
+            selectorControlled || eligible.Length == 0 ? Beta109ActSelectionMode.Unsupported : mode, candidates);
+    }
+
+    private static IReadOnlyList<Beta109ActSourceGroup> CaptureBeta109ActSourceGroups(Type modelDb,
+        IReadOnlySet<MethodBase> patched)
+    {
+        bool NativeIndex(object model) => model.GetType().Assembly == modelDb.Assembly &&
+            !WorldRoomPatchObservation.Intercepts(model.GetType(), patched, "get_Index");
+        // ActModel.GetRandomList indexes the outer list directly. Sorting the
+        // groups again by a virtual Act.Index can reorder a composed catalog
+        // and is unnecessary, even when a later Act is entirely unfamiliar.
+        if (ReadStaticMemberWorld(modelDb, "ActsByIndex") is { } actsByIndex)
+        {
+            var captured = new List<Beta109ActSourceGroup>();
             foreach (object item in Enumerate(actsByIndex))
             {
-                object? value = item;
-                int sourceIndex = int.MinValue;
-                if (TryReadKeyValueWorld(item, out int keyedIndex, out object? keyedValue))
-                {
-                    sourceIndex = keyedIndex;
-                    value = keyedValue;
-                }
-
+                object? value = TryReadKeyValueWorld(item, out _, out object? keyedValue) ? keyedValue : item;
                 List<object> models = Enumerate(value).ToList();
-                if (models.Count == 0)
-                {
-                    outerOrdinal++;
-                    continue;
-                }
-
-                int? modelIndex = null;
-                bool exact = true;
-                foreach (object model in models)
-                {
-                    int? candidateIndex = TryReadInt(model, "Index", "ActIndex");
-                    bool candidateExact = candidateIndex.HasValue &&
-                                          TryModelKey(model, out _);
-                    exact &= candidateExact;
-                    if (!candidateIndex.HasValue) continue;
-                    if (!modelIndex.HasValue) modelIndex = candidateIndex.Value;
-                    else if (modelIndex.Value != candidateIndex.Value) exact = false;
-                }
-
-                if (sourceIndex == int.MinValue)
-                {
-                    sourceIndex = modelIndex ?? outerOrdinal;
-                }
-                else if (modelIndex.HasValue && modelIndex.Value != sourceIndex)
-                {
-                    exact = false;
-                }
-
-                captured.Add((sourceIndex, outerOrdinal, models, exact));
-                outerOrdinal++;
+                captured.Add(new(captured.Count, captured.Count + 1, models, models.Count != 0));
             }
-
-            if (captured.Count > 0)
-            {
-                int minIndex = captured.Min(group => group.SourceIndex);
-                bool zeroBased = minIndex == 0;
-                return captured
-                    .OrderBy(group => group.SourceIndex)
-                    .ThenBy(group => group.OuterOrdinal)
-                    .Select(group => new Beta109ActSourceGroup(
-                        SourceActIndex: group.SourceIndex,
-                        ActNumber: zeroBased ? group.SourceIndex + 1 : group.SourceIndex,
-                        Models: group.Models,
-                        SourceOrderExact: group.Exact))
-                    .ToArray();
-            }
+            if (captured.Count > 0) return captured;
         }
 
         // A flat catalog remains useful for diagnostics, but it is deliberately
@@ -539,6 +527,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         var indexed = new List<(object Model, int Index)>();
         foreach (object model in orderedActs)
         {
+            if (!NativeIndex(model)) return [];
             int? index = TryReadInt(model, "Index", "ActIndex");
             if (!index.HasValue || !TryModelKey(model, out _))
             {
@@ -565,7 +554,8 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         object? unlockState,
         bool isMultiplayer,
         bool modeFactsExact,
-        Beta109EventCatalogAuthoritySnapshot eventAuthority, NativeObservationSchedule schedule)
+        Beta109EventCatalogAuthoritySnapshot eventAuthority, IReadOnlySet<ModelKey>? seen,
+        IReadOnlySet<MethodBase> patched, ThingsWorldObservation? things, NativeObservationSchedule schedule)
     {
         var output = new List<Beta109ActGenerationSnapshot>();
         foreach (Beta109ActSourceGroup group in groups.OrderBy(group => group.ActNumber))
@@ -575,8 +565,16 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                 await schedule.Checkpoint("ActGeneration").ConfigureAwait(false);
                 if (!TryModelKey(model, out ModelKey actKey))
                     continue;
+                bool extraAct = things?.IsAct(model.GetType()) == true;
+                if (!extraAct && model.GetType().Assembly != typeof(MegaCrit.Sts2.Core.Models.ActModel).Assembly)
+                {
+                    output.Add(new(group.ActNumber, actKey, 0, 0, [], [], [], false, false, false)
+                        { BossDiscovery = new(null, null), EncounterAuthorityEvidenceCode = "ExternalActRulesUnknown" });
+                    continue;
+                }
 
-                ModelListCapture rawEvents = CapturePossiblyEmptyInstanceModelsWorld(
+                ModelListCapture rawEvents = WorldRoomPatchObservation.Intercepts(model.GetType(), patched, "get_AllEvents")
+                    ? new([], false) : CapturePossiblyEmptyInstanceModelsWorld(
                     model,
                     "AllEvents",
                     "Events");
@@ -585,6 +583,15 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                     eventAuthority.OrderedSharedEventsRaw,
                     eventAuthority);
                 bool eventEligibleExact = rawEvents.Exact && eventAuthority.HasExactFilteringAuthority;
+                if (things != null && eventEligibleExact)
+                {
+                    try { eventEligibleExact = things.StandardEvents(eligibleEvents); }
+                    catch (Exception ex)
+                    {
+                        RecordCaptureFailure(ex, "Things.EventSelection");
+                        eventEligibleExact = false;
+                    }
+                }
                 ModelListCapture ancients = ReadUnlockedInstanceModelsWorld(
                     model,
                     unlockState,
@@ -593,11 +600,13 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                     "Ancients",
                     "AncientEvents");
                 Beta109EncounterCatalogCapture encounterCapture =
-                    await ObserveBeta109GenerateAllEncounters(model, schedule).ConfigureAwait(false);
+                    await ObserveBeta109GenerateAllEncounters(model, things, schedule).ConfigureAwait(false);
                 IReadOnlyList<Beta109EncounterEntrySnapshot> encounters =
                     encounterCapture.Encounters;
                 bool encounterOrderExact = encounterCapture.OrderExact;
-                (int weakSlots, int totalRooms, bool roomShapeExact) = CaptureBeta109RoomShape(
+                (int weakSlots, int totalRooms, bool roomShapeExact) = WorldRoomPatchObservation.Intercepts(
+                    model.GetType(), patched, "GetNumberOfRooms", "get_BaseNumberOfRooms", "get_NumberOfWeakEncounters")
+                    ? (0, 0, false) : CaptureBeta109RoomShape(
                     model,
                     isMultiplayer,
                     modeFactsExact);
@@ -610,6 +619,12 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                                     encounterCapture.ReferenceIdentityExact &&
                                     encounterCapture.WeightRuleExact &&
                                     encounterCapture.RetryShapeExact;
+                ThingsTrain? train = null;
+                if (extraAct && group.ActNumber == 3)
+                {
+                    try { train = ThingsWorldObservation.ReadTrain(model.GetType()); }
+                    catch (Exception ex) { RecordCaptureFailure(ex, "Things.Train"); }
+                }
                 output.Add(new Beta109ActGenerationSnapshot(
                     group.ActNumber,
                     actKey,
@@ -623,7 +638,10 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                     RoomShapeExact: roomShapeExact,
                     GenerateAllEncountersOrderExact: encounterOrderExact,
                     EncounterTagComparerExact: encounterCapture.TagComparerExact,
-                    EncounterWeightModelExact: encounterCapture.WeightRuleExact,
+                    EncounterWeightModelExact: encounterCapture.WeightRuleExact &&
+                        (!extraAct || group.ActNumber != 3 || encounters.Where(e => e.RoomType == Beta109RoomType.Boss)
+                            .Select(e => e.EncounterKey.Entry).ToArray() is
+                            ["THINGS_IMAGINATION_BEAST_BOSS_ENCOUNTER", "THINGS_SUN_AND_MOON_BOSS_ENCOUNTER"]),
                     EncounterClassificationExact: encounterCapture.ClassificationExact,
                     EncounterTagIdentityExact: encounterCapture.TagIdentityExact,
                     EncounterReferenceIdentityExact: encounterCapture.ReferenceIdentityExact,
@@ -633,6 +651,9 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                     EncounterAuthorityEvidenceCode: encounterCapture.EvidenceCode)
                 {
                     OrderedRawEvents = rawEvents.Keys,
+                    ThingsAct = extraAct, Train = train,
+                    BossDiscovery = WorldRoomPatchObservation.ReadBossOrder(model, seen, patched, things),
+                    MapRuleIntercepted = extraAct && group.ActNumber == 3 || WorldRoomPatchObservation.MapRuleIntercepted(model.GetType(), patched),
                     OrderedEligibleEvents = eligibleEvents,
                     UnlockedAncientOrderExact = ancients.Exact,
                     AncientsWithUnknownGenerator = ancients.UnknownAncientGenerators,
@@ -647,7 +668,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
     }
 
     private static async Task<Beta109EncounterCatalogCapture> ObserveBeta109GenerateAllEncounters(
-        object actModel, NativeObservationSchedule schedule)
+        object actModel, ThingsWorldObservation? things, NativeObservationSchedule schedule)
     {
         Type actType = actModel.GetType();
         string fullName = actType.FullName ?? string.Empty;
@@ -665,6 +686,8 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                 if (encounter is null)
                     return new Beta109EncounterCatalogCapture([], false, false, false, false, false, false, false, officialAct,
                         "NullEncounterCatalogEntry");
+                if (things != null && actType.Name == "ThingsJourney" && things.IsAct(actType) && things.RailOnly(encounter))
+                    continue;
                 models.Add(encounter);
             }
         }
@@ -801,6 +824,16 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             .ToList();
 
         bool nativeCatalog = officialAct && withConflicts.All(e => e.IsOfficialVanilla);
+        bool standardWeight = true;
+        if (things != null)
+        {
+            try { standardWeight = models.All(things.StandardWeight); }
+            catch (Exception ex)
+            {
+                RecordCaptureFailure(ex, "Things.EncounterSelection");
+                standardWeight = false;
+            }
+        }
         return new Beta109EncounterCatalogCapture(
             withConflicts,
             OrderExact: true,
@@ -808,7 +841,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             TagIdentityExact: replayTagAuthorityExact,
             TagComparerExact: comparerExact,
             ReferenceIdentityExact: true,
-            WeightRuleExact: true,
+            WeightRuleExact: standardWeight,
             RetryShapeExact: true,
             OfficialVanillaCatalog: nativeCatalog,
             EvidenceCode: nativeCatalog ? "Beta109VanillaGenerateAllEncountersDirectSource" : "RuntimeAllEncountersAndTagComparisons");
@@ -1015,10 +1048,8 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             if (!TryModelKey(model, out ModelKey key) || key.Category != BaseGameModelKeys.Categories.Relic) continue;
 
             if (model.GetType().Assembly != typeof(MegaCrit.Sts2.Core.Models.RelicModel).Assembly) externalModelCount++;
-            bool? isAllowedInShops = TryReadBool(model, "IsAllowedInShops");
-            var runEligibility = model.GetType().GetMethod("IsAllowedInternal", PublicInstance | BindingFlags.NonPublic);
-            bool unknownRunEligibility = runEligibility is { } rule &&
-                rule.DeclaringType?.Assembly != typeof(MegaCrit.Sts2.Core.Models.RelicModel).Assembly;
+            bool? isAllowedInShops = ReadShopFlag(model);
+            bool unknownRunEligibility = !RelicEligibilityObservation.KnownRunRule(model.GetType());
             if (!isAllowedInShops.HasValue) shopEligibilityExact = false;
             output.Add(new Beta109RelicSourceEntry(
                 key,
@@ -1040,18 +1071,10 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
 
     private static (bool Value, bool Exact) TryInvokeOfficialBooleanPredicate(
         object owner,
-        string methodName,
+        MethodInfo? method,
         object? argument)
     {
-        if (argument is null) return (false, false);
-        MethodInfo? method = owner.GetType().GetMethods(PublicInstance | BindingFlags.NonPublic)
-            .Where(candidate => string.Equals(candidate.Name, methodName, StringComparison.Ordinal))
-            .FirstOrDefault(candidate =>
-            {
-                ParameterInfo[] parameters = candidate.GetParameters();
-                return parameters.Length == 1 && parameters[0].ParameterType.IsInstanceOfType(argument);
-            });
-        if (method is null) return (false, false);
+        if (argument is null || method is null) return (false, false);
         try
         {
             return method.Invoke(owner, new[] { argument }) is bool result

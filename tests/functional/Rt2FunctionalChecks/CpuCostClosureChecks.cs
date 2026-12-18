@@ -131,7 +131,7 @@ internal static class CpuCostClosureChecks
             {ObservedScanningRoots=500,ObservedScanningSeconds=.1};
         var etaFrozen = RolltheSpire2.Presentation.Ui1.SearchEtaPresentationBuilder.Build(readyUi) with {
             AcceptedResultSurvivalRate = 1e-9, TargetCount = 30, FirstResultMeanMs = 2000 };
-        var running = progress with { State = SearchRunState.Running, TargetMatchCount = 30, MatchCount = 7 };
+        var running = progress with { State = SearchRunState.Running, TargetMatchCount = 30, MatchCount = 7, TargetCandidateCount = 7 };
         var emptyEta = RolltheSpire2.Presentation.Ui1.SearchEtaPresentationBuilder.Build(
             readyUi with { AcceptedResultProbabilityEvidence = "Joint.NoPredicates", AcceptedResultProbability = 1 });
         Check(emptyEta.Status == RolltheSpire2.Presentation.Ui1.SearchEtaQuickViewStatus.NoConditions &&
@@ -148,7 +148,7 @@ internal static class CpuCostClosureChecks
             "backpressure/slower completed-root wall-rate lengthens UI ETA");
         Check(RolltheSpire2.Presentation.Ui1.SearchEtaPresentationBuilder.Live(etaFrozen,running with {ScannedCount=long.MaxValue},1e9)==live,
             "scanned roots never subtract from rare-event expected work");
-        Check(RolltheSpire2.Presentation.Ui1.SearchEtaPresentationBuilder.Live(etaFrozen,running with {MatchCount=30},1e9).TargetMeanMs==0,
+        Check(RolltheSpire2.Presentation.Ui1.SearchEtaPresentationBuilder.Live(etaFrozen,running with {MatchCount=30, TargetCandidateCount=30},1e9).TargetMeanMs==0,
             "completed target has zero remaining work");
         foreach(var terminal in new[]{SearchRunState.Completed,SearchRunState.Cancelled,SearchRunState.Faulted})
             Check(RolltheSpire2.Presentation.Ui1.SearchEtaPresentationBuilder.Live(etaFrozen,running with {State=terminal},1e9)==etaFrozen,

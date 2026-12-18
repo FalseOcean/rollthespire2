@@ -144,7 +144,7 @@ internal static class PredictorSeedCapture
         var character = ModelDb.GetById<CharacterModel>(new ModelId(context.Character.Category, context.Character.Entry));
         var effects = authority.EffectAuthority!;
         context = context with { Catalog = new(effects.CharacterRewardPool!.ToImmutableArray(), effects.ColorlessRewardPool!.ToImmutableArray()),
-            PotionPool = effects.PotionPool!.Select(PredictorPotionOption.FromSnapshot).ToImmutableArray() };
+            PotionPool = effects.PotionOptionsUnobserved ? [] : effects.PotionPool!.Select(PredictorPotionOption.FromSnapshot).ToImmutableArray() };
         if (effects.UnlockedCharacterCardPoolKeys == null || effects.OtherCharacterPools == null)
             throw new InvalidOperationException("PredictorUnlockedCharacterCatalogMissing");
         var allCards = ModelDb.AllCharacters.Where(c => effects.UnlockedCharacterCardPoolKeys.Contains(new ModelKey(c.Id.Category, c.Id.Entry)))

@@ -9,7 +9,7 @@ namespace RolltheSpire2.Ui.Pages.Search;
 
 internal sealed partial class QueryWorkbenchFrame
 {
-    private sealed record ResultCheckRow(string Seed, string Key, WorkbenchSearchDraft Draft, Label Label, string OriginalOpening);
+    private sealed record ResultCheckRow(string Seed, string Key, WorkbenchSearchDraft Draft, Label Label, string OriginalReward, bool OriginallyConfirmed);
     private readonly SavedSeedLobbyWatch _resultCheckLobby = new();
     private List<ResultCheckRow> _visibleChecks = [];
     private SearchEnvironmentSignature? _checkedEnvironment;
@@ -28,9 +28,9 @@ internal sealed partial class QueryWorkbenchFrame
 
     private string CurrentCheckText(PersistedSearchResult? checkedSeed, bool attempted = false) => checkedSeed?.EffectiveValidationDisposition switch
     {
-        SearchDisposition.Match => _language == "zh" ? "当前仍符合" : "Matches now",
-        SearchDisposition.NoMatch => _language == "zh" ? "当前已不符" : "Ruled out now",
-        null when !attempted => _language == "zh" ? "当前未核验" : "Not checked in this environment",
+        SearchDisposition.Match => _text.Get("workbench.matches_now"),
+        SearchDisposition.NoMatch => _text.Get("workbench.ruled_out_now"),
+        null when !attempted => _text.Get("workbench.not_checked_in_this_environment"),
         _ => _text.Get("issues.result_check_unconfirmed")
     };
 
@@ -80,7 +80,11 @@ internal sealed partial class QueryWorkbenchFrame
         {
             StopResultCheck();
             _currentVerdicts = null;
-            foreach (var row in _visibleChecks) row.Label.Text = CurrentCheckText(null, attempted: false);
+            foreach (var row in _visibleChecks)
+            {
+                row.Label.Text = CurrentCheckText(null, attempted: false);
+                row.Label.Visible = !row.OriginallyConfirmed;
+            }
         }
         if (_currentVerdicts is not null) return;
         try
@@ -108,14 +112,16 @@ internal sealed partial class QueryWorkbenchFrame
         foreach (var row in _visibleChecks)
         {
             var current = _currentVerdicts!.GetValueOrDefault(row.Seed);
-            row.Label.Text = CurrentCheckText(current, attempted: true);
-            if (current?.EffectiveValidationDisposition != SearchDisposition.Match) continue;
-            string pick = SearchResultValidationDisplay.RewardOpeningText(current.RewardOpenings, _text);
-            if (pick.Length > 0 && pick != row.OriginalOpening)
-            {
-                row.Label.Text += " · " + pick;
-                row.Label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            }
+            var verdict = current?.EffectiveValidationDisposition;
+            string pick = verdict == SearchDisposition.Match
+                ? SearchResultValidationDisplay.RewardText(current!, _text) : "";
+            bool unchanged = verdict == SearchDisposition.Match && row.OriginallyConfirmed && pick == row.OriginalReward;
+            row.Label.Visible = !unchanged;
+            string detail = verdict == SearchDisposition.NoMatch
+                ? SearchMismatchText.Describe(_text, current!.ValidationIssue)
+                : pick != row.OriginalReward ? pick : "";
+            row.Label.Text = CurrentCheckText(current, attempted: true) + (detail.Length > 0 ? " · " + detail : "");
+            row.Label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         }
     }
 }

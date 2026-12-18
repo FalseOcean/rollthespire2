@@ -41,11 +41,19 @@ internal sealed class CrystalPredictionSession : IDisposable
         bool? CandidatesComplete=null,CrystalDiscoveryProgress? GoldProgress=null,bool ProjectionFinished=false);
     private ConcurrentQueue<Update> _updates = new();
     internal CrystalSphereLiveSnapshot? Snapshot => _snapshot;
+    internal CrystalEntryComparison? Comparison { get; private set; }
+    internal bool CanCompare => !_stale && _snapshot is { Entry: not null, Branches.Length: 2 } &&
+        _snapshot.Branches[0].Mode == "Three" && _snapshot.Branches[1].Mode == "Six";
+    internal bool EntryAvailable => _snapshot?.Entry is not { } entry || entry.Available(_snapshot.Branches[Branch].Mode);
     internal PredictorCrystalReachability? Reachability => _reachability;
     internal IReadOnlyList<CrystalRewardRoute> Rows => _rows;
     internal ImmutableArray<CrystalRewardOption> Selected => _selected;
     internal IReadOnlySet<CrystalRewardOption> PendingOptions => _pendingOptions;
     internal CrystalOptionProjection Projection => _projection;
+    // Exhausting compatible additions, a pause or a missing first witness does
+    // not establish absence. Only a finished search of the selected set can.
+    internal bool SelectionUnreachable => !_stale && _errorKey==null && !_selected.IsEmpty &&
+        _projection.GoldComplete && _projection.SelectedPlan==null;
     internal bool Running => _running;
     internal bool Complete => _complete;
     internal bool CandidatesComplete => _candidatesComplete;
@@ -70,10 +78,14 @@ internal sealed class CrystalPredictionSession : IDisposable
         ImmutableArray<CrystalRewardOption> Selected,CrystalOptionProjection Projection,
         ImmutableArray<CrystalRewardOption> Pending,CrystalDiscoveryPhase Phase,CrystalDiscoveryProgress Progress,
         bool Complete,bool Stale,bool Resume,bool Switching,DiscoveryStop? StopReason,string? ErrorKey,Exception? Fault,Task? Worker,ConcurrentQueue<Update> Updates,
-        CrystalRewardOption? FocusTarget,CrystalFocusVerdict FocusVerdict,bool CandidatesComplete,CrystalDiscoveryProgress GoldProgress);
+        CrystalRewardOption? FocusTarget,CrystalFocusVerdict FocusVerdict,bool CandidatesComplete,CrystalDiscoveryProgress GoldProgress)
+    {
+        internal CrystalEntryComparison? Comparison { get; init; }
+    }
     internal Checkpoint? SuspendSession()
     {
         if(_snapshot==null) return null;
+        Comparison?.Suspend();
         bool resume=(_resumeOnOpen || _startWhenUpdatesDrained || (_running && _cancel?.IsCancellationRequested!=true)) && !_complete && !_stale;
         _cancel?.Cancel();_projectCancel?.Cancel();
         // The session carries the unconsumed queue as well as its applied state.
@@ -82,7 +94,8 @@ internal sealed class CrystalPredictionSession : IDisposable
         return new(_snapshot,Branch,AvoidCurse,IncludeDriftwood,IncludeEnchantments,_reachability,_rows.ToImmutableArray(),
             _selected,_projection,_pendingOptions.ToImmutableArray(),_phase,_progress,_complete,_stale,
             resume && !_complete && _errorKey==null && (_focusTarget==null || _focusVerdict==CrystalFocusVerdict.Checking),
-            _switching,_stopReason,_errorKey,_fault,_worker,_updates,_focusTarget,_focusVerdict,_candidatesComplete,_goldProgress);
+            _switching,_stopReason,_errorKey,_fault,_worker,_updates,_focusTarget,_focusVerdict,_candidatesComplete,_goldProgress)
+            { Comparison=Comparison };
     }
     internal void RestoreSession(Checkpoint session)
     {
@@ -96,10 +109,12 @@ internal sealed class CrystalPredictionSession : IDisposable
         _stopReason=session.StopReason;_errorKey=session.ErrorKey;_fault=session.Fault;
         _focusTarget=session.FocusTarget;_focusVerdict=session.FocusVerdict;
         _worker=session.Worker;_updates=session.Updates;_running=_worker is { IsCompleted:false };
+        Comparison=session.Comparison;
         NormalizePendingOptions();
     }
     private void ResetWork()
     {
+        EndComparison();
         _cancel?.Cancel();_cancel?.Dispose();_cancel=null;
         _projectCancel?.Cancel();_projectCancel?.Dispose();_projectCancel=null;
         _worker=null;_updates=new();_rows.Clear();_selected=[];_pendingOptions.Clear();
@@ -108,11 +123,61 @@ internal sealed class CrystalPredictionSession : IDisposable
         _stale=_resumeOnOpen=_startWhenUpdatesDrained=false;
         _focusTarget=null;_focusVerdict=CrystalFocusVerdict.Checking;
     }
+    internal void EndComparison()
+    {
+        Comparison?.Suspend();
+        Comparison = null;
+    }
+    internal void CompareEntries(bool retry=false)
+    {
+        var verified = retry && Comparison?.Fault != null ? Comparison.Projection : null;
+        EndComparison();
+        if (CanCompare)
+            Comparison = new(_snapshot!, 1 - Branch, _selected, AvoidCurse, IncludeDriftwood, IncludeEnchantments, verified);
+    }
+    internal bool SwitchComparedEntry(bool keepComparing)
+    {
+        if (!CanCompare || Comparison is not { Available: true } alternate) return false;
+        alternate.Advance(visible:false);
+        var original = _projection with { Available = ImmutableDictionary<CrystalRewardOption, PredictorCrystalSolution>.Empty };
+        var targets = _selected;
+        int previous = Branch;
+        Begin(_snapshot!, alternate.Branch, AvoidCurse, IncludeDriftwood, IncludeEnchantments, start: false);
+        _selected = targets;
+        _projection = alternate.Projection;
+        _reachability!.ImportEntryAnswer(alternate.Source, targets, _projection);
+        if (keepComparing)
+            Comparison = new(_snapshot!, previous, targets, AvoidCurse, IncludeDriftwood, IncludeEnchantments, original);
+        StartDiscovery();
+        return true;
+    }
+    internal bool TryReplan(CrystalSphereLiveSnapshot current, bool explicitRefresh)
+    {
+        if (_snapshot == null || _selected.IsEmpty) return false;
+        int branch = Branch;
+        if (!_snapshot.CanContinueBoard(branch, current))
+        {
+            if (Comparison is not { Available: true } other || !_snapshot.CanContinueBoard(other.Branch, current)) return false;
+            branch = other.Branch;
+        }
+        if (!explicitRefresh && current.Branches[0].Snapshot.Remaining == _snapshot.Branches[branch].Snapshot.Remaining) return false;
+        // Preserve the exact ordered request or none of it. In particular a grey
+        // focus candidate, a wildcard relic or a matching display name is not
+        // an identified player selection. The new search must prove it afresh.
+        if (_selected.Any(option => !option.Key.IsValid ||
+            option.Kind == PredictorRewardKind.Card && option.UpgradeLevel == null)) return false;
+        var targets = _selected;
+        Begin(current, 0, AvoidCurse, IncludeDriftwood, IncludeEnchantments, start: false);
+        _selected = targets;
+        StartDiscovery();
+        return true;
+    }
     internal void Begin(CrystalSphereLiveSnapshot snapshot, int branch, bool avoidCurse,
         bool includeDriftwood, bool includeEnchantments, bool start=true)
     {
         ResetWork();_snapshot=snapshot;Branch=branch;AvoidCurse=avoidCurse;
         IncludeDriftwood=includeDriftwood;IncludeEnchantments=includeEnchantments;
+        if (!EntryAvailable) return;
         _reachability=new(Source,AvoidCurse,potionScenarioBound:true,
             workers:Source.Remaining>3?Math.Clamp(System.Environment.ProcessorCount-1,1,4):1,
             targetDirected:Source.Remaining>3,includeRerolls:IncludeDriftwood,goalLanguageProof:true,
@@ -241,6 +306,9 @@ internal sealed class CrystalPredictionSession : IDisposable
         var cached=_reachability?.PeekKnown(_selected);
         _projection=cached==null?new(ImmutableDictionary<CrystalRewardOption,PredictorCrystalSolution>.Empty,selectedProof,0)
             :cached with { SelectedPlan=cached.SelectedPlan??selectedProof };
+        if (_projection.SelectedPlan is { } witness && cached?.SelectedPlan == null)
+            _projection = _projection with { Gold = witness.BoardOutcome.Offered };
+        if (Comparison != null) CompareEntries();
         _dirty=_rows.Count>0;_projectionDelay=0;
         NormalizePendingOptions();
         if(_dirty) _=RebuildProjection();
@@ -315,16 +383,17 @@ internal sealed class CrystalPredictionSession : IDisposable
     internal void ReturnToCandidates() { SwitchSearchQueue();_focusTarget=null; }
     internal void Suspend()
     {
+        Comparison?.Suspend();
         _resumeOnOpen=(_resumeOnOpen || _startWhenUpdatesDrained || (_running && _cancel?.IsCancellationRequested!=true)) &&
             !_complete && !_stale && _errorKey==null && (_focusTarget==null || _focusVerdict==CrystalFocusVerdict.Checking);
         _cancel?.Cancel();_projectCancel?.Cancel();_startWhenUpdatesDrained=false;
     }
     internal void Invalidate()
-    { _stale=true;_resumeOnOpen=false;_cancel?.Cancel();_projectCancel?.Cancel(); }
-    internal void AcceptEnteredBoard(CrystalSphereLiveSnapshot snapshot) { _snapshot=snapshot;Branch=0; }
+    { EndComparison();_stale=true;_resumeOnOpen=false;_cancel?.Cancel();_projectCancel?.Cancel(); }
+    internal void AcceptEnteredBoard(CrystalSphereLiveSnapshot snapshot) { EndComparison();_snapshot=snapshot;Branch=0; }
     internal bool Advance(double delta, bool mayResume, int maximumUpdates, double milliseconds)
     {
-        bool changed=false;long started=System.Diagnostics.Stopwatch.GetTimestamp();
+        bool changed=Comparison?.Advance(mayResume)==true;long started=System.Diagnostics.Stopwatch.GetTimestamp();
         for(int count=0;count<maximumUpdates && _updates.TryDequeue(out var update);count++)
         {
             ApplyUpdate(update);changed=true;

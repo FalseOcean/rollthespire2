@@ -167,7 +167,7 @@ internal sealed partial class PredictorRun
                 // incoming deck. Retain those readers (Hunt, Royalties, etc.)
                 // without inventing a particular replacement in the witness.
                 var catalog = _context.Catalog ?? throw new InvalidOperationException("PredictorCatalogMissing");
-                var definitions = catalog.CardDefinitions.ToDictionary(definition => definition.Prototype.Key);
+                var definitions = catalog.UniqueCardDefinitions();
                 var originals = possibleCards.Concat(Deck.Choices.SelectMany(choice => choice.Effects).SelectMany(value => value.AddedCards))
                     .Concat(_dependencies.Where(dependency => (dependency.Cause.AffectedDomains & PredictorCombatDomain.Deck) != 0 &&
                         (dependency.DeckFacts & (PredictorDeckUncertainFact.Membership | PredictorDeckUncertainFact.Definition)) != 0)
@@ -180,6 +180,12 @@ internal sealed partial class PredictorRun
             AddDependency(_dependencies, new(cause, possibleCards, MayChangeExistingCards: true)
             {
                 DeckFacts = mutationFacts, AffectedCardTypes = types,
+                // An unspecified upgrade (e.g. Yummy Cookie) cannot change
+                // Dowsing's counter. A card with no upgrade levels can never
+                // have been one of the upgrade targets, even on another path.
+                ChangedCardStateEntries = effect.Scope == PredictorDeckProjectionScope.Upgradable
+                    ? possibleCards.Where(card => card.MaxUpgradeLevel > 0).Select(card => card.Key.Entry).Distinct().ToImmutableArray()
+                    : default,
                 ChangedCardMembershipEntries = (effect.Facts & PredictorDeckUncertainFact.Membership) == 0 ? [] : default
             });
             if (effect.UsesRng)

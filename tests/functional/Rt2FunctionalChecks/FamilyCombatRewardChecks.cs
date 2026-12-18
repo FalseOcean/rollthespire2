@@ -653,6 +653,66 @@ internal static class FamilyCombatRewardChecks
         return 0;
     }
 
+    private static void CheckCustomRewardInputs(SearchContext context, NeowEffectAuthoritySnapshot source)
+    {
+        // The historical v1 replay predates both starting relics and tutorial
+        // progress. Supply those two inputs explicitly for this standard run.
+        source = source with { StartingRelics = [new("RELIC", "BURNING_BLOOD")] };
+        var seat = context.Authority;
+        var actual = new RuntimeContextAuthoritySnapshot(seat.Character, seat.Ascension, 0, 1,
+            false, true, true, seat.UnlockedCommonCards, seat.UnlockedUncommonCards, seat.GameVersion, seat.ProfileId,
+            true, null, "sts2", seat.SourceAuthority, seat.Completeness, IdentityResolutionStatus.Exact,
+            source, seat.WorldAuthority, supportEvidence: seat.SupportEvidence with
+            { Unlock = seat.SupportEvidence.Unlock with { Complete = true, NumberOfRuns = 1, RevealedEpochs = [] } });
+        var config = new CustomRunSearchConfig("Standard", [new("MIDAS")]);
+        var profile = RuntimeProfileRegistry.Select(context.Detection);
+        var partial = source with { PotionPool = null, PotionPoolExact = false };
+        int hits = 0, misses = 0;
+        for (ulong n = 0; n < 32 && (hits < 2 || misses < 2); n++)
+        {
+            var input = TrustedRootHashInput.FromCanonicalSeed(profile, Beta110SeedCodec.FormatOrdinal(n));
+            SearchQueryEvaluation Evaluate(NeowEffectAuthoritySnapshot effects, SearchQuery query, CustomRunSearchConfig? rules = null) =>
+                CustomOpeningSearch.ForSeat(actual.WithEffectAuthority(effects), query,
+                    rules ?? config, input, true, default);
+            SearchQuery Potion(CombatPotionSlotRequirement requirement, ModelKey? key = null) =>
+                SearchQuery.Empty with { CombatPotionRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [new(requirement, key)]) };
+            var yes = Potion(CombatPotionSlotRequirement.DropAny);
+            var no = Potion(CombatPotionSlotRequirement.NoDrop);
+            bool drops = Evaluate(source, yes).Disposition == SearchDisposition.Match;
+            var matched = drops ? yes : no;
+            var observed = Evaluate(source, matched);
+            Check(observed.Disposition == SearchDisposition.Match, "Custom fight has a reference result " + observed);
+            var items = observed.Evidence.Single(e => e.Code == "CustomRun.CombatReward").OrderedOptionKeys!;
+            var firstCard = items.First(key => key.Category == "CARD");
+            var cards = matched with { CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [firstCard]) };
+            Check(Evaluate(partial, matched).Disposition == SearchDisposition.Match &&
+                Evaluate(partial, drops ? no : yes).Disposition == SearchDisposition.NoMatch,
+                "Drop gate remains decisive without potion membership");
+            Check(Evaluate(partial, cards).Disposition == (drops ? SearchDisposition.Unknown : SearchDisposition.Match),
+                "Cards require the potion pool only when the actual drop uses it");
+            var missingCards = source with { CharacterRewardPool = null, CharacterRewardPoolExact = false,
+                CharacterRewardIdentityPoolExact = false };
+            Check(Evaluate(missingCards, matched).Disposition == SearchDisposition.Match &&
+                Evaluate(missingCards, cards).Disposition == SearchDisposition.Unknown,
+                "Missing character cards cannot change the preceding potion gate");
+            var vintage = new CustomRunSearchConfig("Standard", [new("VINTAGE")]);
+            var noBag = source with { RelicBagSourcePoolsExact = false, SharedRelicPoolSource = null };
+            Check(Evaluate(noBag, matched, vintage).Disposition == SearchDisposition.Match &&
+                Evaluate(noBag, matched with { CombatRelicRewards = new(1, CombatRewardSequenceOrderMode.Ordered,
+                    [new ModelKey("RELIC", "ANCHOR")]) }, vintage).Disposition == SearchDisposition.Unknown,
+                "Vintage's unavailable bag only blocks the replacement and continuation");
+            if (!drops) { misses++; continue; }
+            hits++;
+            var specific = Potion(CombatPotionSlotRequirement.DropSpecific, items.Single(k => k.Category == "POTION"));
+            Check(Evaluate(partial, specific).Disposition == SearchDisposition.Unknown &&
+                Evaluate(missingCards, specific).Disposition == SearchDisposition.Match, "Known potion identity precedes a card gap");
+            var later = yes with { CombatPotionRewards = new(2, CombatRewardSequenceOrderMode.Ordered,
+                [new(CombatPotionSlotRequirement.DropAny, null), new(CombatPotionSlotRequirement.NoDrop, null)]) };
+            Check(Evaluate(partial, later).Disposition == SearchDisposition.Unknown, "No fabricated second battle after an interrupted draw");
+        }
+        Check(hits >= 2 && misses >= 2, "Both potion branches exercised");
+    }
+
     private static async Task CheckCapturedPoolAdmission()
     {
         const string seed = "000000000000";
@@ -678,6 +738,7 @@ internal static class FamilyCombatRewardChecks
             CombatRewardFamily.TryPrepare(request.Model, FilterExecutionPreferences.From(request.RunOptions),
                 out var prepared, preferGpu: gpu) ? prepared : null;
 
+        CheckCustomRewardInputs(context, source);
         var complete = Compile(source);
         Check(ProductionExactSearchEvaluator.Evaluate(complete.Model, input).IsMatch &&
             Prepare(complete, false)?.Replay.Matches(input.RootHash) == true,
@@ -687,6 +748,87 @@ internal static class FamilyCombatRewardChecks
         var available = Prepare(unverifiedBehavior, true);
         Check(available is { GpuPlan: not null } && !available.Replay.Plan.CardPoolAuthorityExact &&
             available.Replay.Matches(input.RootHash), "Complete ordered inputs still prepare both realizations without behavior verification");
+
+        var ordinary = Compile(source with { StartingRelics = [new("RELIC", "BURNING_BLOOD")] });
+        Check(ordinary.Model.CompiledSearch.SemanticFingerprint == complete.Model.CompiledSearch.SemanticFingerprint &&
+            SearchContinuationIdentity.For(ordinary) == SearchContinuationIdentity.For(complete),
+            "A vanilla starting relic does not invalidate existing ordinary reward scans");
+        var wheel = source with { StartingRelics = [new("RELIC", "PRAYER_WHEEL")] };
+        var withWheel = Compile(wheel);
+        var wheelResult = ProductionExactSearchEvaluator.Evaluate(withWheel.Model, input);
+        Check(wheelResult.IsMatch && wheelResult.Facts!.CombatRewards!.Routes.Any(route =>
+            route.Battles.FirstOrDefault()?.CardRewards.Count == 2),
+            "Starting Wheel supplies another group without requiring a Neow grant");
+        Check(withWheel.Model.CompiledSearch.SemanticFingerprint != complete.Model.CompiledSearch.SemanticFingerprint &&
+            SearchContinuationIdentity.For(withWheel) != SearchContinuationIdentity.For(complete),
+            "A starting listener changes the plan and the resumable range");
+        Check(Prepare(withWheel, true) == null && Prepare(withWheel, false) == null,
+            "Neither fast body may reject on a stream that omitted a starting relic");
+        var groups = wheelResult.Facts!.CombatRewards!.Routes.First(route =>
+            route.Battles.FirstOrDefault()?.CardRewards.Count == 2).Battles[0].CardRewards;
+        var extraKey = groups[1].Cards.First(c => groups[0].Cards.All(other => other.CardKey != c.CardKey)).CardKey;
+        var extraQuery = query with { CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [extraKey]) };
+        Check(ProductionExactSearchEvaluator.Evaluate(Compile(wheel, extraQuery).Model, input).IsMatch &&
+            !ProductionExactSearchEvaluator.Evaluate(Compile(source, extraQuery).Model, input).IsMatch,
+            "The second group is reachable only with a Wheel");
+        var repeatedStarter = wheel with { StartingRelics = [new("RELIC", "PRAYER_WHEEL"), new("RELIC", "PRAYER_WHEEL")] };
+        Check(!ProductionExactSearchEvaluator.Evaluate(Compile(repeatedStarter).Model, input).IsMatch,
+            "Unmodeled listener multiplicity is not silently deduplicated");
+        var reference = ProductionExactSearchEvaluator.Evaluate(complete.Model, input);
+        var first = reference.Facts!.CombatRewards!.Routes.First(r => r.Battles.Count > 0).Battles[0];
+        var target = first.Cards[0].CardKey;
+        var identityQuery = query with { CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [target]) };
+        var identities = source with
+        {
+            CharacterRewardPoolExact = false, CharacterRewardIdentityPoolExact = true,
+            CharacterRewardPool = source.CharacterRewardPool!.Select(card => card.CardKey != target ? card :
+                card with { BehaviorMetadataExact = false, CanUpgrade = false, CanRemove = false }).ToArray()
+        };
+        var identityOnly = Compile(identities, identityQuery);
+        var result = ProductionExactSearchEvaluator.Evaluate(identityOnly.Model, input);
+        Check(result.IsMatch && Prepare(identityOnly, false)!.Replay.Matches(input.RootHash),
+            "One missing card behavior cannot hide the ordered card identities and potion on the same route");
+        var projected = result.Facts!.CombatRewards!.Routes.First(r => r.Battles.Count > 0).Battles[0];
+        Check(projected.Cards[0].UpgradeState == NormalCombatCardUpgradeState.Unknown &&
+            projected.Cards.Skip(1).All(c => c.UpgradeState != NormalCombatCardUpgradeState.Unknown) &&
+            projected.Cards.Select(c => c.CardKey).SequenceEqual(first.Cards.Select(c => c.CardKey)) &&
+            projected.Cards.Select(c => c.UpgradeRoll).SequenceEqual(first.Cards.Select(c => c.UpgradeRoll)),
+            "Unknown upgrade stays local and consumes the original upgrade draw");
+        var world = context.Authority.WorldAuthority!;
+        var generation = world.Beta109Generation!;
+        var missingBiome = world with { Beta109Generation = generation with
+        {
+            SelectedActsExact = false, SelectedActs = [], ActSelectionGroups = [], IsMultiplayerExact = true
+        } };
+        var partialContext = context with { Authority = context.Authority.WithWorldAuthority(missingBiome) };
+        var biomeModel = SearchPreparationCompiler.Compile(SearchCompiler.Compile(identityQuery, partialContext),
+            new(seed, scans, scans + 1, 1, ManualFamilyOrder: [CombatRewardFamily.Id])).Plan!.Model;
+        var biome = ProductionExactSearchEvaluator.Evaluate(biomeModel, input);
+        Check(biome.IsMatch && biome.Facts!.CombatRewards is { Act: 1, ActKey.IsValid: false } &&
+            biome.Facts.CombatRewards.Routes.First(r => r.Battles.Count > 0).Battles[0].Cards.Select(c => c.CardKey)
+                .SequenceEqual(first.Cards.Select(c => c.CardKey)),
+            "A missing biome does not erase act one's conditional normal fight or invent a biome");
+        var noPower = source with { CharacterRewardPool = source.CharacterRewardPool!.Select(card =>
+            card.CardType == EffectCardType.Power ? card with { CardType = EffectCardType.Attack } : card).ToArray() };
+        var noPowerCatalog = Beta110FastEffectCatalogCompiler.Compile(noPower, [target]);
+        Check(noPowerCatalog.CombatRewardCardAuthorityExact && noPowerCatalog.CombatRewardPowerPool.TotalCount == 0,
+            "A complete pool without Power cards still supplies normal combat draws");
+        Check(CardRewardRelicRules.CanGlamOption(EffectCardType.Skill, false) &&
+            !CardRewardRelicRules.CanGlamOption(EffectCardType.Skill, true) &&
+            !CardRewardRelicRules.CanGlamOption(EffectCardType.Status, false), "Silken Tress respects Glam eligibility");
+        var incomplete = Compile(identities with { CharacterRewardIdentityPoolExact = false }, identityQuery);
+        Check(!ProductionExactSearchEvaluator.Evaluate(incomplete.Model, input).IsMatch,
+            "Missing membership is not a proof of identity");
+        foreach (int ascension in new[] { 6, 7 })
+        foreach (int act in new[] { 1, 2, 3 })
+        {
+            decimal odds = (act - 1) * (ascension >= 7 ? .125m : .25m);
+            Check(CardUpgradeRules.Odds(EffectCardRarity.Rare, act, ascension) == 0m &&
+                CardUpgradeRules.Odds(EffectCardRarity.Common, act, ascension) == odds, "Natural upgrade odds");
+            float draw = MathF.BitIncrement((float)odds);
+            Check(CardUpgradeRules.Passes(draw, odds) == ((decimal)draw <= odds) &&
+                !CardUpgradeRules.Passes((float)odds + .0001f, odds), "Decimal comparison at the upgrade threshold");
+        }
 
         var removed = new ModelKey("POTION", "SOLDIERS_STEW");
         var remainder = source.PotionPool!.Where(potion => potion.PotionKey != removed).ToArray();
@@ -819,29 +961,31 @@ internal static class FamilyCombatRewardChecks
                 var redo = start.Batch.Start!.Resolution;
                 if (!requiresRestart)
                 {
-                    Check(redo.InitialContinuation is null && redo.Plan.CanonicalStartSeed == nextRequest.CanonicalStartSeed,
+                    Check(redo.InitialContinuation?.NextOrdinal == 1032 && redo.Plan.CanonicalStartSeed == nextRequest.CanonicalStartSeed,
                         "A Trial-only historical revision does not rewind a combat search it could never run");
                     return redo.Plan;
                 }
-                ulong expectedOrdinal = recordCoverage ? previous.Batch.Start!.ScanStartOrdinal!.Value : 1024UL;
+                ulong expectedOrdinal = 1032;
                 string expected = Beta110SeedCodec.FormatOrdinal(expectedOrdinal);
                 Check(redo is { Continuation: null, InitialContinuation: { } initial } &&
                     redo.Plan.CanonicalStartSeed == expected && initial.NextOrdinal == expectedOrdinal &&
                     initial.PendingCandidates.Count == 0 && initial.PublishedOrdinals.Count == 0 && start.Batch.Results.Any(row => row.Seed == savedSeed),
-                    "Reopened workspace replays the archived range (or the saved origin if absent), retaining the old row");
+                    "Reopened workspace keeps the global position and the archived result regardless of coverage");
                 store.BindPreparedResultWorkspace(start);
                 store.FlushAll();
                 store = new(folder.FullName, false);
                 var restored = store.ResolveSearchStart(draft, nextRequest);
                 var retained = store.RecentQueries.Single(record => record.Id == start.History!.Id).RetainedContinuations.Single();
-                Check(restored.Continuation?.ContinuationFingerprint == SearchContinuationIdentity.For(original) &&
-                    restored.Continuation.NextOrdinal == expectedOrdinal && restored.Plan.CanonicalStartSeed == expected &&
+                Check(restored.InitialContinuation?.ContinuationFingerprint == SearchContinuationIdentity.For(original) &&
+                    restored.InitialContinuation.NextOrdinal == expectedOrdinal && restored.Plan.CanonicalStartSeed == expected &&
                     retained.NextOrdinal == frontier.NextOrdinal && retained.PendingCandidates.Single().ExceptionText == pending.ExceptionText &&
                     retained.PublishedOrdinals.SequenceEqual(frontier.PublishedOrdinals) &&
                     retained.UnreceivedOrdinals!.SequenceEqual(frontier.UnreceivedOrdinals!) &&
                     store.DisplayResults.Any(row => row.Seed == savedSeed),
                     "New frontier and archived row, pending cause, acknowledgements and deliveries survive another reopen");
-                return restored.Plan;
+                // The subsequent effect tests specifically exercise the old interval.
+                Check(store.TrySetPersistentOrigin(origin, out _, out _), "Manually request the archived interval");
+                return store.ResolveSearchStart(draft, nextRequest).Plan;
             }
             finally { folder.Delete(recursive: true); }
         }
@@ -908,8 +1052,6 @@ internal static class FamilyCombatRewardChecks
                 ContinuationFingerprint = preTrial + ":MapLossy:other" }, combinedPlan),
             "A different query, pool capture or lossy scope cannot restart this scan");
 
-        var world = context.Authority.WorldAuthority!;
-        var generation = world.Beta109Generation!;
         var partialGeneration = generation with
         {
             SharedAncients = [], SharedAncientReferenceIds = [], SharedAncientCatalogExact = false,
@@ -1037,8 +1179,28 @@ internal static class FamilyCombatRewardChecks
             foreach (var selected in selections) Compare(indexed, source, selected, "source=" + string.Join(',', source));
             Check(source.SequenceEqual(snapshot), "Prepared selector preserves source order and repeated entries");
         }
+        // Duplicate identities remove every original position, including bit 63.
+        // An exhausted rarity consumes no selection draw before the fallback.
+        foreach (int length in new[] { 0, 1, 23, 64, 65 })
+        {
+            ushort[] source = Enumerable.Range(0, length).Select(i => (ushort)(i % 7)).ToArray();
+            var indexed = new CombatRewardCardSelection.Pool(source, enablePositionMasks: true);
+            foreach (ushort[] selected in new ushort[][] { [], [0, 3, 3, 99], [0, 1, 2, 3, 4, 5, 6] })
+            {
+                var eligible = source.Where(id => !selected.Contains(id)).ToArray();
+                for (ulong root = 0; root < 64; root++)
+                {
+                    var rng = new Beta110FastRng(root);
+                    var reference = rng;
+                    ushort want = eligible.Length == 0 ? Beta110FastDenseId.Invalid : eligible[reference.NextInt(eligible.Length)];
+                    Check(indexed.TryDraw(ref rng, selected, out ushort got) == (eligible.Length != 0) &&
+                        got == want && rng.CaptureCheckpoint() == reference.CaptureCheckpoint(),
+                        "Prepared card ordinal and RNG agree for each pool geometry and exhaustion");
+                }
+            }
+        }
         var rarities = new Beta110FastCardPool([9, 2, 9, 5, 0], [2, 8, 8, 6], [5, 1, 5, 4]);
-        var prepared = new CombatRewardCardSelection.CardPool(rarities);
+        var prepared = new CombatRewardCardSelection.CardPool(rarities, enablePositionMasks: true);
         ushort[][] lanes = [rarities.Common, rarities.Uncommon, rarities.Rare];
         foreach (var selected in selections)
         {
@@ -1057,7 +1219,7 @@ internal static class FamilyCombatRewardChecks
             CheckUnavailableObservedFixture(replay, label);
             return;
         }
-        var prepared = new CombatRewardCardSelection(replay.Catalog);
+        var prepared = new CombatRewardCardSelection(replay.Catalog, replay.UsesChildShuffle);
         for (ulong root = 0; root < 64; root++)
         for (int route = 0; route < replay.RouteCount; route++)
         {
@@ -2482,6 +2644,15 @@ internal static class FamilyCombatRewardChecks
             Check(Enumerable.Range(0, 64).Any(i => replay.Matches(Beta111Profile.Instance.ComputeRootSeed(Beta110SeedCodec.FormatOrdinal((ulong)i)))),
                 "Extra output supplies target beyond the ordinary terminal group");
             fixtures.Add(new(candy ? "TerminalCandyRuntimeBypass" : "TerminalWheelRuntimeBypass", replay, plan));
+            if (candy)
+            {
+                // The fourth key is absent. Empty Power candidates skip the extra draw
+                // and must not turn a proven miss into a GPU fault or conservative keep.
+                var empty = With(runtimePlan, controlled with { CombatRewardPowerPool = new([], [], []) });
+                Check(Enumerable.Range(0, 64).All(i => !empty.Matches(Beta111Profile.Instance.ComputeRootSeed(
+                    Beta110SeedCodec.FormatOrdinal((ulong)i)))), "No Power is an empty bonus, not an invalid pool");
+                Add("TerminalCandyNoPowers", empty, true);
+            }
         }
         var partyRequest = ForPartySlot(request, 1);
         var partyReplay = new CombatRewardReplay(partyRequest.Model);

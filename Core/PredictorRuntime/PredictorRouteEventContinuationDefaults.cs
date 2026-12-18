@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using RolltheSpire2.Compatibility;
 
 namespace RolltheSpire2.Core.PredictorRuntime;
 
@@ -129,7 +130,9 @@ internal sealed partial class PredictorRun
 
         bool MayHold(string entry) => PredictorSettlementEffects.Has(before, entry) ||
             !RouteRelicMembershipCauses(run, dependencies, entry).IsEmpty;
-        var changedRelicState = new[] { "BOOK_OF_FIVE_RINGS", "BING_BONG" }.Where(MayHold).ToImmutableArray();
+        var changedRelicState = new[] { "BOOK_OF_FIVE_RINGS", "BING_BONG" }.Where(entry => MayHold(entry) &&
+            (entry != "BING_BONG" || RuntimeProfilePolicies.RetainsDeckCopyExclusions(run.Context.VersionResolution.SemanticProfileId)))
+            .ToImmutableArray();
         var domains = PredictorCombatDomain.Deck | PredictorCombatDomain.InstanceIds;
         if (MayHold("LUCKY_FYSH")) domains |= PredictorCombatDomain.Gold;
         if (MayHold("BOOK_OF_FIVE_RINGS") || MayHold("DARKSTONE_PERIAPT")) domains |= PredictorCombatDomain.Health;
@@ -398,7 +401,7 @@ internal sealed partial class PredictorRun
         if (transforms)
         {
             var catalog = run.Context.Catalog!;
-            var definitions = catalog.CardDefinitions.ToDictionary(definition => definition.Prototype.Key);
+            var definitions = catalog.UniqueCardDefinitions();
             var keys = cards.Select(card => card.Key).Distinct()
                 .SelectMany(key => PredictorCardChanges.ReplacementPool(catalog, definitions, key)).ToHashSet();
             cards = cards.AddRange(catalog.CardDefinitions.Where(d => keys.Contains(d.Prototype.Key))
@@ -427,7 +430,7 @@ internal sealed partial class PredictorRun
         effect = new(cards, existing, domains, facts, removes || transforms || fixedTransform || addsCards, addsCards, damage,
             (key, branch) == ("STONE_OF_ALL_TIME", "PUSH") ? 1 : 0,
             key != "ZEN_WEAVER" ? 0 : sourceBranch == null ? run.PendingZenWeaverCost().Amount :
-                RolltheSpire2.Core.Events.Beta111EventOptionRules.ZenWeaver(sourceBranch).Cost.Amount, fixedAdded)
+                run.ZenWeaverRule(sourceBranch).Cost.Amount, fixedAdded)
         { TargetRead = RouteEventDeckRead(key, branch),
             ChangedRelicStateEntries = addsCards ? EventCardReceiptRelicStateEntries(run) : [],
             MayEditExistingCards = removes || transforms || fixedTransform || upgrade || enchant };

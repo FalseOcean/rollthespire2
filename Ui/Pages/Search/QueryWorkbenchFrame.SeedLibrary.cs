@@ -14,10 +14,10 @@ internal sealed partial class QueryWorkbenchFrame
 
     private Button FavoriteResultButton(SearchResultAction action)
     {
-        var button = _p.Button(_language == "zh" ? "收藏" : "Favorite");
+        var button = _p.Button(_text.Get("workbench.favorite"));
         button.CustomMinimumSize = new(72, 32); button.AddThemeFontSizeOverride("font_size", 14);
         button.Disabled = action.Context is null;
-        if (button.Disabled) SearchTooltip.Set(button, _text.Get("workflow.results.missing_context"));
+        if (button.Disabled) UiTooltip.Set(button, _text.Get("workflow.results.missing_context"));
         button.Pressed += () =>
         {
             try { FavoriteSeedRequested?.Invoke(action); }

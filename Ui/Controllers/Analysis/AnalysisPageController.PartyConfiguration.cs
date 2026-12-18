@@ -59,10 +59,11 @@ internal sealed partial class AnalysisPageController
 
     private void PersistPartyConfiguration()
     {
-        if (_capturedRunInformation is not null || _usingCustomLobby) return;
+        if (_capturedRunInformation is not null || _usingCustomLobby || OrdinaryIssue(_page.CurrentDraft) is not null) return;
         if ((_partyDraft ?? _lastPartyDraft) is not { } draft) return;
         _lastPartyDraft = draft;
-        _persistence.SavePredictorParty(PartyContext(draft), _partySelectionSeed, _partyDraft is not null);
+        _persistence.SavePredictorParty(PartyContext(draft) with { SearchEnvironment = _page.EnvironmentMode },
+            _partySelectionSeed, _partyDraft is not null, _page.EnvironmentMode);
     }
 
     internal void RestorePartyConfiguration(PredictorContextDocument saved, bool restoreMode)
@@ -71,13 +72,17 @@ internal sealed partial class AnalysisPageController
         try
         {
             SeedLibraryStore.ValidateContext(context);
-            var available = Infrastructure.Snapshots.RuntimeCharacterCatalogCapture.Capture().EffectiveCharacters;
-            if (context.Players.Any(p => !available.Contains(p.Character)))
-                throw new InvalidOperationException("Party.CharacterUnavailable");
-            var draft = PartyDraftFromContext(context);
+            if (!_page.UsesOrdinaryEnvironment)
+            {
+                var available = Infrastructure.Snapshots.RuntimeCharacterCatalogCapture.Capture().EffectiveCharacters;
+                if (context.Players.Any(p => !available.Contains(p.Character)))
+                    throw new InvalidOperationException("Party.CharacterUnavailable");
+            }
+            var draft = ForEnvironment(PartyDraftFromContext(context));
             _lastPartyDraft = draft;
             _partySelectionSeed = saved.PartySeed;
-            InstallPartySelections(context, context.GameVersion == _runtime.Detection.NormalizedVersion &&
+            InstallPartySelections(context, (context.SearchEnvironment ?? SeedSearchEnvironment.Compatible) == _page.EnvironmentMode &&
+                context.GameVersion == _runtime.Detection.NormalizedVersion &&
                 context.Profile == _runtime.Profile.ProfileId);
             if (!restoreMode || !saved.PartyActive) return;
             _soloDraft = _page.CurrentDraft;
@@ -98,6 +103,7 @@ internal sealed partial class AnalysisPageController
         context.Players[0].AncientPremises)
     {
         Mode = WorldGameMode.Multiplayer,
+        Environment = context.SearchEnvironment,
         Players = context.Players.Select(p => new WorkbenchPlayerDraft(p.Slot, p.Character,
             LobbyUnlockReadout.Copy(p.Unlocks), p.UnlockSource)).ToArray()
     };

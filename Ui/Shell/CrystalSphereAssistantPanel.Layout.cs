@@ -53,9 +53,8 @@ internal sealed partial class CrystalSphereAssistantPanel
         foreach(float x in new[]{WorkspaceLayout.LeftRailWidth+WorkspaceLayout.RailGap/2,
             WorkspaceLayout.RightRailLeft-WorkspaceLayout.RailGap/2})
         {
-            var line=new ColorRect { Position=new(x,WorkspaceLayout.DividerTop),
-                Size=new(1,WorkspaceLayout.DividerHeight),MouseFilter=MouseFilterEnum.Ignore };
-            MainPanelTheme.SetBackground(line,WorkspacePalette.MainPanel.Line);workspace.AddChild(line);
+            workspace.AddChild(new WorkspaceDivider { Position=new(x,WorkspaceLayout.DividerTop),
+                Size=new(1,WorkspaceLayout.DividerHeight) });
         }
         Label Text(Node parent,string key,int size=18)
         {
@@ -84,7 +83,7 @@ internal sealed partial class CrystalSphereAssistantPanel
         left.AddThemeConstantOverride("separation",8);settingsScroll.AddChild(left);
         Text(left,"scene_title",24);
         Text(left,"choose_count",17);StyleChoice(_branch);_branch.CustomMinimumSize=new(0,44);left.AddChild(_branch);
-        _branch.ItemSelected += _=> BeginBranch();
+        _branch.ItemSelected += _=> SelectPaymentBranch();
         foreach(var option in new[] { _avoidCurse, _includeDriftwood, _includeEnchantments, _transparentMask })
         {
             Quiet(option);option.CustomMinimumSize=new(0,60);
@@ -112,6 +111,7 @@ internal sealed partial class CrystalSphereAssistantPanel
         var center=Column("CrystalRewardCandidates",WorkspaceLayout.CenterLeft,WorkspaceLayout.CenterWidth);
         var heading=new HBoxContainer();center.AddChild(heading);
         var title=Text(heading,"available_rewards",24);title.SizeFlagsHorizontal=SizeFlags.ExpandFill;
+        BuildEntryComparison(heading,center);
         var help=new VBoxContainer { Name="CrystalUsage",Visible=false };
         help.AddThemeConstantOverride("separation",8);
         var helpButton=Action(heading,"usage",()=>help.Visible=!help.Visible);helpButton.ToggleMode=true;Quiet(helpButton);
@@ -143,9 +143,10 @@ internal sealed partial class CrystalSphereAssistantPanel
         _targetRow.AddThemeConstantOverride("separation",10);targetScroll.AddChild(_targetRow);
         _summary=new Label { AutowrapMode=TextServer.AutowrapMode.WordSmart };_summary.AddThemeFontSizeOverride("font_size",17);right.AddChild(_summary);
         _use=Action(right,"guide_start",UsePlan);
-        var tooltip=new AnchoredTooltipHost(new RuntimeRelicTooltipResolver(),new RuntimePotionTooltipResolver(),new RuntimeCardTooltipResolver());
+        var tooltip=AnchoredTooltipHost.CreateDefault();
         workspace.AddChild(tooltip);tooltip.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        SearchTooltip.AttachScope(this,tooltip,workspace);
+        tooltip.EnergyCharacter = () => Calculation.Snapshot?.Branches[Calculation.Branch].Snapshot.Context.Character;
+        UiTooltip.AttachScope(this,tooltip,workspace);
         ApplyOptionText();
     }
     private static Button Button(Node parent,string text,Action clicked)
@@ -185,6 +186,7 @@ internal sealed partial class CrystalSphereAssistantPanel
             button.AutowrapMode=TextServer.AutowrapMode.WordSmart;
             if(option.Key.IsValid)
             {
+                UiTooltip.BindItem(button, option.Key, ContentKind(option), NameOf(option));
                 button.Icon=_icons.Resolve(option.Key,ContentKind(option),IconVariant.Small).Texture;
                 button.ExpandIcon=true;button.AddThemeConstantOverride("icon_max_width",40);
             }
@@ -252,23 +254,22 @@ internal sealed partial class CrystalSphereAssistantPanel
         _includeEnchantments.Disabled=Calculation.Stale || Calculation.Snapshot==null;
         _continue.Disabled=Calculation.Snapshot==null || Calculation.Stale || Calculation.Running || Calculation.Complete;
         _stop.Disabled=!Calculation.Running;
-        _continue.Visible=Calculation.Snapshot!=null && !Calculation.Stale && !Calculation.Running && !Calculation.Complete;
+        _continue.Visible=Calculation.Snapshot!=null && Calculation.EntryAvailable && !Calculation.Stale && !Calculation.Running && !Calculation.Complete;
         _stop.Visible=Calculation.Running;
         _statistics.Visible=Calculation.Running;
-        _searchHint.Visible=Calculation.Snapshot!=null && !Calculation.Stale && !Calculation.CandidatesComplete;
-        _use.Disabled=Calculation.Stale || Calculation.Projection.SelectedPlan==null;
-        _summary.Text=Calculation.Snapshot==null?"":Calculation.Projection.SelectedPlan==null?T(Calculation.Selected.IsEmpty?"gold_finding":"checking_joint"):
-            Calculation.Selected.IsEmpty?string.Format(T("gold_ready"),Calculation.Projection.Gold):
-            string.Format(T("joint_ready"),Calculation.Selected.Length,Calculation.Projection.Gold);
+        _searchHint.Visible=Calculation.Snapshot!=null && Calculation.EntryAvailable && !Calculation.Stale && !Calculation.CandidatesComplete && !Calculation.SelectionUnreachable;
+        _use.Disabled=Calculation.Stale || !Calculation.EntryAvailable || Calculation.Projection.SelectedPlan==null;
+        RenderEntryComparison();
+        _summary.Text=PlanSummary();
         if(Calculation.Projection.SelectedPlan!=null)
             _summary.Text+="\n"+(Calculation.Projection.GoldComplete?T("gold_optimal"):
                 Calculation.Projection.GoldUpperBound is { } upper?string.Format(T("gold_bound"),upper):T("gold_searching"));
         if(Calculation.Projection.SelectedPlan is { RerollRewardIndices.Length: >0 } suffixPlan)
             _summary.Text+=string.Format(T("reroll_count"),suffixPlan.RerollRewardIndices.Length);
-        _summary.TooltipText=T("plan_scope");
+        UiTooltip.Set(_summary, T("plan_scope"));
         if(Calculation.Snapshot==null) { _status.Text=T(_emptyStatusKey);UpdateEmptyState();return; }
         _allCandidates.Visible=Calculation.FocusTarget!=null;_allCandidates.Disabled=Calculation.Stale;
-        _status.Text=Calculation.Stale?T("retained_plan"):Calculation.ErrorKey!=null?T(Calculation.ErrorKey):T(Calculation.Complete ? (Calculation.Projecting || Calculation.Dirty ? "discovery_finalizing" : "discovery_exhausted") :
+        _status.Text=Calculation.Stale?T("retained_plan"):!Calculation.EntryAvailable?T("entry_blocked"):Calculation.ErrorKey!=null?T(Calculation.ErrorKey):T(Calculation.Complete ? (Calculation.Projecting || Calculation.Dirty ? "discovery_finalizing" : "discovery_exhausted") :
             Calculation.Running ? (Calculation.Phase==CrystalDiscoveryPhase.Exhaustive ? "discovery_exhausting" : "discovery_finding") :
             Calculation.StopReason switch { CrystalPredictionSession.DiscoveryStop.TimeLimit=>"discovery_time_limit", CrystalPredictionSession.DiscoveryStop.UserPaused=>"discovery_user_paused",
                 CrystalPredictionSession.DiscoveryStop.Failed=>"discovery_failed", _=>"discovery_ready" });
@@ -282,15 +283,29 @@ internal sealed partial class CrystalSphereAssistantPanel
         double seconds=Calculation.Progress.Seconds+Calculation.GoldProgress.Seconds;
         _speed.Text=seconds>0?string.Format(T("speed_value"),(Calculation.Progress.Examined+Calculation.GoldProgress.Examined)/seconds):"—";
         _elapsed.Text=string.Format(T("elapsed_value"),seconds);
-        _status.TooltipText=T("discovery_scope")+(Calculation.Progress.Examined>0?"\n"+string.Format(T("discovery_progress"),Calculation.Progress.Examined,
-            Calculation.Progress.Pruned+Calculation.Progress.Merged,Calculation.Progress.Orders,Calculation.Progress.Seconds):"");
+        UiTooltip.Set(_status, T("discovery_scope")+(Calculation.Progress.Examined>0?"\n"+string.Format(T("discovery_progress"),Calculation.Progress.Examined,
+            Calculation.Progress.Pruned+Calculation.Progress.Merged,Calculation.Progress.Orders,Calculation.Progress.Seconds):""));
         UpdateEmptyState();
+    }
+
+    private string PlanSummary()
+    {
+        if(Calculation.Snapshot==null) return "";
+        if(!Calculation.EntryAvailable) return T("entry_blocked");
+        var projection=Calculation.Projection;
+        if(Calculation.Selected.IsEmpty)
+            return projection.SelectedPlan==null?T("gold_finding"):string.Format(T("gold_ready"),projection.Gold);
+        if(projection.SelectedPlan!=null)
+            return string.Format(T("joint_ready"),Calculation.Selected.Length,projection.Gold);
+        if(Calculation.SelectionUnreachable) return T("joint_unreachable");
+        return Mode=="Remaining" && !Calculation.Stale
+            ?string.Format(T("joint_remaining"),Source.Remaining,Calculation.Selected.Length):T("checking_joint");
     }
 
     private void UpdateEmptyState()
     {
         SetPresentationVisibility();
-        _emptyState.Text=_status.Text;
+        _emptyState.Text=Calculation.SelectionUnreachable?T("joint_adjust"):_status.Text;
     }
 
 }

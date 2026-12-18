@@ -1,3 +1,4 @@
+using RolltheSpire2.Core.Prediction;
 using System.Text.Json;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Entities.Players;
@@ -12,6 +13,7 @@ using RolltheSpire2.Infrastructure.Snapshots;
 
 internal static class KaleidoscopePartialRunChecks
 {
+    private static int _calls;
     private const string Seed = "P7QQ83J42QLZ";
 
     internal static void Run(string version)
@@ -80,12 +82,34 @@ internal static class KaleidoscopePartialRunChecks
         // pool only. Exercise the same snapshot entry used by search and seed info.
         var hook = new Harmony("rt2.tests.kaleidoscope-partial-party");
         var method = AccessTools.Method(typeof(CardCreationOptions), nameof(CardCreationOptions.GetPossibleCards));
+        _calls = 0;
         hook.Patch(method, prefix: new HarmonyMethod(typeof(KaleidoscopePartialRunChecks), nameof(ReadTeammateForSilentPool)));
         try
         {
             var result = NeowEffectRuntimeSnapshotCapture.Capture(RuntimeProfileRegistry.Select(version), Seed,
                 CharacterIdentity.FromKey(BaseGameModelKeys.Characters.Ironclad), 10, version, 4, 2, unlocks);
-            var captured = result.EffectAuthority?.EffectiveKaleidoscopePools ?? throw new Exception(result.DiagnosticSummary);
+            var effect = result.EffectAuthority ?? throw new Exception(result.DiagnosticSummary);
+            Require(_calls == 0 && effect.RewardCardOptionsUnobserved && !effect.HasExactKaleidoscopePools &&
+                effect.OtherCharacterPools is { Count: > 1 }, "selector ran during capture or erased the source pools");
+            var profile = RuntimeProfileRegistry.Select(version);
+            var authority = new RuntimeContextAuthoritySnapshot(CharacterIdentity.FromKey(BaseGameModelKeys.Characters.Ironclad),
+                10, 2, 4, true, true, result.AllCharacterCardPoolsUnlocked, result.UnlockedCommonCards,
+                result.UnlockedUncommonCards, version, profile.ProfileId, true, null, null, result.UnlockAuthority,
+                result.UnlockCompleteness, result.CharacterResolution, effect);
+            Require(SeedModelAssumptions.TryCreate(authority, out var modeled, out var reasons, SeedPredictionDomainSelection.Neow) &&
+                reasons[SeedPredictionDomainSelection.Neow].Contains(SeedModelAssumptions.StandardRewardCards) &&
+                !authority.EffectAuthority!.HasExactKaleidoscopePools, "estimate leaked into authoritative offers");
+            var offered = new NeowEffectProjectionEngine(profile, "KaleidoscopePartial", Seed, modeled)
+                .Project(BaseGameModelKeys.Relics.Kaleidoscope).EffectGroups;
+            Require(_calls == 0 && offered.Count == 2 && offered.All(g =>
+                g.OrderedItems.Count(e => e.Kind == PredictedEffectKind.AddCard) == 3), "conditional groups unavailable");
+
+            // Explicitly run the controlled fixture against the low-level reader.
+            // Still test that a known partial party failure stays pool-local.
+            var isolated = ReflectionNeowEffectSnapshotAdapter.ObserveKaleidoscopePools(ironclad, unlocks,
+                effect.OtherCharacterPools, 4, 10, 2, Seed, new NativeObservationSchedule(), null).GetAwaiter().GetResult();
+            var captured = isolated.Pools ?? throw new Exception(isolated.Issue);
+            Require(_calls > 0, "partial reader control did not exercise the test hook");
             var issues = captured.Where(p => p.CandidateCaptureIssue is not null).ToArray();
             Require(issues.Length == 1 && issues[0].CandidateCaptureIssue!.Contains("party slot 0") &&
                 captured.Count > 1 && captured.Where(p => p != issues[0]).All(p => p.Cards.Count > 0),
@@ -93,7 +117,7 @@ internal static class KaleidoscopePartialRunChecks
         }
         finally { hook.Unpatch(method, HarmonyPatchType.Prefix, hook.Id); }
         Console.WriteLine($"KALEIDOSCOPE_PARTIAL_PASS version={version} orderedPools={poolComparisons} " +
-            "soloSeedless=true multiplayerSeats=4 liveCloneChecks=5 partialPoolIssues=1");
+            "soloSeedless=true multiplayerSeats=4 liveCloneChecks=5 partialPoolIssues=1 captureCalls=0 estimatedGroups=2");
     }
 
     private static string[] Rewards(string version, int slot, IReadOnlyList<(ModelKey, UnlockState)>? roster)
@@ -114,6 +138,7 @@ internal static class KaleidoscopePartialRunChecks
 
     private static void ReadTeammateForSilentPool(CardCreationOptions __instance, Player player)
     {
+        _calls++;
         if (__instance.CardPools.Contains(ModelDb.GetById<CharacterModel>(new("CHARACTER", "SILENT")).CardPool))
             _ = player.RunState.Players[0].Character.Id;
     }

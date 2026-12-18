@@ -23,6 +23,10 @@ internal sealed class FamilyPrivateGpuExecution(
     Func<SearchBatch, int, CancellationToken, FamilyPrivateGpuOutcome> invoke) : IDisposable
 {
     private bool _disposed;
+    // Only an explicitly bounded dense producer can admit more logical roots
+    // than the number of slots in its output port.
+    internal int MaximumDenseOutput { get; init; } = int.MaxValue;
+    private int OutputLimit(int count) => input is null ? Math.Min(count, MaximumDenseOutput) : count;
     internal IPrivateGpuScratchLease? ScratchLease { get; init; }
     internal Func<FamilyPrivateGpuExecution, SearchBatch, SearchBatch, CancellationToken, PrivateDensePairOutcome>? DensePair { get; init; }
     internal string Device => device;
@@ -34,7 +38,7 @@ internal sealed class FamilyPrivateGpuExecution(
         if (count < 0 || count > batch.BatchCandidateCount || batch.BatchCandidateCount > GpuRootWindow.Maximum ||
             (input is null && count != batch.BatchCandidateCount)) throw new InvalidDataException("FamilyPrivate.InputBounds");
         input?.CheckPopulation(batch, count);
-        output?.CheckPopulation(batch, count);
+        output?.CheckPopulation(batch, OutputLimit(count));
         if (input is not null && ReferenceEquals(input, output)) throw new InvalidDataException("FamilyPrivate.BufferAlias");
         var result = invoke(batch, count, token);
         return CompletePrepared(batch, count, result);
@@ -46,12 +50,12 @@ internal sealed class FamilyPrivateGpuExecution(
             (input is null && count != batch.BatchCandidateCount))
             throw new InvalidDataException("FamilyPrivate.PreparedInputBounds");
         input?.CheckPopulation(batch, count);
-        output?.CheckPopulation(batch, count);
+        output?.CheckPopulation(batch, OutputLimit(count));
         if (input is not null && ReferenceEquals(input, output)) throw new InvalidDataException("FamilyPrivate.BufferAlias");
-        if (result.Count < 0 || result.Count > count ||
+        if (result.Count < 0 || result.Count > OutputLimit(count) ||
             (output is null && (result.PublicOutput is null || result.PublicOutput.Batch != batch || result.PublicOutput.Count != result.Count)) ||
             (output is not null && result.PublicOutput is not null)) throw new InvalidDataException("FamilyPrivate.OutputInvariant");
-        if (result.SmallOutput is { } small && (output is null || !SmallCandidateExactPolicy.ShouldHandoff(result.Count) ||
+        if (result.SmallOutput is { } small && (output is null || result.Count is <= 0 or > SmallCandidateExactPolicy.MaximumCpuTail ||
             small.IsDense || small.Batch != batch || small.Count != result.Count))
             throw new InvalidDataException("FamilyPrivate.SmallOutputInvariant");
         return result;

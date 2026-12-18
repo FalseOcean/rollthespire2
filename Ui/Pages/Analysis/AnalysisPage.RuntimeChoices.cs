@@ -5,6 +5,8 @@ using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Presentation.ContentNames;
 
+using RolltheSpire2.Ui.Tooltips;
+
 namespace RolltheSpire2.Ui.Pages.Analysis;
 
 internal sealed partial class AnalysisPage
@@ -153,7 +155,7 @@ internal sealed partial class AnalysisPage
         {
             var adjust = RButton(area, RText("adjust_combat"), () => RouteSubmit(request, new AdjustCurrentCombat()));
             adjust.SizeFlagsHorizontal = SizeFlags.ShrinkBegin; adjust.Flat = true;
-            adjust.TooltipText = RText("combat_defaults_short") + "\n" + RText("adjust_combat_hint");
+            UiTooltip.Set(adjust, RText("combat_defaults_short") + "\n" + RText("adjust_combat_hint"));
         }
         foreach (var item in view.Rewards.Where(r => r.Reward.Status == PredictorRewardStatus.Open))
         {

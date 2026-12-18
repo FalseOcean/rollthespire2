@@ -2,6 +2,7 @@ using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Effects;
+using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
 
 namespace RolltheSpire2.Core.Neow;
@@ -48,7 +49,8 @@ public static class Beta110NeowEffectProjector
         PredictionPrecision identityPrecision,
         RuntimeContextAuthoritySnapshot authority,
         ulong rootHash,
-        bool enableComplexBonesDeckInteractions = false)
+        bool enableComplexBonesDeckInteractions = false,
+        Lazy<IReadOnlyList<NeowEffectRelicSnapshot>>? projectedBag = null)
     {
         if (identityPrecision is PredictionPrecision.Unknown or PredictionPrecision.Unsupported ||
             !authority.IsBeta110NeowIdentityAuthorityExact)
@@ -64,7 +66,7 @@ public static class Beta110NeowEffectProjector
             rootHash,
             authority,
             enableComplexBonesDeckInteractions);
-        return ApplyValidationPolicy(relicKey, authority, engine.Project(relicKey));
+        return ApplyValidationPolicy(relicKey, authority, engine.Project(relicKey, null, projectedBag));
     }
 
     private static NeowEffectProjection ApplyValidationPolicy(

@@ -14,7 +14,7 @@ internal static class PotionOperationPreview
     internal static OperationPreview Build(PredictorOperationPotionObservation observation,CancellationToken token=default,
         OperationPotionDemand? demand=null)
     {
-        if (demand?.IncludeRefillRoute == true && !observation.HasSozu && observation.Source is { HeldSlot: int slot, RewardId: null } &&
+        if (demand?.IncludeRefillRoute == true && !observation.HasSozu && observation.Source is { HeldSlot: int slot, RewardId: null, Aim: null } &&
             (uint)slot < (uint)observation.Inventory.Length &&
             observation.Source.Potion.Key.Entry == "ENTROPIC_BREW" && observation.Inventory[slot] == observation.Source.Potion)
         {

@@ -41,8 +41,12 @@ internal sealed class QueryHistoryEntry
         return copy;
     }
 
-    internal SearchPresetDefinition AsPreset(string title) => new("history:" + Id, SearchPresetSource.Temporary,
-        title, "", Draft.Character, Draft.Ascension, Draft.ToPresetIntent(), SearchQueryProjection.CountConditions(Draft.Query), [],
-        SearchPresetProbabilitySnapshot.Unavailable(LastUsedAtUtc),
-        SearchPresetProvenance.Unknown(Context?.GameVersion ?? Draft.GameVersion, LastUsedAtUtc), LastUsedAtUtc);
+    internal SearchPresetDefinition AsPreset(string title) =>
+        SavedConditions("history:" + Id, title, Draft, LastUsedAtUtc, Context?.GameVersion);
+
+    internal static SearchPresetDefinition SavedConditions(string id, string title, WorkbenchSearchDraft draft,
+        DateTimeOffset when, string? gameVersion = null) => new(id, SearchPresetSource.Temporary,
+        title, "", draft.Character, draft.Ascension, draft.ToPresetIntent(), SearchQueryProjection.CountConditions(draft.Query), [],
+        SearchPresetProbabilitySnapshot.Unavailable(when),
+        SearchPresetProvenance.Unknown(gameVersion ?? draft.GameVersion, when), when);
 }

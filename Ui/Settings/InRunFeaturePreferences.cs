@@ -1,5 +1,7 @@
 using RolltheSpire2.Infrastructure.Persistence;
 using Godot;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
+using MegaCrit.Sts2.Core.Runs;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Workspace;
 
@@ -61,7 +63,35 @@ internal static class InRunFeaturePreferences
         }
     }
 
-    internal static bool OperationPredictionEnabled => Runtime.OperationPredictionEnabled;
+    internal static bool OperationPredictionEnabled
+    {
+        get
+        {
+            var prefs = Runtime;
+            if (!prefs.OperationPredictionEnabled || !prefs.OperationPredictionModes.FairOnly)
+                return prefs.OperationPredictionEnabled;
+            // A local player cannot independently replay a shared run.
+            return RunManager.Instance is { IsInProgress: true, ShouldSave: true } run &&
+                run.NetService.Type == NetGameType.Singleplayer;
+        }
+    }
+
+    internal static void SetTier(string directory, OperationTier tier)
+    {
+        directory = Key(directory);
+        var current = ByDirectory[directory];
+        var next = current with
+        {
+            OperationPredictionEnabled = tier != OperationTier.Off,
+            OperationPredictionModes = new() { FairOnly = tier == OperationTier.Fair }
+        };
+        ByDirectory[directory] = next;
+        if (!StringComparer.OrdinalIgnoreCase.Equals(directory, _runtimeDirectory)) return;
+        // Clear visible previews and cached forecasts before re-evaluating a focused action.
+        if (current.OperationPredictionEnabled) OperationChanged?.Invoke(false);
+        OperationPolicyChanged?.Invoke();
+        if (OperationPredictionEnabled) OperationChanged?.Invoke(true);
+    }
     internal static OperationPredictionMode GetOperationMode(OperationPredictionCategory category) =>
         Runtime.OperationPredictionModes.Get(category);
     internal static OperationPredictionMode GetOperationMode(string id) => Runtime.OperationPredictionModes.Get(id);

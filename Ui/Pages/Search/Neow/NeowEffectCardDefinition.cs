@@ -13,7 +13,7 @@ internal enum NeowEffectCardTemplate
 
 internal sealed record NeowEffectComponentDefinition(
     string ComponentId,
-    string ShortDescription,
+    string ShortDescriptionKey,
     NeowStructuredConditionKind ConditionKind,
     NeowStructuredEffectScope Scope,
     NeowStructuredOutputKind OutputKind,

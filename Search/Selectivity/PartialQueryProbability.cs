@@ -95,12 +95,15 @@ internal static class PartialQueryProbability
             yield return s => s with { MerchantColorlessSequenceConditions = [..s.MerchantColorlessSequenceConditions, row] };
         foreach (var row in q.EncounterQueues) yield return s => s with { EncounterQueues = [..s.EncounterQueues, row] };
         foreach (var row in q.MerchantRelicConditions) yield return s => s with { MerchantRelicConditions = [..s.MerchantRelicConditions, row] };
+        foreach (var row in q.MerchantPotionConditions ?? []) yield return s => s with { MerchantPotionConditions = [..s.MerchantPotionConditions ?? [], row] };
         if (q.ElitePrefixResearch != null) yield return s => s with { ElitePrefixResearch = q.ElitePrefixResearch };
         if (q.FishingRodDrawResearch) yield return s => s with { FishingRodDrawResearch = true, FishingRodDrawRequirements = q.FishingRodDrawRequirements };
         foreach (var goal in q.CustomOpeningCardGoals ?? [])
             yield return s => s with { CustomOpeningCardGoals = [..s.CustomOpeningCardGoals ?? [], goal] };
         if (q.CombatRelicRewards != null) yield return s => s with { CombatRelicRewards = q.CombatRelicRewards };
         foreach (var row in q.StandardMaps) yield return s => s with { StandardMaps = [..s.StandardMaps, row] };
-        if (q.StandardMapRoutes.Count > 0) yield return s => s with { StandardMapRoutes = q.StandardMapRoutes };
+        // Each Act is one independent authored drawing. Never split its groups.
+        foreach (var route in q.StandardMapRoutes)
+            yield return s => s with { StandardMapRoutes = [..s.StandardMapRoutes, route] };
     }
 }

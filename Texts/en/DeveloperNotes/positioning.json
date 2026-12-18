@@ -4,51 +4,199 @@
   "Blocks": [
     {
       "Type": "Heading",
-      "Text": "Project purpose and usage"
+      "Text": "About Roll the Spire 2"
     },
     {
       "Type": "Paragraph",
-      "Text": "RT2 is a Spire seed toolbox made primarily for the author’s own use and shared with players who enjoy the same things. Its direction follows the author’s playing needs and research interests."
+      "Text": "Have you ever caught yourself thinking something like this while playing Slay the Spire?"
     },
     {
       "Type": "Paragraph",
-      "Text": "Some prediction and solving features may reveal more than ordinary save-and-reload play, including outcomes much further ahead. This changes the game’s information limits and the challenge created by randomness and uncertainty. These features explore the boundaries of Spire mechanics and what tools can do."
+      "Text": "If only I’d found that relic a little sooner."
     },
     {
       "Type": "Paragraph",
-      "Text": "Frequent use of prediction tools in multiplayer can reduce surprises and create unfair differences in what players know. Discuss their use with the other players beforehand. Whether and how to use them is a matter of personal judgment and mutual agreement."
+      "Text": "Imagine starting a run with these cards. That could be fun."
     },
     {
       "Type": "Paragraph",
-      "Text": "RT2 is developed mainly on the author’s own equipment and for the author’s playing environment. Feedback from actual users helps reveal issues on other devices, with different mod combinations, and in unusual situations. Reproduction steps, seeds, search conditions, and logs reduce investigation costs and can motivate further research, optimization, and new features."
+      "Text": "Or maybe you’ve just finished a run you loved, and now you’re wondering what else was hiding in that seed."
     },
     {
       "Type": "Paragraph",
-      "Text": "Complete feedback improves the chances of effective investigation. Further work still depends on the author’s time, interest, and the impact of the issue. A report does not guarantee an immediate reply, fix, or new feature; some known issues may remain unresolved."
+      "Text": "I’d like RT2 to help you find the runs you can picture in your head, even the ones that would normally take an awful lot of luck to stumble into."
     },
     {
       "Type": "Paragraph",
-      "Text": "Use these tools according to your own preferences. You can turn features off, disable the mod, or download an older version from the public GitHub Releases page. Only the latest version is maintained; fixes and future compatibility for older versions are not guaranteed."
+      "Text": "The more I’ve added to this mod, the more ambitious I’ve become. If I had to pick one grand goal for RT2, it would be to tackle every question about randomness in the Spire and give you as much information as possible for as little work as possible."
     },
     {
       "Type": "Heading",
-      "Text": "Current tools and scope"
+      "Text": "Randomness"
     },
     {
       "Type": "Paragraph",
-      "Text": "This is RT2 1.5.2. It includes seed search, analysis, the Library and card collections, Crystal Sphere, in-run operation prediction and current-Act map routes. Each capability has its own assumptions and settings. Prediction and search use model simulation without advancing the real run; explicit game actions in the Test Console do modify the real run."
+      "Text": "A good part of the fun of Slay the Spire comes from its randomness."
     },
     {
       "Type": "Paragraph",
-      "Text": "Runtime Status lists the supported stable and beta game versions for this RT2 release and the prediction rules used by the current game. Newer game versions may reuse existing rules with unverified status. Consult each feature’s explanation and result status for device, unlock and mod requirements."
+      "Text": "And here I am, making a tool that takes some of it away."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "Suppose you knew every random outcome in a run ahead of time. Suppose you could even decide how you wanted quite a few of them to turn out before you started. Would you still enjoy playing?"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "I imagine we’d all have different answers."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "Personally, I find the way randomness works in the Spire fascinating. Sometimes I start working on a feature just because I want to know whether I can predict something, and how far ahead I can see."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "That’s how some of RT2’s predictions ended up telling you much more than you could normally find out by saving and reloading."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "Once you get used to knowing what’s coming, you might find yourself missing some of the fun of taking your chances."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "You can decide how much you’d like to know in advance and how much you’d like to leave as a surprise."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "In multiplayer, knowing things your friends don’t can give you an unfair advantage. Even if nobody minds that, the very thing you’re excited to tell a friend about might be the surprise they were looking forward to discovering for themselves."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "If you’d like to use predictions with friends, I’d suggest talking it over before you start."
     },
     {
       "Type": "Heading",
-      "Text": "Source, contributions and older versions"
+      "Text": "Features and feedback"
     },
     {
       "Type": "Paragraph",
-      "Text": "Use the [url=https://github.com/FalseOcean/rollthespire2]public source[/url] to inspect the implementation, suggest changes or contribute. [url=https://github.com/FalseOcean/rollthespire2/issues]Issue reports[/url] can include reproduction steps and a diagnostic bundle. Source main tracks current development; tags and Releases identify stable versions. See Contributors & acknowledgements for contributors and actual sources, and the bundled LICENSE and THIRD_PARTY_NOTICES.md for licensing and third-party attribution."
+      "Text": "All I wanted at first was a seed where Neow’s Bones would give me a particular curse. Quite a few of the things RT2 does today never crossed my mind back then."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "I play with RT2 too. Often a feature comes about because I’ve thought of something I’d like to try, or spotted something in a run that I’d like to investigate. What I play and what I’m curious about still have a lot to do with what I work on next."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "Many other features came from your suggestions."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "That’s one of my favorite parts of making this mod. We’re all playing the same game, yet we can have wildly different ideas of what makes a great seed."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "If there’s a run you’d love to play and RT2 can’t find it yet, I’d love to hear about it. Along with the feature you have in mind, tell me what you’d do with it."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "If you’re unsure how to turn the idea into a search filter, just tell me how you’d like to play."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "I only have so much time, so I won’t get to every idea. Then again, an interesting question can keep me happily occupied for quite a while."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "I’d also like to hear about problems you run into. There’s only so much I can catch on my own machine, with the mods I use and the way I play."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "If you can, include the seed, filters, steps you took and logs. The Feedback page can export a bundle of information that helps me reproduce the problem and work out what went wrong."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "What I work on depends on how much a problem affects players, how long it might take to solve and how curious I am about it. Sometimes it takes me a while to reply, and some known issues may be around for quite a long time."
+    },
+    {
+      "Type": "Heading",
+      "Text": "Using RT2"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "You can search for seeds, analyze a run, preview the results of actions, draw a route to see what lies ahead or get help with the Crystal Sphere. The Encyclopedia explains how these tools work, why I designed them this way and where their limits are."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "[b]Searching and checking predictions won’t change your current run or advance its random number streams.[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "RT2 works through the random outcomes separately, using the seed or the current state of your run. You can check a prediction as often as you like and keep playing as usual."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "Actions you perform in the Test Console do change your run. Keep that in mind when experimenting."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "Even I rarely use every feature in a single run. Keep the ones you enjoy, or take a break from the mod when you feel like going into the Spire blind again."
+    },
+    {
+      "Type": "Heading",
+      "Text": "Versions and maintenance"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "Slay the Spire 2 is still changing. Updates to the random number system, cards and relics can affect predictions. Sometimes even a change that seems unrelated to randomness can do it."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "Runtime Status shows which game versions RT2 supports and which prediction rules it’s using. Some features may still run on an unverified game version, but the predictions can be off."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "Your hardware, unlocks and other mods can also affect what works and how accurate the results are. Each feature’s description covers its particular requirements."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "I’ll do my best to keep up with game updates."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "You can download older versions from [url=https://github.com/FalseOcean/rollthespire2/releases]GitHub Releases[/url]. I only maintain the latest version of RT2, so older releases may keep known bugs or stop working after a game update."
+    },
+    {
+      "Type": "Heading",
+      "Text": "Open source and contributions"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "Roll the Spire 2 is open source."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "If you’re curious about how it works or have an idea you’d like to try, visit [url=https://github.com/FalseOcean/rollthespire2]GitHub[/url] to browse the code, join the discussion or contribute. You can also report bugs and suggest features in [url=https://github.com/FalseOcean/rollthespire2/issues]Issues[/url]."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "The main branch includes work in progress. For a published version, look for its tag or release. Contributors & acknowledgements lists the people who helped and what they contributed. The mod includes LICENSE and THIRD_PARTY_NOTICES.md for licensing and third-party credits."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "If you’re curious about how this all started, take a look at the Dev Log."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "Thank you for playing, sharing your experiences and supporting the project."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "I hope you find just the seed you’ve been looking for."
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "[font_size=16]GPT-6.3 Astra wrote and edited this revision of the Developer Notes.[/font_size]"
     }
   ]
 }

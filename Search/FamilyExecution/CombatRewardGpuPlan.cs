@@ -41,12 +41,13 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
     private string GenericAssignmentFeasibilitySource { get; init; } = "";
     internal bool HasPlainPotionAssignmentBody => UsesUnobservedCardBurn && GenericAssignmentFeasibilitySource.Length > 0 &&
         !UsesObservedOpening && !UsesNeutralWitness && OpeningReplayMask is null or OpeningReplay.None;
-    internal string ResidentInputRevision => NumericalVariant == GpuNumericalVariant.NativeFloat64 ? ".BulkResidentOrdinalPrefix.v1" : "";
+    internal string ResidentInputRevision => NumericalVariant == GpuNumericalVariant.NativeFloat64 ? ".BulkResidentOrdinalPrefix.v1.CompactOnly2D.20261213" : "";
     internal bool UsesTerminalCardGate => TerminalCardGateSource.Length != 0;
     internal bool UsesCardFreeTerminal { get; init; }
     internal string Revision(bool compact) => "C.CombatReward.Gpu." + (UsesHotLoop ? "NeutralHotLoop" : "GenericStreaming.EmptyExclusionDirect.20261013.v1") +
         (UsesNeutralWitness ? CombatRewardNeutralWitness.Revision : "") +
         (UsesObservedOpening ? CombatRewardObservedOpening.Revision + ".BucketCapacity" + ObservedOpeningData[8] : "") +
+        (UsesObservedOpening && Routes == 1 ? ".ObservedSingleRoute.20261213" : "") +
         (SharesObservedBonesPair ? ".SharedDynamicBonesPair.20261121.v1" : "") +
         (CountObservedOpeningDraws ? ".ObservedOpeningDrawCounts.v1" : "") +
         (UsesObservedOpeningHotLoop ? ".ActualHotOrExact.20261102.v1" : "") +
@@ -296,8 +297,11 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
             Supplies(potions.Common, 1) && Supplies(potions.Uncommon, 1) && Supplies(potions.Rare, 1);
     }
 
-    internal string ShaderSource(bool forceGeneric = false)
+    internal string ShaderSource(bool forceGeneric = false, bool compactOnly = false)
     {
+        // A bound ordinal input never dispatches the eight-root Dense body.
+        // Compiling that path would duplicate the entire reward simulation.
+        bool denseCarry = UsesDenseCarry8 && !compactOnly;
         string source = FamilyGpuComputeUtility.LoadEmbeddedShader("CombatRewardFamily.comp.glsl")
         .Replace("/*__C_OBSERVED_OPENING__*/", UsesObservedOpening
             ? "#define RT2_C_OBSERVED_OPENING 1\n#define RT2_C_OBSERVED_HOT " + (UsesObservedOpeningHotLoop ? "1\n" : "0\n") +
@@ -307,7 +311,7 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
               "#define RT2_C_BAG_CAPACITY " + Math.Max(1, ObservedOpeningData[8]) + "\n" +
               FamilyGpuComputeUtility.LoadEmbeddedShader("CombatRewardOpening.glsl")
             : "#define RT2_C_OBSERVED_OPENING 0\n", StringComparison.Ordinal)
-        .Replace("/*__C_DENSE_HELPERS__*/", UsesDenseCarry8 ?
+        .Replace("/*__C_DENSE_HELPERS__*/", denseCarry ?
             "uint64_t make_u64(uint lo,uint hi){return cr_make_u64(lo,hi);}\n" +
             "uint64_t rotl64(uint64_t x,uint n){return cr_rotl64(x,n);}\n" +
             FamilyGpuComputeUtility.LoadEmbeddedShader("VisibleSeedRootHashCommon.glsl") : "", StringComparison.Ordinal)
@@ -323,7 +327,7 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
             (UsesUnobservedCardBurn && !forceGeneric ? "#define RT2_C_UNOBSERVED_CARD_BURN 1\n" : "") +
             "#define RT2_C_MODERN113 " + (UsesChildShuffle ? "1" : "0") +
             (forceGeneric ? "" : OpeningReplayDefines()), StringComparison.Ordinal)
-        .Replace("/*__C_HOT_DEFINES__*/", "#define RT2_C_DENSE_CARRY8 " + (UsesDenseCarry8 ? "1\n" : "0\n") +
+        .Replace("/*__C_HOT_DEFINES__*/", "#define RT2_C_DENSE_CARRY8 " + (denseCarry ? "1\n" : "0\n") +
             "#define RT2_C_HOT_OPENING_PREFIX " + (UsesOpeningPrefixHotLoop ? "1\n" : "0\n") +
             Beta110GpuCombatRewardHotLoopCompiler.BuildShaderDefines(HotLoop,
             Beta110GpuCombatRewardRoutePolicy.UnpinnedAssumeUnperturbed, forceGeneric ? Beta110GpuCombatRewardHotLoopVariant.Disabled :

@@ -235,7 +235,7 @@ internal static class ConsoleActions
             var request = JsonSerializer.Deserialize<ConsoleActionRequest>(Convert.FromBase64String(args[0]), Json)
                 ?? throw new ArgumentException("Empty RT2 action payload.");
             ValidateRun(player, request);
-            return new(ExecuteCustomAsync(player!, request), true, "RT2 action: " + request.Operation);
+            return new(ExecuteCustomAsync(player!, request), true, JsonUiTextProvider.CreateUi13(UiLanguagePreferences.LanguageCode).Format("console.action.command", request.Operation));
         }
         catch (Exception ex)
         {

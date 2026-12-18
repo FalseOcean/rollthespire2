@@ -27,13 +27,9 @@ internal sealed partial class SearchPresetSaveTransactionOverlay : Control
     private readonly Button[] _visualIconClear;
     private readonly Button _cancel;
     private readonly Button _save;
-    private readonly AnchoredTooltipHost _tooltipHost;
 
-    public SearchPresetSaveTransactionOverlay(
-        IGameIconResolver icons,
-        AnchoredTooltipHost tooltipHost)
+    public SearchPresetSaveTransactionOverlay(IGameIconResolver icons)
     {
-        _tooltipHost = tooltipHost ?? throw new ArgumentNullException(nameof(tooltipHost));
         Visible = false;
         MouseFilter = MouseFilterEnum.Stop;
         FocusMode = FocusModeEnum.All;
@@ -119,7 +115,7 @@ internal sealed partial class SearchPresetSaveTransactionOverlay : Control
             int captured = index;
             var slotColumn = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
             slotColumn.AddThemeConstantOverride("separation", 4);
-            var slot = new RelicSequencePickerSlot(icons, tooltipHost)
+            var slot = new RelicSequencePickerSlot(icons)
             {
                 SizeFlagsHorizontal = SizeFlags.ExpandFill
             };
@@ -197,7 +193,7 @@ internal sealed partial class SearchPresetSaveTransactionOverlay : Control
         string initialDescription = "",
         IReadOnlyList<ModelKey>? relicIcons = null)
     {
-        _tooltipHost.Dismiss();
+        UiTooltip.DismissScope(this);
         _title.Text = dialogTitle ?? string.Empty;
         _titleInput.Text = initialTitle ?? string.Empty;
         _descriptionInput.Text = initialDescription ?? string.Empty;
@@ -212,7 +208,7 @@ internal sealed partial class SearchPresetSaveTransactionOverlay : Control
     public void Cancel()
     {
         if (!Visible) return;
-        _tooltipHost.Dismiss();
+        UiTooltip.DismissScope(this);
         Visible = false;
         Cancelled?.Invoke();
     }
@@ -220,7 +216,7 @@ internal sealed partial class SearchPresetSaveTransactionOverlay : Control
     public void CloseCommitted()
     {
         if (!Visible) return;
-        _tooltipHost.Dismiss();
+        UiTooltip.DismissScope(this);
         Visible = false;
     }
 

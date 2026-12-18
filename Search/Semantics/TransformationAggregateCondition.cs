@@ -38,6 +38,18 @@ public sealed record TransformationAggregateCondition(
     public int PandoraAutomaticCount { get; init; }
     public IReadOnlyList<TransformationResultRequirement> ResultRequirements { get; init; } = [];
     public bool UsesAncient => AncientSource != TransformationAncientSource.None;
+    // This source belongs to one seat. A selected opening may advance its
+    // personal stream without contributing those opening cards to the count.
+    internal bool IsAncientOnly => UsesAncient && !UsesNeow && !UsesEvents;
+    internal bool IsAutomaticPandora => AncientSource == TransformationAncientSource.PandorasBox && !PandoraCountOverride.HasValue;
+    // An unpinned reward request still requires one real opening. A route can
+    // preserve the reward stream while advancing personal transformations.
+    internal static bool UsesRewardOpening(SearchModel model) =>
+        model.Evaluation.TransformationAggregate is { UsesAncient: true, UsesNeow: false } condition &&
+        (condition.AncientOpportunityCount > 0 || condition.IsAutomaticPandora &&
+            model.CompiledSearch.ResolvedRouteSemantics.CombatReward.Kind == ResolvedCombatRewardRouteKind.AnyRealOpeningRoute) &&
+        model.Evaluation.NeowRoute is null && model.Evaluation.RequiresNormalCombatRewardDomain &&
+        model.Authority.VersionResolution.SemanticProfileId == Compatibility.RngSemanticProfileId.Modern113;
     internal ModelKey RequiredAncientKey => new("RELIC", AncientSource == TransformationAncientSource.Astrolabe ? "ASTROLABE" : "PANDORAS_BOX");
     public bool UsesExtendedRequirements => AnyBonesCompanion || UsesAncient || ResultRequirements.Count > 0 || Predicate == TransformationAggregatePredicate.ContainsMultisetAndRareCount;
     public int AncientOpportunityCount => AncientSource switch {
@@ -51,17 +63,37 @@ public sealed record TransformationAggregateCondition(
         TransformationOpening.BonesLeafyOther => CompanionRelic!.Value,
         _ => throw new InvalidOperationException("TransformationAggregate.NoFixedCompanion") };
     internal bool LeafyFirst => PickupOrder is TransformationPickupOrder.LeafyThenNewLeaf or TransformationPickupOrder.LeafyThenCompanion;
-    // When T is removed for estimating the other domains, its selected opening
-    // and both Bones grants remain necessary. Pickup order is a player's choice.
+    // T already commits to a selection. Its own numerical check can answer a
+    // standalone question without projecting unrelated pickup effects. Other
+    // consumers must see the same commitment before normalization and pricing.
+    internal SearchQuery BindOpening(SearchQuery query) =>
+        UsesNeow && (AnyBonesCompanion || query.OpeningRoute is not null || query.OpeningRouteRelicRequirement is not null ||
+            query.StructuredOpeningEffects.Count > 0 || HasLegacyNeow(query.LegacyNeow) ||
+            query.TreasureRelics is { IsEmpty: false } || query.HasCombatRewardConstraints || HasRelicSequenceConditions(query))
+            ? WithOpeningPremise(query) : query;
+
     internal SearchQuery WithOpeningPremise(SearchQuery query)
     {
-        if (!UsesNeow || query.OpeningRoute is not null) return query;
-        var route = new NeowRouteSearchCondition(RequiredOpeningKey);
-        if (!IsBones) return query with { OpeningRoute = route };
+        if (!UsesNeow) return query;
+        if (query.OpeningRoute is null) query = query with { OpeningRoute = new(RequiredOpeningKey) };
+        if (!IsBones) return query;
         var leafy = BaseGameModelKeys.Relics.LeafyPoultice;
+        if (query.OpeningRouteRelicRequirement is { } supplied)
+        {
+            // Commit only a compatible refinement. A different parent, partner
+            // or explicitly opposite order still reaches ownership validation.
+            if (AnyBonesCompanion || supplied.ParentRouteRelicKey != RequiredOpeningKey) return query;
+            if (MatchesBonesPickups(supplied.RequiredRelicKeys))
+            {
+                if (supplied.OrderMode == BonesRouteOrderMode.ExactOrder && PickupOrder == TransformationPickupOrder.Any)
+                    return query with { TransformationAggregate = this with { PickupOrder = OrderOf(supplied) } };
+                if (supplied.OrderMode != BonesRouteOrderMode.AnyOrder || PickupOrder == TransformationPickupOrder.Any) return query;
+            }
+            else if (supplied.OrderMode != BonesRouteOrderMode.AnyOrder || supplied.RequiredRelicKeys is not [var key] ||
+                key != leafy && key != BonesCompanion) return query;
+        }
         return query with
         {
-            OpeningRoute = route,
             OpeningRouteRelicRequirement = new(RequiredOpeningKey,
                 AnyBonesCompanion ? [leafy] : PickupOrder == TransformationPickupOrder.Any || LeafyFirst ? [leafy, BonesCompanion] : [BonesCompanion, leafy],
                 PickupOrder == TransformationPickupOrder.Any ? BonesRouteOrderMode.AnyOrder : BonesRouteOrderMode.ExactOrder)
@@ -74,7 +106,8 @@ public sealed record TransformationAggregateCondition(
         TransformationOpening.BonesLeafyNewLeaf => 3, TransformationOpening.BonesLeafyOther or TransformationOpening.BonesLeafyAnyCompanion => 2, _ => 0 }) +
         (MorphicGrove ? 2 : 0) + (AromaOfChaos ? 1 : 0) + (WhisperingHollow ? 1 : 0) + (Symbiote ? 1 : 0) + (TrialNondescript ? 2 : 0) + AncientOpportunityCount);
 
-    public IReadOnlyDictionary<string, int> SourceCounts()
+    public IReadOnlyDictionary<string, int> SourceCounts() => SourceCapacities(default);
+    internal IReadOnlyDictionary<string, int> SourceCapacities(PandoraRewardOpening opening)
     {
         var result = new Dictionary<string, int>(StringComparer.Ordinal);
         if (UsesNeow) result[Opening switch {
@@ -84,15 +117,29 @@ public sealed record TransformationAggregateCondition(
             Opening switch { TransformationOpening.NewLeaf => 1, TransformationOpening.BonesLeafyNewLeaf => 3, _ => 2 };
         foreach (var kind in EventResultTransformSemantics.Selected(this))
             result["E." + EventResultTransformSemantics.Entry(kind)] = EventResultTransformSemantics.DrawCount(kind);
-        if (UsesAncient) result[AncientSource == TransformationAncientSource.Astrolabe ? "A.ASTROLABE" : "A.PANDORAS_BOX"] = AncientOpportunityCount;
+        if (UsesAncient) result[AncientSource == TransformationAncientSource.Astrolabe ? "A.ASTROLABE" : "A.PANDORAS_BOX"] =
+            IsAutomaticPandora && !UsesNeow ? opening.Capacity(PandoraAutomaticCount) : AncientOpportunityCount;
         return result;
     }
 
-    internal TransformationAggregateCondition Normalize()
+    internal TransformationAggregateCondition Normalize(PandoraRewardOpening opening = default)
+    {
+        var requirements = NormalizeRequirements(opening);
+        if (UsesEvents && !ValidEventPremises() &&
+            !EventResultTransformSemantics.IsIncompleteCapture(EventScenario, MorphicGrove || TrialNondescript ? 2 : 1))
+            throw new ArgumentException("TransformationAggregate.InitialBasicEventPremisesRequired");
+        return this with { TargetMultiset = SortedTargets(TargetMultiset), ResultRequirements = Array.AsReadOnly(requirements),
+            EventScenario = UsesEvents ? CompleteEventOpportunities() : null };
+    }
+
+    // The saved target counts can be checked before a fresh event pool is
+    // bound. Do not require a runtime observation to read authored constraints.
+    internal TransformationResultRequirement[] NormalizeRequirements(PandoraRewardOpening opening)
     {
         if (!Enum.IsDefined(Opening) || !Enum.IsDefined(PickupOrder) || !Enum.IsDefined(Predicate) ||
             (!IsBones || AnyBonesCompanion) && PickupOrder != TransformationPickupOrder.Any ||
-            !Enum.IsDefined(AncientSource) || OpportunityCount <= 0 || TargetMultiset is null || ResultRequirements is null ||
+            !Enum.IsDefined(AncientSource) || OpportunityCount <= 0 && !(IsAutomaticPandora && !UsesNeow && opening.CanAddBasics) ||
+            TargetMultiset is null || ResultRequirements is null ||
             (UsesAncient ? AncientAct is not (2 or 3) : AncientAct != 0) || PandoraCountOverride is < 0 || PandoraAutomaticCount < 0 ||
             AncientSource != TransformationAncientSource.PandorasBox && (PandoraCountOverride.HasValue || PandoraAutomaticCount != 0))
             throw new ArgumentException("TransformationAggregate.InvalidContributors");
@@ -100,7 +147,7 @@ public sealed record TransformationAggregateCondition(
             ? CompanionRelic is not { IsValid: true } k || k.Category != "RELIC" || k == BaseGameModelKeys.Relics.LeafyPoultice || k == BaseGameModelKeys.Relics.NeowsBones || k == BaseGameModelKeys.Relics.NewLeaf || PickupOrder is TransformationPickupOrder.LeafyThenNewLeaf or TransformationPickupOrder.NewLeafThenLeafy
             : CompanionRelic.HasValue || PickupOrder is TransformationPickupOrder.LeafyThenCompanion or TransformationPickupOrder.CompanionThenLeafy)
             throw new ArgumentException("TransformationAggregate.InvalidBonesCompanion");
-        var counts = SourceCounts();
+        var counts = SourceCapacities(opening);
         var requirements = ResultRequirements.Select(r => {
             if (r is null || r.Sources is null || r.Sources.Count == 0 || r.Sources.Any(s => s is null || !counts.ContainsKey(s)))
                 throw new ArgumentException("TransformationAggregate.InvalidRequirementSources");
@@ -108,12 +155,8 @@ public sealed record TransformationAggregateCondition(
             ValidatePredicate(r.Predicate, r.MinimumRareCount, r.TargetMultiset, sources.Sum(s => (long)counts[s]));
             return r with { Sources = Array.AsReadOnly(sources), TargetMultiset = SortedTargets(r.TargetMultiset) };
         }).ToArray();
-        if (requirements.Length == 0) ValidatePredicate(Predicate, MinimumRareCount, TargetMultiset, OpportunityCount);
-        if (UsesEvents && !ValidEventPremises() &&
-            !EventResultTransformSemantics.IsIncompleteCapture(EventScenario, MorphicGrove || TrialNondescript ? 2 : 1))
-            throw new ArgumentException("TransformationAggregate.InitialBasicEventPremisesRequired");
-        return this with { TargetMultiset = SortedTargets(TargetMultiset), ResultRequirements = Array.AsReadOnly(requirements),
-            EventScenario = UsesEvents ? CompleteEventOpportunities() : null };
+        if (requirements.Length == 0) ValidatePredicate(Predicate, MinimumRareCount, TargetMultiset, counts.Values.Sum(n => (long)n));
+        return requirements;
     }
 
     private MorphicGroveScenario? CompleteEventOpportunities()
@@ -173,7 +216,6 @@ public sealed record TransformationAggregateCondition(
     internal static void ValidateExclusiveOwnership(SearchQuery query)
     {
         if (query.TransformationAggregate is not { } condition) return;
-        _ = condition.Normalize();
         if (condition.UsesNeow && query.OpeningRoute is { } opening)
         {
             if (opening.RouteRelicKey != condition.RequiredOpeningKey)
@@ -181,17 +223,11 @@ public sealed record TransformationAggregateCondition(
             if (condition.IsBones)
             {
                 var pair = query.OpeningRouteRelicRequirement;
-                if (pair is null || pair.RequiredRelicKeys.Count != (condition.AnyBonesCompanion ? 1 : 2) ||
-                    !pair.RequiredRelicKeys.Contains(BaseGameModelKeys.Relics.LeafyPoultice) || !condition.AnyBonesCompanion && !pair.RequiredRelicKeys.Contains(condition.BonesCompanion))
+                if (pair is null || !condition.MatchesBonesPickups(pair.RequiredRelicKeys))
                     throw new ArgumentException("TransformationAggregate.NeowPairMismatch");
-                var order = pair.OrderMode == BonesRouteOrderMode.AnyOrder ? TransformationPickupOrder.Any :
-                    pair.RequiredRelicKeys[0] == BaseGameModelKeys.Relics.LeafyPoultice ? (condition.Opening==TransformationOpening.BonesLeafyOther ? TransformationPickupOrder.LeafyThenCompanion : TransformationPickupOrder.LeafyThenNewLeaf) :
-                    (condition.Opening==TransformationOpening.BonesLeafyOther ? TransformationPickupOrder.CompanionThenLeafy : TransformationPickupOrder.NewLeafThenLeafy);
-                if (order != condition.PickupOrder) throw new ArgumentException("TransformationAggregate.NeowOrderMismatch");
+                if (condition.OrderOf(pair) != condition.PickupOrder) throw new ArgumentException("TransformationAggregate.NeowOrderMismatch");
             }
         }
-        else if (condition.UsesNeow && (query.OpeningRouteRelicRequirement is not null || query.StructuredOpeningEffects.Count != 0 || HasLegacyNeow(query.LegacyNeow)))
-            throw new ArgumentException("TransformationAggregate.ExplicitNeowCommitmentRequired");
         if (condition.MorphicGrove && query.EventResultConditions.Any(c =>
             c.Kind == EventResultConditionKind.MorphicGroveGroupInitialBasicsContains))
             throw new ArgumentException("TransformationAggregate.MorphicGroveOwnershipConflict");
@@ -213,34 +249,40 @@ public sealed record TransformationAggregateCondition(
         HasRelicSequenceConditions(query) && HasBoundOpeningContinuation(query);
 
     internal static bool HasFixedBonesRelicContinuation(SearchQuery query) =>
-        query.TransformationAggregate is { Opening: TransformationOpening.BonesLeafyNewLeaf } && HasBoundOpeningContinuation(query);
+        query.TransformationAggregate is { IsBones: true, AnyBonesCompanion: false } && HasBoundOpeningContinuation(query);
+
+    // Earlier scans left C/R unresolved for this one bound shape, so even an
+    // advanced cursor with an empty delivery ledger can have skipped a match.
+    internal static string? PreviousFixedCompanionIssue(SearchQuery query) =>
+        query.TransformationAggregate is { Opening: TransformationOpening.BonesLeafyOther } && HasBoundOpeningContinuation(query)
+            ? ContinuationIssue(query.HasCombatRewardConstraints, HasRelicSequenceConditions(query)) : null;
+
+    internal static string? ContinuationIssue(bool rewards, bool relics) =>
+        rewards && relics ? "TransformationAggregate.NeowDependentRewardRelicContinuationNotSupportedInV1" :
+        rewards ? "TransformationAggregate.NeowDependentCombatRewardContinuationNotSupported" :
+        relics ? "TransformationAggregate.NeowDependentRelicContinuationNotSupported" : null;
 
     private static bool HasRelicSequenceConditions(SearchQuery query) =>
         query.RelicSequenceConstraints.Any(c => !c.IsEmpty) || query.RelicShopSequenceConditions.Any(c => !c.IsEmpty);
 
-    private static bool HasBoundOpeningContinuation(SearchQuery query)
-    {
-        if (query.TransformationAggregate is not { UsesNeow: true } aggregate ||
-            query.OpeningRoute?.RouteRelicKey != aggregate.RequiredOpeningKey)
-            return false;
+    private TransformationPickupOrder OrderOf(OpeningRouteRelicRequirement pair) =>
+        pair.OrderMode == BonesRouteOrderMode.AnyOrder ? TransformationPickupOrder.Any :
+        pair.RequiredRelicKeys[0] == BaseGameModelKeys.Relics.LeafyPoultice
+            ? Opening == TransformationOpening.BonesLeafyOther ? TransformationPickupOrder.LeafyThenCompanion : TransformationPickupOrder.LeafyThenNewLeaf
+            : Opening == TransformationOpening.BonesLeafyOther ? TransformationPickupOrder.CompanionThenLeafy : TransformationPickupOrder.NewLeafThenLeafy;
 
-        // These Ancient pickups preserve the observed personal relic bags and
-        // UpFront. C already replays the versioned Bones offer and actual route;
-        // Leafy and New Leaf change no Rewards draws or held reward effects.
-        // Conditional event contributors read their own initial-Basic premises
-        // and event streams. The aggregation predicate cannot change a pickup.
-        return aggregate.Opening switch
-        {
-            TransformationOpening.LeafyPoultice or TransformationOpening.NewLeaf => true,
-            TransformationOpening.BonesLeafyAnyCompanion =>
-                query.OpeningRouteRelicRequirement?.RequiredRelicKeys is [var only] && only == BaseGameModelKeys.Relics.LeafyPoultice,
-            TransformationOpening.BonesLeafyNewLeaf =>
-                query.OpeningRouteRelicRequirement is { RequiredRelicKeys.Count: 2 } pair &&
-                pair.RequiredRelicKeys.Contains(BaseGameModelKeys.Relics.LeafyPoultice) &&
-                pair.RequiredRelicKeys.Contains(BaseGameModelKeys.Relics.NewLeaf),
-            _ => false
-        };
-    }
+    private bool MatchesBonesPickups(IReadOnlyList<ModelKey> keys) =>
+        keys.Count == (AnyBonesCompanion ? 1 : 2) && keys.Contains(BaseGameModelKeys.Relics.LeafyPoultice) &&
+        (AnyBonesCompanion || keys.Contains(BonesCompanion));
+
+    // Ownership validation also checks pickup order. Exact intersects the
+    // transform witness with the same ordered opening before using its Rewards
+    // continuation. A fixed partner can consume Rewards (e.g. Hefty Tablet).
+    // Only an unspecified partner uses actual, route-dependent bag removals.
+    private static bool HasBoundOpeningContinuation(SearchQuery query) =>
+        query.TransformationAggregate is { UsesNeow: true } aggregate &&
+        query.OpeningRoute?.RouteRelicKey == aggregate.RequiredOpeningKey &&
+        (!aggregate.IsBones || query.OpeningRouteRelicRequirement is { } pair && aggregate.MatchesBonesPickups(pair.RequiredRelicKeys));
 
     internal ModelKey RequiredOpeningKey => Opening switch {
         TransformationOpening.LeafyPoultice => BaseGameModelKeys.Relics.LeafyPoultice,

@@ -15,12 +15,36 @@ internal struct BoundedMapRng
         _s0 = SplitMix64.Next(ref seed); _s1 = SplitMix64.Next(ref seed);
         _s2 = SplitMix64.Next(ref seed); _s3 = SplitMix64.Next(ref seed); Calls = 0;
     }
+    internal (int First, int Second) Directions(bool usesChildShuffle)
+    {
+        int last, middle;
+        if (usesChildShuffle)
+        {
+            // A three-element Fisher-Yates consumes two outputs. Xoshiro**
+            // reads s1 and then s1 ^ s0 ^ s2. No fourth SplitMix word or
+            // persistent child state is needed. The parent advances once.
+            ulong seed = NextUInt64();
+            ulong a = SplitMix64.Next(ref seed), b = SplitMix64.Next(ref seed), c = SplitMix64.Next(ref seed);
+            last = (int)((Output(b) >> 11) * 1.1102230246251565E-16 * 3);
+            middle = (int)(Output(a ^ b ^ c) >> 63);
+        }
+        else
+        {
+            last = Int(3);
+            middle = (int)(NextUInt64() >> 63);
+        }
+        int left = last == 0 ? 1 : -1;
+        int right = last == 1 ? 1 : 0;
+        return middle == 0 ? (right, left) : (left, right);
+    }
+
+    private static ulong Output(ulong word) => unchecked(BitOperations.RotateLeft(word * 5, 7) * 9);
     private ulong NextUInt64()
     {
         unchecked
         {
             Calls++;
-            ulong result = BitOperations.RotateLeft(_s1 * 5, 7) * 9;
+            ulong result = Output(_s1);
             ulong t = _s1 << 17;
             _s2 ^= _s0; _s3 ^= _s1; _s1 ^= _s2; _s0 ^= _s3; _s2 ^= t;
             _s3 = BitOperations.RotateLeft(_s3, 45);

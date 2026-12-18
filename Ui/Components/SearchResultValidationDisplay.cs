@@ -46,15 +46,18 @@ internal static class SearchResultValidationDisplay
         };
 
     internal static void AddReason(VBoxContainer content, PersistedSearchResult result,
+        WorkspacePalette palette, IUiTextProvider text, bool includeOpening = true, bool includeFullScan = true)
+    {
+        if (includeFullScan || result.MapSearch is { RequestedOptions.Enabled: true })
+            MapSearchProvenanceDisplay.Add(content, result.MapSearch, palette, text);
+        if (includeOpening) AddResultDetails(content, result, palette, text);
+        AddReason(content, result.IsUnverified, result.EffectiveValidationDisposition, result.ValidationIssue, result.ReplayEstimate, palette, text);
+        AddWarnings(content, result, palette, text);
+    }
+
+    internal static void AddWarnings(VBoxContainer content, PersistedSearchResult result,
         WorkspacePalette palette, IUiTextProvider text)
     {
-        MapSearchProvenanceDisplay.Add(content, result.MapSearch, palette, text);
-        if (result.EffectiveValidationDisposition == SearchDisposition.Match)
-        {
-            AddRewardOpening(content, result.RewardOpenings, palette, text);
-            AddOpening(content, result.CustomOpening, palette, text);
-        }
-        AddReason(content, result.IsUnverified, result.EffectiveValidationDisposition, result.ValidationIssue, result.ReplayEstimate, palette, text);
         // A completed Exact check already covers CPU/GPU filter fallback. Keep the
         // execution evidence on the saved row and in feedback for diagnosis.
         if (result.ExecutionWarnings.Any(warning => result.EffectiveValidationDisposition != SearchDisposition.Match ||
@@ -68,9 +71,9 @@ internal static class SearchResultValidationDisplay
         WorkspacePalette palette, IUiTextProvider text)
     {
         MapSearchProvenanceDisplay.Add(content, origin.MapSearch, palette, text);
-        if (origin.AppliesToCurrentContext && origin.ValidationDisposition == SearchDisposition.Match)
+        if (origin.AppliesToCurrentContext && !origin.IsUnverified && origin.ValidationDisposition == SearchDisposition.Match)
         {
-            AddRewardOpening(content, origin.RewardOpenings, palette, text);
+            AddRewardOpening(content, origin.RewardOpenings, origin.RewardHits, palette, text);
             AddOpening(content, origin.CustomOpening, palette, text);
         }
         AddReason(content, origin.IsUnverified, origin.ValidationDisposition, origin.ValidationIssue, origin.ReplayEstimate, palette, text);
@@ -81,7 +84,8 @@ internal static class SearchResultValidationDisplay
     {
         issue ??= "";
         bool incomplete = disposition is SearchDisposition.Unknown or SearchDisposition.Unsupported;
-        if (!incomplete && (!unverified || string.IsNullOrWhiteSpace(issue))) return;
+        if (disposition != SearchDisposition.NoMatch && !incomplete && (!unverified || string.IsNullOrWhiteSpace(issue))) return;
+        string recordedIssue = issue;
         string reason = issue.Split('\n', 2)[0];
         if (estimate is not null)
         {
@@ -95,39 +99,109 @@ internal static class SearchResultValidationDisplay
                     string.Join(", ", fact.OrderedOptionKeys?.Select(key => key.Serialized) ?? []) }
                     .Where(value => !string.IsNullOrWhiteSpace(value)));
         }
-        string explanation = text.Get(reason switch
+        string Explain() => disposition == SearchDisposition.NoMatch ? SearchMismatchText.Describe(text, recordedIssue) : text.Get(reason switch
         {
             "NoEligibleUnpinnedRewardRoute" => "workflow.reward_opening_unverified",
             "NeutralRewardOpeningImpactUnknown" => "workflow.reward_opening_impact_unknown",
             "AllOpeningsChangeCombatRewards" => "workflow.reward_opening_all_changed",
             _ => disposition == SearchDisposition.Unsupported ? "workflow.validation_unsupported" : "workflow.incomplete_detail"
-        });
-        if (estimate?.Assumptions.Length > 0)
-            explanation += "\n" + text.Format("workflow.replay_assumptions", ReplayAssumptionPresentation.Describe(text, estimate.Assumptions));
-        AddDetails(content, palette, text.Get("workflow.validation_reason"), () => explanation, issue, text);
+        }) + (estimate?.Assumptions.Length > 0
+            ? "\n" + text.Format("workflow.replay_assumptions", ReplayAssumptionPresentation.Describe(text, estimate.Assumptions)) : "");
+        AddDetails(content, palette, text.Get("workflow.validation_reason"), Explain, issue, text);
     }
 
-    internal static string RewardOpeningText(CombatRewardOpeningChoice[]? choices, IUiTextProvider text)
+    internal static string RewardText(PersistedSearchResult result, IUiTextProvider text, IGameContentNameResolver? resolver = null) =>
+        !result.IsUnverified && result.EffectiveValidationDisposition == SearchDisposition.Match
+            ? RewardOpeningText(result.RewardOpenings, text, result.RewardHits, resolver) : "";
+
+    internal static string RewardOpeningText(CombatRewardOpeningChoice[]? choices, IUiTextProvider text,
+        CombatRewardHit[]? hits = null, IGameContentNameResolver? resolver = null)
     {
-        if (choices is not { Length: > 0 }) return "";
-        var names = RuntimeGameContentNameResolver.Create(text.LanguageCode);
+        if (choices is not { Length: > 0 } && hits is not { Length: > 0 }) return "";
+        var names = resolver ?? RuntimeGameContentNameResolver.Create(text.LanguageCode);
         string Name(string key) => ModelKey.TryParseExact(key, out var relic)
             ? names.Resolve(relic, GameContentKind.Relic) : key;
-        return string.Join("\n", choices.Select(choice =>
+        var lines = new List<string>();
+        foreach (var choice in choices ?? [])
         {
             string pick = text.Format("workflow.reward_opening_pick", Name(choice.Relic));
             if (choice.Order is { Length: > 0 })
                 pick += " · " + text.Format("workflow.reward_opening_order", string.Join(" → ", choice.Order.Select(Name)));
-            return choice.Player is { } player ? $"P{player} · {pick}" : pick;
-        }));
+            lines.Add(choice.Player is { } player ? $"P{player} · {pick}" : pick);
+            AddHits(choice.Player ?? 0);
+        }
+        // Custom runs have their own opening evidence, without a Neow pick.
+        if (choices is not { Length: > 0 } && hits is { Length: > 0 })
+            foreach (int player in hits.Select(hit => hit.Player).Distinct().Order()) AddHits(player);
+        return string.Join("\n", lines);
+
+        void AddHits(int player)
+        {
+            if (hits is null) return;
+            if (hits is [var only])
+            {
+                if (only.Player == player && only.Battle is >= 1 and <= 6) Line(only.Battle, Describe(only));
+                return;
+            }
+            foreach (var battle in hits.Where(h => h.Player == player && h.Battle is >= 1 and <= 6)
+                .GroupBy(h => h.Battle).OrderBy(g => g.Key))
+            {
+                var items = battle.OrderBy(h => h.Kind).ThenBy(h => h.Group).ThenBy(h => h.Position)
+                    .Select(Describe).Where(s => s.Length > 0);
+                Line(battle.Key, string.Join(" + ", items));
+            }
+
+            void Line(int ordinal, string details)
+            {
+                if (details.Length > 0) lines.Add((player == 0 ? "" : $"P{player} · ") +
+                    text.Format("workflow.reward_hit_battle", ordinal) + " · " + details);
+            }
+        }
+
+        string Describe(CombatRewardHit hit) => hit.Kind switch
+        {
+            CombatRewardHitKind.Card when hit.Entry is { Length: > 0 } && hit.Position > 0 =>
+                (hit.Group > 0 ? text.Format("predictor.reward_search.group", hit.Group, hit.Position)
+                    : text.Format("predictor.reward_search.card", hit.Position)) + " " +
+                names.Resolve(new("CARD", hit.Entry), GameContentKind.Card),
+            CombatRewardHitKind.Potion when hit.Entry is { Length: > 0 } =>
+                names.Resolve(new("POTION", hit.Entry), GameContentKind.Potion),
+            CombatRewardHitKind.Relic when hit.Entry is { Length: > 0 } =>
+                names.Resolve(new("RELIC", hit.Entry), GameContentKind.Relic),
+            CombatRewardHitKind.Drop => text.Get("predictor.reward_search.drop"),
+            CombatRewardHitKind.NoDrop => text.Get("predictor.reward_search.no_drop"),
+            _ => ""
+        };
+    }
+
+    internal static void AddResultDetails(VBoxContainer content, PersistedSearchResult result,
+        WorkspacePalette palette, IUiTextProvider text)
+    {
+        if (result.IsUnverified || result.EffectiveValidationDisposition != SearchDisposition.Match) return;
+        AddRewardOpening(content, result.RewardOpenings, result.RewardHits, palette, text);
+        AddOpening(content, result.CustomOpening, palette, text);
+    }
+
+    internal static string PickupOrder(PersistedSearchResult result, IUiTextProvider text)
+    {
+        if (result.IsUnverified || result.EffectiveValidationDisposition != SearchDisposition.Match ||
+            result.RewardOpenings is not { Length: > 0 } choices || !choices.Any(c => c.Order is { Length: > 1 }))
+            return "";
+        var names = RuntimeGameContentNameResolver.Create(text.LanguageCode);
+        string Name(string key) => ModelKey.TryParseExact(key, out var relic)
+            ? names.Resolve(relic, GameContentKind.Relic) : key;
+        return string.Join("\n", choices.Where(c => c.Order is { Length: > 1 }).Select(c =>
+            (c.Player is { } player ? $"P{player} · " : "") +
+            text.Format("workflow.reward_opening_order", string.Join(" → ", c.Order.Select(Name)))));
     }
 
     private static void AddRewardOpening(VBoxContainer content, CombatRewardOpeningChoice[]? choices,
-        WorkspacePalette palette, IUiTextProvider text)
+        CombatRewardHit[]? hits, WorkspacePalette palette, IUiTextProvider text)
     {
-        string pick = RewardOpeningText(choices, text);
+        string pick = RewardOpeningText(choices, text, hits);
         if (pick.Length == 0) return;
         var label = palette.Label(pick, 16);
+        label.Name = "CombatRewardMatch";
         label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         content.AddChild(label);
     }

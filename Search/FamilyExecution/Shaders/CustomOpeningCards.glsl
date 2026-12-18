@@ -51,15 +51,18 @@ bool distinct_rounds(uint edges[10], int picks) {
 }
 
 bool grid(uint start, int targets, int groups, int draws, uvec3 lane_size,
-          uint shown_rare, uint picked_rare, float base_rare, float uncommon, float increment) {
+          uint shown_rare, uint picked_rare, float base_rare, float uncommon, float increment, uint draft_lookup,
+          int spare_rounds, bool extra_rare_needed) {
     uint rounds[target_capacity], rare_rounds = 0u, rare_count = 0u;
     for (int t = 0; t < targets; ++t) rounds[t] = 0u;
     bool sealed_deck = groups == 1;
     float offset = sealed_deck ? -0.05 : 0.0;
     for (int group = 0; group < groups; ++group) {
+        bool offers_required_pick = false;
         uvec3 left = lane_size;
         int rank[target_capacity];
-        for (int t = 0; t < targets; ++t) rank[t] = int(plan.v[start + 4u * t + 1u]);
+        uvec3 first_removed = uvec3(0xffffffffu), second_removed = uvec3(0xffffffffu);
+        if (draft_lookup == 0xffffffffu) for (int t = 0; t < targets; ++t) rank[t] = int(plan.v[start + 4u * t + 1u]);
         for (int i = 0; i < draws; ++i) {
             float roll = next_float();
             precise float rare_threshold = base_rare + offset;
@@ -70,13 +73,31 @@ bool grid(uint start, int targets, int groups, int draws, uvec3 lane_size,
             if (left[lane] == 0u) lane = (lane + 1u) % 3u;
             int pos = int(next_int(left[lane]));
             --left[lane];
-            if (lane == 2u) { ++rare_count; rare_rounds |= 1u << group; }
-            for (int t = 0; t < targets; ++t) {
+            if (lane == 2u) { offers_required_pick = offers_required_pick || extra_rare_needed; ++rare_count; rare_rounds |= 1u << group; }
+            if (draft_lookup != 0xffffffffu) {
+                // A draft round draws three cards. Restore the original rank across at most two removals.
+                uint original = uint(pos);
+                if (original >= first_removed[lane]) ++original;
+                if (original >= second_removed[lane]) ++original;
+                uint base = lane == 0u ? 0u : lane == 1u ? lane_size.x : lane_size.x + lane_size.y;
+                uint target = reserved.v[draft_lookup + base + original];
+                offers_required_pick = offers_required_pick || (target >> 31u) != 0u;
+                target &= 0x7fffffffu;
+                if (target != 0u) rounds[target - 1u] |= 1u << group;
+                second_removed[lane] = max(first_removed[lane], original);
+                first_removed[lane] = min(first_removed[lane], original);
+            } else for (int t = 0; t < targets; ++t) {
                 if (lane != plan.v[start + 4u * t]) continue;
-                if (pos == rank[t]) { rounds[t] |= 1u << group; rank[t] = -1; }
+                if (pos == rank[t]) {
+                    rounds[t] |= 1u << group;
+                    offers_required_pick = offers_required_pick || plan.v[start + 4u * t + 3u] != 0u;
+                    rank[t] = -1;
+                }
                 else if (pos < rank[t]) --rank[t];
             }
         }
+        // This round can supply at most one pick. No later offer can recover a spent spare round.
+        if (!sealed_deck && !offers_required_pick && --spare_rounds < 0) return false;
     }
     if (rare_count < shown_rare || rare_count < picked_rare || picked_rare > 10u) return false;
     uint edges[10], required_rare = 0u;

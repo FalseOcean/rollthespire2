@@ -1,3 +1,4 @@
+using RolltheSpire2.Core.Authority.Runtime;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Identity;
@@ -240,6 +241,26 @@ internal static class NeowIdentityRulesChecks
         RuntimeContextAuthoritySnapshot Explicit(NeowOfferCatalog input) => new(baseline.Character, 0, 0, 1, true, true,
             true, 16, 16, "0.113.1", baseline.ProfileId, true, null, "sts2", baseline.SourceAuthority, baseline.Completeness,
             baseline.ResolutionStatus, baseline.EffectAuthority, capturedNeowOffers: input);
+        var extension = nativeCatalog with { AllPossibleRelics = [.. BaseGameModelKeys.Relics.AllNeow, extra],
+            PossibleExtraOffers = [extra] };
+        var extended = Explicit(extension);
+        check(extended.HasExactModernNeowIdentityInputs && extended.CatalogFingerprint !=
+            Explicit(extension with { PossibleExtraOffers = default }).CatalogFingerprint,
+            "PostprocessedMenuPreservesBaseDrawsButChangesReuse");
+        check(Explicit(nativeCatalog with { MenuGeneratorRewritten = true }).CatalogFingerprint !=
+            Explicit(nativeCatalog).CatalogFingerprint, "ChangedGeneratorHasDistinctFingerprint");
+        ModelKey[] known = [R.LavaRock, R.GoldenPearl, R.LeafyPoultice];
+        bool Depends(ModelKeySetFilter filter, ModelKey? root = null, NeowOfferWhitelistSearchCondition? allow = null)
+            => NeowOfferWhitelist.DependsOnExtra(known, extension.PossibleExtraOffers, filter, allow, root);
+        check(Depends(ModelKeySetFilter.Empty, extra) && !Depends(ModelKeySetFilter.Empty, R.LavaRock) &&
+            !Depends(ModelKeySetFilter.Empty, R.LargeCapsule), "SeparateAdditionalRoot");
+        check(Depends(new([], [extra], [])) && Depends(new([], [], [extra])) &&
+            !Depends(new([extra, R.LavaRock], [], [])) && !Depends(new([], [extra], [R.LavaRock])),
+            "PartialOfferProofsAndContradiction");
+        check(Depends(ModelKeySetFilter.Empty, allow: new(known)) &&
+            !Depends(ModelKeySetFilter.Empty, allow: new([.. known, extra])) &&
+            !Depends(ModelKeySetFilter.Empty, allow: new([R.GoldenPearl])),
+            "PartialOfferWhitelist");
         check(Explicit(nativeCatalog).CapturedNeowOffers == null &&
             Explicit(nativeCatalog).CatalogFingerprint == implicitDefault.CatalogFingerprint, "DefaultCaptureKeepsHistoricalFingerprint");
         check(Explicit(nativeCatalog with { UnresolvedEligibility = [R.SmallCapsule] }).CatalogFingerprint !=
@@ -271,8 +292,10 @@ internal static class NeowIdentityRulesChecks
             earlier.UnresolvedEligibility.IsEmpty, "OlderSavedCatalogUsesHistoricalBinaryDefaults");
         historical[nameof(NeowOfferCatalog.BinaryChoices)] = new JsonArray();
         check(historical.Deserialize<NeowOfferCatalog>(options)!.BinaryChoices.IsEmpty, "ExplicitEmptyBinaryListPreserved");
-        var oldShape = RolltheSpire2.Core.Authority.Runtime.RuntimePredictionInputIdentity.AuthorityPayload(changed)!["CapturedNeowOffers"]!;
-        var newShape = RolltheSpire2.Core.Authority.Runtime.RuntimePredictionInputIdentity.AuthorityPayload(staged)!["CapturedNeowOffers"]!;
+        static JsonNode OffersShape(RuntimeContextAuthoritySnapshot source) =>
+            JsonNode.Parse(RuntimePredictionInputIdentity.AuthorityPayload(source)!.ToJsonString())!["CapturedNeowOffers"]!;
+        var oldShape = OffersShape(changed);
+        var newShape = OffersShape(staged);
         check(oldShape["BinaryChoices"] == null && oldShape["UnresolvedEligibility"] == null &&
             newShape["BinaryChoices"] is JsonArray { Count: 3 } && newShape["UnresolvedEligibility"] is JsonArray { Count: 1 },
             "ContinuationPreservesLegacyInputsAndDistinguishesChangedBinaryContent");

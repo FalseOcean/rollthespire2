@@ -18,7 +18,8 @@ internal sealed record SearchWorkspaceRuntimeSnapshot(bool Receiving, bool Manua
     SearchDiagnosticSummarySnapshot? Diagnostics, long ReceiptRevision, ManualValidationReceipt? Receipt);
 
 internal sealed record ManualValidationReceipt(string Seed, bool ObservationReceived, bool Accepted,
-    bool IsMatch, SearchDisposition? Disposition, string FailureCode, string FailureMessage, bool SaveOnly = false);
+    bool IsMatch, SearchDisposition? Disposition, string FailureCode, string FailureMessage, bool SaveOnly = false,
+    bool UsedRecordedUnlocks = false);
 
 // One main-thread owner survives views. Open/construction is passive; only work
 // attaches the shared SceneTree receiver, which also coordinates storage ticks.
@@ -65,15 +66,32 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
         !MegaCrit.Sts2.Core.Runs.RunManager.Instance.IsInProgress);
     private long _runRevision, _receiptRevision;
     private SearchResultBatch? _lastBatch;
+    internal bool ShowingLatestBatch => _lastBatch is not null && ReferenceEquals(_lastBatch, store.ResultBatch);
     private FamilySearchEtaProjectionV1? _eta;
     private SearchDiagnosticSummarySnapshot? _diagnostics;
     private ManualValidationReceipt? _receipt;
-    internal IReadOnlyList<PersistedSearchResult> SessionResults => _lastBatch?.Results ?? store.DisplayResults;
+    // The in-run monitor and its miss estimate describe just the latest start.
+    // Keep the list stable between receipts so the monitor can reuse its controls.
+    private long _sessionRowsRevision = -1;
+    private IReadOnlyList<PersistedSearchResult> _sessionRows = [];
+    internal IReadOnlyList<PersistedSearchResult> SessionResults
+    {
+        get
+        {
+            if (_sessionRowsRevision == store.ResultsRevision) return _sessionRows;
+            var rows = _lastBatch?.Results ?? store.DisplayResults;
+            var time = _lastBatch?.Start?.StartedAtUtc ?? store.Workspace.ResultsStartedAtUtc;
+            _sessionRows = time is null || _lastBatch?.Start is null && rows.All(row => row.SearchStartedAtUtc is null)
+                ? rows : rows.Where(row => row.SearchStartedAtUtc == time).ToArray();
+            _sessionRowsRevision = store.ResultsRevision;
+            return _sessionRows;
+        }
+    }
     internal SearchProgressSnapshot? SessionProgress => _execution?.Progress ?? _terminalProgress ?? store.Workspace.ResultProgress;
     private SearchProgressSnapshot? _terminalProgress;
     private long _viewedFailureRevision = -1;
     internal bool HasCurrentSearchFailure => !Receiving && _viewedFailureRevision != _runRevision && _terminalProgress?.State == SearchRunState.Faulted &&
-        ReferenceEquals(_lastBatch, store.ResultBatch);
+        ShowingLatestBatch;
     internal void MarkSearchFailureViewed()
     {
         if (HasCurrentSearchFailure) _viewedFailureRevision = _runRevision;
@@ -100,28 +118,15 @@ internal sealed partial class SearchWorkspaceRuntime(SearchWorkspace store)
     private bool HasWork => Receiving || _manualCandidateValidations.Count > 0 || _cleanup.Count > 0 || store.HasPendingWorkspaceCommit;
     internal SearchWorkspaceRuntimeSnapshot Snapshot => new(Receiving, HasManualCandidateValidation,
         _manualCandidateValidations.Any(operation => operation.Task.IsCompleted), _cleanup.Count, _runRevision,
-        _execution?.Progress ?? store.Workspace.ResultProgress, ReferenceEquals(_lastBatch, store.ResultBatch) ? _eta : null,
-        ReferenceEquals(_lastBatch, store.ResultBatch) ? _diagnostics : null, _receiptRevision, _receipt);
+        _execution?.Progress ?? store.Workspace.ResultProgress, ShowingLatestBatch ? _eta : null,
+        ShowingLatestBatch ? _diagnostics : null, _receiptRevision, _receipt);
 
     internal async Task<SearchFeasibilityResult> StartAsync(WorkbenchSearchDraft draft, ModRuntimeSnapshot runtime,
         int target, int workers, SceneTree? tree, long requestedAt = 0)
     {
         if (HasSearchInFlight) throw new InvalidOperationException("SearchAlreadyRunning");
         var editable = draft;
-        draft = editable.ForNewSearch();
-        if (editable.Query.Players.Select(p => p.Conditions).Prepend(editable.Query)
-            .Any(q => q.CustomOpeningCardGoals?.Any(g => g.Source is null) == true) &&
-            SearchQueryProjection.CountConditions(draft.Query) == 0)
-            throw new InvalidOperationException("query.custom.legacy_combined_paused");
-        if (draft.Query.CustomRun?.PausesCombatRewardFilters == true && SearchQueryProjection.CountConditions(draft.Query) == 0 &&
-            SearchQueryProjection.CountConditions(editable.Query) > 0)
-            throw new InvalidOperationException("query.combat.paused_only");
-        if (SearchQueryProjection.CountConditions(draft.Query) == 0 && (SearchQueryProjection.CountConditions(editable.Query) > 0 ||
-            editable.Query.CustomRun?.ClearsStarterDeck == true &&
-            (editable.TransformationEditor?.TakenOver.Count > 0 ||
-             editable.TransformationEditor?.AdditionalGroups?.Any(g => g.TakenOver.Count > 0) == true ||
-             editable.AncientEditor?.Transformations?.Any(t => t.Cards.Count > 0) == true)))
-            throw new InvalidOperationException("query.custom.paused_only");
+        draft = editable.ForExecution();
         var compiled = draft.Compile(runtime, out _);
         var feasibility = SearchFeasibilityAnalyzer.Analyze(compiled);
         if (feasibility.IsImpossible) return feasibility;

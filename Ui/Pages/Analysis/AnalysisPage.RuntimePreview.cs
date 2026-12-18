@@ -59,9 +59,8 @@ internal sealed partial class AnalysisPage
         };
         if (view.CanAdjustCombat)
         {
-            var reorder = RButton(controls, RText("pickup_reorder"), () =>
-                RouteAction(() => { run.ReorderCurrentCombatRewards(); _routeEditingCombat = false; }));
-            reorder.TooltipText = "";
+            RButton(controls, RText("pickup_reorder"), () =>
+                RouteAction(() => { run.ReorderCurrentCombatRewards(); _routeEditingCombat = false; }), hint: false);
         }
         area.AddChild(WLabel(RText("pickup_order")));
         foreach (var pending in PredictorRewardPickupPolicy.Plan(run).Pending)

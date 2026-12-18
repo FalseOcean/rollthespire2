@@ -38,9 +38,8 @@ internal static class MapFullIntegrationChecks
         foreach (var context in Contexts())
         {
             var actual = new BoundedActMap(context);
-            Check(((Array)Field(actual, "_groups")).Length == 256 &&
-                ((Array)Field(actual, "_members")).Length == 512 &&
-                ((Array)Field(actual, "_duplicates")).Length == 256, "small default workspace");
+            Check(((Array)Field(actual, "_groups")).Length == 16 &&
+                ((Array)Field(actual, "_members")).Length == 32, "small default workspace");
             object previous = baseline.Create(context);
             foreach (ulong ordinal in Ordinals)
             {
@@ -57,8 +56,7 @@ internal static class MapFullIntegrationChecks
                 Check(actual.RngCalls == baseline.Calls(previous) && actual.RngCalls == reference.MapRngCalls,
                     "RNG call parity: " + label);
                 Check(actual.RngState.Equals(baseline.State(previous)), "all four old replay RNG state words: " + label);
-                Check(Field(actual, "_endpointReach") is UInt128[] reach && reach.Any(v => v != 0),
-                    "default replay actually builds EndpointReach: " + label);
+                Check(actual.Discoveries > 0, "default replay reached segment discovery: " + label);
                 cases++;
             }
             // ReplayRoot accepts root hashes, not logical ordinals or visible-seed
@@ -74,12 +72,12 @@ internal static class MapFullIntegrationChecks
             grewBothBuffers |= CheckReuseAndGrowth(actual, context);
         }
         Check(grewBothBuffers, "fixtures must exercise both buffer growth paths");
-        CheckCertificateLifecycle();
+        CheckSegmentLifecycle();
         int familyCases = CheckFamilyTransportAndExact();
         Console.WriteLine($"MAP_FULL_INTEGRATION_PASS graphCases={cases};familyInputs={familyCases};" +
             "authority=FrozenMain4f3080f3AndReference;fullGraph=RawAndFinalCoordinatesTypesFixedParentSetChildInsertionOrder;" +
             "scalars=11;RngCalls=OldAndReference;RngFourWords=OldOnly;" +
-            "includes=SixSoloLawsUnderdocksExistingMultiplayerRootHashBoundariesTinyGrowthCancellationReuseCertificatePruneRepairDenseCompactExact;" +
+            "includes=SixSoloLawsUnderdocksExistingMultiplayerRootHashBoundariesTinyGrowthCancellationReuseFrontierPruneRepairDenseCompactExact;" +
             "noNewGpuOrPerformanceEvidence=true");
         return 0;
     }
@@ -101,7 +99,7 @@ internal static class MapFullIntegrationChecks
     {
         // Force both numerical buffers through their real resize paths without
         // adding production configuration just for the test.
-        foreach (string name in new[] { "_groups", "_members", "_duplicates" })
+        foreach (string name in new[] { "_groups", "_members" })
         {
             var array = (Array)Field(reused, name);
             Set(reused, name, Array.CreateInstance(array.GetType().GetElementType()!, 1));
@@ -132,11 +130,11 @@ internal static class MapFullIntegrationChecks
         return groupGrowth && memberGrowth;
     }
 
-    private static void CheckCertificateLifecycle()
+    private static void CheckSegmentLifecycle()
     {
         var map = new BoundedActMap(StandardMapFamily.Context(1, 1));
         map.ReplayRoot(Beta111Profile.Instance.ComputeRootSeed(Seed(37)));
-        const int start = 38, a = 44, b = 46, end = 52;
+        const int start = 38, a = 45, b = 44, end = 52;
         void Diamond()
         {
             Array.Clear((byte[])Field(map, "_type")); Array.Clear((byte[])Field(map, "_degree"));
@@ -152,63 +150,63 @@ internal static class MapFullIntegrationChecks
             Invoke(map, "AddEdge", start, a); Invoke(map, "AddEdge", start, b);
             Invoke(map, "AddEdge", a, end); Invoke(map, "AddEdge", b, end);
         }
-        void Build()
+        void Discover(int expected)
         {
             var state = map.RngState; int calls = map.RngCalls;
-            Invoke(map, "BuildEndpointCertificate");
-            Check(map.RngState == state && map.RngCalls == calls, "certificate build consumes no RNG");
-            CheckCertificateTables(map, conservative: false);
+            Set(map, "_groupCount", 0); Set(map, "_memberCount", 0);
+            Invoke(map, "DiscoverEndpoints", start, 42, 1u << (start % 7), (UInt128)0,
+                (UInt128)(uint)MapPointType.Monster, true);
+            Check(map.RngState == state && map.RngCalls == calls, "frontier discovery consumes no RNG");
+            Check((int)Field(map, "_memberCount") == expected, "unexpected disjoint member count");
         }
-        Diamond(); Build();
-        Check((((UInt128[])Field(map, "_endpointStarts"))[start] & Bit(end)) != 0, "diamond endpoint witness");
+        Diamond(); Discover(2);
         Check((bool)Invoke(map, "DiscoverAndPrune", false)!, "fixture must execute an actual prune mutation");
-        // Within a prune pass the cached sets deliberately remain supersets.
-        // Requiring eager invalidation after every deletion would change the design.
-        CheckCertificateTables(map, conservative: true); Build();
-        Diamond(); Build();
+        Discover(0);
+        Diamond(); Discover(2);
         Array.Clear((int[])Field(map, "_targets")); ((int[])Field(map, "_targets"))[(int)MapPointType.RestSite] = 1;
         Check((bool)Invoke(map, "Repair", (int)MapPointType.RestSite)!, "fixture must execute actual type-changing repair");
-        Check((((UInt128[])Field(map, "_endpointStarts"))[start] & Bit(end)) != 0, "pre-rebuild repair certificate is stale");
-        Build();
-        Check(((UInt128[])Field(map, "_endpointStarts"))[start] == 0, "repair boundary rebuild removes obsolete endpoint");
-        Console.WriteLine("MAP_FULL_CERTIFICATE_PASS actualPruneAndRepair=true;deleteCache=ConservativeSuperset;repairBoundary=ExactRebuild;adjacency=DenseOrderedChildren");
+        Discover(0);
+
+        // The order a-c, a-d, b-c leaves only a-c. Reversing the first
+        // child's edges retains both a-d and b-c. A search for *some* pair
+        // of disjoint paths instead of the original greedy union gets this wrong.
+        foreach (bool reverse in new[] { false, true })
+        {
+            Diamond();
+            const int c = 51, d = 52, last = 59;
+            Invoke(map, "Create", c % 7, c / 7); Invoke(map, "Create", last % 7, last / 7);
+            ((byte[])Field(map, "_type"))[c] = ((byte[])Field(map, "_type"))[last] = (byte)MapPointType.Monster;
+            Invoke(map, "RemoveEdge", a, end); Invoke(map, "RemoveEdge", b, end);
+            Invoke(map, "AddEdge", a, reverse ? d : c); Invoke(map, "AddEdge", a, reverse ? c : d);
+            Invoke(map, "AddEdge", b, c); Invoke(map, "AddEdge", c, last); Invoke(map, "AddEdge", d, last);
+            Set(map, "_groupCount", 0); Set(map, "_memberCount", 0);
+            Invoke(map, "CollectMembers", start, last, Bit(a) | Bit(b) | Bit(c) | Bit(d), (UInt128)0, false);
+            Check((int)Field(map, "_memberCount") == (reverse ? 2 : 0), "first path blocks a later disjoint pair");
+        }
+        Console.WriteLine("MAP_FRONTIER_LIFECYCLE_PASS actualPruneAndRepair=true;greedyBlocking=true");
     }
 
-    private static void CheckCertificateTables(BoundedActMap map, bool conservative)
+    internal static void CheckCurrentGraph(GeneratedStandardMap reference)
     {
-        UInt128 active = (UInt128)Field(map, "_active");
-        var types = (byte[])Field(map, "_type"); var degree = (byte[])Field(map, "_degree");
-        var children = (byte[])Field(map, "_children");
-        var pairs = (UInt128[])Field(map, "_endpointPairs");
-        var starts = (UInt128[])Field(map, "_endpointStarts"); var reach = (UInt128[])Field(map, "_endpointReach");
-        IEnumerable<int> Children(int node) => Enumerable.Range(0, degree[node]).Select(i => (int)children[node * 7 + i]);
-        bool Active(int node) => (active & Bit(node)) != 0;
-        // Small synthetic graph: enumerate matching pair continuations directly,
-        // independently of the bottom-up production table construction.
-        UInt128 Ends(int a, int b)
-        {
-            if (a == b) return Bit(a);
-            if (!Active(a) || !Active(b) || types[a] != types[b]) return 0;
-            UInt128 result = 0;
-            foreach (int x in Children(a)) foreach (int y in Children(b)) result |= Ends(x, y);
-            return result;
-        }
-        UInt128 Reach(int node)
-        {
-            UInt128 result = Bit(node); foreach (int child in Children(node)) result |= Reach(child); return result;
-        }
-        void EqualOrSuperset(UInt128 actual, UInt128 expected, string label) =>
-            Check(conservative ? (actual & expected) == expected : actual == expected, "endpoint " + label);
-        for (int node = 0; node < degree.Length; node++)
-        {
-            if (!Active(node)) continue;
-            EqualOrSuperset(reach[node], Reach(node), "reachability");
-            UInt128 expected = 0; int[] next = Children(node).ToArray();
-            for (int i = 0; i < next.Length; i++) for (int j = i + 1; j < next.Length; j++) expected |= Ends(next[i], next[j]);
-            EqualOrSuperset(starts[node], expected, "start endpoints");
-            for (int other = node / 7 * 7; other < node / 7 * 7 + 7; other++)
-                if (other != node && Active(other)) EqualOrSuperset(pairs[node * 7 + other % 7], Ends(node, other), "pair endpoints");
-        }
+        if (reference.Context.HasSecondBoss) return;
+        var numeric = new BoundedActMap(reference.Context);
+        numeric.ReplayRoot(Beta111Profile.Instance.ComputeRootSeed(reference.Seed));
+        var beforeLayout = numeric.EvaluateFinalScalars();
+        var state = numeric.RngState;
+        string graph = BoundedGraph(numeric);
+        Check(graph == ReferenceGraph(reference) && graph == BoundedGraph(numeric) &&
+            numeric.RngState == state && numeric.RngCalls == reference.MapRngCalls &&
+            beforeLayout == MapBasisScalars.Evaluate(reference) && beforeLayout == numeric.EvaluateFinalScalars(),
+            $"final layout, order, counters and scalars {reference.Seed} {reference.Context}");
+    }
+
+    internal static void CheckCurrentLifecycle()
+    {
+        CheckSegmentLifecycle();
+        bool grew = false;
+        foreach (var context in Contexts()) grew |= CheckReuseAndGrowth(new BoundedActMap(context), context);
+        Check(grew, "current fixtures must exercise both buffer growth paths");
+        Console.WriteLine($"MAP_FRONTIER_FAMILY_PASS inputs={CheckFamilyTransportAndExact()}");
     }
 
     private static int CheckFamilyTransportAndExact()
@@ -255,9 +253,8 @@ internal static class MapFullIntegrationChecks
                 // Inspect the actual leased product workspaces rather than only
                 // proving that a separately instantiated numerical replay works.
                 var work = (System.Collections.IEnumerable)Field(family, "_work");
-                Check(work.Cast<BoundedActMap[]>().Any(maps =>
-                    typeof(BoundedActMap).GetField("_endpointReach", Members)!.GetValue(maps[act - 1]) is UInt128[]),
-                    "actual M Family invocation uses new default EndpointReach replay");
+                Check(work.Cast<BoundedActMap[]>().Any(maps => maps[act - 1].Discoveries > 0),
+                    "actual M Family invocation runs complete frontier discovery");
                 using var cancelled = new CancellationTokenSource(); cancelled.Cancel();
                 try { family.MatchesRoot(0, cancelled.Token); throw new Exception("M cancellation ignored"); }
                 catch (OperationCanceledException) { }
@@ -278,6 +275,7 @@ internal static class MapFullIntegrationChecks
 
     private static string BoundedGraph(object map)
     {
+        if (map is BoundedActMap current) current.SnapshotFinalRouteGraph();
         UInt128 active = (UInt128)Field(map, "_active"), modifiable = (UInt128)Field(map, "_modifiable");
         var types = (byte[])Field(map, "_type"); var cols = (byte[])Field(map, "_col");
         var degree = (byte[])Field(map, "_degree"); var children = (byte[])Field(map, "_children");

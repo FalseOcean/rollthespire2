@@ -4,6 +4,7 @@ using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Godot;
+using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Presentation.Ui1;
 using RolltheSpire2.Search.Compilation;
@@ -48,25 +49,35 @@ internal static partial class UiSurfaceChecks
         var checks = new Dictionary<string, bool>();
         var observations = new List<object>();
         shell.Open(); await AwaitPageReady(root, shell);
-        if (shell.FindChild("ConfirmSearchEnvironment", true, false) is Button confirm) confirm.EmitSignal(Button.SignalName.Pressed);
+        RolltheSpire2.Presentation.Localization.IUiTextProvider ActiveText() =>
+            (RolltheSpire2.Presentation.Localization.IUiTextProvider)Field("_text").GetValue(frame)!;
+        string Estimate(double? value) => QueryWorkbenchFrame.Rarity(value, ActiveText().LanguageCode);
+        foreach (string language in new[] { "zh", "en" })
+            checks["compact odds " + language] =
+                QueryWorkbenchFrame.Rarity(1d / 159700, language) == "1 / 159.7K" &&
+                QueryWorkbenchFrame.Rarity(1d / 2200000, language) == "1 / 2.2M" &&
+                QueryWorkbenchFrame.Rarity(1d / 3400000000, language) == "1 / 3.4B";
+        string[]? firstOrder = null;
+        ((Button)shell.FindChild("FilterPro", true, false)).EmitSignal(Button.SignalName.Pressed);
         frame.SetProcess(false); Call("SuspendProbabilityPreview");
         void ReadDashboard(string mode, IReadOnlyList<string> familyOrder)
         {
+            var text = ActiveText();
             var rows = ((VBoxContainer)Field("_familyRows").GetValue(frame)!).GetChildren()
                 .Where(n => n.Name.ToString().StartsWith("ConditionEstimate_", StringComparison.Ordinal))
                 .ToDictionary(n => n.Name.ToString()["ConditionEstimate_".Length..],
                     n => ((Label)n.FindChild("FamilyRarity", true, false)).Text);
             var eventRow = frame.FindChild("ConditionEstimate_E", true, false);
             string reason = (eventRow?.FindChild("FamilyProbabilityNote", true, false) as Label)?.Text ?? "";
-            var total = ((Label)frame.FindChild("SearchEstimateValue0", true, false)).Text;
+            var total = ((Label)frame.FindChild("CombinedProbability", true, false)).Text;
             var order = familyOrder.SelectMany(unit => unit.Split('+')).Select(id => id.Split('.')[0]).Where(rows.ContainsKey).ToArray();
             string note = ((Label)Field("_expectationNote").GetValue(frame)!).Text;
             observations.Add(new { mode, familyOrder, rows, total, reason, note, preview.Joint.UnknownComponents, expectedRelic });
-            checks[mode + " independent relic"] = expectedRelic > 0 && rows["R"] == QueryWorkbenchFrame.Rarity(expectedRelic);
+            checks[mode + " independent relic"] = expectedRelic > 0 && rows["R"] == text.Format("workflow.approx", Estimate(expectedRelic));
             var crystal = preview.Events.Where(p => p.Key.Kind == EventResultConditionKind.CrystalSphereRewards).ToArray();
             if (preview.Joint.Probability is { } complete)
             {
-                checks[mode + " complete modeled total"] = total == QueryWorkbenchFrame.Rarity(complete) &&
+                checks[mode + " complete modeled total"] = total == text.Format("workflow.combined", Estimate(complete)) &&
                     crystal.Length == 1 && crystal[0].Value.Estimate.Probability is { } rate &&
                     expectedKnown is { } known && Math.Abs(complete - known * rate) < 1e-12 &&
                     reason.Contains(QueryWorkbenchFrame.Rarity(rate));
@@ -74,10 +85,11 @@ internal static partial class UiSurfaceChecks
             else
             {
                 checks[mode + " known conditions and unknown suffix"] = expectedKnown > 0 &&
-                    total == QueryWorkbenchFrame.Rarity(expectedKnown) + " + " + rows["E"] && note.Length > 0 &&
+                    total == text.Format("workflow.combined_partial", Estimate(expectedKnown)) && rows["E"] == text.Get("coverage.unknown") && note.Length > 0 &&
                     reason.Contains(QueryWorkbenchFrame.Rarity(preview.Events.First(p => p.Key.Kind == EventResultConditionKind.TrashHeapGrabCard).Value.Estimate.Probability));
             }
-            checks[mode + " planned row order"] = order.Length >= 2 && rows.Keys.Where(order.Contains).SequenceEqual(order);
+            firstOrder ??= rows.Keys.ToArray();
+            checks[mode + " stable filter order"] = order.Length >= 2 && rows.Keys.SequenceEqual(firstOrder);
         }
         void Present(string mode, WorkbenchProbabilityPreview result)
         {
@@ -114,6 +126,10 @@ internal static partial class UiSurfaceChecks
         }
         checks["editor estimate was pending"] = (bool)Field("_probabilityPending").GetValue(frame)! && editorRequest.Key.Length > 0;
         frame.ShowCurrentSessionResults();
+        checks["history hides draft conditions and estimates"] =
+            !((Control)Field("_estimateStatistics").GetValue(frame)!).IsVisibleInTree() &&
+            !((Control)Field("_familyRows").GetValue(frame)!).IsVisibleInTree() &&
+            !((Control)Field("_estimateContent").GetValue(frame)!).IsVisibleInTree();
         await PollCompletedWork();
         checks["history leaves editor completion available"] = running.GetValue(queue) is Task { IsCompleted: true };
         ((Button)frame.FindChild("SearchCategory_relics", true, false)).EmitSignal(Button.SignalName.Pressed);
@@ -123,8 +139,15 @@ internal static partial class UiSurfaceChecks
         bool pending = (bool)Field("_probabilityPending").GetValue(frame)!;
         observations.Add(new { navigation = "history to editor", pending, returnedRelic, editorRelic,
             sameQuery = editorRequest.Compiled.SemanticFingerprint == returned.Compiled.SemanticFingerprint });
-        checks["return from results completes current request"] = !pending && returnedRelic == QueryWorkbenchFrame.Rarity(editorRelic) &&
+        checks["return from results completes current request"] = !pending && returnedRelic == ActiveText().Format("workflow.approx", Estimate(editorRelic)) &&
             editorRequest.Compiled.SemanticFingerprint == returned.Compiled.SemanticFingerprint;
+
+        // This request contains only a shop-exclusive relic, even though R prices it.
+        var shopTarget = (Button)frame.FindChild("ChangeCondition_R", true, false);
+        shopTarget.EmitSignal(Button.SignalName.Pressed);
+        checks["shop-only R locates shop without changing the request"] =
+            (string)Field("_selectedDomain").GetValue(frame)! == "shop" &&
+            frame.CaptureDraft().Query.RelicShopSequenceConditions.Single().Slots.OfType<ModelKey>().Single().Entry == "DOLLYS_MIRROR";
 
         var preparation = SearchPreparationCompiler.Compile(compiled, new("000000000000", 32, 32, 1, ManualFamilyOrder: reorder));
         var prepared = preparation.Plan ?? throw new InvalidOperationException("FamilyProbabilityUi: " + preparation.Issue);

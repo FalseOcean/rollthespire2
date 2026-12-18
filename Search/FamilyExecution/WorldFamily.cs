@@ -23,10 +23,7 @@ internal static partial class WorldFamily
         if (!plan.Enabled)
         {
             RuntimeLog.TryBackgroundInfo($"worldFamilyInapplicable=true;reason={plan.DisableReason};selectionTime=true;predicatesRetainedByExact=true;replacementCompleteness=NotClaimed");
-            if (RuntimeLog.SessionId.Length > 0)
-                Infrastructure.Diagnostics.RuntimeIssueLedger.Current.RecordDegradation("WorldFilterUnavailable",
-                    nameof(WorldFamily), "Filter.Construction", "issues.filter_incomplete",
-                    $"cause={plan.DisableReason};predicatesRetained=true;finalValidationSkipped={preferences.SkipExactValidation};matchClaimed=false");
+            FilterConstructionWarning.Report("WorldFilterUnavailable", nameof(WorldFamily), plan.DisableReason, preferences.SkipExactValidation);
             return false;
         }
         var replay = new WorldFamilyReplay(model, plan);
@@ -64,8 +61,11 @@ internal static partial class WorldFamily
         int workers = Math.Clamp(preferences.WorkerCount, 1, 32);
         string identity = model.SnapshotFingerprint;
         var smallTail = replay.SmallTailMatcher();
+        // Worker budgets share the same replay inputs. The physical revision and
+        // worker count remain part of each alternative's canonical price key.
+        Func<bool, string?> cpuWorkShape = _ => FamilyCanonicalCostShape.DescribeWorld(replay, null);
         var cpu = Enumerable.Range(1, workers).Select(n => PrepareCpu(prepared, replay, gpu,
-            profile, authority, identity, n, smallTail)).ToArray();
+            profile, authority, identity, n, smallTail, cpuWorkShape)).ToArray();
         if (gpu is null) { body = cpu[^1] with { CpuAlternatives = cpu }; return true; }
         var gpuPlan = gpu;
         body = new(prepared, gpuPlan.Revision(false), model.ProfileId)

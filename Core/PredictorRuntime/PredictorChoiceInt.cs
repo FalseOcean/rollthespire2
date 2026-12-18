@@ -41,8 +41,8 @@ internal sealed class PredictorChoiceInt : IEquatable<PredictorChoiceInt>
         _choices = choices;
         _clamps = clamps;
         _sources = sources;
-        Bounds = CalculateBounds();
-        _hashCode = CalculateHashCode();
+        Bounds = choices.IsEmpty && clamps.IsEmpty ? new(constant, constant) : CalculateBounds();
+        _hashCode = sources.IsEmpty && choices.IsEmpty && clamps.IsEmpty ? constant.GetHashCode() : CalculateHashCode();
     }
 
     internal PredictorChoiceIntBounds Bounds { get; }
@@ -77,9 +77,16 @@ internal sealed class PredictorChoiceInt : IEquatable<PredictorChoiceInt>
     internal PredictorChoiceInt Add(PredictorChoiceInt other) => Combine(other, 1);
     internal PredictorChoiceInt Subtract(PredictorChoiceInt other) => Combine(other, -1);
 
+    // Shifting a bound by a literal never changes the alternatives contract.
+    // Preserve even sources whose numeric contributions have cancelled.
+    private PredictorChoiceInt Offset(long amount) =>
+        amount == 0 ? this : new(checked(_constant + amount), _choices, _clamps, _sources);
+
     private PredictorChoiceInt Combine(PredictorChoiceInt other, long sign)
     {
         ArgumentNullException.ThrowIfNull(other);
+        if (other._sources.IsEmpty && other._choices.IsEmpty && other._clamps.IsEmpty)
+            return Offset(checked(sign * other._constant));
         var sources = MergeSources(other);
         var choices = _choices.ToBuilder();
         foreach (var (id, right) in other._choices)
@@ -205,9 +212,9 @@ internal sealed class PredictorChoiceInt : IEquatable<PredictorChoiceInt>
 
     public static PredictorChoiceInt operator +(PredictorChoiceInt a, PredictorChoiceInt b) => a.Add(b);
     public static PredictorChoiceInt operator -(PredictorChoiceInt a, PredictorChoiceInt b) => a.Subtract(b);
-    public static PredictorChoiceInt operator +(PredictorChoiceInt a, long b) => a.Add(Constant(b));
-    public static PredictorChoiceInt operator +(long a, PredictorChoiceInt b) => Constant(a).Add(b);
-    public static PredictorChoiceInt operator -(PredictorChoiceInt a, long b) => a.Subtract(Constant(b));
+    public static PredictorChoiceInt operator +(PredictorChoiceInt a, long b) => a.Offset(b);
+    public static PredictorChoiceInt operator +(long a, PredictorChoiceInt b) => b.Offset(a);
+    public static PredictorChoiceInt operator -(PredictorChoiceInt a, long b) => a.Offset(checked(-b));
     public static PredictorChoiceInt operator -(long a, PredictorChoiceInt b) => Constant(a).Subtract(b);
     public static PredictorChoiceInt operator *(PredictorChoiceInt a, long b) => a.Scale(b);
     public static PredictorChoiceInt operator *(long a, PredictorChoiceInt b) => b.Scale(a);

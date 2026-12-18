@@ -79,6 +79,9 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
     {
         var output = new List<Beta109AncientEventContextSnapshot>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        // Every act and shared Ancient binds against the same observed catalog.
+        // Keep this index local to the snapshot, including ambiguous names.
+        var optionRelics = runtimeRelicCatalogExact ? IndexAncientOptionRelics(runtimeRelicCatalog) : null;
 
         foreach (Beta109ActGenerationSnapshot act in orderedActs.OrderBy(item => item.Act))
         {
@@ -113,8 +116,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                 ancient,
                 act,
                 effects,
-                runtimeRelicCatalog,
-                runtimeRelicCatalogExact,
+                optionRelics,
                 rules,
                 out bool dynamicFactsExact,
                 out string projectionEvidence);
@@ -291,8 +293,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         ModelKey ancient,
         int act,
         NeowEffectAuthoritySnapshot? effects,
-        IReadOnlyList<ModelKey> runtimeRelicCatalog,
-        bool runtimeRelicCatalogExact,
+        IReadOnlyDictionary<string, ModelKey?>? optionRelics,
         Beta109AncientRuleObservation? rules,
         out bool dynamicFactsExact,
         out string evidence)
@@ -531,14 +532,17 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                 bool keyExact;
                 if (entry == "PAEL" && rules is not null)
                 {
-                    var direct = rules.PaelRelics.FirstOrDefault(r => NormalizeAncientEntry(r.TypeName) == NormalizeAncientEntry(key.Entry));
+                    string token = NormalizeAncientEntry(key.Entry);
+                    var direct = rules.PaelRelics.FirstOrDefault(r => NormalizeAncientEntry(r.TypeName) == token);
                     bound = direct?.Key ?? key;
                     keyExact = direct is not null;
                     filterExact &= direct?.StandardEligibility == true;
                 }
                 else
                 {
-                    bound = BindBeta109AncientOptionRelic(key.Entry, runtimeRelicCatalog, runtimeRelicCatalogExact, out keyExact);
+                    var match = optionRelics?.GetValueOrDefault(NormalizeAncientEntry(key.Entry));
+                    keyExact = match.HasValue;
+                    bound = match ?? key;
                 }
                 rebound.Add(bound);
                 poolKeysExact &= keyExact;
@@ -575,7 +579,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             Capability: capability,
             Pools: reboundPools,
             VariantData: variantData,
-            CatalogExact: (entry == "PAEL" && rules is not null || runtimeRelicCatalogExact) && allRuntimeKeysExact,
+            CatalogExact: (entry == "PAEL" && rules is not null || optionRelics is not null) && allRuntimeKeysExact,
             MutableInstanceProjectionExact: mutableProjectionExact,
             CatalogFingerprint: fingerprint);
 
@@ -590,27 +594,19 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         };
     }
 
-    private static ModelKey BindBeta109AncientOptionRelic(
-        string entry,
-        IReadOnlyList<ModelKey> runtimeRelicCatalog,
-        bool runtimeRelicCatalogExact,
-        out bool exact)
+    private static Dictionary<string, ModelKey?> IndexAncientOptionRelics(IReadOnlyList<ModelKey> catalog)
     {
-        ModelKey fallback = new(BaseGameModelKeys.Categories.Relic, entry);
-        if (!runtimeRelicCatalogExact)
+        var byName = new Dictionary<string, ModelKey?>(catalog.Count, StringComparer.Ordinal);
+        foreach (var key in catalog)
         {
-            exact = false;
-            return fallback;
+            if (key.Category != BaseGameModelKeys.Categories.Relic) continue;
+            string token = NormalizeAncientEntry(key.Entry);
+            // Repeated observations of the same id are harmless. Two distinct
+            // ids with the same source spelling cannot confirm either identity.
+            if (!byName.TryAdd(token, key) && byName[token] != key)
+                byName[token] = null;
         }
-
-        string token = NormalizeAncientEntry(entry);
-        ModelKey[] matches = runtimeRelicCatalog
-            .Where(key => string.Equals(key.Category, BaseGameModelKeys.Categories.Relic, StringComparison.Ordinal) &&
-                          string.Equals(NormalizeAncientEntry(key.Entry), token, StringComparison.Ordinal))
-            .Distinct(ModelKeyComparer.Instance)
-            .ToArray();
-        exact = matches.Length == 1;
-        return exact ? matches[0] : fallback;
+        return byName;
     }
 
     private static string NormalizeAncientEntry(string value) =>

@@ -30,6 +30,8 @@ internal static class FeedbackInputUiChecks
         var scene = new Control { Size = new(1600, 900) };
         tree.CurrentScene.AddChild(scene);
         var store = SearchWorkspace.Open(OS.GetUserDataDir());
+        // This scenario checks live capture provenance, including a modded fourth seat.
+        store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
         var shell = new WorkspaceShell();
         shell.Initialize(runtime);
         scene.AddChild(shell);

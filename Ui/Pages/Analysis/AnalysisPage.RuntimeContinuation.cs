@@ -37,8 +37,7 @@ internal sealed partial class AnalysisPage
         var button = RButton(parent, text, () =>
         {
             if (_routeRuntime!.PlannedNodes == plans && _routeRuntime.Request == request) action();
-        }, enabled);
-        button.TooltipText = "";
+        }, enabled, hint: false);
         return button;
     }
 
@@ -58,9 +57,8 @@ internal sealed partial class AnalysisPage
     private void RenderRouteContinuation()
     {
         var heading = RFlow(_wbCenter);
-        var toggle = RButton(heading, RText(_routeShowContinuation ? "plan.hide" : "plan.show"), () =>
-        { _routeShowContinuation = !_routeShowContinuation; RenderWorkbench(); });
-        toggle.TooltipText = "";
+        RButton(heading, RText(_routeShowContinuation ? "plan.hide" : "plan.show"), () =>
+        { _routeShowContinuation = !_routeShowContinuation; RenderWorkbench(); }, hint: false);
         if (!_routeShowContinuation) return;
         var area = WColumn(); area.Name = "RouteContinuation"; _wbCenter.AddChild(area);
         area.AddChild(WLabel(RText("plan.premise")));

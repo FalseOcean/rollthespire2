@@ -180,21 +180,16 @@ internal sealed partial class InRunMapNodeDetails : Control
         bool sameNode = _data?.NodeId == data.NodeId && HoverOpen;
         if (!sameNode)
         {
-            _premisesExpanded = false; _expandedSections.Clear(); _hoverLeft = null; _hoverOffset = null;
+            _premisesExpanded = false; _expandedSections.Clear(); _hoverLeft = null;
             _cardsBelow = _informationAbove = false;
             _hoverNaturalWidth = null; _hoverOutsideSince = 0; CloseOptionPreview();
         }
         _data = data; _nodeGlobal = nodeGlobalRect; _viewportGlobal = viewportGlobalRect;
         if (rebuild)
         {
-            int scroll = sameNode ? _hoverScroll?.ScrollVertical ?? 0 : 0;
+            var view = sameNode ? CaptureHoverView() : null;
             BuildHover(data);
-            long generation = _hoverGeneration;
-            Callable.From(() =>
-            {
-                if (HoverOpen && generation == _hoverGeneration && _hoverScroll != null)
-                    _hoverScroll.ScrollVertical = scroll;
-            }).CallDeferred();
+            QueueHoverViewRestore(view);
         }
         _hover.Show(); LayoutHover();
     }
@@ -217,6 +212,7 @@ internal sealed partial class InRunMapNodeDetails : Control
         CloseOptionPreview();
         HideRewardCardDock();
         _combatPanel?.Hide();
+        _pendingHoverView = null;
         _hover.Hide(); _sourceMarker.Hide(); _hoverGeneration++; QueueRedraw(); HoverClosed?.Invoke();
         _hoverOutsideSince = 0;
     }
@@ -391,11 +387,14 @@ internal sealed partial class InRunMapNodeDetails : Control
         var column = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore, SizeFlagsHorizontal = SizeFlags.ExpandFill };
         column.AddThemeConstantOverride("separation", separation); parent.AddChild(column); return column;
     }
-    private Label Text(string text, int size = 16, bool secondary = false)
+    private const int DetailTextSize = 18;
+    private const int DetailCaptionSize = 16;
+
+    private Label Text(string text, int size = DetailTextSize, bool secondary = false)
     {
         var label = _palette.Label(text, size, secondary); label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         MainPanelTheme.ApplyFont(label);
-        label.AddThemeColorOverride("font_color", new Color(secondary ? "b5c4d9" : "ece9df"));
+        label.AddThemeColorOverride("font_color", new Color(secondary ? "c6d6e7" : "f6f3e9"));
         label.SizeFlagsHorizontal = SizeFlags.ExpandFill; return label;
     }
     private void BuildHover(InRunMapNodeDetailData data)
@@ -405,6 +404,7 @@ internal sealed partial class InRunMapNodeDetails : Control
         CloseOptionPreview();
         ClearRewardCardDock();
         _gainItems.Clear();
+        _hoverViewports.Clear(); _hoverFoldouts.Clear();
         ClearChildren(_surface); _hoverPopups.Clear(); _previewChoices.Clear();
         _rewardRows.Clear(); _embeddedPreviews.Clear();
         _hoverRoot = Column(_surface, 7);
@@ -414,29 +414,32 @@ internal sealed partial class InRunMapNodeDetails : Control
             heading.AddChild(new TextureRect { Texture = _icons.Resolve(identity.Key, identity.Kind, IconVariant.Small).Texture,
                 CustomMinimumSize = new(28, 28), ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
                 StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered, MouseFilter = MouseFilterEnum.Ignore });
-        var title = Column(heading, 2); title.AddChild(Text(data.Title, 20));
-        if (!string.IsNullOrWhiteSpace(data.Subtitle)) title.AddChild(Text(data.Subtitle, 14, true));
+        var title = Column(heading, 2); title.AddChild(Text(data.Title, 23));
+        if (!string.IsNullOrWhiteSpace(data.Subtitle)) title.AddChild(Text(data.Subtitle, DetailTextSize, true));
         _prerequisiteScroll = null; _prerequisiteBody = null;
         if (data.Information.Any(value => !string.IsNullOrWhiteSpace(value)))
         {
             _prerequisiteScroll = new ScrollContainer { Name = "NodePrerequisiteScroll", MouseFilter = MouseFilterEnum.Stop,
                 HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, SizeFlagsHorizontal = SizeFlags.ExpandFill };
+            TrackHoverViewport(_prerequisiteScroll);
             _hoverRoot.AddChild(_prerequisiteScroll); _prerequisiteBody = Column(_prerequisiteScroll, 4);
             foreach (string information in data.Information.Where(value => !string.IsNullOrWhiteSpace(value)))
-                _prerequisiteBody.AddChild(Text(information, 14, true));
+                _prerequisiteBody.AddChild(Text(information, DetailCaptionSize, true));
         }
         var sections = data.Sections.Where(section => !RedundantIdentity(section)).ToArray();
         var firstBranch = sections.FirstOrDefault(section => section.BranchRow && !section.CombatPanel);
         if (firstBranch != null) BuildSections(_hoverRoot, data.NodeId, [firstBranch], generation, editor: false);
         _hoverScroll = new ScrollContainer { Name = "NodeDetailScroll",
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Auto,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, FollowFocus = true,
             MouseFilter = MouseFilterEnum.Stop, SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsVertical = SizeFlags.ExpandFill };
         _hoverScroll.GetVScrollBar().ValueChanged += _ =>
         { if (generation == _hoverGeneration) CloseOptionPreview(); };
+        TrackHoverViewport(_hoverScroll);
         _hoverRoot.AddChild(_hoverScroll); _hoverBody = Column(_hoverScroll, 8);
         BuildSections(_hoverBody, data.NodeId, sections.Where(section => !section.CombatPanel && !ReferenceEquals(section, firstBranch)).ToArray(), generation, editor: false);
         BuildCombatSurface(data, sections.Where(section => section.CombatPanel).ToArray(), generation);
+        if (_combatScroll != null) TrackHoverViewport(_combatScroll);
         if (data.Premises is { } premises)
         {
             var expand = ChoiceButton((_premisesExpanded ? "▾ " : "▸ ") + data.PremisesLabel, compact: true);
@@ -444,14 +447,18 @@ internal sealed partial class InRunMapNodeDetails : Control
             expand.Pressed += () =>
             {
                 if (generation != _hoverGeneration || _data?.NodeId != data.NodeId) return;
-                _premisesExpanded = !_premisesExpanded; BuildHover(data); LayoutHover();
+                _premisesExpanded = !_premisesExpanded;
+                RebuildHoverFoldout(data, expand);
             };
+            Control? content = null;
             if (_premisesExpanded)
             {
                 var fields = Column(_hoverBody, 3);
                 BuildFields(fields, premises, generation, editor: false);
                 BuildSections(fields, data.NodeId, premises.Sections, generation, editor: false, compactCards: true);
+                content = fields;
             }
+            TrackHoverFoldout(expand, content);
         }
         SizeRewardCardDock();
     }
@@ -471,7 +478,7 @@ internal sealed partial class InRunMapNodeDetails : Control
             {
                 var planRow = Column(parent);
                 string heading = string.Join(" · ", new[] { section.Title, section.Text }.Where(value => !string.IsNullOrWhiteSpace(value)));
-                if (heading.Length != 0) planRow.AddChild(Text(heading, 14, true));
+                if (heading.Length != 0) planRow.AddChild(Text(heading, DetailCaptionSize, true));
                 foreach (var item in section.Objects) planRow.AddChild(ObjectRow(item, compact: true));
                 var actions = new HFlowContainer { MouseFilter = MouseFilterEnum.Ignore, SizeFlagsHorizontal = SizeFlags.ExpandFill };
                 actions.AddThemeConstantOverride("h_separation", 6); actions.AddThemeConstantOverride("v_separation", 5); planRow.AddChild(actions);
@@ -481,8 +488,8 @@ internal sealed partial class InRunMapNodeDetails : Control
             if (!editor && section.ItemFlow)
             {
                 var stockColumn = Column(parent);
-                if (!string.IsNullOrWhiteSpace(section.Title)) stockColumn.AddChild(Text(section.Title, 16));
-                if (!string.IsNullOrWhiteSpace(section.Text)) stockColumn.AddChild(Text(section.Text, 14, true));
+                if (!string.IsNullOrWhiteSpace(section.Title)) stockColumn.AddChild(Text(section.Title));
+                if (!string.IsNullOrWhiteSpace(section.Text)) stockColumn.AddChild(Text(section.Text, DetailCaptionSize, true));
                 var flow = new HFlowContainer { Name = "ShopOfferRows", MouseFilter = MouseFilterEnum.Ignore,
                     SizeFlagsHorizontal = SizeFlags.ExpandFill };
                 flow.AddThemeConstantOverride("h_separation", (int)ShopOfferGap); flow.AddThemeConstantOverride("v_separation", 8);
@@ -501,10 +508,11 @@ internal sealed partial class InRunMapNodeDetails : Control
             }
             if (!editor && section.BranchRow)
             {
-                if (!string.IsNullOrWhiteSpace(section.Text)) parent.AddChild(Text(section.Text, 14, true));
+                if (!string.IsNullOrWhiteSpace(section.Text)) parent.AddChild(Text(section.Text, DetailCaptionSize, true));
                 var scroll = new ScrollContainer { Name = "EventBranchScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto,
                     VerticalScrollMode = ScrollContainer.ScrollMode.Disabled, MouseFilter = MouseFilterEnum.Stop,
                     SizeFlagsHorizontal = SizeFlags.ExpandFill };
+                TrackHoverViewport(scroll, section);
                 parent.AddChild(scroll);
                 var row = new HBoxContainer { Name = "EventBranchRow", MouseFilter = MouseFilterEnum.Ignore };
                 if (section.StableId != null) row.SetMeta("branch_stage", section.StableId);
@@ -530,11 +538,12 @@ internal sealed partial class InRunMapNodeDetails : Control
                 {
                     var toggle = ChoiceButton((expanded ? "▾ " : "▸ ") + section.Title, compact: true);
                     toggle.Name = "NodeSection_" + foldout; column.AddChild(toggle);
+                    TrackHoverFoldout(toggle, expanded ? column : null);
                     toggle.Pressed += () =>
                     {
                         if (generation != _hoverGeneration || _data?.NodeId != nodeId) return;
                         if (!_expandedSections.Remove(foldout)) _expandedSections.Add(foldout);
-                        BuildHover(_data); LayoutHover();
+                        RebuildHoverFoldout(_data, toggle);
                     };
                 }
                 if (!expanded) continue;
@@ -543,14 +552,14 @@ internal sealed partial class InRunMapNodeDetails : Control
                 AddChoice(column, nodeId, header, generation, editorAction: false, editor);
             if (editor)
             {
-                if (section.HeaderChoice == null && !string.IsNullOrWhiteSpace(section.Title)) column.AddChild(Text(section.Title, 17));
-                if (!string.IsNullOrWhiteSpace(section.Text)) column.AddChild(Text(section.Text, 15, true));
+                if (section.HeaderChoice == null && !string.IsNullOrWhiteSpace(section.Title)) column.AddChild(Text(section.Title, 19));
+                if (!string.IsNullOrWhiteSpace(section.Text)) column.AddChild(Text(section.Text, DetailCaptionSize, true));
             }
             else
             {
                 string heading = string.Join(" · ", new[] { section.HeaderChoice == null && !section.CollapsedByDefault ? section.Title : "", section.Text }.Where(value => !string.IsNullOrWhiteSpace(value)));
                 if (HasCards(section)) BuildCardRewardHeading(column, nodeId, section, heading, generation);
-                else if (heading.Length != 0) column.AddChild(Text(heading, 15, true));
+                else if (heading.Length != 0) column.AddChild(Text(heading, DetailCaptionSize, true));
             }
             if (!editor && section.OutcomePreview is { } outcome && NeowOperationOverlay.HasVisibleContent(outcome))
             {
@@ -623,7 +632,7 @@ internal sealed partial class InRunMapNodeDetails : Control
             StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered, MouseFilter = MouseFilterEnum.Ignore });
         string name = item.DisplayName ?? _names.Resolve(item.Key, item.Kind);
         if (item.UpgradeLevel > 0) name += "+" + (item.UpgradeLevel > 1 ? item.UpgradeLevel.ToString() : "");
-        var label = Text(name, compact ? 12 : 14); label.VerticalAlignment = VerticalAlignment.Center;
+        var label = Text(name, compact ? 15 : DetailTextSize); label.VerticalAlignment = VerticalAlignment.Center;
         label.MouseFilter = MouseFilterEnum.Ignore; tile.AddChild(label);
         return tile;
     }
@@ -636,7 +645,7 @@ internal sealed partial class InRunMapNodeDetails : Control
             name += "+" + (item.UpgradeLevel > 1 ? item.UpgradeLevel.ToString() : "");
         row.Bind(_icons.Resolve(item.Key, item.Kind, IconVariant.Small), name, string.Empty, string.Empty);
         row.UseClippedName(); row.TooltipText = string.Empty;
-        foreach (Control child in row.GetChildren().OfType<Control>()) child.MouseFilter = MouseFilterEnum.Ignore;
+        StyleObjectRow(row);
         return row;
     }
     private void AddChoice(Node parent, string nodeId, InRunMapDetailChoice choice, long generation, bool editorAction, bool editor, bool cardTile = false, bool branch = false, bool inline = false, bool itemFlow = false)
@@ -697,11 +706,11 @@ internal sealed partial class InRunMapNodeDetails : Control
                         ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
                         MouseFilter = MouseFilterEnum.Ignore });
             }
-            var label = Text(text, 16);
+            var label = Text(text);
             label.MouseFilter = MouseFilterEnum.Ignore;
             label.VerticalAlignment = VerticalAlignment.Center;
             float iconWidth = row.GetChildCount() == 0 ? 0 : 28;
-            float width = Math.Clamp(MainPanelTheme.Regular.GetStringSize(text, fontSize: 16).X + iconWidth + 24, 120, 340);
+            float width = Math.Clamp(MainPanelTheme.Regular.GetStringSize(text, fontSize: DetailTextSize).X + iconWidth + 24, MinimumBranchChoiceWidth, 340);
             label.CustomMinimumSize = new(width - iconWidth - 16, 0);
             row.AddChild(label);
             button.Text = ""; button.AddChild(row); row.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
@@ -722,17 +731,17 @@ internal sealed partial class InRunMapNodeDetails : Control
                     StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered, MouseFilter = MouseFilterEnum.Ignore });
             string name = choice.Object is { } named ? named.DisplayName ?? _names.Resolve(named.Key, named.Kind) +
                 (named.UpgradeLevel > 0 ? "+" + (named.UpgradeLevel > 1 ? named.UpgradeLevel.ToString() : "") : "") : choice.Label;
-            var label = Text(name, 14); label.MouseFilter = MouseFilterEnum.Ignore; row.AddChild(label);
+            var label = Text(name, DetailCaptionSize); label.MouseFilter = MouseFilterEnum.Ignore; row.AddChild(label);
             if (choice.Price is { } price)
             {
-                var cost = Text(price + "G", 14); cost.SizeFlagsHorizontal = SizeFlags.ShrinkEnd;
+                var cost = Text(price + "G", DetailCaptionSize); cost.SizeFlagsHorizontal = SizeFlags.ShrinkEnd;
                 cost.AutowrapMode = TextServer.AutowrapMode.Off;
                 cost.CustomMinimumSize = new(cost.GetThemeFont("font").GetStringSize(cost.Text,
                     fontSize: cost.GetThemeFontSize("font_size")).X + 1, 20);
                 cost.MouseFilter = MouseFilterEnum.Ignore; tile.AddChild(cost);
             }
             if (!string.IsNullOrWhiteSpace(choice.Status))
-            { var status = Text(choice.Status, 12, true); status.MouseFilter = MouseFilterEnum.Ignore; tile.AddChild(status); }
+            { var status = Text(choice.Status, 15, true); status.MouseFilter = MouseFilterEnum.Ignore; tile.AddChild(status); }
             tile.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
             tile.OffsetLeft = tile.OffsetTop = 6; tile.OffsetRight = tile.OffsetBottom = -6;
             void FitTile() => button.CustomMinimumSize = new(ShopOfferWidth, Math.Max(58, tile.GetCombinedMinimumSize().Y + 12));
@@ -759,7 +768,7 @@ internal sealed partial class InRunMapNodeDetails : Control
     }
     private Button ChoiceButton(string label, bool selected = false, bool compact = false)
     {
-        var button = _palette.CompactButton(label, compact ? 34 : 40, 16, selected);
+        var button = _palette.CompactButton(label, compact ? 36 : 40, DetailTextSize, selected);
         MainPanelTheme.ApplyFont(button);
         foreach (var (state, fill, border) in new[]
         {
@@ -795,13 +804,10 @@ internal sealed partial class InRunMapNodeDetails : Control
         float rewardWidth = _rewardRows.Where(row => row.HasMeta("map_comparable_reward"))
             .Select(row => row.GetCombinedMinimumSize().X).DefaultIfEmpty(0).Max() + 52;
         float shopWidth = _data.Sections.Any(section => section.ItemFlow)
-            ? ShopOfferColumns * ShopOfferWidth + (ShopOfferColumns - 1) * ShopOfferGap + 52 : 460;
+            ? ShopOfferColumns * ShopOfferWidth + (ShopOfferColumns - 1) * ShopOfferGap + 52 : 496;
         _hoverNaturalWidth = Math.Max(_hoverNaturalWidth ?? shopWidth, Math.Max(rewardWidth, shopWidth));
-        float sideSpace = Math.Max(anchor.Position.X - viewport.Position.X - Margin - Gap,
-            viewport.End.X - Margin - anchor.End.X - Gap);
-        float width = Math.Min(_hoverNaturalWidth.Value,
-            Math.Max(100, Math.Min(viewport.Size.X - Margin * 2, sideSpace)));
-        float inner = Math.Max(1, width - 40);
+        var (x, width) = PlaceMainHorizontally(viewport, anchor, _hoverNaturalWidth.Value);
+        float inner = Math.Max(1, width - MainPanelHorizontalChrome);
         _surface.CustomMinimumSize = new(width, 0);
         _hoverRoot.CustomMinimumSize = new(inner, 0);
         _hoverBody.CustomMinimumSize = new(inner - 12, 0);
@@ -835,7 +841,8 @@ internal sealed partial class InRunMapNodeDetails : Control
         // its source's current Y and whether a secondary preview is showing.
         float mainBudget = Math.Max(minimumHeight, viewport.Size.Y * .65f);
         float height = Math.Max(minimumHeight, Math.Min(pinned + desiredBody, mainBudget));
-        var origin = StableMainOrigin(viewport, anchor, width, height);
+        var origin = new Vector2(x, Math.Clamp(anchor.Position.Y, viewport.Position.Y + Margin,
+            Math.Max(viewport.Position.Y + Margin, viewport.End.Y - Margin - height)));
         _hoverScroll.CustomMinimumSize = new(0, Math.Max(bodyMinimum, height - pinned));
         _surface.Size = new(width, height);
         _hover.Position = origin; _hover.Size = new(width, height);
@@ -859,7 +866,7 @@ internal sealed partial class InRunMapNodeDetails : Control
         ClearChildren(_editor);
         var column = Column(_editor, 10);
         var heading = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore, CustomMinimumSize = new(0, 44) }; column.AddChild(heading);
-        heading.AddChild(Text(data.Title, 20));
+        heading.AddChild(Text(data.Title, 23));
         // CompactButton clips text and therefore contributes no text minimum
         // width. Reserve an explicit width beside the expanding title.
         var close = ChoiceButton(data.CloseLabel);
@@ -886,10 +893,10 @@ internal sealed partial class InRunMapNodeDetails : Control
         foreach (var field in data.Numbers)
         {
             var row = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore }; fields.AddChild(row);
-            row.AddChild(Text(field.Label, editor ? 16 : 13));
+            row.AddChild(Text(field.Label, editor ? DetailTextSize : DetailCaptionSize));
             var number = new SpinBox { MinValue = field.Minimum, MaxValue = field.Maximum, Step = field.Step,
                 Value = field.Value, Editable = field.Enabled, CustomMinimumSize = new(editor ? 150 : 100, editor ? 38 : 28) };
-            number.AddThemeFontSizeOverride("font_size", editor ? 16 : 13);
+            number.AddThemeFontSizeOverride("font_size", editor ? DetailTextSize : DetailCaptionSize);
             number.GetLineEdit().TooltipText = string.Empty;
             row.AddChild(number);
             number.ValueChanged += value => EmitField(data.NodeId, field.Id, new(Number: value), generation, editor);
@@ -898,23 +905,23 @@ internal sealed partial class InRunMapNodeDetails : Control
         {
             var toggle = new CheckButton { Text = editor ? field.Label : string.Empty,
                 ButtonPressed = field.Value, Disabled = !field.Enabled };
-            toggle.AddThemeFontSizeOverride("font_size", editor ? 16 : 13);
+            toggle.AddThemeFontSizeOverride("font_size", editor ? DetailTextSize : DetailCaptionSize);
             if (editor) fields.AddChild(toggle);
             else
             {
                 var row = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore }; fields.AddChild(row);
-                row.AddChild(Text(field.Label, 13)); row.AddChild(toggle);
+                row.AddChild(Text(field.Label, DetailCaptionSize)); row.AddChild(toggle);
             }
             toggle.Toggled += value => EmitField(data.NodeId, field.Id, new(Toggle: value), generation, editor);
         }
         foreach (var field in data.Selections)
         {
             var row = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore }; fields.AddChild(row);
-            row.AddChild(Text(field.Label, editor ? 16 : 13));
+            row.AddChild(Text(field.Label, editor ? DetailTextSize : DetailCaptionSize));
             var selection = new OptionButton { Disabled = !field.Enabled,
                 CustomMinimumSize = new(editor ? 190 : 125, editor ? 38 : 28), FitToLongestItem = false,
                 ClipText = true };
-            selection.AddThemeFontSizeOverride("font_size", editor ? 16 : 13);
+            selection.AddThemeFontSizeOverride("font_size", editor ? DetailTextSize : DetailCaptionSize);
             for (int index = 0; index < field.Options.Count; index++)
             {
                 selection.AddItem(field.Options[index].Label);

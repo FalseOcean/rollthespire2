@@ -123,6 +123,11 @@ public sealed record Beta109RelicBucketEntrySnapshot(
     public bool UnmodeledRunEligibility { get; init; }
 }
 
+// Bound to an exact personal source inside an otherwise incomplete party.
+// Older shuffle eras need the actual preceding buckets. For child streams,
+// a count can replace unavailable earlier identities, never the owner's.
+public sealed record PersonalRelicShuffleProof(int Slot, int? PrecedingChildShuffles);
+
 public sealed record Beta109RelicBucketSnapshot(
     string BucketId,
     IReadOnlyList<ModelKey> OrderedRelics,
@@ -174,6 +179,16 @@ public sealed record Beta109EventCatalogAuthoritySnapshot(
 {
     // Applied to the generated queue only when a surviving event remains.
     // A null observation leaves the post-shuffle queue unresolved.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ModelKey>? ThingsRemovedEvents { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ModelKey>? JourneyRemovedEvents { get; init; }
+    internal IReadOnlyList<ModelKey>? RemovedFor(ModelKey key) => key.Entry switch
+    {
+        "THINGS_DEPTHS" => ThingsRemovedEvents,
+        "THINGS_JOURNEY" => JourneyRemovedEvents,
+        _ => null
+    };
     public IReadOnlyList<ModelKey>? LockedEventsAfterShuffle { get; init; } = [];
 
     public static Beta109EventCatalogAuthoritySnapshot Missing(string evidenceCode) => new(
@@ -233,6 +248,20 @@ public sealed record Beta109ActGenerationSnapshot(
     public IReadOnlyList<ModelKey> OrderedEligibleEvents { get; init; } = OrderedEvents;
     public bool? UnlockedAncientOrderExact { get; init; }
     public IReadOnlyList<ModelKey> AncientsWithUnknownGenerator { get; init; } = [];
+    // Null on older captures. A present observation with no order means the
+    // discovery rule was unavailable for this act, not that every boss was seen.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ActBossDiscovery? BossDiscovery { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ThingsAct { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ThingsTrain? Train { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool JourneyPair => ThingsAct && Act == 3 && Bosses is
+        [{ Entry: "THINGS_IMAGINATION_BEAST_BOSS_ENCOUNTER" }, { Entry: "THINGS_SUN_AND_MOON_BOSS_ENCOUNTER" }];
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool MapRuleIntercepted { get; init; }
     public bool RawEventCatalogOrderExact { get; init; }
     public bool EventEpochMembershipExact { get; init; }
     public bool EventEpochRevealFactsExact { get; init; }
@@ -293,6 +322,8 @@ public sealed record Beta109ActSelectionGroupSnapshot(
     Beta109ActSelectionMode SelectionMode = Beta109ActSelectionMode.RandomNextItem,
     IReadOnlyList<Beta109ActSelectionCandidateSnapshot>? CandidatesInSourceOrder = null)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ModelKey? Replacement { get; init; }
     public IReadOnlyList<Beta109ActSelectionCandidateSnapshot> Candidates =>
         CandidatesInSourceOrder ?? Array.Empty<Beta109ActSelectionCandidateSnapshot>();
 }
@@ -453,7 +484,17 @@ public sealed record Beta109WorldGenerationSnapshot(
     public int PersonalPlayerSlot { get; init; }
     public IReadOnlyList<IReadOnlyList<Beta109RelicBucketSnapshot>> PartyRelicBuckets { get; init; } =
         Array.Empty<IReadOnlyList<Beta109RelicBucketSnapshot>>();
+    // Retain the persisted key. The solo account is the one-member case.
     public IReadOnlyDictionary<string, ModelKey> PartyBossDiscoveryOverrides { get; init; } = new Dictionary<string, ModelKey>();
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? StartedWithNeow { get; init; }
+    // Count-only evidence: a later selection is unresolved but every
+    // original group still consumes one slot in the actual run.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? KnownActCount { get; init; }
+    internal bool HasSelectedPrefix => !SelectedActsExact && KnownActCount == ActSelectionGroups.Count &&
+        SelectedActs.Count > 0 && SelectedActs.Count < KnownActCount &&
+        SelectedActProvenance == SelectedActProvenance.ReconstructedActSelection;
     public bool PartyBossDiscoveryExact { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool CustomRunSkipsDiscovery { get; init; }
@@ -464,6 +505,36 @@ public sealed record Beta109WorldGenerationSnapshot(
         PlayerCount >= 2 && LobbyPlayers.Count == PlayerCount &&
         LobbyPlayers.Select((p, slot) => p.Exact && !p.IsRandomCharacter && p.Slot == slot).All(x => x);
     public bool? CapturedPartyRelicBagSourcesExact { get; init; }
+    // An incomplete full-party capture can still have an exact prefix.
+    // Old snapshots with a negative aggregate and no scope stay unproven.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PersonalRelicShuffleProof? PersonalRelicProof { get; init; }
+    // In-process capture only. Party binding folds this into the scoped proof.
+    internal int? ObservedPersonalRelicBucketCount { get; init; }
+
+    internal bool HasPersonalRelicShuffleInputs(bool allowCountedPrefix = false)
+    {
+        int slot = PersonalPlayerSlot;
+        if (!HasExactPartyRoster || slot < 0 || slot >= PlayerCount || slot >= PartyRelicBuckets.Count ||
+            LobbyPlayers[slot].CharacterKey != CharacterKey ||
+            CapturedPartyRelicBagSourcesExact == false && PersonalRelicProof?.Slot != slot ||
+            CapturedPartyRelicBagSourcesExact is null && SharedRelicBuckets.Count == 0)
+            return false;
+        if (PersonalRelicProof?.PrecedingChildShuffles is int count)
+            return allowCountedPrefix && CapturedPartyRelicBagSourcesExact == false &&
+                RngSemantics == RngSemanticProfileId.Modern113 && count >= 0 && count <= 4 * slot &&
+                PartyRelicBuckets[slot].All(bucket => bucket.OrderExact);
+        // A previous seat consumes the same UpFront stream. A later one
+        // cannot change the selected seat's shuffle.
+        for (int i = 0; i <= slot; i++)
+        {
+            var buckets = PartyRelicBuckets[i];
+            if (CapturedPartyRelicBagSourcesExact is null && buckets.Count == 0 ||
+                buckets.Any(bucket => !bucket.OrderExact)) return false;
+        }
+        return true;
+    }
+
     public bool HasExactPartyRelicBags => HasExactPartyRoster &&
         (CapturedPartyRelicBagSourcesExact ?? (SharedRelicBuckets.Count > 0 && PartyRelicBuckets.All(b => b.Count > 0))) &&
         SharedRelicBuckets.All(b => b.OrderExact) && PartyRelicBuckets.Count == PlayerCount &&
@@ -473,6 +544,14 @@ public sealed record Beta109WorldGenerationSnapshot(
     public string GameModeEvidenceCode { get; init; } = string.Empty;
     public Beta109EventCatalogAuthoritySnapshot EventAuthority { get; init; } =
         Beta109EventCatalogAuthoritySnapshot.Missing("MissingEventAuthority");
+
+    // Older global flags also encode whether the selected character was
+    // vanilla. Runtime capture can establish the standard run independently.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? CapturedOrdinaryRelicRun { get; init; }
+    internal bool HasOrdinaryRelicRun() => NoUnknownHooksOrModifiers ||
+        CapturedOrdinaryRelicRun == true && DirectSourceAudited && WorldGenerationHooksExact &&
+        !AppliedReplayAssumptions && InitialRelicReplayAssumption.Length == 0;
 
     public bool SharedRelicPoolOrderExact { get; init; }
     public bool CharacterRelicPoolOrderExact { get; init; }
@@ -528,7 +607,7 @@ public sealed record Beta109WorldGenerationSnapshot(
         RelicInitializationExact && SharedRelicPoolOrderExact && CharacterRelicPoolOrderExact &&
         RelicRarityAuthorityExact && PlayerRelicPoolCompositionExact &&
         SharedRelicBuckets.All(bucket => bucket.OrderExact) && PlayerRelicBuckets.All(bucket => bucket.OrderExact) &&
-        (!IsMultiplayer || HasExactFixedParty);
+        (!IsMultiplayer || HasExactPartyRelicBags);
 
     public bool CanAdvanceEventShuffle(Beta109ActGenerationSnapshot act) =>
         RngSemantics == RngSemanticProfileId.Modern113 ||
@@ -557,6 +636,8 @@ public sealed record Beta109WorldGenerationSnapshot(
     public bool HasExactWorldFastPlanInputs => CanPrepareWorldFastThrough(int.MaxValue);
 
     public bool CanPrepareWorldFastThrough(int lastAct) =>
+        !ActSelectionGroups.Any(group => group.Act <= lastAct && (group.Replacement.HasValue ||
+            group.Act == 3 && group.EligibleActsInSourceOrder.Any(key => key.Entry == "THINGS_JOURNEY"))) &&
         RuntimeProfilePolicies.IsModernCore(Profile) &&
         DirectSourceAudited &&
         ActSelectionRootExact &&
@@ -569,7 +650,7 @@ public sealed record Beta109WorldGenerationSnapshot(
         TestModeFactExact &&
         Act1OverrideExact &&
         ((GameMode == WorldGameMode.Singleplayer && !IsMultiplayer && PlayerCount == 1 && LobbyPlayers.Count == 1) ||
-            HasExactFixedParty) &&
+            HasExactPartyRelicBags) &&
         LobbyPlayers.All(player => player.Exact && !player.IsRandomCharacter) &&
         SharedAncientCatalogExact && HasUnambiguousSharedAncientAllocation &&
         UnlockFactsExact &&
@@ -606,7 +687,8 @@ public sealed record Beta109WorldGenerationSnapshot(
         LobbyPlayers.Count == PlayerCount && LobbyPlayers.All(p => p.Exact && !p.IsRandomCharacter) &&
         HasVerifiedFixturePrefix("ancient-option:" + NormalizeFixtureEntry(ancientEntry) + ":");
 
-    public bool HasExactReplayInputs =>
+    public bool HasExactReplayInputs => SelectedActsExact && HasRoomReplayInputs;
+    internal bool HasRoomReplayInputs =>
         RuntimeProfilePolicies.IsModernCore(Profile) &&
         DirectSourceAudited &&
         IsVanilla &&
@@ -614,13 +696,13 @@ public sealed record Beta109WorldGenerationSnapshot(
         RunSeedRootExact &&
         RunSeedHashKind == Beta109RunSeedHashKind.ModernXxHash64 &&
         OldSeedBranchStatus == Beta109OldSeedBranchStatus.NewSeedHashed &&
-        SelectedActsExact &&
+        (SelectedActsExact || HasSelectedPrefix) &&
         SelectedActs.Count > 0 &&
         ModeFactsExact &&
         IsMultiplayerExact &&
         TestModeFactExact &&
         Act1OverrideExact &&
-        ((GameMode == WorldGameMode.Singleplayer && !IsMultiplayer && PlayerCount == 1 && LobbyPlayers.Count == 1) || HasExactFixedParty) &&
+        ((GameMode == WorldGameMode.Singleplayer && !IsMultiplayer && PlayerCount == 1 && LobbyPlayers.Count == 1) || HasExactPartyRelicBags) &&
         LobbyPlayers.All(player => player.Exact && !player.IsRandomCharacter) &&
         SharedAncientCatalogExact && HasUnambiguousSharedAncientAllocation &&
         UnlockFactsExact &&
@@ -650,7 +732,7 @@ public sealed record Beta109WorldGenerationSnapshot(
     /// </summary>
     public bool CanReplayBossIdentityForSearch =>
         HasExactReplayInputs &&
-        (!TutorialBossOverrideWillApply || IsMultiplayer && PartyBossDiscoveryExact);
+        (!TutorialBossOverrideWillApply || PartyBossDiscoveryExact || OrderedActCatalog.Any(a => a.BossDiscovery is not null));
 
     public bool HasVerifiedBossVersionFixture =>
         HasVerifiedFixturePrefix("boss:");

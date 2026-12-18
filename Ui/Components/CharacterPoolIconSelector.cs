@@ -5,6 +5,8 @@ using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Theme;
 
+using RolltheSpire2.Ui.Tooltips;
+
 namespace RolltheSpire2.Ui.Components;
 
 /// <summary>
@@ -22,7 +24,7 @@ internal sealed partial class CharacterPoolIconSelector : HBoxContainer
     private static readonly HashSet<ModelKey> InvalidTextureDiagnostics =
         new(ModelKeyComparer.Instance);
 
-    private readonly IReadOnlyList<ModelKey> _keys;
+    private IReadOnlyList<ModelKey> _keys;
     private readonly ICharacterPoolIconProvider _icons;
     private readonly Dictionary<ModelKey, Button> _buttons = new(ModelKeyComparer.Instance);
     private readonly Dictionary<ModelKey, Label> _selectionBadges = new(ModelKeyComparer.Instance);
@@ -59,6 +61,12 @@ internal sealed partial class CharacterPoolIconSelector : HBoxContainer
     public ModelKey SelectedKey => _selectedKey;
     public IReadOnlyList<ModelKey> Keys => _keys;
 
+    internal void SetKeys(IReadOnlyList<ModelKey> keys)
+    {
+        _keys = keys;
+        CustomMinimumSize = new Vector2(CalculateWidth(keys.Count), ButtonSize);
+    }
+
     public void SetEnabled(bool enabled)
     {
         foreach (Button button in _buttons.Values)
@@ -67,9 +75,11 @@ internal sealed partial class CharacterPoolIconSelector : HBoxContainer
 
     public bool Contains(ModelKey key) => _keys.Contains(key, ModelKeyComparer.Instance);
 
-    public ModelKey ResolveAvailableSelection(ModelKey preferred)
+    private ModelKey ResolveSelection(ModelKey preferred)
     {
-        if (preferred.IsValid && Contains(preferred)) return preferred;
+        // Only a new, unconfigured selector needs a default. A catalog is a
+        // menu of choices, not authority to rewrite an explicit player identity.
+        if (CharacterIdentity.FromKey(preferred).IsValid) return preferred;
         if (Contains(BaseGameModelKeys.Characters.Silent)) return BaseGameModelKeys.Characters.Silent;
         return _keys.FirstOrDefault(key => key.IsValid);
     }
@@ -86,7 +96,7 @@ internal sealed partial class CharacterPoolIconSelector : HBoxContainer
         }
         _buttons.Clear();
         _selectionBadges.Clear();
-        _selectedKey = ResolveAvailableSelection(selectedKey);
+        _selectedKey = ResolveSelection(selectedKey);
 
         foreach (ModelKey key in _keys)
         {
@@ -98,9 +108,6 @@ internal sealed partial class CharacterPoolIconSelector : HBoxContainer
             {
                 Text = string.Empty,
                 CustomMinimumSize = new Vector2(ButtonSize, ButtonSize),
-                TooltipText = missingVisual
-                    ? $"{displayName}\n{missingIconTooltip}"
-                    : displayName,
                 ToggleMode = true,
                 ButtonPressed = key == _selectedKey,
                 FocusMode = Control.FocusModeEnum.All,
@@ -109,9 +116,10 @@ internal sealed partial class CharacterPoolIconSelector : HBoxContainer
 
             if (texture is null || !TryAddTextureVisual(button, key, texture))
             {
-                button.TooltipText = $"{displayName}\n{missingIconTooltip}";
+                missingVisual = true;
                 AddFallbackVisual(button);
             }
+            UiTooltip.Set(button, missingVisual ? $"{displayName}\n{missingIconTooltip}" : displayName);
 
             var selectedBadge = MainPanelTheme.Label("✓", Ui1TextRole.Accent);
             selectedBadge.MouseFilter = Control.MouseFilterEnum.Ignore;
@@ -140,7 +148,7 @@ internal sealed partial class CharacterPoolIconSelector : HBoxContainer
 
     public void Select(ModelKey key, bool notify)
     {
-        ModelKey resolved = ResolveAvailableSelection(key);
+        ModelKey resolved = ResolveSelection(key);
         if (!resolved.IsValid) return;
         _selectedKey = resolved;
         foreach ((ModelKey candidate, Button button) in _buttons)

@@ -12,18 +12,17 @@ internal static class EncounterQueueProbability
         IReadOnlyList<EncounterQueueSearchCondition> conditions)
     {
         if (conditions.Any(row => row.VariantKey is { } key && key != act.ActKey)) return 0;
+        if (conditions.Any(row => row.IsTrain)) return act.ActKey.Entry == "THINGS_JOURNEY" ? null : 0;
         var world = input.Authority.WorldAuthority!;
         var generation = world.Beta109Generation!;
         if (!act.HasExactEncounterInputs || !generation.WorldGenerationHooksExact) return null;
         int weak = act.WeakEncounters.Count == 0 ? 0 : act.WeakEncounterSlots;
         int strong = act.RegularEncounters.Count == 0 ? 0 : Math.Max(0, act.TotalNormalRooms - act.WeakEncounterSlots);
         int elite = act.EliteEncounters.Count == 0 ? 0 : act.EliteEncounterSlots;
-        bool discovery = !generation.CustomRunSkipsDiscovery && act.ActKey.Entry == "OVERGROWTH" &&
-            (!generation.TestModeFactExact || generation.TestModeIsOff);
+        bool discovery = generation.IsDiscoveryQueue(act);
         if (discovery && world.EncounterNumberOfRuns is null) return null;
         bool firstRun = discovery && world.EncounterNumberOfRuns == 0;
-        if (firstRun && (!generation.TestModeFactExact || !generation.ModeFactsExact ||
-                generation.GameMode != WorldGameMode.Singleplayer || generation.Profile != Compatibility.RuntimeProfileId.Beta111)) return null;
+        if (firstRun && !generation.UsesFirstRunQueue(act, world.EncounterNumberOfRuns)) return null;
         var normalRows = new Dictionary<int, HashSet<ModelKey>>();
         var eliteRows = new Dictionary<int, HashSet<ModelKey>>();
         foreach (var row in conditions)

@@ -16,7 +16,10 @@ internal sealed record CardTooltipSnapshot(
     string RulesText,
     bool IsRulesTextExact,
     string EvidenceCode,
-    string RulesTextFormat);
+    string RulesTextFormat)
+{
+    internal ItemIcon[] Icons { get; init; } = [];
+}
 
 internal interface ICardTooltipResolver
 {

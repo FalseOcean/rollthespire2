@@ -39,6 +39,7 @@ internal static class PredictorDeckKnowledgeChecks
         ActualObtainHooksAndSideEffects();
         ExistingChangesAndKnownEdits();
         UnknownHooksAndMetadata();
+        CatalogCopiesAndAmbiguity();
         CatalogQualificationsAndManyRewards();
         RandomUpgradeMutationCounts();
         RandomUpgradeSynchronization();
@@ -185,6 +186,40 @@ internal static class PredictorDeckKnowledgeChecks
         Check(unsupported.Project(PredictorDeckProjectionScope.All).Count == null &&
             unsupported.Choices.Single().Effects.Single().UnsupportedReason!.StartsWith("CardObtainMetadataMissing:", StringComparison.Ordinal),
             "Missing obtain metadata must remain an explicit implementation gap, not an invented ordinary add");
+        var catalog = Context.Catalog!;
+        var attack = catalog.RequireCard(Attack.Key);
+        var limited = Context with { Catalog = catalog with
+        {
+            CardDefinitions = catalog.CardDefinitions.Replace(attack, attack with { Levels = [attack.Levels[0]] })
+        }};
+        var upgraded = PredictorSeedState.Create(limited, [Attack with { UpgradeLevel = 1 }], [], 0, 0, new(0, 0));
+        var incomplete = PredictorDeckKnowledge.Create(limited, upgraded);
+        Check(incomplete.Project(PredictorDeckProjectionScope.EnchantableAttack).KnownCount == null &&
+            incomplete.Project(PredictorDeckProjectionScope.Attacks).KnownCount == 1,
+            "An ordinary upgraded attack cannot borrow missing level facts from its unupgraded form");
+    }
+
+    private static void CatalogCopiesAndAmbiguity()
+    {
+        var original = Context.Catalog!;
+        var first = original.RequireCard(Attack.Key);
+        var quest = first with { IsQuest = true };
+        var changed = original with { CardDefinitions = original.CardDefinitions.Replace(first, quest) };
+        var next = Context with { Catalog = changed };
+        var state = State();
+        var baseline = PredictorDeckKnowledge.Create(Context, state);
+        Check(baseline.Project(PredictorDeckProjectionScope.Transformable).KnownCount == 10 &&
+            PredictorDeckKnowledge.Create(next, state).Project(PredictorDeckProjectionScope.Transformable).KnownCount == 4 &&
+            baseline.Project(PredictorDeckProjectionScope.Transformable).KnownCount == 10,
+            "Catalog replacement must change transform targets without changing earlier forecasts");
+        var ambiguous = original with { CardDefinitions = original.CardDefinitions.Add(quest) };
+        Check(ambiguous.FindCard(Attack.Key) == first && ambiguous.RequireCard(Skill.Key).Prototype == Skill,
+            "Optional observations retain their first definition and unrelated keys remain unambiguous");
+        Throws(() => ambiguous.UniqueCardDefinitions(), "A pool requiring unique keys cannot use conflicting definitions");
+        bool rejected = false;
+        try { ambiguous.RequireCard(Attack.Key); }
+        catch (InvalidOperationException) { rejected = true; }
+        Check(rejected, "Conflicting quest flags cannot silently admit a transform target");
     }
 
     private static void CatalogQualificationsAndManyRewards()

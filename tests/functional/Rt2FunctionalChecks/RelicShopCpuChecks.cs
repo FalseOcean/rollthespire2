@@ -46,6 +46,31 @@ internal static class RelicShopCpuChecks
         ProductionSearchReplay.Write(".build-evidence/cpu-n-shop/shop-three.json", w with { Query = rare,
             Options = w.Options with { ScanCount = 1048576, TargetMatchCount = int.MaxValue, WorkerCount = 4 } });
         int checks = 0;
+        {
+            var pool = RolltheSpire2.Core.Merchant.Beta111MerchantColorlessAuthority.From(basis.Model.Authority).UncommonPool;
+            var joint = Compile(rare with { MerchantColorlessConditions = [new(3, MerchantColorlessSlot.Uncommon, pool[0])] });
+            var preferences = FilterExecutionPreferences.From(joint.RunOptions);
+            if (!RelicFamily.TryCreate(joint.Model, preferences, out var relic) ||
+                relic is not { UsesGpu: true, MirrorsCpuTail: true } ||
+                !MerchantShopColorlessFamily.TryPrepare(joint.Model, preferences, out var shelf) ||
+                shelf?.Body is not { UsesGpu: true, SmallTailCpuMatcher: { } matcher })
+                throw new InvalidDataException("Ordered shop and colorless shelf must expose the bounded private handoff");
+            FilterBodyDescription[] pair = [relic, shelf.Body];
+            if (SmallCandidateExactPolicy.EstimateCpuTail(pair, pair, 1, 8) ||
+                !SmallCandidateExactPolicy.EstimateCpuTail(pair, pair, 1, 9) ||
+                !SmallCandidateExactPolicy.EstimateCpuTail(pair, pair, 1, 1024) ||
+                SmallCandidateExactPolicy.EstimateCpuTail(pair, pair, 1, 1025))
+                throw new InvalidDataException("The quote must follow the actual private shelf limits");
+            int hits = 0;
+            for (ulong root = 0; root < 256; root++)
+            {
+                bool match = matcher(root);
+                if (match != shelf.Inputs.Reference(root)) throw new InvalidDataException("Shop colorless replay mismatch");
+                if (match) hits++;
+                checks++;
+            }
+            if (hits is 0 or 256) throw new InvalidDataException("Colorless shelf fixture must contain matches and misses");
+        }
         foreach (var q in queries)
         {
             var request = Compile(q);
@@ -76,6 +101,7 @@ internal static class RelicShopCpuChecks
         int bucket = Enumerable.Range(0, original!.Pool.BucketCount).Single(i => original.Pool.BucketScopes[i] == 1 && original.Pool.BucketKinds[i] == 4);
         int offset = original.Pool.BucketOffsets[bucket], length = original.Pool.BucketLengths[bucket];
         ushort target = original.ShopPredicates[0].TargetIds[0];
+        checks += CheckSingleShopPosition(original, bucket);
         foreach (bool singleton in new[] { false, true })
         {
             byte[] flags = (byte[])original.Pool.EntryFlags.Clone();
@@ -109,6 +135,64 @@ internal static class RelicShopCpuChecks
         checks += CheckModernFirstRaw();
         Console.WriteLine($"SHOP_CPU_CHECKS PASS cases={queries.Count};checks={checks};filteredSynthetic=true");
         return 0;
+    }
+
+    private static int CheckSingleShopPosition(RelicFamilyPlan basis, int bucket)
+    {
+        int offset = basis.Pool.BucketOffsets[bucket], length = basis.Pool.BucketLengths[bucket];
+        // Start at the tail: when a different entry is selected the target moves.
+        ushort id = basis.Pool.DenseRelicIds[offset + length - 1];
+        var flags = (byte[])basis.Pool.EntryFlags.Clone();
+        flags.AsSpan(offset, length).Fill(1);
+        var plan = basis with { Pool = basis.Pool with { RngSemantics = RngSemanticProfileId.Modern113, EntryFlags = flags },
+            ShopPredicates = [new(3, 1, [id, ushort.MaxValue, ushort.MaxValue]), new(2, 0, [ushort.MaxValue, id])] };
+        var fast = RelicShopCpuPlan.TryCompile(plan);
+        if (fast?.TargetPosition?.AllowedSlots != 2) throw new InvalidDataException("ShopPosition.WindowIntersection");
+        int hits = 0;
+        for (ulong root = 0; root < 2048; root++)
+        {
+            var parent = new Beta110FastRng(unchecked(root + RelicCpuPlan.UpFrontHash));
+            for (int i = 0; i < bucket; ++i) parent.ConsumeShuffleSeed();
+            var child = parent.ForkShuffle();
+            var entries = plan.Pool.DenseRelicIds.AsSpan(offset, length).ToArray();
+            child.UnstableShuffle(entries.AsSpan());
+            bool expected = entries[^2] == id;
+            if (expected) hits++;
+            if (fast.Matches(root) != expected) throw new InvalidDataException("ShopPosition.FullShuffle");
+        }
+        flags[offset] = 0;
+        if (hits == 0 || RelicShopPosition.Prepare(plan) is not null)
+            throw new InvalidDataException("ShopPosition.RequiresEligibleRawPositions");
+        return 2048 + CheckShopAndOrdinaryBucketOrder();
+    }
+
+    private static int CheckShopAndOrdinaryBucketOrder()
+    {
+        foreach (bool shopFirst in new[] { true, false })
+        {
+            int ordinaryBucket = shopFirst ? 1 : 0;
+            ushort[] ordinary = [10, 11, 12], shop = [20, 21, 22];
+            var pool = new RelicFamilyPool(shopFirst ? [..shop, ..ordinary] : [..ordinary, ..shop],
+                [1, 1, 1, 1, 1, 1], [0, 3], [3, 3], [1, 1], shopFirst ? [4, 1] : [1, 4],
+                shopFirst ? [2, 1] : [1, 2], 3) { RngSemantics = RngSemanticProfileId.Modern113 };
+            var plan = new RelicFamilyPlan(pool, [new(0, 0, 1, 0, 1, 0, 0, 0, 0)], [0],
+                [new(2, 0, [ushort.MaxValue, 21])], [1, 0, 0, 2], new byte[4], [2], new int[4], [1, 0, 0, 0], 1, false);
+            var fast = RelicShopCpuPlan.TryCompile(plan)!;
+            if (fast.TargetPosition?.Prefix is not { Mask: 4 } prefix || prefix.Bucket != ordinaryBucket)
+                throw new InvalidDataException("ShopAndOrdinaryPrefix.SourceBucket");
+            for (ulong root = 0; root < 512; root++)
+            {
+                var parent = new Beta110FastRng(unchecked(root + RelicCpuPlan.UpFrontHash));
+                var first = parent.ForkShuffle();
+                var second = parent.ForkShuffle();
+                ushort[] front = ordinary.ToArray(), back = shop.ToArray();
+                if (shopFirst) { first.UnstableShuffle(back.AsSpan()); second.UnstableShuffle(front.AsSpan()); }
+                else { first.UnstableShuffle(front.AsSpan()); second.UnstableShuffle(back.AsSpan()); }
+                if (fast.Matches(root) != (front[0] == 12 && back[^2] == 21))
+                    throw new InvalidDataException("ShopAndOrdinaryPrefix.FullShuffle");
+            }
+        }
+        return 1024;
     }
 
     private static async Task<int> CheckSmallTail(PreparedSearch request)

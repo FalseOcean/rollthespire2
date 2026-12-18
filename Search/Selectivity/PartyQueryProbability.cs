@@ -56,6 +56,8 @@ internal static partial class PartyQueryProbability
                     {
                         "remainder:relic-shop" when !personal.RelicSequenceConstraints.Any(c => !c.IsEmpty) => "R",
                         "shop-colorless:conditional" => "S",
+                        MerchantRelicCondition.Domain => MerchantRelicCondition.Domain,
+                        MerchantPotionCondition.Domain => MerchantPotionCondition.Domain,
                         "event-result:conditional" => "E",
                         _ => null
                     }
@@ -89,8 +91,23 @@ internal static partial class PartyQueryProbability
                 unknown.Add($"P{player.Slot + 1}:LegacyTransactionProbabilityUnmodeled");
                 continue;
             }
+            if (q.TransformationAggregate is { IsAncientOnly: true } condition)
+            {
+                // Shared already charges this player's required Darv option.
+                // Only the draws after the authored opening belong to this factor.
+                var child = compiled.PlayerSearches[player.Slot];
+                var model = new SearchModel(child, CompiledSearchEvaluationProjector.Project(child).Evaluation,
+                    CombatRewardRoutePolicyContract.None, child.SemanticFingerprint);
+                var estimate = ScopedTransformationDistribution.For(model, condition);
+                Add($"party:player:{player.Slot}/T", $"P{player.Slot + 1} · T", estimate.Probability is { } p
+                    ? JointSelectivityResult.Exact(p, JointSelectivityCombinationMethod.SingleAuthorityTerm,
+                        estimate.Evidence, "Personal Darv transformations.", "Independent draws from this seat's ordered pool.",
+                        assumptions: ["Independent uniform draws with replacement from this player's transformation pool."])
+                    : Unknown(estimate.Evidence));
+            }
             q = q with
             {
+                TransformationAggregate = null,
                 AncientBranches = [],
                 EventResultConditions = q.EventResultConditions.Where(c => c.Kind is not (EventResultConditionKind.FakeMerchantOfferedFakeRelic or
                     EventResultConditionKind.MorphicGroveGroupInitialBasicsContains)).ToArray(),
@@ -111,7 +128,7 @@ internal static partial class PartyQueryProbability
                 assumptions: assumptions.ToArray());
         return JointSelectivityResult.Exact(product, JointSelectivityCombinationMethod.IndependentProduct,
             "Probability.Party.AssumedIndependent", "Shared facts counted once; personal blocks use an explicit independence approximation.",
-            "P(shared W/E, all A) × product P(personal N/R/S/E/C)", components: known, assumptions: assumptions.ToArray(),
+            "P(shared W/E, all A) × product P(personal N/R/S/E/C/T)", components: known, assumptions: assumptions.ToArray(),
             dependencyCoverage: "SharedParentsConditioned;CrossPlayerIndependenceAssumed")
             with { Confidence = confidence, ExactlyImpossible = false };
     }
@@ -134,6 +151,7 @@ internal static partial class PartyQueryProbability
             .DistinctBy(c => JsonSerializer.Serialize(c)).ToArray() };
         var generation = compiled.Context.Authority.WorldAuthority?.Beta109Generation;
         bool hasOptions = q.Players.Any(p => p.Conditions.AncientBranches.Count > 0 ||
+            p.Conditions.TransformationAggregate is { UsesAncient: true } ||
             p.Conditions.LegacyWorld.AncientOptionFilters.Any(f => f.Act > 1) ||
             p.Conditions.LegacyWorld.AncientSeaGlassTargetFilters.Any(f => f.Act > 1));
         bool hasWorld = PartyInitialQuery.HasWorld(shared) || shared.EventSequenceConstraints.Count > 0 ||
@@ -196,6 +214,8 @@ internal static partial class PartyQueryProbability
         // Act 1 identity was discharged by Shared; its options belong to N.
         // Sea Glass target filters refine only an actually visible Sea Glass.
         var acts = q.LegacyWorld.AncientIdentityFilters.Where(f => f.Act > 1).Select(f => f.Act)
+            .Concat(q.Players.Where(p => p.Conditions.TransformationAggregate is { UsesAncient: true })
+                .Select(p => p.Conditions.TransformationAggregate!.AncientAct))
             .Concat(q.Players.SelectMany(p => p.Conditions.AncientBranches.Select(b => b.Act)))
             .Concat(q.Players.SelectMany(p => p.Conditions.LegacyWorld.AncientOptionFilters.Where(f => f.Act > 1).Select(f => f.Act)))
             .Concat(q.Players.SelectMany(p => p.Conditions.LegacyWorld.AncientSeaGlassTargetFilters.Where(f => f.Act > 1).Select(f => f.Act)))
@@ -222,8 +242,8 @@ internal static partial class PartyQueryProbability
             var allRows = local.AncientBranches.Where(b => b.Act == act).ToArray();
             var rows = allRows.Where(b => b.AncientKey == key).ToArray();
             if (allRows.Length > 0 && rows.Length == 0) return 0;
-            var filters = local.LegacyWorld.AncientOptionFilters.Where(f => f.Act == act).ToArray();
             var input = SearchSelectivityInput.From(compiled.PlayerSearches[slot]);
+            var filters = input.Filter.AncientOptionFilters.Where(f => f.Act == act);
             var result = AncientOptionProbabilityEstimator.EstimateConditionalConjunction(input, act, key, allRows,
                 filters.Select(f => f.Keys).ToArray(),
                 local.LegacyWorld.AncientSeaGlassTargetFilters.Where(f => f.Act == act).Select(f => f.Keys).ToArray());

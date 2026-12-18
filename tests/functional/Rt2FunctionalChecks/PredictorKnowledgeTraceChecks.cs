@@ -144,6 +144,12 @@ internal static class PredictorKnowledgeTraceChecks
             PredictorKnowledgeRootKind.ExecutionFault, "请选择卡牌"),
             "An existing root identity cannot change cause classification");
         var input = Unknown(trace, "floor3", "deck", roots: [root]);
+        var duplicate = Unknown(trace, "floor4", "candidate", [input, input], [root, root]);
+        var normalized = trace.Fact(duplicate);
+        Check(normalized.AllReadFactIds.SequenceEqual([input]) && normalized.UnresolvedReadFactIds.SequenceEqual([input]) &&
+            normalized.DirectRootIds.SequenceEqual([root]), "Repeated read and root edges must be recorded once");
+        Reject(() => Unknown(trace, "floor6", "dangling-after-unknown", [input, new(trace.ForecastId, 99)]),
+            "Finding an unknown input must not skip validation of subsequent reads");
         Reject(() => trace.Record("fake-known", "floor6", "after", [],
             new PredictorKnowledgeWrite("known", PredictorKnowledgeStatus.Known, PredictorKnowledgeOrigin.Derived, "五",
                 DirectRootIds: [root])), "Known output cannot retain unresolved root causes");
@@ -157,6 +163,9 @@ internal static class PredictorKnowledgeTraceChecks
             new PredictorKnowledgeWrite("unknown", PredictorKnowledgeStatus.Unknown, PredictorKnowledgeOrigin.Derived,
                 UnresolvedReadFactIds: [input])), "Unresolved references must be actual reads");
         var before = trace.Snapshot();
+        var first = new PredictorKnowledgeWrite("same", PredictorKnowledgeStatus.Known, PredictorKnowledgeOrigin.Captured, "1");
+        Reject(() => trace.Record("collision", "floor6", "before", [], first, first with { DisplayValue = "2" }),
+            "A single operation cannot publish the same property twice");
         Reject(() => trace.Record("atomic", "floor6", "after", [],
             new PredictorKnowledgeWrite("first", PredictorKnowledgeStatus.Known, PredictorKnowledgeOrigin.ApprovedDefault, "零"),
             new PredictorKnowledgeWrite("second", PredictorKnowledgeStatus.Unknown, PredictorKnowledgeOrigin.Derived)),

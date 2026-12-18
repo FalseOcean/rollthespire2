@@ -73,11 +73,20 @@ internal static class PresetShareChecks
             foreach (int seats in new[] { 1, 2, 4 })
             {
                 var source = PresetWorkbenchChecks.BuildDraft(runtime, seats);
+                if (seats == 2 && RecordDisplayEnvironment.ParseVersion(runtime.Detection.NormalizedVersion) >= new Version(0, 114))
+                    SeedLibraryWorkflowChecks.CheckReworkedCard(runtime, source, Path.Combine(OS.GetUserDataDir(), "reworked-card"), Check);
                 source = source with { Players = source.Players.Select(p => p with { UnlockSource = "CapturedLobbySlot" }).ToArray() };
                 var saved = store.Presets.SaveUserPreset("Example" + seats, "test", [], frame.CapturePreset(source));
                 var code = SearchPresetShare.Encode(saved);
+                var history = new QueryHistoryEntry { Id = "local-only", Draft = source, RunCount = 9 };
+                history.Results.Add(new() { Seed = "000000000001", ValidationDisposition = SearchDisposition.Unknown });
+                Check(SearchPresetShare.Encode(history.AsPreset("private history title")) == code,
+                    "Share the same conditions directly from history without results, progress or local seat information");
                 var oldCode = LegacyCode(saved);
                 var oldPreview = SearchPresetShare.Decode(oldCode);
+                var oldOrdinary = LegacyCode(saved with { Workbench = source with { Environment = SeedSearchEnvironment.Ordinary } });
+                Check(SearchPresetShare.ReadClipboard("X\n" + oldOrdinary, "en").Preset.Workbench is
+                    { UseFullUnlocks: true, Environment: null }, "V1 imports keep full unlocks when checking in Compatible");
                 var preview = SearchPresetShare.Decode(code);
                 Check(code.Length < oldCode.Length && preview.Description == "" && preview.VisualIcons.Count == 0 &&
                     SearchPresetShare.Encode(saved with { Title = "Other title", Description = "Other text",
@@ -182,7 +191,7 @@ internal static class PresetShareChecks
     }
 
     // Reproduce the V1 encoder used by the original three measurements.
-    private static string LegacyCode(SearchPresetDefinition preset)
+    internal static string LegacyCode(SearchPresetDefinition preset)
     {
         var json = SearchPresetStore.CreateJsonOptions();
         json.WriteIndented = false;

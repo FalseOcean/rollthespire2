@@ -56,6 +56,8 @@ internal sealed partial class ScopedTransformationGeneralPlan
     {
         if (model.Evaluation.TransformationAggregate is not { } condition)
         { reason = "T.NoScopedRequirement"; return null; }
+        if (TransformationAggregateCondition.UsesRewardOpening(model))
+        { reason = "T.RewardOpeningOffsetRequiresRoute"; return null; }
         if (model.Authority.PlayersCount != 1 || model.Authority.PlayerSlotIndex != 0 ||
             model.Authority.ProfileId != RuntimeProfileId.Beta111 ||
             model.Authority.VersionResolution.SemanticProfileId is not (RngSemanticProfileId.Modern110 or RngSemanticProfileId.Modern113))

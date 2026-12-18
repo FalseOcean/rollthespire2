@@ -15,6 +15,16 @@ internal sealed partial class QueryWorkbenchFrame
     {
         _searchFrameRateToggle = new CheckButton { Name = "RunLowerFrameRate", Text = _text.Get("settings.search_fps.title"),
             AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        var persistent = new CheckButton { Name = "SettingsPersistentSearch",
+            Text = _text.Get("settings.persistent_search.short"), AutowrapMode = TextServer.AutowrapMode.WordSmart };
+        persistent.Toggled += enabled =>
+        {
+            _persistence.SetPersistentSearch(enabled);
+            RolltheSpire2.Ui.Shell.InRunPredictionLauncher.ApplyPreference(GetTree(),
+                enabled || _persistence.Preferences.ShowInRunPredictionEntry);
+        };
+        persistent.SetPressedNoSignal(_persistence.Preferences.PersistentSearch);
+        panel.AddChild(persistent);
         panel.AddChild(_searchFrameRateToggle);
         _searchFrameRateToggle.Toggled += _persistence.SetLowerSearchFrameRate;
         var settings = new VBoxContainer();
@@ -40,23 +50,14 @@ internal sealed partial class QueryWorkbenchFrame
             button.AddThemeColorOverride("font_disabled_color", _p.Color(_p.Secondary));
             return button;
         }
-        var environmentField = Field(settings, _text.Get("settings.search_environment.title"));
-        settings.MoveChild(environmentField, 0);
-        var environment = ContextOptions(0, 0, 144);
-        environment.Reparent(environmentField, false);
-        environment.Name = "RunSearchEnvironment";
-        environment.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        environment.CustomMinimumSize = new(0, 38);
-        Components.SeedSearchEnvironmentControls.Bind(environment, _persistence, _text);
-
         bool candidatesOnly = _persistence.Preferences.SkipExactValidation;
         var target = Field(controls, _text.Get(candidatesOnly ? "workflow.candidate_target" : "workflow.confirmed_target"));
         _targetCount = new SpinBox { MinValue = 1, MaxValue = 1000, Value = _target,
             SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new(0, 38) };
         _targetCount.AddThemeFontSizeOverride("font_size", 17);
         string targetHint = _text.Get(candidatesOnly ? "workflow.candidate_target_hint" : "workflow.result_target_hint");
-        SearchTooltip.Set(_targetCount, targetHint);
-        SearchTooltip.Set(_targetCount.GetLineEdit(), targetHint);
+        UiTooltip.Set(_targetCount, targetHint);
+        UiTooltip.Set(_targetCount.GetLineEdit(), targetHint);
         _targetCount.ValueChanged += v => { _target = (int)v; _analysisKey = ""; }; target.AddChild(_targetCount);
         var plan = Field(controls, _text.Get("workflow.compute_mode")); plan.SizeFlagsStretchRatio = 1.4f;
         _planSelector = ContextOptions(0, 0, 144); _planSelector.Reparent(plan, false);
@@ -64,10 +65,13 @@ internal sealed partial class QueryWorkbenchFrame
         _planSelector.AddItem(_text.Get("workflow.plan.auto")); _planSelector.AddItem(_text.Get("workflow.plan.cpu"));
         _planSelector.Select(_persistence.Preferences.SearchMode == "CPU" ? 1 : 0);
 
-        BuildExecutionOrder(settings);
+        var tuning = new VBoxContainer { Name = "SearchTuning", Visible = Professional };
+        tuning.AddThemeConstantOverride("separation", 10);
+        settings.AddChild(tuning);
+        BuildExecutionOrder(tuning);
 
-        settings.AddChild(new HSeparator { Modulate = new Color(1, 1, 1, 0.35f) });
-        var gpu = Field(settings, _text.Get("settings.gpu_root_batch.title"));
+        tuning.AddChild(new HSeparator { Modulate = new Color(1, 1, 1, 0.35f) });
+        var gpu = Field(tuning, _text.Get("settings.gpu_root_batch.title"));
         var batch = ContextOptions(0, 0, 144);
         batch.Reparent(gpu, false);
         batch.Name = "RunGpuBatch";
@@ -86,7 +90,7 @@ internal sealed partial class QueryWorkbenchFrame
             _analysisKey = "";
         };
 
-        var workerField = Field(settings, _text.Get("settings.workers.title"));
+        var workerField = Field(tuning, _text.Get("settings.workers.title"));
         var workers = new HBoxContainer();
         workers.AddThemeConstantOverride("separation", 8);
         workerField.AddChild(workers);
@@ -107,8 +111,8 @@ internal sealed partial class QueryWorkbenchFrame
         budget.ValueChanged += value => UpdateBudget((int)value);
         automatic.Pressed += () => UpdateBudget(null);
 
-        settings.AddChild(new HSeparator { Modulate = new Color(1, 1, 1, 0.35f) });
-        var origin = Field(settings, _text.Get("settings.origin.title"));
+        tuning.AddChild(new HSeparator { Modulate = new Color(1, 1, 1, 0.35f) });
+        var origin = Field(tuning, _text.Get("settings.origin.title"));
         var seed = new LineEdit { Name = "RunOrigin", MaxLength = Beta110Profile.Instance.SeedLength,
             PlaceholderText = "000000000000" };
         seed.CustomMinimumSize = new(0, 36);
@@ -127,7 +131,7 @@ internal sealed partial class QueryWorkbenchFrame
         origin.AddChild(status);
         void ShowOrigin()
         {
-            seed.Text = _persistence.Cursor.Initialized ? _persistence.CurrentPersistentOriginSeed : "";
+            seed.Text = _persistence.Cursor.Initialized ? _persistence.CurrentNextCursorSeed : "";
             status.Text = _persistence.Cursor.Initialized
                 ? _text.Format("workflow.next_search_seed", _persistence.CurrentNextCursorSeed)
                 : _text.Get("settings.origin.unset");
@@ -156,6 +160,7 @@ internal sealed partial class QueryWorkbenchFrame
         return () =>
         {
             gpu.Visible = _persistence.Preferences.SearchMode != "CPU";
+            persistent.SetPressedNoSignal(_persistence.Preferences.PersistentSearch);
             _searchFrameRateToggle.SetPressedNoSignal(_persistence.Preferences.LowerSearchFrameRate);
             batch.Select(batch.GetItemIndex(_persistence.Preferences.GpuRootBatchSize));
             budget.SetValueNoSignal(_persistence.SearchWorkers);

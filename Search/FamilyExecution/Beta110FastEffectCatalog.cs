@@ -249,15 +249,14 @@ internal static class Beta110FastEffectCatalogCompiler
         newLeafTransformExact &= keyCountSupported;
         bool potionExact = authority?.HasExactPotions == true &&
                            potionPool.HasEveryRarity &&
+                           // The opening multi-draw fast path excludes used keys.
+                           // A repeated position needs the factory removal rule.
+                           potionPool.AllAllowed.Distinct().Count() == potionPool.AllAllowed.Length &&
                            keyCountSupported;
         bool combatRewardCardExact = authority?.HasExactCharacterRewardPool == true &&
                                      combatRewardCardPool.TotalCount > 0 &&
-                                     combatRewardPowerPool.TotalCount > 0 &&
                                      (authority?.CharacterRewardPool ?? Array.Empty<NeowEffectCardSnapshot>())
-                                         .Where(card => !card.IsMultiplayerOnly &&
-                                                        card.EligibleForPostCombatRewardByPoolMembership &&
-                                                        card.IsUnlockedInCapturedPool &&
-                                                        card.Rarity is EffectCardRarity.Common or EffectCardRarity.Uncommon or EffectCardRarity.Rare)
+                                         .Where(card => CombatRewardPoolRules.IncludesCard(card, multiplayer: false))
                                          .All(card => card.CatalogProfileId == authority!.CapturedProfileId &&
                                                       RuntimeProfilePolicies.UsesBeta110SharedAlgorithms(card.CatalogProfileId) &&
                                                       !string.IsNullOrWhiteSpace(card.EligibilityAuthority)) &&
@@ -424,13 +423,8 @@ internal static class Beta110FastEffectCatalogCompiler
         DenseKeyBuilder dense,
         EffectCardType? requiredType)
     {
-        NeowEffectCardSnapshot[] cards = source
-            .Where(card => !card.IsMultiplayerOnly)
-            .Where(card => card.EligibleForPostCombatRewardByPoolMembership)
-            .Where(card => card.IsUnlockedInCapturedPool)
-            .Where(card => card.Rarity is EffectCardRarity.Common or EffectCardRarity.Uncommon or EffectCardRarity.Rare)
+        NeowEffectCardSnapshot[] cards = CombatRewardPoolRules.Cards(source, multiplayer: false)
             .Where(card => requiredType is null || card.CardType == requiredType.Value)
-            .OrderBy(card => card.PoolOrder)
             .ToArray();
         return new Beta110FastCardPool(
             cards.Where(card => card.Rarity == EffectCardRarity.Common).Select(card => dense.GetOrAdd(card.CardKey)).ToArray(),
@@ -442,10 +436,7 @@ internal static class Beta110FastEffectCatalogCompiler
         IEnumerable<NeowEffectPotionSnapshot> source,
         DenseKeyBuilder dense)
     {
-        NeowEffectPotionSnapshot[] potions = source
-            .Where(potion => !potion.IsMultiplayerOnly)
-            .Where(potion => potion.Rarity is EffectPotionRarity.Common or EffectPotionRarity.Uncommon or EffectPotionRarity.Rare)
-            .OrderBy(potion => potion.PoolOrder)
+        NeowEffectPotionSnapshot[] potions = CombatRewardPoolRules.Potions(source, multiplayer: false)
             .ToArray();
         return new Beta110FastPotionPool(
             potions.Where(potion => potion.Rarity == EffectPotionRarity.Common).Select(potion => dense.GetOrAdd(potion.PotionKey)).ToArray(),

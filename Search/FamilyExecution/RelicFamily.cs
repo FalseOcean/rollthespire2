@@ -46,8 +46,12 @@ internal static partial class RelicFamily
         string identity = model.SnapshotFingerprint;
         var cpu = PrepareCpu(preparation, plan, reference, authority, profile, identity, workers);
         if (!preferGpu) { prepared = new(plan, cpu); return true; }
+        // The 4 KiB mirror is useful only for selective private producers.
+        // The actual header count decides whether the CPU receives the tail.
+        bool mirrorCpuTail = authority.PlayersCount == 1 && survival.SurvivalProbability is > 0 and <= .001;
         int directShop = plan.CompileOrderedShopDraws()?.Length ?? 0;
-        bool shopFirstTail = directShop == 0 && plan.Pool.UsesChildShuffle && !plan.AlwaysReject &&
+        var shopPosition = directShop == 0 ? RelicShopPosition.Prepare(plan) : null;
+        bool shopFirstTail = directShop == 0 && shopPosition is null && plan.Pool.UsesChildShuffle && !plan.AlwaysReject &&
             plan.ShopPredicates is [{ OrderMode: 0 } shop] && shop.TargetIds[0] != ushort.MaxValue &&
             !plan.Predicates.Any(predicate => predicate.Lane == 3) &&
             string.Equals(Environment.GetEnvironmentVariable("RT2_R_SHOP_FIRST_TAIL"), "on", StringComparison.OrdinalIgnoreCase);
@@ -55,6 +59,8 @@ internal static partial class RelicFamily
         if (plan.RemovedCountsByLane.Any(count => count != 0) &&
             model.CompiledSearch.Context.AppliedCustomRun?.ChangesRules == true) ruleRevision += ".ModifierBagRemoval.v1";
         string prefixRevision = directShop > 0 ? ".OrderedShopDraws.v1" :
+            shopPosition?.Prefix is not null ? ".ShopPositionAndRequiredPrefix.v1" :
+            shopPosition is not null ? RelicShopPosition.Revision :
             plan.RequiredPrefixMask() != 0 ? ".RequiredPrefixMask.v1" : "";
         ruleRevision += prefixRevision;
         if (shopFirstTail) ruleRevision += RelicFamilyGpuExecutor.ShopFirstTailRevision;
@@ -63,10 +69,11 @@ internal static partial class RelicFamily
         var body = new FilterBodyDescription(preparation, dense.PhysicalImplementationRevision, profile.ProfileId) {
             UsesGpu = true, NumericRequirements = GpuNumericRequirements.Int64,
             InputIdentity = identity, PlayersCount = authority.PlayersCount, CpuWorkers = preferences.WorkerCount,
-            SmallTailCpuMatcher = cpu.SmallTailCpuMatcher,
+            SmallTailCpuMatcher = cpu.SmallTailCpuMatcher, MirrorsCpuTail = mirrorCpuTail,
             WindowCapacity = RelicFamilyGpuExecutor.Capacity, PreferredRootWindowSize = RelicFamilyGpuExecutor.Capacity, CpuAlternatives = [cpu],
             PerformanceProjection = isCompact => isCompact ? compact : dense,
             Cost = new() {
+                PrivateOutputRevision = mirrorCpuTail ? RelicFamilyGpuExecutor.CpuTailHeaderRevision : "",
                 PartyChild = new(AllowsHistoricalEnvelope: prefixRevision.Length == 0, NumericalRevision: prefixRevision),
                 CanonicalScope = authority.PlayersCount == 1,
                 CanonicalWorkShape = _ => FamilyCanonicalCostShape.DescribeRelic(plan),
@@ -74,7 +81,7 @@ internal static partial class RelicFamily
                     ? FamilyPerformanceEvidenceEligibility.MinimumDurableCompactInput(RelicFamilyGpuExecutor.CompactInputCapacity)
                     : RelicFamilyGpuExecutor.Capacity,
                 Quote = (selected, geometry, _) => FamilyGpuReadback.Reference(selected,
-                    FamilyCanonicalMeasuredCost.TryDenseQuote(selected, geometry) ?? RelicPhysicalPricing.Quote(authority, plan, geometry, expected, directShop))
+                    FamilyCanonicalMeasuredCost.TryDenseQuote(selected, geometry) ?? RelicPhysicalPricing.Quote(authority, plan, geometry, expected, directShop, shopPosition))
             },
             CreateExecution = (selected, _) => new GpuFilterExecution<RelicFamilyGpuExecutor>(selected,
                 device => RelicFamilyGpuExecutor.Create(device, identity, plan, null, null, shopFirstTail), (resource, input, token) => {
@@ -84,7 +91,7 @@ internal static partial class RelicFamily
                 }, resource => resource.Dispose(), reference.Reference, profile, resource => (resource.DeviceName, resource.SetupMs), 256),
             SupportsStandaloneLargeWindow = true,
             LargeWindowRole = GpuLargeWindowRole.Dense | GpuLargeWindowRole.Compact,
-            BindPrivate = (device, input, output) => RelicFamilyGpuExecutor.Create(device, identity, plan, input, output, shopFirstTail).BindPrivateSerial()
+            BindPrivate = (device, input, output) => RelicFamilyGpuExecutor.Create(device, identity, plan, input, output, shopFirstTail, mirrorCpuTail).BindPrivateSerial()
         };
         prepared = new(plan, body);
         return true;

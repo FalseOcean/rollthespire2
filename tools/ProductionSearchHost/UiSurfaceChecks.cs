@@ -32,8 +32,12 @@ internal static partial class UiSurfaceChecks
         int packAt = Array.IndexOf(args, "--game-pck");
         if (packAt < 0 || packAt + 1 >= args.Length || !ProjectSettings.LoadResourcePack(args[packAt + 1], false))
             throw new InvalidOperationException("UiSurface: pass --game-pck for current workspace resources");
-        if (args.Contains("--analysis-scroll-ui") || args.Contains("--result-browse-ui-only") || args.Contains("--in-run-map-ui"))
+        if (args.Contains("--analysis-scroll-ui") || args.Contains("--analysis-layout-ui") ||
+            args.Contains("--result-browse-ui-only") || args.Contains("--in-run-map-ui") ||
+            args.Contains("--analysis-route-in-run-ui") || args.Contains("--shop-prices-ui"))
             LoadPredictorSpine(output, args[packAt + 1]);
+        if (args.Contains("--analysis-route-in-run-ui"))
+            Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(typeof(MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen).Assembly);
         bool actualRf = args.Contains("--operation-rf-coexistence");
         MegaCrit.Sts2.Core.Saves.SaveManager PrepareSave()
         {
@@ -140,6 +144,13 @@ internal static partial class UiSurfaceChecks
             return;
         }
 
+        if (args.Contains("--crystal-replan-only"))
+        {
+            string pack = args[Array.IndexOf(args, "--game-pck") + 1];
+            var detection = GameVersionDetector.DetectFromCandidates([Path.Combine(Path.GetDirectoryName(pack)!, "release_info.json")]);
+            await CheckCrystalReplan(root, runtime with { Detection = detection, Profile = RuntimeProfileRegistry.Select(detection) });
+            return;
+        }
         if (args.Contains("--crystal-left-rail-only"))
         {
             await RunCrystalLeftRailChecksAsync(root, output, runtime);
@@ -167,7 +178,13 @@ internal static partial class UiSurfaceChecks
             await RunMapEditorChecksAsync(root, output, runtime);
             return;
         }
-        if (args.Contains("--map-witness-ui-only") || args.Contains("--analysis-map-card"))
+        if (args.Contains("--analysis-route-in-run-ui"))
+        {
+            await RunMapWitnessChecksAsync(root, output, runtime);
+            await RunInRunMapChecks(root, output, runtime);
+            return;
+        }
+        if (args.Contains("--map-witness-ui-only") || args.Contains("--analysis-map-card") || args.Contains("--map-witness-combinations-only"))
         {
             await RunMapWitnessChecksAsync(root, output, runtime);
             return;
@@ -206,6 +223,11 @@ internal static partial class UiSurfaceChecks
         if (args.Contains("--content-names-ui"))
         {
             RunContentNamesChecks(root, output);
+            return;
+        }
+        if (args.Contains("--feedback-bundles-ui"))
+        {
+            await RunFeedbackBundleChecks(root, output, runtime);
             return;
         }
         if (args.Contains("--runtime-issues-ui"))
@@ -259,8 +281,16 @@ internal static partial class UiSurfaceChecks
         {
             var persistence = (SearchWorkspace)Field(shell, "_persistence");
             var workbench = (QueryWorkbenchFrame)Field(shell, "_references");
+            if (args.Contains("--clear-conditions-ui"))
+            {
+                shell.Open();
+                await AwaitPageReady(root, shell);
+                await RunClearConditionChecks(root, workbench, persistence, output);
+                return;
+            }
             if (args.Contains("--family-probability-ui"))
             {
+                RunLiveEtaChecks(workbench);
                 await RunFamilyProbabilityUi(root, output, shell, workbench);
                 return;
             }
@@ -285,27 +315,31 @@ internal static partial class UiSurfaceChecks
                 void Check(bool ok, string reason) { checks++; Require(ok, reason); }
                 shell.Open(); Call(shell, "OpenSettings");
                 await AwaitPageReady(root, shell);
-                Call(shell, "SelectSettingsCategory", 1);
-                await AwaitPageReady(root, shell);
                 var language = (OptionButton)Field(shell, "_language");
-                Call(shell, "SelectSettingsCategory", 2);
-                await AwaitPageReady(root, shell);
-                var searchSettings = (Control)shell.FindChild("SettingsCategoryPage2", true, false);
-                Check(new[] { "SettingsGpuRootBatchSize", "SettingsWorkerBudget", "SettingsOrigin" }
-                    .All(name => searchSettings.FindChild(name, true, false) is null), "run controls only appear in the workbench");
-                var operation = (CheckButton)Field(shell, "_operationPrediction");
+                var page = (ScrollContainer)shell.FindChild("SettingsScroll", true, false);
+                Check(new[] { "SettingsGpuRootBatchSize", "SettingsWorkerBudget", "SettingsOrigin", "SettingsCategories",
+                    "SettingsOperationConfigure", "SettingsQueryHistoryLimit", "SettingsPersistentSearch", "SettingsSkipExact" }
+                    .All(name => page.FindChild(name, true, false) is null), "no categories, diagnostics or search options in gear");
+                Button Tier(string name) => (Button)page.FindChild("SettingsOperation" + name, true, false);
+                void SelectTier(string name) => Tier(name).EmitSignal(Button.SignalName.Pressed);
                 var map = (CheckButton)Field(shell, "_mapPrediction");
-                Check(!operation.ButtonPressed && !map.ButtonPressed, "operation and map prediction default off");
-                operation.ButtonPressed = true; map.ButtonPressed = true;
+                Check(Tier("Off").ButtonPressed && !map.ButtonPressed, "operation and map prediction default off");
+                SelectTier("Full"); map.ButtonPressed = true;
                 Check(persistence.Preferences.OperationPredictionEnabled && persistence.Preferences.MapPredictionEnabled,
                     "explicit feature enable reaches the saved preferences");
-                operation.ButtonPressed = false; map.ButtonPressed = false;
+                SelectTier("Off"); map.ButtonPressed = false;
                 Check(!persistence.Preferences.OperationPredictionEnabled && !persistence.Preferences.MapPredictionEnabled,
                     "feature buttons update preferences");
                 var readback = new SearchWorkspace(state, false);
                 Check(!readback.Preferences.OperationPredictionEnabled && !readback.Preferences.MapPredictionEnabled,
                     "feature preferences survive reload");
-                operation.ButtonPressed = true; map.ButtonPressed = true;
+                SelectTier("Fair"); map.ButtonPressed = true;
+                var fairModes = SearchWorkspace.ReadFeaturePreferences(state).OperationPredictionModes;
+                Check(fairModes.FairOnly && fairModes.Get("shop:restock") == RolltheSpire2.Ui.Settings.OperationPredictionMode.Auto &&
+                    fairModes.Get("reward:reroll") == RolltheSpire2.Ui.Settings.OperationPredictionMode.Auto &&
+                    fairModes.Get("extra:next-rooms") == RolltheSpire2.Ui.Settings.OperationPredictionMode.Off &&
+                    fairModes.Get("extra:combat-potion-drop") == RolltheSpire2.Ui.Settings.OperationPredictionMode.Off,
+                    "fair mode preserves room choices and hides future rooms and drops after reload");
                 foreach (var locale in new[] { ("zh", 1), ("en", 2) })
                 {
                     language.Select(locale.Item2); language.EmitSignal(OptionButton.SignalName.ItemSelected, (long)locale.Item2);
@@ -313,37 +347,33 @@ internal static partial class UiSurfaceChecks
                     {
                         root.GetWindow().Size = new Vector2I(width, width * 9 / 16);
                         host.Size = new Vector2(width, width * 9 / 16);
-                        for (int category = 0; category < 4; category++)
-                        {
-                            ((Button)shell.FindChild("SettingsCategory" + category, true, false)).EmitSignal(Button.SignalName.Pressed);
-                            await AwaitPageReady(root, shell);
-                            for (int frame = 0; frame < 5; frame++) await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
-                            var page = (ScrollContainer)shell.FindChild("SettingsCategoryPage" + category, true, false);
-                            Check(page.IsVisibleInTree(), "selected category visible");
-                            Check(shell.GetGlobalRect().End.X <= width + 1 && shell.GetGlobalRect().End.Y <= width * 9 / 16 + 1,
-                                "settings canvas fits actual viewport");
-                            for (int other = 0; other < 4; other++)
-                                Check(((shell.FindChild("SettingsCategoryPage" + other, true, false) as Control)?.Visible ?? false) == (other == category),
-                                    "only selected settings category shown");
-                            Check(page.GetHScrollBar().MaxValue <= page.GetHScrollBar().Page + 2,
-                                "settings have no horizontal overflow");
-                            Check(EncyclopediaNodes(page).OfType<Label>().Where(l => l.IsVisibleInTree())
-                                .All(l => !l.Text.StartsWith("settings.")), "category text localized");
-                            await root.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
-                            root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output,
-                                $"settings-{locale.Item1}-{width}-{category}.png"));
-                        }
+                        await AwaitPageReady(root, shell);
+                        for (int frame = 0; frame < 5; frame++) await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
+                        Check(page.IsVisibleInTree() && Tier("Fair").ButtonPressed, "one page with stable tier");
+                        Check(shell.GetGlobalRect().End.X <= width + 1 && shell.GetGlobalRect().End.Y <= width * 9 / 16 + 1,
+                            "settings canvas fits actual viewport");
+                        Check(page.GetHScrollBar().MaxValue <= page.GetHScrollBar().Page + 2,
+                            "settings have no horizontal overflow");
+                        Check(EncyclopediaNodes(page).OfType<Label>().Where(l => l.IsVisibleInTree())
+                            .All(l => !l.Text.StartsWith("settings.")), "page text localized");
+                        await root.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+                        root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output,
+                            $"settings-{locale.Item1}-{width}.png"));
                     }
                 }
-                var skip = (CheckButton)Field(shell, "_skipExact"); skip.ButtonPressed = true;
-                Check(persistence.Preferences.SkipExactValidation, "advanced candidate control retained"); skip.ButtonPressed = false;
+                Check(!persistence.Preferences.SkipExactValidation, "new searches retain confirmation");
                 Call(shell, "CloseSettings");
                 Check(workbench.IsVisibleInTree(), "settings returns to original workspace");
+                ((Button)shell.FindChild("FilterPro", true, false)).EmitSignal(Button.SignalName.Pressed);
                 ((Button)workbench.FindChild("OpenSearchSettings", true, false)).ButtonPressed = true;
+                var persistent = (CheckButton)workbench.FindChild("SettingsPersistentSearch", true, false);
+                persistent.ButtonPressed = true;
+                Check(persistence.Preferences.PersistentSearch, "persistent search is controlled at search settings");
+                persistent.ButtonPressed = false;
                 var worker = (SpinBox)workbench.FindChild("RunWorkerBudget", true, false);
                 worker.Value = 3;
                 Check(persistence.Preferences.SearchWorkerBudget == 3 &&
-                    (int)workbench.GetType().GetProperty("SearchWorkers", flags)!.GetValue(workbench)! == 3,
+                    persistence.SearchWorkers == 3,
                     "worker edit reaches the actual search input");
                 ((Button)workbench.FindChild("RunWorkerAuto", true, false)).EmitSignal(Button.SignalName.Pressed);
                 Check(persistence.Preferences.SearchWorkerBudget is null && worker.Value ==
@@ -352,7 +382,7 @@ internal static partial class UiSurfaceChecks
                 origin.Text = "000000000456"; origin.EmitSignal(LineEdit.SignalName.TextChanged, origin.Text);
                 ((Button)workbench.FindChild("RunOriginApply", true, false)).EmitSignal(Button.SignalName.Pressed);
                 Check(persistence.CurrentPersistentOriginSeed == origin.Text, "right rail applies starting seed");
-                GD.Print($"SETTINGS_PASS checks={checks};categories=4;languages=zh,en;resolutions=1600,1280;workers+features+origin");
+                GD.Print($"SETTINGS_PASS checks={checks};pages=1;languages=zh,en;resolutions=1600,1280;workers+features+origin");
                 return;
             }
             RunLiveEtaChecks(workbench);
@@ -361,9 +391,10 @@ internal static partial class UiSurfaceChecks
             Require(((Control)Field(shell, "_references")).Visible && !(bool)Field(workbench, "_multiplayer"),
                 "new reader starts on single-player Search without a redirect");
             var about = (Button)Field(shell, "_notes");
-            Require(about.Text.Contains('•') && (bool)Field(shell, "_notesPending"), "unread chapters mark About");
+            var reminder = (Label)about.FindChild("AboutUnread", true, false);
+            Require(reminder.Text.Contains('•') && (bool)Field(shell, "_notesPending"), "unread chapters mark the title");
             Call(shell, "TickNotesReminder", 5.0);
-            Require((double)Field(shell, "_notesPulseElapsed") == 4.8 && about.GetThemeColor("font_color") == new Color("DCC58D"),
+            Require((double)Field(shell, "_notesPulseElapsed") == 4.8 && reminder.GetThemeColor("font_color") == new Color("DCC58D"),
                 "reminder stops pulsing and retains steady gold");
             about.EmitSignal(Button.SignalName.Pressed);
             var notes = (DeveloperNotesPage)Field(shell, "_notesPage");
@@ -378,14 +409,14 @@ internal static partial class UiSurfaceChecks
             about.EmitSignal(Button.SignalName.Pressed);
             await AwaitPageReady(root, shell);
             ((Button)Field(notes, "_acknowledge")).EmitSignal(Button.SignalName.Pressed);
-            Require(persistence.Preferences.ReadNotesVersions.ContainsKey("release") && !persistence.Preferences.ReadNotesVersions.ContainsKey("positioning") && about.Text.Contains('•'),
+            Require(persistence.Preferences.ReadNotesVersions.ContainsKey("release") && !persistence.Preferences.ReadNotesVersions.ContainsKey("positioning") && reminder.Text.Contains('•'),
                 "release acknowledgement leaves positioning pending");
             notes.OpenChapter(DeveloperNotesChapterIds.Positioning);
             await AwaitPageReady(root, shell);
             Require(((Button)Field(notes, "_acknowledge")).Visible, "positioning has its own article-end acknowledgement");
             root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, "notes-positioning.png"));
             ((Button)Field(notes, "_acknowledge")).EmitSignal(Button.SignalName.Pressed);
-            Require(!about.Text.Contains('•') && !((Button)Field(notes, "_acknowledge")).Visible, "last acknowledgement clears reminders");
+            Require(!reminder.Text.Contains('•') && !((Button)Field(notes, "_acknowledge")).Visible, "last acknowledgement clears reminders");
             ((Button)Field(shell, "_search")).EmitSignal(Button.SignalName.Pressed);
             shell.Open();
             Require(((Control)Field(shell, "_references")).Visible, "acknowledged release does not interrupt reopening");
@@ -394,8 +425,6 @@ internal static partial class UiSurfaceChecks
                 MegaCrit.Sts2.Core.Localization.LocManager.Instance.SetLanguage(locale == "zh" ? "zhs" : "eng");
                 Call(shell, "OpenSettings");
                 await AwaitPageReady(root, shell);
-                Call(shell, "SelectSettingsCategory", 1);
-                await AwaitPageReady(root, shell);
                 var language = (OptionButton)Field(shell, "_language");
                 language.Select(index);
                 language.EmitSignal(OptionButton.SignalName.ItemSelected, (long)index);
@@ -403,13 +432,8 @@ internal static partial class UiSurfaceChecks
                 Require(persistence.Preferences.LanguageOverride == locale, "current settings language signal");
                 Require(((Control)Field(shell, "_settingsPage")).Visible, "full settings page is visible");
                 Require(!((Button)Field(shell, "_settingsBack")).Text.StartsWith("settings."), "settings translation");
-                Call(shell, "SelectSettingsCategory", 2);
-                await AwaitPageReady(root, shell);
-                var skipExact = (CheckButton)Field(shell, "_skipExact");
-                Require(!skipExact.Text.StartsWith("settings."), "candidate switch localization");
-                skipExact.ButtonPressed = true;
-                Require(persistence.Preferences.SkipExactValidation, "candidate switch saves explicit opt-in");
-                skipExact.ButtonPressed = false;
+                Require(!((Button)shell.FindChild("SettingsOperationFair", true, false)).Text.StartsWith("settings."),
+                    "prediction tier localization");
                 root.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, "settings-" + locale + ".png"));
                 Call(shell, "CloseSettings");
                 Require(((Control)Field(shell, "_references")).Visible, "settings returns to Search");
@@ -500,6 +524,18 @@ internal static partial class UiSurfaceChecks
                 ((Button)Field(shell, "_encyclopedia")).EmitSignal(Button.SignalName.Pressed);
                 var encyclopedia = (EncyclopediaCanvas)Field(shell, "_encyclopediaCanvas");
                 encyclopedia.Open(null);
+                var bookPicker = encyclopedia.GetNode<OptionButton>("EncyclopediaEdition");
+                void SelectBook(int index)
+                {
+                    bookPicker.Select(index);
+                    bookPicker.EmitSignal(OptionButton.SignalName.ItemSelected, (long)index);
+                }
+                SelectBook(Enumerable.Range(0, bookPicker.ItemCount).Single(i => bookPicker.GetItemText(i) == "0.115"));
+                var bookHome = (Control)Field(encyclopedia, "_main");
+                Require(EncyclopediaNodes(bookHome).OfType<Button>().Count() == 8, "eight 0.115 home sections");
+                await Snapshot("encyclopedia-115-home");
+                // The following archive checks exercise the original five-section book.
+                SelectBook(Enumerable.Range(0, bookPicker.ItemCount).Single(i => bookPicker.GetItemText(i) == "0.111"));
                 await Snapshot("encyclopedia-home");
                 var homeLabels = EncyclopediaNodes((Control)Field(encyclopedia, "_main")).OfType<Label>().ToArray();
                 string[] rootTitles = locale == "zh" ? ["阅读引导", "默认环境", "多人", "模组", "种子问题快查"]
@@ -610,6 +646,8 @@ internal static partial class UiSurfaceChecks
                 await Snapshot("multiplayer-shared");
                 ((ScrollContainer)Field(encyclopedia, "_articleScroll")).ScrollVertical = 650;
                 await Snapshot("multiplayer-shared-morphic");
+                bookPicker = encyclopedia.GetNode<OptionButton>("EncyclopediaEdition");
+                SelectBook(0);
                 ((Button)Field(shell, "_search")).EmitSignal(Button.SignalName.Pressed);
             }
             await RunClearConditionChecks(root, workbench, persistence, output);

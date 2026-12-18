@@ -17,7 +17,7 @@ internal static class SearchResultProjection
         result.Context = context;
         if (context is not null && !candidate.IsUnverified)
         {
-            try { result.Context = SeedLibraryContextCapture.WithWitness(context, candidate); }
+            try { result.Context = SeedLibraryContextCapture.WithWitness(context, candidate, result.WitnessOpeningRouteId); }
             catch (Exception exception)
             {
                 result.ExecutionWarnings = result.ExecutionWarnings.Append(exception.ToString()).ToArray();
@@ -29,8 +29,8 @@ internal static class SearchResultProjection
 
     internal static PersistedSearchResult FromCandidate(SearchCandidate candidate, string queryFingerprint)
     {
-        var route = candidate.IsUnverified ? null : candidate.Witnesses.FirstOrDefault(witness =>
-            !string.IsNullOrWhiteSpace(witness.OpeningRouteId));
+        var route = SelectedOpening(candidate);
+        var reward = candidate.Party is { Transactions.Count: > 0 } ? null : SelectedRewardProof(candidate, route);
         return new()
         {
             Seed = candidate.Seed, CharacterKey = candidate.CharacterKey.Serialized, Ascension = candidate.Ascension,
@@ -38,12 +38,20 @@ internal static class SearchResultProjection
             IsUnfiltered = candidate.IsUnverified && candidate.IsUnfiltered, ValidationDisposition = candidate.ValidationDisposition,
             ReplayEstimate = candidate.Evaluation.ReplayEstimate, ValidationIssue = candidate.ValidationIssue, SupportScope = candidate.SupportScope, MapSearch = candidate.MapSearch,
             ExecutionWarnings = candidate.ExecutionWarnings.ToArray(), WitnessOpeningRouteId = route?.OpeningRouteId ?? "",
-            TreasureSources = TreasureSources(candidate), MapRouteWitnesses = MapRouteWitnessProjection.FromCandidate(candidate),
-            CustomOpening = CustomOpening(candidate), RewardOpenings = RewardOpenings(candidate)
+            TreasureSources = TreasureSources(candidate, route), MapRouteWitnesses = MapRouteWitnessProjection.FromCandidate(candidate),
+            CustomOpening = CustomOpening(candidate), RewardOpenings = ProjectOpenings(candidate, reward), RewardHits = ProjectHits(candidate, reward)
         };
     }
 
-    internal static CombatRewardOpeningChoice[]? RewardOpenings(SearchCandidate candidate)
+    // Several openings can satisfy one query. Bind the selection, reward
+    // allocation and other observations to the same concrete witness.
+    internal static SearchMatchWitness? SelectedOpening(SearchCandidate candidate) =>
+        candidate.IsUnverified ? null : candidate.Witnesses.FirstOrDefault(w => !string.IsNullOrWhiteSpace(w.OpeningRouteId));
+
+    internal static CombatRewardOpeningChoice[]? RewardOpenings(SearchCandidate candidate) =>
+        ProjectOpenings(candidate, SelectedRewardProof(candidate, SelectedOpening(candidate)));
+
+    private static CombatRewardOpeningChoice[]? ProjectOpenings(SearchCandidate candidate, SearchMatchEvidence? selected)
     {
         if (candidate.IsUnverified) return null;
         if (candidate.Party is { Transactions.Count: > 0 } party &&
@@ -51,13 +59,43 @@ internal static class SearchResultProjection
             return party.Transactions.Select(t => new CombatRewardOpeningChoice(t.Slot + 1, t.Option.Serialized,
                 t.AcquisitionOrder?.Select(key => key.Serialized).ToArray() ?? [])).ToArray();
 
-        var route = candidate.Witnesses.FirstOrDefault(w => w.MatchedConditions.Contains("normal-combat-reward"));
-        if (route is null) return null;
-        var proof = candidate.MatchEvidence.FirstOrDefault(e => e.Code == "NormalCombatRewardRouteMatched" &&
-            e.RouteId == route.OpeningRouteId);
-        if (proof?.RelatedKey is not { IsValid: true } relic) return null;
+        if (selected is not { RelatedKey: { IsValid: true } relic } proof) return null;
         return [new(null, relic.Serialized, relic == BaseGameModelKeys.Relics.NeowsBones
-            ? route.AcquisitionOrder.Select(key => key.Serialized).ToArray() : [])];
+            ? proof.AcquisitionOrder?.Select(key => key.Serialized).ToArray() ?? [] : [])];
+    }
+
+    private static SearchMatchEvidence? SelectedRewardProof(SearchCandidate candidate, SearchMatchWitness? route)
+    {
+        if (route is null || !route.MatchedConditions.Contains("normal-combat-reward")) return null;
+        return candidate.MatchEvidence.FirstOrDefault(e => e.Code == "NormalCombatRewardRouteMatched" &&
+            e.RouteId == route.OpeningRouteId && e.AcquisitionOrder is { } order && order.SequenceEqual(route.AcquisitionOrder));
+    }
+
+    private static CombatRewardHit[]? ProjectHits(SearchCandidate candidate, SearchMatchEvidence? selected)
+    {
+        if (candidate.IsUnverified) return null;
+        CombatRewardHit[]? result = null;
+        foreach (var proof in candidate.MatchEvidence)
+        {
+            if (proof.RewardHits is not { Length: > 0 } hits) continue;
+            if (proof.Code != "CustomRun.CombatRewardMatched")
+            {
+                if (candidate.Party is not { Transactions.Count: > 0 } party)
+                    return selected?.RewardHits is { } solo && solo.All(hit => hit.Player == 0) ? solo : null;
+                // A party transaction stores the continuation without the
+                // choice prefix. Match the seat, option and complete route.
+                if (proof.RouteId is not { } route || !route.StartsWith("choice.", StringComparison.Ordinal)) continue;
+                int split = route.IndexOf('.', "choice.".Length);
+                var player = hits[0].Player;
+                if (proof.Code != $"P{player}.NormalCombatRewardRouteMatched" || hits.Any(hit => hit.Player != player)) continue;
+                var pick = party.Transactions.FirstOrDefault(t => t.Slot + 1 == player);
+                if (pick is null || pick.Option != proof.RelatedKey || pick.OpeningRouteId.Length == 0 ||
+                    split < 0 || !route.AsSpan(split + 1).SequenceEqual(pick.OpeningRouteId) ||
+                    pick.AcquisitionOrder is { } order && proof.AcquisitionOrder?.SequenceEqual(order) != true) continue;
+            }
+            result = result is null ? hits : [.. result, .. hits];
+        }
+        return result;
     }
 
     internal static CustomOpeningAward[]? CustomOpening(SearchCandidate candidate)
@@ -70,11 +108,13 @@ internal static class SearchResultProjection
         return groups.Length == 0 ? null : groups;
     }
 
-    internal static IReadOnlyList<PersistedTreasureSource> TreasureSources(SearchCandidate candidate)
+    internal static IReadOnlyList<PersistedTreasureSource> TreasureSources(SearchCandidate candidate) =>
+        TreasureSources(candidate, SelectedOpening(candidate));
+
+    private static IReadOnlyList<PersistedTreasureSource> TreasureSources(SearchCandidate candidate, SearchMatchWitness? opening)
     {
         if (candidate.ValidationDisposition != SearchDisposition.Match) return [];
-        var witness = candidate.PrimaryWitness is { OpeningRouteId.Length: > 0 } primary
-            ? primary : candidate.Witnesses.FirstOrDefault(item => !string.IsNullOrWhiteSpace(item.OpeningRouteId)) ?? candidate.PrimaryWitness;
+        var witness = opening ?? candidate.PrimaryWitness;
         if (witness is null) return [];
         var sources = new List<PersistedTreasureSource>();
         foreach (var evidence in candidate.MatchEvidence)
@@ -96,21 +136,26 @@ internal static class SearchResultProjection
             .Select(group => group.Single()).OrderBy(source => source.TargetSlot).ToArray();
     }
 
-    internal static PreparedSearch RebuildSavedValidationPlan(ModRuntimeSnapshot runtime,
-        QueryHistoryEntry history, PersistedSearchResult result)
+    // History stores editable intent (V5) separately from per-seat unlocks.
+    // The original row is the first source of those observations. A missing
+    // row context may fall back only to the same history's own capture.
+    internal static WorkbenchSearchDraft? BindSavedValidationDraft(QueryHistoryEntry history, PersistedSearchResult result)
     {
-        var draft = history.Draft ?? throw new InvalidOperationException("ManualValidationOriginalContextUnavailable");
-        var context = result.Context ?? history.Context ?? throw new InvalidOperationException("ManualValidationOriginalContextUnavailable");
-        if (context.Profile != runtime.Profile.ProfileId || context.GameVersion != runtime.Detection.NormalizedVersion ||
-            context.Mode != draft.Mode || context.Ascension != draft.Ascension ||
+        var draft = history.Draft;
+        var context = result.Context ?? history.Context;
+        if (draft is null || context is null || context.Mode != draft.Mode || context.Ascension != draft.Ascension ||
             QueryHistoryIdentity.Key(draft) != history.QueryKey ||
             (draft.Players.Count == 0 ? context.Players.Count != 1 || context.Players[0].Character != draft.Character :
                 context.Players.Count != draft.Players.Count || draft.Players.Where((player, slot) =>
-                    player.Slot != slot || context.Players[slot].Slot != slot || context.Players[slot].Character != player.Character).Any()))
-            throw new InvalidOperationException("ManualValidationOriginalContextMismatch");
-        // Bind the saved roster and unlocks. Current editors never participate.
-        // Solo compilation captures local authority; the semantic fingerprint
-        // below must prove that it still equals the original saved authority.
+                    player.Slot != slot || context.Players[slot].Slot != slot || context.Players[slot].Character != player.Character ||
+                    context.Players[slot].Unlocks is null || string.IsNullOrWhiteSpace(context.Players[slot].UnlockSource)).Any()))
+            return null;
+        if (draft.Players.Count > 0 &&
+            (context.SearchEnvironment is { } environment && environment != draft.Environment ||
+             result.SourceAssociation is { } origin && (origin.SearchRecordId.Length > 0 && origin.SearchRecordId != history.Id ||
+                 origin.QueryKey.Length > 0 && origin.QueryKey != history.QueryKey ||
+                 origin.EnvironmentFingerprint.Length > 0 && origin.EnvironmentFingerprint != history.EnvironmentFingerprint)))
+            return null;
         var bound = draft with
         {
             Version = draft.Players.Count > 0 ? 4 : 3,
@@ -119,6 +164,19 @@ internal static class SearchResultProjection
                 { Unlocks = LobbyUnlockReadout.Copy(context.Players[player.Slot].Unlocks),
                     UnlockSource = context.Players[player.Slot].UnlockSource }).ToArray()
         };
+        return bound.Players.Count == 0 || QueryHistoryIdentity.Key(bound) == history.QueryKey ? bound : null;
+    }
+
+    internal static PreparedSearch RebuildSavedValidationPlan(ModRuntimeSnapshot runtime,
+        QueryHistoryEntry history, PersistedSearchResult result)
+    {
+        if (history.Draft is null || (result.Context ?? history.Context) is null)
+            throw new InvalidOperationException("ManualValidationOriginalContextUnavailable");
+        var bound = BindSavedValidationDraft(history, result);
+        if (bound is null || bound.Profile != runtime.Profile.ProfileId || bound.GameVersion != runtime.Detection.NormalizedVersion)
+            throw new InvalidOperationException("ManualValidationOriginalContextMismatch");
+        // Solo compilation captures local authority. The semantic fingerprint
+        // must prove that it still equals the original saved authority.
         var compiled = bound.Compile(runtime, out _);
         if (!SearchWorkspace.ProvesManualValidationSource(history, result, compiled))
             throw new InvalidOperationException("ManualValidationOriginalAuthorityMismatch");

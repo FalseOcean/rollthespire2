@@ -71,7 +71,10 @@ internal sealed partial class CombatRewardReplay
         // still have every rarity and select a different identity from the
         // native pool. The physical input check is independent of hook and
         // behavior verification. Cards have a separate identity observation.
-        issue = catalog.CombatRewardCardPool.TotalCount < 3 ? "CombatRewardCardPoolUnavailable"
+        // The existing fast path can replace its explicit effects during route
+        // replay. Do not let it reject on a stream missing a starting listener.
+        issue = StartingCombatRewardRules.HasListeners(effects) ? "CombatRewardStartingListenersRequireProjection"
+            : catalog.CombatRewardCardPool.TotalCount < 3 ? "CombatRewardCardPoolUnavailable"
             : !catalog.CombatRewardPotionPool.HasAtLeastPerRarity(1) ? "CombatRewardPotionPoolUnavailable"
             : requireCapturedPools ? PoolCaptureIssue(effects) : string.Empty;
         if (issue.Length == 0) return true;
@@ -81,6 +84,7 @@ internal sealed partial class CombatRewardReplay
 
     private static string PoolCaptureIssue(NeowEffectAuthoritySnapshot? effects) => effects switch
     {
+        { RewardCardOptionsUnobserved: true } => "CardFactoryOptionsUnobserved",
         { CharacterRewardPoolExact: false, CharacterRewardIdentityPoolExact: false } => "CombatRewardCardPoolCaptureIncomplete",
         { PotionPoolExact: false } => "CombatRewardPotionPoolCaptureIncomplete",
         _ => string.Empty
@@ -108,7 +112,7 @@ internal sealed partial class CombatRewardReplay
         RngSemantics = request.Authority.VersionResolution.SemanticProfileId;
         if (catalog is null || plan is null) TryCompile(request, out catalog, out plan, out _);
         Catalog = catalog;
-        _cardSelection = new(Catalog);
+        _cardSelection = new(Catalog, UsesChildShuffle);
         Plan = plan;
         if (request.Authority.PlayersCount > 1 && request.CompiledSearch.NormalizedQuery.OpeningRoute is null)
             Plan = Plan with { OpeningConsumption = Beta110CombatRewardOpeningConsumptionProjection.Empty,
@@ -282,7 +286,7 @@ internal sealed partial class CombatRewardReplay
     {
         var opening = new Beta110OpeningRewardState
         {
-            Rewards = rewards, PotionOdds = 0.4f, CardRarityOffset = -0.05f,
+            Rewards = rewards, PotionOdds = PotionDropRules.InitialChance, CardRarityOffset = CardRarityRules.InitialOffset,
             InfluenceFlags = held.InfluenceFlags, AdditionalCardRewardCount = held.AdditionalCardRewardCount,
             FixedGoldAmount = held.FixedGoldAmount,
             // Exact within this authored model, not a claim about unknown world state.

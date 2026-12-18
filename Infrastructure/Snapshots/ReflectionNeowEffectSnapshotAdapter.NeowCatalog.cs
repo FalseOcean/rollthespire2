@@ -58,7 +58,14 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
 
             ModelKey[] expectedPositives = ModernNeowIdentityRules.PositiveCandidates.ToArray();
             ModelKey[] expectedCurses = ModernNeowIdentityRules.CurseCandidates.ToArray();
-            bool exact = positives.SequenceEqual(expectedPositives) && curses.SequenceEqual(expectedCurses);
+            // A transpiler can change both the draws and the menu size while
+            // leaving every candidate readable. Never execute it for a seed.
+            var generator = neowType.GetMethod("GenerateInitialOptions",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            var hooks = generator == null ? null : HarmonyLib.Harmony.GetPatchInfo(generator);
+            bool rewritten = hooks != null && (hooks.Transpilers.Count != 0 ||
+                hooks.Prefixes.Count != 0 || hooks.InnerPrefixes.Count != 0 || hooks.Finalizers.Count != 0);
+            bool exact = !rewritten && positives.SequenceEqual(expectedPositives) && curses.SequenceEqual(expectedCurses);
             if (readOfferCatalog)
             {
                 var binary = ImmutableArray.CreateBuilder<ModernNeowBinaryChoice>(3);
@@ -79,9 +86,24 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                 // Bones has its own ordered source, including when the opening
                 // positive and curse lists happen to match the native lists.
                 bool allKnown = TryReadNeowOptionRelics(canonical, "AllPossibleOptions", true, unknownEligibility, out var all);
+                ImmutableArray<ModelKey> extras = default;
+                if (!rewritten && hooks?.Postfixes.Count > 0)
+                {
+                    if (!allKnown) rewritten = true;
+                    else
+                    {
+                        var standard = positives.Concat(curses).Concat(binaryChoices.SelectMany(choice =>
+                            new[] { choice.TrueCandidate, choice.FalseCandidate }));
+                        var additional = all.Except(standard).ToImmutableArray();
+                        if (!additional.IsEmpty) extras = additional;
+                    }
+                    exact &= !rewritten && extras.IsDefaultOrEmpty;
+                }
                 if (!exact || !allKnown || !all.SequenceEqual(BaseGameModelKeys.Relics.AllNeow) || unknownEligibility.Count != 0)
                     captured = new(positives.ToImmutableArray(), curses.ToImmutableArray(), allKnown ? all.ToImmutableArray() : null)
                     {
+                        MenuGeneratorRewritten = rewritten,
+                        PossibleExtraOffers = extras,
                         BinaryChoices = binaryChoices,
                         UnresolvedEligibility = unknownEligibility.OrderBy(k => k.Serialized, StringComparer.Ordinal).ToImmutableArray()
                     };

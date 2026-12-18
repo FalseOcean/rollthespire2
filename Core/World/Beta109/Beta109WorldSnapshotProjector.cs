@@ -10,40 +10,53 @@ namespace RolltheSpire2.Core.World.Beta109;
 public static class Beta109WorldSnapshotProjector
 {
     internal static bool TryGetStartingAct(
-        Beta109WorldGenerationSnapshot source, ulong rootHash, string seedIdentity, out ModelKey actKey)
+        Beta109WorldGenerationSnapshot source, ulong rootHash, string seedIdentity, out ModelKey actKey) =>
+        TryGetSelectedAct(source, rootHash, seedIdentity, 1, out actKey);
+
+    internal static bool TryGetSelectedAct(
+        Beta109WorldGenerationSnapshot source, ulong rootHash, string seedIdentity, int act, out ModelKey actKey)
     {
         actKey = default;
+        if (act < 1) return false;
         bool sameSeed = seedIdentity.StartsWith("root-hash:", StringComparison.Ordinal)
             ? source.ActSelectionRootExact && source.ActSelectionRoot == rootHash
             : string.Equals(source.CanonicalSeed, seedIdentity, StringComparison.Ordinal);
-        if (sameSeed && source.SelectedActsExact && source.SelectedActs.Count > 0)
+        if (sameSeed && source.SelectedActsExact && source.SelectedActs.Count >= act)
         {
-            actKey = source.SelectedActs[0];
+            actKey = source.SelectedActs[act - 1];
             return actKey.IsValid;
         }
 
         // The captured group includes the GetRandomList hook, source order and candidate predicates.
-        // Later groups use this stream after act one and cannot change its selection.
+        // Later groups cannot affect this selection. An Act 1 override replaces
+        // the result but does not suppress the draw before subsequent Acts.
         if (!source.ActSelectionRootExact || !source.IsMultiplayerExact ||
-            !source.TestModeFactExact || !source.Act1OverrideExact ||
+            !source.TestModeFactExact || act == 1 && !source.Act1OverrideExact ||
             (!source.RandomCharacterAuthorityExact && source.LobbyPlayers.Any(player => player.IsRandomCharacter)))
             return false;
-        var first = source.ActSelectionGroups.FirstOrDefault(group => group.Act == 1);
-        if (first is not { EligibilityAndOrderExact: true, EligibleActsInSourceOrder.Count: > 0 } ||
-            first.SelectionMode == Beta109ActSelectionMode.Unsupported) return false;
         var rng = Beta109WorldRng.CreateLobbyLocal(rootHash, "act_selection");
-        actKey = source.Act1OverrideResolvedKey is { IsValid: true } selected
-            ? selected : SelectAct(first, rng);
+        for (int number = 1; number <= act; number++)
+        {
+            var group = source.ActSelectionGroups.FirstOrDefault(g => g.Act == number);
+            if (group is not { EligibilityAndOrderExact: true, EligibleActsInSourceOrder.Count: > 0 } ||
+                group.SelectionMode == Beta109ActSelectionMode.Unsupported) return false;
+            ModelKey draw = SelectAct(group, rng);
+            if (number == act) actKey = draw;
+        }
+        if (act == 1 && source.Act1OverrideResolvedKey is { IsValid: true } selected) actKey = selected;
         return actKey.IsValid;
     }
 
-    private static ModelKey SelectAct(Beta109ActSelectionGroupSnapshot group, Beta109WorldRng rng) =>
-        group.SelectionMode switch
+    private static ModelKey SelectAct(Beta109ActSelectionGroupSnapshot group, Beta109WorldRng rng)
+    {
+        var drawn = group.SelectionMode switch
         {
             Beta109ActSelectionMode.DeterministicFirst => group.EligibleActsInSourceOrder[0],
             Beta109ActSelectionMode.RandomNextItem => rng.NextModelKey(group.EligibleActsInSourceOrder, $"act-selection:act{group.Act}"),
             _ => throw new InvalidOperationException("UnsupportedActSelectionMode:Act" + group.Act)
         };
+        return group.Replacement ?? drawn;
+    }
 
     public static Beta109WorldGenerationSnapshot ProjectForSeed(
         Beta109WorldGenerationSnapshot source,
@@ -61,6 +74,39 @@ public static class Beta109WorldSnapshotProjector
         string seedIdentity)
     {
         ArgumentNullException.ThrowIfNull(source);
+        var contexts = new Beta109AncientEventContextSnapshot[source.AncientEventContexts.Count];
+        var projection = Prepare(source, rootHash, seedIdentity, contexts);
+        return source with
+        {
+            OriginalSeed = seedIdentity,
+            CanonicalSeed = seedIdentity,
+            ActSelectionRoot = rootHash,
+            ActSelectionRootExact = true,
+            RunSeedRoot = rootHash,
+            RunSeedRootExact = true,
+            RunSeedHashKind = Beta109RunSeedHashKind.ModernXxHash64,
+            OldSeedBranchStatus = Beta109OldSeedBranchStatus.NewSeedHashed,
+            SelectedActs = projection.SelectedActs,
+            SelectedActProvenance = projection.Provenance,
+            SelectedActsExact = projection.SelectedExact,
+            UpFrontPrefix = projection.Prefix,
+            AncientEventContexts = contexts,
+            SnapshotFingerprint = projection.Fingerprint
+        };
+    }
+
+    // The world fingerprint uses each Ancient's root. Only a full world prediction
+    // needs the individual option contexts and their separate fingerprints.
+    internal static string FingerprintForRootHash(
+        Beta109WorldGenerationSnapshot source, ulong rootHash, string seedIdentity) =>
+        Prepare(source, rootHash, seedIdentity, null).Fingerprint;
+
+    private readonly record struct SeedProjection(IReadOnlyList<ModelKey> SelectedActs,
+        SelectedActProvenance Provenance, bool SelectedExact, Beta109UpFrontPrefixSnapshot Prefix, string Fingerprint);
+
+    private static SeedProjection Prepare(Beta109WorldGenerationSnapshot source, ulong rootHash,
+        string seedIdentity, Beta109AncientEventContextSnapshot[]? contexts)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(seedIdentity);
         if (!RuntimeProfilePolicies.IsModernCore(source.Profile))
             throw new InvalidOperationException("ModernWorldSnapshotProfileMismatch");
@@ -104,6 +150,18 @@ public static class Beta109WorldSnapshotProjector
                 selectedExact = true;
                 provenance = SelectedActProvenance.ReconstructedActSelection;
             }
+            else if (source.KnownActCount is > 0 && source.KnownActCount == source.ActSelectionGroups.Count)
+            {
+                var prefix = new List<ModelKey>();
+                for (int act = 1; act <= source.KnownActCount; act++)
+                {
+                    if (!TryGetSelectedAct(source, actSelectionRoot, seedIdentity, act, out var key)) break;
+                    prefix.Add(key);
+                }
+                selectedActs = prefix.AsReadOnly();
+                selectedExact = false;
+                provenance = prefix.Count == 0 ? SelectedActProvenance.Missing : SelectedActProvenance.ReconstructedActSelection;
+            }
             else if (projectionIdentityChanged)
             {
                 selectedActs = Array.Empty<ModelKey>();
@@ -126,34 +184,35 @@ public static class Beta109WorldSnapshotProjector
                 : Beta109UpFrontPrefixSnapshot.Missing("ExactCheckpointBoundToDifferentSeed");
         }
 
-        Beta109AncientEventContextSnapshot[] projectedAncientContexts = source.AncientEventContexts
-            .Select(context =>
+        var roots = new StringBuilder();
+        for (int i = 0; i < source.AncientEventContexts.Count; i++)
+        {
+            var context = source.AncientEventContexts[i];
+            ulong eventRoot = Beta109WorldRng.DeriveEventLocalSeed(
+                runSeedRoot, context.PlayerSlot, context.IsShared, context.EventIdEntry);
+            string eventRootText = eventRoot.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (i > 0) roots.Append(',');
+            roots.Append(context.AncientKey.Serialized).Append('@').Append(context.Act).Append('=').Append(eventRootText);
+            if (contexts is null) continue;
+            string contextFingerprint = Fingerprint(new[]
             {
-                ulong eventRoot = Beta109WorldRng.DeriveEventLocalSeed(
-                    runSeedRoot,
-                    context.PlayerSlot,
-                    context.IsShared,
-                    context.EventIdEntry);
-                string contextFingerprint = Fingerprint(new[]
+                context.ContextFingerprint,
+                seedIdentity,
+                eventRootText,
+                source.Profile switch
                 {
-                    context.ContextFingerprint,
-                    seedIdentity,
-                    eventRoot.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                    source.Profile switch
-                    {
-                        RuntimeProfileId.Beta111 => "beta111-ancient-option-context-per-seed-v1",
-                        RuntimeProfileId.Beta110 => "beta110-ancient-option-context-per-seed-v1",
-                        _ => "beta109-ancient-option-context-per-seed-v1"
-                    }
-                });
-                return context with
-                {
-                    EventRngRoot = eventRoot,
-                    EventRngRootExact = true,
-                    ContextFingerprint = contextFingerprint
-                };
-            })
-            .ToArray();
+                    RuntimeProfileId.Beta111 => "beta111-ancient-option-context-per-seed-v1",
+                    RuntimeProfileId.Beta110 => "beta110-ancient-option-context-per-seed-v1",
+                    _ => "beta109-ancient-option-context-per-seed-v1"
+                }
+            });
+            contexts[i] = context with
+            {
+                EventRngRoot = eventRoot,
+                EventRngRootExact = true,
+                ContextFingerprint = contextFingerprint
+            };
+        }
 
         string fingerprint = Fingerprint(new[]
         {
@@ -164,8 +223,7 @@ public static class Beta109WorldSnapshotProjector
             provenance.ToString(),
             selectedExact.ToString(),
             string.Join(",", selectedActs.Select(key => key.Serialized)),
-            string.Join(",", projectedAncientContexts.Select(context =>
-                context.AncientKey.Serialized + "@" + context.Act + "=" + context.EventRngRoot.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+            roots.ToString(),
             projectedPrefix.Kind.ToString(),
             projectedPrefix.Origin.ToString(),
             projectedPrefix.EvidenceCode,
@@ -177,23 +235,7 @@ public static class Beta109WorldSnapshotProjector
             }
         });
 
-        return source with
-        {
-            OriginalSeed = seedIdentity,
-            CanonicalSeed = seedIdentity,
-            ActSelectionRoot = actSelectionRoot,
-            ActSelectionRootExact = true,
-            RunSeedRoot = runSeedRoot,
-            RunSeedRootExact = true,
-            RunSeedHashKind = Beta109RunSeedHashKind.ModernXxHash64,
-            OldSeedBranchStatus = Beta109OldSeedBranchStatus.NewSeedHashed,
-            SelectedActs = selectedActs,
-            SelectedActProvenance = provenance,
-            SelectedActsExact = selectedExact,
-            UpFrontPrefix = projectedPrefix,
-            AncientEventContexts = projectedAncientContexts,
-            SnapshotFingerprint = fingerprint
-        };
+        return new(selectedActs, provenance, selectedExact, projectedPrefix, fingerprint);
     }
 
     internal static WorldAuthoritySnapshot ProjectAuthorityForRootHash(
@@ -225,6 +267,6 @@ public static class Beta109WorldSnapshotProjector
     private static string Fingerprint(IEnumerable<string> values)
     {
         string joined = string.Join("\n", values);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(joined))).ToLowerInvariant();
+        return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(joined)));
     }
 }

@@ -176,6 +176,15 @@ internal static class FamilyWorkEstimateChecks
             Check(Math.Abs(CapsuleCost(unpinned) - CapsuleCost(unpinned with { Metadata = fixedMetadata }) - .05 * metadata[7]) < 1e-10,
                 "unfixed Bones Capsule repeats outcome draws but shares initialized lane heads across orders");
             var integer = unpinned with { NumericalVariant = GpuNumericalVariant.IntegerRne };
+            foreach (var variant in new[] { unpinned, integer })
+            foreach (bool only in new[] { true, false })
+            {
+                string shader = (variant with { CapsuleOnly = only }).ShaderSource(64);
+                int filter = shader.IndexOf("if (!mc_matches(root)) return;", StringComparison.Ordinal);
+                int emit = shader.IndexOf("append_output(logical);", StringComparison.Ordinal);
+                Check(filter > 0 && emit > filter && !shader.Contains("/*__RT2_RFULL_", StringComparison.Ordinal),
+                    "ordinary shop reinitialization must not hide the modern capsule before emission");
+            }
             Check(CapsuleCost(integer) > 0 &&
                 RelicWorkEstimate.ModernCapsule(capsuleOnly, integer, new(true, true, 65536)) is null,
                 "IntegerRne has an ordinary Capsule quote and does not advertise a private chain");

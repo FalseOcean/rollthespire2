@@ -28,25 +28,44 @@ internal sealed partial class ActInformationSearchEditor
         return y;
     }
 
-    private float RenderEncounterQueues(Control content, float width, float y, int act)
+    private float RenderEncounterQueues(Control content, float width, float y, int act, bool train = false)
     {
-        for (int index = 0; index < 3; index++)
+        if (!train)
         {
-            var kind = (EncounterQueueKind)index;
-            Button(content, "+ " + _text.Get("query.encounter.kind." + kind), 16 + index * 132, y, 124,
-                () => { _draft.EncounterQueues.Add(new(act, kind, SearchSequenceRangeMode.FirstN, 1, [])); Render(); }, false, 34)
-                .Name = $"AddEncounterQueue{act}_{kind}";
+            for (int index = 0; index < 3; index++)
+            {
+                var kind = (EncounterQueueKind)index;
+                Button(content, "+ " + _text.Get("query.encounter.kind." + kind), 16 + index * 132, y, 124,
+                    () => { _draft.EncounterQueues.Add(new(act, kind, SearchSequenceRangeMode.FirstN, 1, [])); Render(); }, false, 34)
+                    .Name = $"AddEncounterQueue{act}_{kind}";
+            }
+            y += 44;
         }
-        y += 44;
-        var rows = _draft.EncounterQueues.Where(row => row.Act == act).ToArray();
-        foreach (var row in rows)
+        else if (Section(act)?.Variants.FirstOrDefault(v => v.ActKey.Entry == "THINGS_JOURNEY") is { } journey)
         {
-            int rowIndex = _draft.EncounterQueues.IndexOf(row);
+            int column = 0;
+            foreach (var kind in new[] { EncounterQueueKind.TrainNormal, EncounterQueueKind.TrainElite, EncounterQueueKind.TrainEvent })
+            {
+                if (journey.EncounterPools.GetValueOrDefault(kind)?.Count is not > 0) continue;
+                if (column == 0)
+                {
+                    Text(content, _text.Get("predictor.train.title"), 16, y, width - 32, 20);
+                    y += 34;
+                }
+                Button(content, "+ " + _text.Get("query.encounter.kind." + kind), 16 + column++ * 148, y, 142,
+                    () => { _draft.EncounterQueues.Add(new(act, kind, SearchSequenceRangeMode.ExactSlot, 1, [])
+                        { VariantKey = journey.ActKey }); Render(); }, false, 34).Name = $"AddEncounterQueue{act}_{kind}";
+            }
+            if (column > 0) y += 44 + MapHint(content, _text.Get("query.encounter.train_hint"), 16, y + 44, width - 32) + 10;
+        }
+        foreach (var (row, rowIndex) in _draft.EncounterQueues.Select((row, i) => (row, i)))
+        {
+            if (row.Act != act || row.IsTrain != train) continue;
             void Set(EncounterQueueSearchCondition updated) { _draft.EncounterQueues[rowIndex] = updated; Render(); }
             Text(content, _text.Get("query.encounter.kind." + row.Kind), 16, y + 5, 104, 16);
             Options(content, [_text.Get("query.encounter.first_n"), _text.Get("query.encounter.exact_slot")],
                 (int)row.RangeMode, 128, y, 190, value => Set(row with { RangeMode = (SearchSequenceRangeMode)value }));
-            var count = new SpinBox { Position = new(326, y), Size = new(84, 38), MinValue = 1, MaxValue = int.MaxValue,
+            var count = new SpinBox { Position = new(326, y), Size = new(84, 38), MinValue = 1, MaxValue = row.IsTrain ? Math.Max(135, row.RangeValue) : int.MaxValue,
                 Step = 1, Value = row.RangeValue, Rounded = true };
             count.ValueChanged += value => Set(row with { RangeValue = (int)value });
             content.AddChild(count);
@@ -58,9 +77,12 @@ internal sealed partial class ActInformationSearchEditor
                 .Distinct(ModelKeyComparer.Instance).ToArray();
             var variantTitles = new[] { _text.Get("query.encounter.all_variants") }
                 .Concat(variantKeys.Select(key => _names.Resolve(key, GameContentKind.Act))).ToArray();
-            Options(content, variantTitles, row.VariantKey is { } key ? Array.IndexOf(variantKeys, key) + 1 : 0,
-                128, y, Math.Max(220, width - 144), value => Set(row with { VariantKey = value == 0 ? null : variantKeys[value - 1] }));
-            y += 44;
+            if (!row.IsTrain)
+            {
+                Options(content, variantTitles, row.VariantKey is { } key ? Array.IndexOf(variantKeys, key) + 1 : 0,
+                    128, y, Math.Max(220, width - 144), value => Set(row with { VariantKey = value == 0 ? null : variantKeys[value - 1] }));
+                y += 44;
+            }
             var keys = variants.Where(v => row.VariantKey is null || v.ActKey == row.VariantKey)
                 .SelectMany(v => v.EncounterPools.GetValueOrDefault(row.Kind) ?? []).Concat(row.AllowedKeys)
                 .Distinct(ModelKeyComparer.Instance).ToArray();
@@ -68,8 +90,9 @@ internal sealed partial class ActInformationSearchEditor
             int columns = Math.Max(1, (int)((width - 144 + tileGap) / (tileWidth + tileGap)));
             var candidates = keys.Select(member =>
             {
-                string caption = _names.Resolve(member, GameContentKind.Encounter);
-                var texture = _icons.Resolve(member, GameContentKind.Encounter, IconVariant.WorldCompendiumBossIcon).Texture;
+                bool ev = row.Kind == EncounterQueueKind.TrainEvent;
+                string caption = _names.Resolve(member, ev ? GameContentKind.Event : GameContentKind.Encounter);
+                var texture = ev ? null : _icons.Resolve(member, GameContentKind.Encounter, IconVariant.WorldCompendiumBossIcon).Texture;
                 float captionHeight = Mathf.Ceil(MainPanelTheme.Regular.GetMultilineStringSize(caption,
                     HorizontalAlignment.Center, tileWidth - 16, 15, -1,
                     TextServer.LineBreakFlag.Mandatory | TextServer.LineBreakFlag.WordBound | TextServer.LineBreakFlag.Adaptive).Y) + 4;

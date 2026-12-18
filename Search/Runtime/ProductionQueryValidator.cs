@@ -9,6 +9,7 @@ using RolltheSpire2.Core.Neow;
 using RolltheSpire2.Core.Relics;
 using RolltheSpire2.Core.Rewards;
 using RolltheSpire2.Core.World;
+using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Semantics;
 
@@ -247,7 +248,8 @@ public static partial class ProductionQueryValidator
             RewardRouteEvaluation rewardEvaluation = EvaluateRewardConditions(
                 plan.Evaluation,
                 routeGroup,
-                plan.CompiledSearch.NormalizedQuery.LegacyCombatRewardConstraints, plan.Authority.AvailableCardIdentities);
+                plan.CompiledSearch.NormalizedQuery.LegacyCombatRewardConstraints, plan.Authority.AvailableCardIdentities,
+                plan.Authority.PlayersCount > 1 ? plan.Authority.PlayerSlotIndex + 1 : 0);
             if (rewardEvaluation.Disposition == SearchDisposition.Unknown)
             {
                 encounteredUnknown = true;
@@ -282,7 +284,7 @@ public static partial class ProductionQueryValidator
                     Authority: routeGroup.Authority,
                     AuthorityFingerprint: sequence.AuthorityFingerprint,
                     Ordinal: rewardEvaluation.MatchedBattleOrdinal,
-                    ConditionId: "normal-combat-reward");
+                    ConditionId: "normal-combat-reward") { RewardHits = rewardEvaluation.Hits };
                 matchedEvidence.Add(routeEvidence);
                 foreach (SearchMatchWitness? baseWitness in baseWitnesses)
                 {
@@ -397,26 +399,20 @@ public static partial class ProductionQueryValidator
         SeedPredictionFacts document,
         RuntimeContextAuthoritySnapshot evaluatedAuthority, ulong initialRoomRoot)
     {
-        NeowSeedObservation? section = document.Neow;
-        if (section?.Status == SeedDomainEvaluationStatus.Unsupported)
-            return SearchQueryEvaluation.Unsupported("NeowDomainUnsupported:" + section.IssueCode);
-        if (section is not null && section.Status != SeedDomainEvaluationStatus.Evaluated)
-            return SearchQueryEvaluation.Unknown("NeowDomainUnknown:" + section.IssueCode);
-        NeowChoiceResult[] choices = (document.Neow?.Choices ?? [])
-            .OrderBy(choice => choice.SlotIndex)
-            .ToArray();
-        if (choices.Length == 0 || choices.Any(choice => choice.IdentityPrecision != PredictionPrecision.Exact))
+        var failure = NeowOfferFailure(document.Neow, plan.Evaluation.NeowRelics, plan.Evaluation.NeowOfferWhitelist, out var choices,
+            evaluatedAuthority.CapturedNeowOffers, plan.Evaluation.NeowRoute?.RouteRelicKey);
+        // Only an exact, complete menu can disprove an individual offer.
+        // A child projected onto a single party opening cannot do so.
+        if (failure?.FailureCode == "NeowIdentityFilterRejectedColdPath" && plan.PartyOpeningChoices is null)
         {
-            return SearchQueryEvaluation.Unknown("NeowIdentityNotExact");
+            var required = plan.Evaluation.NeowRelics;
+            foreach (var key in required.All)
+                if (!choices.Any(c => c.RelicKey == key))
+                    return SearchQueryEvaluation.NoMatch("NeowRequiredRelicMissing:" + key.Serialized);
+            if (required.Any is [var only] && !choices.Any(c => c.RelicKey == only))
+                return SearchQueryEvaluation.NoMatch("NeowRequiredRelicMissing:" + only.Serialized);
         }
-
-        ModelKey[] choiceKeys = choices.Select(choice => choice.RelicKey).ToArray();
-        if (!QueryKeySetPredicate.MatchesKeySet(choiceKeys, plan.Evaluation.NeowRelics))
-        {
-            return SearchQueryEvaluation.NoMatch("NeowIdentityFilterRejectedColdPath");
-        }
-        if (!NeowOfferWhitelist.Matches(plan.Evaluation.NeowOfferWhitelist, choiceKeys))
-            return SearchQueryEvaluation.NoMatch("NeowOfferWhitelistRejected");
+        if (failure is not null) return failure;
 
         IReadOnlyList<NeowChoiceResult> routeChoices = choices;
         var globalEvidence = new List<SearchMatchEvidence>();
@@ -432,7 +428,7 @@ public static partial class ProductionQueryValidator
             NeowChoiceResult? selected = choices.FirstOrDefault(choice => choice.RelicKey == routeCondition.RouteRelicKey);
             if (selected is null)
             {
-                return SearchQueryEvaluation.NoMatch("SelectedNeowRouteRelicMissing");
+                return SearchQueryEvaluation.NoMatch("SelectedNeowRouteRelicMissing:" + routeCondition.RouteRelicKey.Serialized);
             }
             routeChoices = new[] { selected };
             globalEvidence.Add(new SearchMatchEvidence(
@@ -465,8 +461,15 @@ public static partial class ProductionQueryValidator
             : null;
         if (incompleteBones?.BonesOutcome is { } knownBones)
         {
-            // Only identity observations can be decided from the retained offer.
-            // Do not invent continuation or a successful nested-result witness.
+            // The offer precedes all acquisition effects. Its contradictions
+            // are decisive even if a later choice or curse is unresolved.
+            var offered = knownBones.OfferedRelics;
+            var order = criteria.RequiredBonesAcquisitionOrder;
+            if (!QueryKeySetPredicate.MatchesKeySet(offered, criteria.BonesRelics) ||
+                criteria.RequiredBonesCombination.Any(k => !offered.Contains(k)))
+                return SearchQueryEvaluation.NoMatch("BonesRelicFilterRejected");
+            if (order.Count > 0 && (order.Count != 2 || order.Distinct().Count() != 2 || order.Any(k => !offered.Contains(k))))
+                return SearchQueryEvaluation.NoMatch("BonesAcquisitionOrderMismatch");
             bool identityOnly = !UsesRouteRelicBags(plan) && criteria.TransformationAggregate is not { UsesAncient: true } &&
                 !HasOpeningInitialRoomConditions(criteria) && !criteria.RequiresNormalCombatRewardDomain &&
                 criteria.StructuredNeowEffects.Count == 0 && criteria.EffectOutputConditions.Count == 0 &&
@@ -474,17 +477,21 @@ public static partial class ProductionQueryValidator
                 !criteria.RequireSmallCapsule && !criteria.RequireLargeCapsule &&
                 !criteria.RequiredFinalCurse.HasValue && criteria.BannedFinalCurses.Count == 0 &&
                 criteria.Preset == NeowSearchPreset.None;
-            if (identityOnly)
+            if (identityOnly && offered.Count == 2 && (plan.PartyOpeningChoices is null || knownBones.OriginalRoutes.Count == 0))
             {
-                var offered = knownBones.OfferedRelics;
-                if (!QueryKeySetPredicate.MatchesKeySet(offered, criteria.BonesRelics) ||
-                    criteria.RequiredBonesCombination.Any(k => !offered.Contains(k)))
-                    return SearchQueryEvaluation.NoMatch("BonesRelicFilterRejected");
-                var order = criteria.RequiredBonesAcquisitionOrder;
-                if (order.Count > 0 && (order.Count != 2 || order.Distinct().Count() != 2 || order.Any(k => !offered.Contains(k))))
-                    return SearchQueryEvaluation.NoMatch("BonesAcquisitionOrderMismatch");
                 globalEvidence.Add(new SearchMatchEvidence("BonesIdentityMatched", incompleteBones.RelicKey,
                     AcquisitionOrder: order, EvidenceCode: incompleteBones.EffectEvidenceCode, ConditionId: "bones-identities"));
+                if (criteria.TransformationAggregate is { IsBones: true })
+                {
+                    // T can check its own numeric draws on either legal order.
+                    // No reward continuation or resolved choice is claimed.
+                    var orders = new[] { offered, offered.Reverse().ToArray() };
+                    var pickupWitnesses = orders.Select((keys, index) => new SearchMatchWitness(document.CanonicalSeed,
+                        $"choice.{incompleteBones.SlotIndex}.bones.order.{index}", keys,
+                        ["bones-identities"], "", null, [incompleteBones.EffectEvidenceCode]))
+                        .Where(w => order.Count == 0 || w.AcquisitionOrder.SequenceEqual(order)).ToArray();
+                    return SearchQueryEvaluation.Match(globalEvidence, pickupWitnesses.Select(w => w.OpeningRouteId).ToArray(), pickupWitnesses);
+                }
                 return SearchQueryEvaluation.Match(globalEvidence);
             }
         }
@@ -539,6 +546,11 @@ public static partial class ProductionQueryValidator
                 var rooms = EvaluateOpeningInitialRooms(plan, document, initialRoomRoot, route);
                 evaluation = new(rooms.Disposition, route, evaluation.Evidence.Concat(rooms.Evidence).ToArray(), rooms.FailureCode);
             }
+            // A missing continuation prevents using this route for battle.
+            // The offer, order and earlier outcomes can still disprove it.
+            if (evaluation.Disposition == SearchDisposition.Match && criteria.RequiresNormalCombatRewardDomain &&
+                route.OpeningRewardPrecision is PredictionPrecision.Unknown or PredictionPrecision.Unsupported)
+                evaluation = OpeningRouteEvaluation.Unknown(route, "OpeningRewardContinuationPrecisionUnknown");
             if (evaluation.Disposition != SearchDisposition.Match && routeRejections.Count < 8)
                 routeRejections.Add(new(route.RouteId, route.AcquisitionOrder, evaluation.Disposition, evaluation.FailureCode));
             if (evaluation.Disposition == SearchDisposition.Match)
@@ -569,6 +581,10 @@ public static partial class ProductionQueryValidator
                 // user's explicit request to skip candidate checking.
                 return SearchQueryEvaluation.Unknown("ComplexResultNotEvaluatedByPolicy") with { RouteRejections = routeRejections };
             }
+            // Non-Bones choices were skipped above, not attempted and rejected.
+            if (!unknownSeen && !unsupportedSeen && requiresBones && routeRejections.Count == 0 &&
+                plan.PartyOpeningChoices is null && choices.All(c => c.RelicKey != BaseGameModelKeys.Relics.NeowsBones))
+                return SearchQueryEvaluation.NoMatch("NeowRequiredRelicMissing:" + BaseGameModelKeys.Relics.NeowsBones.Serialized);
             return (unknownSeen
                 ? SearchQueryEvaluation.Unknown(missingBonesCause ?? "NoReliableOpeningRouteMatched")
                 : unsupportedSeen ? SearchQueryEvaluation.Unsupported("OpeningInitialRoomsUnsupported")
@@ -696,16 +712,7 @@ public static partial class ProductionQueryValidator
         if (route.Outcome is { } outcome && !NeowChoiceCommitment.Matches(filter.StructuredNeowEffects,
                 outcome.ChoiceRelicKey, outcome.ChoicePolicy, outcome.ChoiceEffectGroups.SelectMany(g => g.OrderedItems).ToArray()))
             return OpeningRouteEvaluation.NoMatch(route, "OptionalChoiceCommitmentMismatch");
-        // OpeningRouteContext.OpeningRewardPrecision belongs only to the normal-combat-
-        // reward continuation observation domain. Route-scoped Neow observables (Bones
-        // identity/order, Capsule outputs, structured effects, Final Curse, etc.) prove
-        // their own authority below and must not be rejected because an unrelated reward
-        // continuation is unknown. Reward queries retain the fail-closed guard.
-        if (filter.RequiresNormalCombatRewardDomain &&
-            route.OpeningRewardPrecision is PredictionPrecision.Unknown or PredictionPrecision.Unsupported)
-        {
-            return OpeningRouteEvaluation.Unknown(route, "OpeningRewardContinuationPrecisionUnknown");
-        }
+        OpeningRouteEvaluation? pending = null;
 
         if (filter.RequireNeowsBones && route.BonesRoute is null)
         {
@@ -765,29 +772,28 @@ public static partial class ProductionQueryValidator
             .Where(effect => effect.TargetKey.HasValue && effect.Precision == PredictionPrecision.Exact)
             .Select(effect => effect.TargetKey!.Value)
             .ToArray();
-        bool unresolvedNestedRelic = nestedRelicEffects.Any(effect =>
-            !effect.TargetKey.HasValue || effect.Precision != PredictionPrecision.Exact);
+        bool unresolvedNestedRelic = containedRelics.Length < (hasSmall ? 1 : 0) + (hasLarge ? 2 : 0) ||
+            nestedRelicEffects.Any(effect => !effect.TargetKey.HasValue || effect.Precision != PredictionPrecision.Exact);
+        if (containedRelics.Length > 0 && filter.CapsuleContainedRelics.Ban.Any(containedRelics.Contains))
+            return OpeningRouteEvaluation.NoMatch(route, "CapsuleContainedRelicFilterRejected");
         if (!QueryKeySetPredicate.MatchesKeySet(containedRelics, filter.CapsuleContainedRelics))
         {
-            return unresolvedNestedRelic
-                ? OpeningRouteEvaluation.Unknown(route, "CapsuleContainedRelicNotExact")
-                : OpeningRouteEvaluation.NoMatch(route, "CapsuleContainedRelicFilterRejected");
+            if (!unresolvedNestedRelic) return OpeningRouteEvaluation.NoMatch(route, "CapsuleContainedRelicFilterRejected");
+            pending = OpeningRouteEvaluation.Unknown(route, "CapsuleContainedRelicNotExact");
         }
         if (filter.CapsuleContainedRelics.Ban.Count > 0 && unresolvedNestedRelic)
         {
-            return OpeningRouteEvaluation.Unknown(route, "CapsuleContainedRelicBanNotExact");
+            pending ??= OpeningRouteEvaluation.Unknown(route, "CapsuleContainedRelicBanNotExact");
         }
         if (filter.RequireWhetstone && !containedRelics.Contains(BaseGameModelKeys.OrdinaryRelics.Whetstone))
         {
-            return unresolvedNestedRelic
-                ? OpeningRouteEvaluation.Unknown(route, "WhetstonePresenceNotExact")
-                : OpeningRouteEvaluation.NoMatch(route, "WhetstoneMissingFromCapsule");
+            if (!unresolvedNestedRelic) return OpeningRouteEvaluation.NoMatch(route, "WhetstoneMissingFromCapsule");
+            pending ??= OpeningRouteEvaluation.Unknown(route, "WhetstonePresenceNotExact");
         }
         if (filter.RequireWarPaint && !containedRelics.Contains(BaseGameModelKeys.OrdinaryRelics.WarPaint))
         {
-            return unresolvedNestedRelic
-                ? OpeningRouteEvaluation.Unknown(route, "WarPaintPresenceNotExact")
-                : OpeningRouteEvaluation.NoMatch(route, "WarPaintMissingFromCapsule");
+            if (!unresolvedNestedRelic) return OpeningRouteEvaluation.NoMatch(route, "WarPaintMissingFromCapsule");
+            pending ??= OpeningRouteEvaluation.Unknown(route, "WarPaintPresenceNotExact");
         }
         if (!filter.CapsuleContainedRelics.IsEmpty || filter.RequireWhetstone || filter.RequireWarPaint)
         {
@@ -807,11 +813,13 @@ public static partial class ProductionQueryValidator
                 route, condition, effectAuthority);
             if (structured.Disposition == SearchDisposition.NotEvaluatedByPolicy)
             {
-                return OpeningRouteEvaluation.NotEvaluatedByPolicy(route, structured.FailureCode);
+                pending ??= OpeningRouteEvaluation.NotEvaluatedByPolicy(route, structured.FailureCode);
+                continue;
             }
             if (structured.Disposition == SearchDisposition.Unknown)
             {
-                return OpeningRouteEvaluation.Unknown(route, structured.FailureCode);
+                pending ??= OpeningRouteEvaluation.Unknown(route, structured.FailureCode);
+                continue;
             }
             if (structured.Disposition != SearchDisposition.Match)
             {
@@ -831,24 +839,33 @@ public static partial class ProductionQueryValidator
         foreach ((NeowEffectOutputSearchCondition condition, int index) in filter.EffectOutputConditions.Select((item, index) => (item, index)))
         {
             PredictedEffect[] sourceEffects = EnumerateSourceEffects(route, condition.SourceRelicKey).ToArray();
+            var source = GetSourceGroups(route, condition.SourceRelicKey);
+            bool unresolved = source.IsPresent && source.Precision != PredictionPrecision.Exact ||
+                sourceEffects.Any(effect => effect.Precision != PredictionPrecision.Exact);
             if (sourceEffects.Length == 0)
             {
+                if (unresolved)
+                {
+                    pending ??= OpeningRouteEvaluation.Unknown(route, "EffectOutputNotExact:" + condition.SourceRelicKey.Serialized);
+                    continue;
+                }
                 return OpeningRouteEvaluation.NoMatch(route, "EffectOutputSourceMissing:" + condition.SourceRelicKey.Serialized);
             }
             ModelKey[] exactOutputs = sourceEffects
                 .Where(effect => effect.TargetKey.HasValue && effect.Precision == PredictionPrecision.Exact)
                 .Select(effect => effect.TargetKey!.Value)
                 .ToArray();
-            bool unresolved = sourceEffects.Any(effect => effect.Precision != PredictionPrecision.Exact);
             if (!QueryKeySetPredicate.MatchesKeySet(exactOutputs, condition.OutputKeys))
             {
-                return unresolved
-                    ? OpeningRouteEvaluation.Unknown(route, "EffectOutputNotExact:" + condition.SourceRelicKey.Serialized)
-                    : OpeningRouteEvaluation.NoMatch(route, "EffectOutputFilterRejected:" + condition.SourceRelicKey.Serialized);
+                if (!unresolved || condition.OutputKeys.Ban.Any(exactOutputs.Contains))
+                    return OpeningRouteEvaluation.NoMatch(route, "EffectOutputFilterRejected:" + condition.SourceRelicKey.Serialized);
+                pending ??= OpeningRouteEvaluation.Unknown(route, "EffectOutputNotExact:" + condition.SourceRelicKey.Serialized);
+                continue;
             }
             if (condition.OutputKeys.Ban.Count > 0 && unresolved)
             {
-                return OpeningRouteEvaluation.Unknown(route, "EffectOutputBanNotExact:" + condition.SourceRelicKey.Serialized);
+                pending ??= OpeningRouteEvaluation.Unknown(route, "EffectOutputBanNotExact:" + condition.SourceRelicKey.Serialized);
+                continue;
             }
             evidence.Add(new SearchMatchEvidence(
                 "NeowEffectOutputMatched",
@@ -937,6 +954,7 @@ public static partial class ProductionQueryValidator
                 ConditionId: "complex-route-preset"));
         }
 
+        if (pending is not null) return pending;
         foreach (ModelKey source in route.AcquisitionOrder.Append(route.Choice.RelicKey).Distinct()
                      .Where(NeowChoiceCommitment.IsOptionalCardOffer))
         {
@@ -958,7 +976,7 @@ public static partial class ProductionQueryValidator
         return OpeningRouteEvaluation.Match(route, evidence);
     }
 
-    private static bool IsBossIdentityUsableForSearch(BossPredictionResult boss) =>
+    internal static bool IsBossIdentityUsableForSearch(BossPredictionResult boss) =>
         boss.IdentityPrecision == PredictionPrecision.Exact ||
         boss.SearchIdentityReplayable;
 
@@ -1047,8 +1065,45 @@ public static partial class ProductionQueryValidator
                 ConditionId: $"boss-act-{filter.Act}-ordinal-{filter.Ordinal}"));
         }
 
+        return EvaluateAncientOffers(document, plan.Evaluation.AncientBranchConditions, plan.Evaluation.AncientIdentityFilters,
+            plan.Evaluation.AncientOptionFilters, plan.Evaluation.AncientSeaGlassTargetFilters, evidence, unresolved);
+    }
+
+    // Checking a menu never requires taking an option or projecting its effects.
+    internal static SearchQueryEvaluation? NeowOfferFailure(NeowSeedObservation? section, ModelKeySetFilter relics,
+        NeowOfferWhitelistSearchCondition? whitelist, out NeowChoiceResult[] choices,
+        NeowOfferCatalog? catalog = null, ModelKey? selected = null)
+    {
+        choices = [];
+        if (section?.Status == SeedDomainEvaluationStatus.Unsupported)
+            return SearchQueryEvaluation.Unsupported("NeowDomainUnsupported:" + section.IssueCode);
+        if (section is not null && section.Status != SeedDomainEvaluationStatus.Evaluated)
+            return SearchQueryEvaluation.Unknown("NeowDomainUnknown:" + section.IssueCode);
+        choices = (section?.Choices ?? []).OrderBy(choice => choice.SlotIndex).ToArray();
+        if (choices.Length == 0 || choices.Any(choice => choice.IdentityPrecision != PredictionPrecision.Exact))
+            return SearchQueryEvaluation.Unknown("NeowIdentityNotExact");
+        var choiceKeys = choices is [{ PartyMenu: { } complete }] ? complete : choices.Select(choice => choice.RelicKey).ToArray();
+        if (catalog is { PossibleExtraOffers.IsDefaultOrEmpty: false } &&
+            NeowOfferWhitelist.DependsOnExtra(choiceKeys, catalog.PossibleExtraOffers, relics, whitelist, selected))
+            return SearchQueryEvaluation.Unknown("NeowAdditionalOfferUnobserved");
+        if (!QueryKeySetPredicate.MatchesKeySet(choiceKeys, relics))
+            return SearchQueryEvaluation.NoMatch("NeowIdentityFilterRejectedColdPath");
+        if (!NeowOfferWhitelist.Matches(whitelist, choiceKeys))
+            return SearchQueryEvaluation.NoMatch("NeowOfferWhitelistRejected");
+        return null;
+    }
+
+    // Each act can also be inspected independently, with its original alternatives
+    // and the current seat's offers. Exact keeps prior evidence and pending causes.
+    internal static SearchQueryEvaluation EvaluateAncientOffers(SeedPredictionFacts document,
+        IReadOnlyList<AncientSearchBranchCondition> branches, IReadOnlyList<ActModelKeySetFilter> identities,
+        IReadOnlyList<ActModelKeySetFilter> optionsByAct, IReadOnlyList<ActModelKeySetFilter> seaGlassTargets,
+        List<SearchMatchEvidence>? evidence = null, SearchQueryEvaluation? unresolved = null)
+    {
+        evidence ??= [];
+        var world = document.World;
         foreach (IGrouping<int, AncientSearchBranchCondition> actBranches in
-                 plan.Evaluation.AncientBranchConditions.GroupBy(condition => condition.Act).OrderBy(group => group.Key))
+                 branches.GroupBy(condition => condition.Act).OrderBy(group => group.Key))
         {
             SearchQueryEvaluation status = ValidateDomain(world?.AncientStatus, world?.AncientIssueCode, "Ancient");
             if (status.Disposition != SearchDisposition.Match)
@@ -1159,7 +1214,7 @@ public static partial class ProductionQueryValidator
             }
         }
 
-        foreach (ActModelKeySetFilter filter in plan.Evaluation.AncientIdentityFilters)
+        foreach (ActModelKeySetFilter filter in identities)
         {
             SearchQueryEvaluation status = ValidateDomain(world?.AncientStatus, world?.AncientIssueCode, "Ancient");
             if (status.Disposition != SearchDisposition.Match)
@@ -1183,7 +1238,7 @@ public static partial class ProductionQueryValidator
                 ConditionId: $"ancient-act-{filter.Act}"));
         }
 
-        foreach (ActModelKeySetFilter filter in plan.Evaluation.AncientOptionFilters)
+        foreach (ActModelKeySetFilter filter in optionsByAct)
         {
             if (filter.Act == 1)
             {
@@ -1230,7 +1285,7 @@ public static partial class ProductionQueryValidator
                 ConditionId: $"ancient-options-act-{filter.Act}"));
         }
 
-        foreach (ActModelKeySetFilter filter in plan.Evaluation.AncientSeaGlassTargetFilters)
+        foreach (ActModelKeySetFilter filter in seaGlassTargets)
         {
             if (filter.Act == 1)
             {
@@ -1304,37 +1359,42 @@ public static partial class ProductionQueryValidator
                 unresolved ??= SearchQueryEvaluation.Unknown("VariantSelectedActInvalid:Act" + group.Key);
                 continue;
             }
-            var rows = group.Where(b => b.VariantKey == actual).ToArray();
-            if (rows.Length == 0) return SearchQueryEvaluation.NoMatch("VariantParentRejected:Act" + group.Key);
-
-            SearchQueryEvaluation Boss(ModelKeySetFilter predicate, int ordinal, bool requiresObservation = false)
-            {
-                if (predicate.IsEmpty && !requiresObservation) return SearchQueryEvaluation.Match();
-                SearchQueryEvaluation status = ValidateDomain(world?.BossStatus, world?.BossIssueCode, "Boss");
-                if (status.Disposition != SearchDisposition.Match) return status;
-                var boss = world!.Bosses.FirstOrDefault(b => b.Act == group.Key && b.Ordinal == ordinal);
-                if (boss is null || !IsBossIdentityUsableForSearch(boss))
-                    return SearchQueryEvaluation.Unknown($"VariantBossNotReplayable:Act{group.Key}:Ordinal{ordinal}");
-                return QueryKeySetPredicate.MatchesKeySet([boss.BossKey], predicate)
-                    ? SearchQueryEvaluation.Match()
-                    : SearchQueryEvaluation.NoMatch($"VariantBossRejected:Act{group.Key}:Ordinal{ordinal}");
-            }
-            var results = rows.Select(row => ProductionExactSearchEvaluator.CombineIndependentEvaluations(
-                Boss(row.FirstBoss, 1), row.IncludesSecondBoss ? Boss(row.SecondBoss, 2, requiresObservation: true) : SearchQueryEvaluation.Match())).ToArray();
-            if (results.Any(r => r.Disposition == SearchDisposition.Match))
+            var result = CompareBossBranches(group, group.Key, actual, world);
+            if (result.Disposition == SearchDisposition.NoMatch) return result;
+            if (result.Disposition == SearchDisposition.Match)
             {
                 evidence.Add(new SearchMatchEvidence("VariantBossBranchMatched", actual,
                     Act: group.Key, AuthorityFingerprint: selected.SnapshotFingerprint,
                     ConditionId: "variant-boss-act-" + group.Key));
             }
-            else
-            {
-                SearchQueryEvaluation? unknown = results.FirstOrDefault(r => r.Disposition != SearchDisposition.NoMatch);
-                if (unknown is null) return SearchQueryEvaluation.NoMatch("VariantBossBranchesRejected:Act" + group.Key);
-                unresolved ??= unknown;
-            }
+            else unresolved ??= result;
         }
         return unresolved ?? SearchQueryEvaluation.Match(evidence);
+    }
+
+    internal static SearchQueryEvaluation CompareBossBranches(IEnumerable<VariantScopedBossBranch> branches,
+        int act, ModelKey actual, WorldPredictionResult? world)
+    {
+        var rows = branches.Where(b => b.Act == act && b.VariantKey == actual).ToArray();
+        if (rows.Length == 0) return SearchQueryEvaluation.NoMatch("VariantParentRejected:Act" + act);
+
+        SearchQueryEvaluation Boss(ModelKeySetFilter predicate, int ordinal, bool requiresObservation = false)
+        {
+            if (predicate.IsEmpty && !requiresObservation) return SearchQueryEvaluation.Match();
+            SearchQueryEvaluation status = ValidateDomain(world?.BossStatus, world?.BossIssueCode, "Boss");
+            if (status.Disposition != SearchDisposition.Match) return status;
+            var boss = world!.Bosses.FirstOrDefault(b => b.Act == act && b.Ordinal == ordinal);
+            if (boss is null || !IsBossIdentityUsableForSearch(boss))
+                return SearchQueryEvaluation.Unknown($"VariantBossNotReplayable:Act{act}:Ordinal{ordinal}");
+            return QueryKeySetPredicate.MatchesKeySet([boss.BossKey], predicate)
+                ? SearchQueryEvaluation.Match()
+                : SearchQueryEvaluation.NoMatch($"VariantBossRejected:Act{act}:Ordinal{ordinal}");
+        }
+        var results = rows.Select(row => ProductionExactSearchEvaluator.CombineIndependentEvaluations(
+            Boss(row.FirstBoss, 1), row.IncludesSecondBoss ? Boss(row.SecondBoss, 2, requiresObservation: true) : SearchQueryEvaluation.Match())).ToArray();
+        return results.FirstOrDefault(r => r.Disposition == SearchDisposition.Match)
+            ?? results.FirstOrDefault(r => r.Disposition != SearchDisposition.NoMatch)
+            ?? SearchQueryEvaluation.NoMatch("VariantBossBranchesRejected:Act" + act);
     }
 
     private static bool UsesRouteRelicBags(SearchModel plan) => plan.Evaluation.HasInitialBagConditions &&
@@ -1342,6 +1402,34 @@ public static partial class ProductionQueryValidator
 
     private static SearchQueryEvaluation EvaluateRouteRelicSequences(SearchModel plan, SeedPredictionFacts document,
         OpeningRouteContext route)
+    {
+        var removed = RouteCapsulePickups(route);
+        return removed is null ? SearchQueryEvaluation.Unknown("TransformationAggregate.RouteCapsuleGrantsUnknown") :
+            EvaluateRelicSequences(plan, document, removed);
+    }
+
+    // Analysis has a selected route, but no implicit choice of an optional
+    // outcome. Only removals common to the selected route's outcomes are safe.
+    internal static IReadOnlyList<ModelKey>? BonesCapsulePickups(NeowChoiceResult? choice, string routeId)
+    {
+        if (choice?.BonesOutcome is null || choice.RelicKey != BaseGameModelKeys.Relics.NeowsBones)
+            return null;
+        IReadOnlyList<ModelKey>? result = null;
+        foreach (var route in DisplayedOpeningRoutes(choice, routeId))
+        {
+            if (!route.AcquisitionOrder.Contains(BaseGameModelKeys.Relics.LeafyPoultice)) return null;
+            var pickups = RouteCapsulePickups(route);
+            if (pickups is null || result is not null && !result.SequenceEqual(pickups)) return null;
+            result = pickups;
+        }
+        return result;
+    }
+
+    private static IEnumerable<OpeningRouteContext> DisplayedOpeningRoutes(NeowChoiceResult choice, string routeId) =>
+        BuildOpeningRouteContexts([choice]).Where(route => routeId.Length == 0 || route.RouteId == routeId ||
+            route.RouteId == $"choice.{choice.SlotIndex}.{routeId}" || route.BonesRoute?.RouteId == routeId);
+
+    private static IReadOnlyList<ModelKey>? RouteCapsulePickups(OpeningRouteContext route)
     {
         var removed = new List<ModelKey>();
         foreach (var pickup in route.AcquisitionOrder)
@@ -1353,10 +1441,10 @@ public static partial class ProductionQueryValidator
                 e.Relation == PredictedEffectRelation.NestedRelic).ToArray();
             if (grants.Any(e => e.TargetKey is null || e.Precision != PredictionPrecision.Exact || e.Multiplicity <= 0) ||
                 grants.Sum(e => e.Multiplicity) != count)
-                return SearchQueryEvaluation.Unknown("TransformationAggregate.RouteCapsuleGrantsUnknown");
+                return null;
             removed.AddRange(grants.SelectMany(e => Enumerable.Repeat(e.TargetKey!.Value, e.Multiplicity)));
         }
-        return EvaluateRelicSequences(plan, document, removed);
+        return removed;
     }
 
     private static SearchQueryEvaluation EvaluateRelicSequences(
@@ -1377,43 +1465,11 @@ public static partial class ProductionQueryValidator
         SearchQueryEvaluation? unresolvedRelic = null;
         foreach ((RelicSequenceSearchCondition condition, int index) in plan.Evaluation.RelicSequenceConditions.Select((item, index) => (item, index)))
         {
-            RelicSequenceLaneResult? lane = prediction.GetPlayerLane(condition.Lane, removed ?? plan.Evaluation.DeclaredCapsuleContents);
-            bool complete = lane?.Precision == PredictionPrecision.Exact;
-            var known = lane?.Entries.TakeWhile(e => e.Precision == PredictionPrecision.Exact).ToArray() ?? [];
-            var range = known.Where(item => condition.RangeMode == SearchSequenceRangeMode.FirstN
-                ? item.Position <= condition.RangeValue : item.Position == condition.RangeValue).ToArray();
-            if (!complete && known.Length < condition.RangeValue)
-            {
-                if (range.Any(entry => condition.Keys.Ban.Contains(entry.RelicKey)))
-                    return SearchQueryEvaluation.NoMatch($"RelicSequenceConditionRejected:{condition.Lane}:{index}");
-                if (range.Length == 0 || condition.Keys.Ban.Count > 0 ||
-                    !QueryKeySetPredicate.MatchesKeySet(range.Select(e => e.RelicKey), condition.Keys))
-                {
-                    unresolvedRelic ??= SearchQueryEvaluation.Unknown($"RelicSequenceRangeNotExact:{condition.Lane}:{condition.RangeValue}:{lane?.IssueCode}");
-                    continue;
-                }
-            }
-            if (complete && condition.RangeMode == SearchSequenceRangeMode.ExactSlot && condition.RangeValue > lane!.TotalCount)
-            {
-                if (condition.RangeValue <= prediction.GetPlayerLane(condition.Lane)!.TotalCount)
-                    return SearchQueryEvaluation.NoMatch($"RelicSequenceSlotConsumed:{condition.Lane}:{condition.RangeValue}");
-                unresolvedRelic ??= SearchQueryEvaluation.Unknown($"RelicSequenceSlotUnavailable:{condition.Lane}:{condition.RangeValue}");
-                continue;
-            }
-            if (complete && known.Length < Math.Min(condition.RangeValue, lane!.TotalCount))
-            {
-                unresolvedRelic ??= SearchQueryEvaluation.Unknown($"RelicSequenceRangeNotExact:{condition.Lane}:{condition.RangeValue}");
-                continue;
-            }
-            if (!QueryKeySetPredicate.MatchesKeySet(range.Select(item => item.RelicKey), condition.Keys))
-                return SearchQueryEvaluation.NoMatch($"RelicSequenceConditionRejected:{condition.Lane}:{index}");
-            evidence.Add(new SearchMatchEvidence(
-                "RelicSequenceConditionMatched",
-                range.FirstOrDefault()?.RelicKey,
-                $"relic-sequence:{condition.Lane}",
-                EvidenceCode: lane!.EvidenceCode,
-                Ordinal: condition.RangeMode == SearchSequenceRangeMode.ExactSlot ? condition.RangeValue : null,
-                ConditionId: "relic-sequence-" + index));
+            var window = RelicSequenceWindow.Compare(prediction, condition, removed ?? plan.Evaluation.DeclaredCapsuleContents, index);
+            if (window.Disposition == SearchDisposition.NoMatch) return SearchQueryEvaluation.NoMatch(window.Issue);
+            if (window.Disposition == SearchDisposition.Unknown)
+                unresolvedRelic ??= SearchQueryEvaluation.Unknown(window.Issue);
+            else evidence.Add(window.Evidence(condition, index, prediction.GetPlayerLane(condition.Lane)!.EvidenceCode));
         }
         int shopSequenceIndex = 0;
         RelicSequenceLaneResult? shopLane = prediction.GetPlayerLane(RelicSequenceKind.Shop);
@@ -1444,7 +1500,9 @@ public static partial class ProductionQueryValidator
         }
         if (Semantics.TransformationAggregateCondition.HasFixedBonesRelicContinuation(plan.CompiledSearch.NormalizedQuery))
             evidence.Add(new SearchMatchEvidence("FixedBonesRelicContinuationMatched",
-                EvidenceCode: new("RelicContinuation.FixedBonesLeafyNewLeaf.UnchangedInitialBags"),
+                EvidenceCode: new(plan.Evaluation.TransformationAggregate?.Opening == TransformationOpening.BonesLeafyNewLeaf
+                    ? "RelicContinuation.FixedBonesLeafyNewLeaf.UnchangedInitialBags"
+                    : "RelicContinuation.FixedBones.DeclaredCapsuleContents"),
                 StreamDomain: "up_front", ConditionId: "fixed-bones-relic-continuation"));
         return unresolvedRelic ?? SearchQueryEvaluation.Match(evidence);
     }
@@ -1465,7 +1523,11 @@ public static partial class ProductionQueryValidator
         var evidence = new List<SearchMatchEvidence>();
         foreach ((EventSequenceSearchCondition condition, int index) in plan.Evaluation.EventSequenceConditions.Select((item, index) => (item, index)))
         {
-            if (excluded is { Count: > 0 } && (condition.Keys.All.Any(excluded.Contains) ||
+            if (excluded is { Count: > 0 } &&
+                !generation!.OrderedActCatalog.Any(a => a.Act == condition.Act &&
+                    (generation.UsesFirstRunQueue(a, authority.WorldAuthority?.EncounterNumberOfRuns) ||
+                     generation.EventOrderUnknown(a, authority.WorldAuthority?.EncounterNumberOfRuns))) &&
+                (condition.Keys.All.Any(excluded.Contains) ||
                 condition.Keys.Any.Count > 0 && condition.Keys.Any.All(excluded.Contains)))
                 return SearchQueryEvaluation.NoMatch($"EventSequenceEpochExcluded:Act{condition.Act}:{index}");
 
@@ -1478,12 +1540,7 @@ public static partial class ProductionQueryValidator
                 continue;
             }
             // Always use the production effective queue. RawEntries is diagnostic only.
-            IEnumerable<EventPoolSequenceEntryResult> absoluteRange = condition.RangeMode == SearchSequenceRangeMode.FirstN
-                ? act.Entries.Where(item => item.Ordinal <= condition.RangeValue)
-                : act.Entries.Where(item => item.Ordinal == condition.RangeValue);
-            EventPoolSequenceEntryResult[] range = absoluteRange
-                .Where(item => !condition.Source.HasValue || item.Source == condition.Source.Value)
-                .ToArray();
+            var range = act.Entries.Where(item => condition.Covers(item.Ordinal, item.Source)).ToArray();
             if (condition.RangeMode == SearchSequenceRangeMode.ExactSlot && range.Length == 0)
             {
                 // A source mismatch is a definite NoMatch, while a missing absolute
@@ -1497,15 +1554,30 @@ public static partial class ProductionQueryValidator
             }
             if (!QueryKeySetPredicate.MatchesKeySet(range.Select(item => item.EventKey), condition.Keys))
                 return SearchQueryEvaluation.NoMatch($"EventSequenceConditionRejected:Act{condition.Act}:{index}");
-            evidence.Add(new SearchMatchEvidence(
-                "EffectiveEventSequenceConditionMatched",
-                range.FirstOrDefault()?.EventKey,
-                $"event-effective:act{condition.Act}",
-                EvidenceCode: act.EvidenceCode,
-                Act: condition.Act,
-                StreamDomain: act.RngStream,
-                Ordinal: condition.RangeMode == SearchSequenceRangeMode.ExactSlot ? condition.RangeValue : null,
-                ConditionId: "event-sequence-" + index));
+            // A prefix is not witnessed by its first entry. Keep one slot per
+            // required identity and a single alternative if All did not supply it.
+            // A pure exclusion has no positive target to attribute to a room.
+            var keys = condition.Keys;
+            if (keys.Any.Count == 0 && keys.All.Count == 0)
+                Record(null, condition.RangeMode == SearchSequenceRangeMode.ExactSlot ? condition.RangeValue : null);
+            else
+            {
+                bool any = keys.Any.Count > 0 && !keys.All.Any(keys.Any.Contains);
+                foreach (var item in range)
+                {
+                    if (keys.All.Contains(item.EventKey)) Record(item.EventKey, item.Ordinal);
+                    else if (any && keys.Any.Contains(item.EventKey))
+                    {
+                        Record(item.EventKey, item.Ordinal);
+                        any = false;
+                    }
+                }
+            }
+
+            void Record(ModelKey? key, int? ordinal) => evidence.Add(new SearchMatchEvidence(
+                "EffectiveEventSequenceConditionMatched", key, $"event-effective:act{condition.Act}",
+                EvidenceCode: act.EvidenceCode, Act: condition.Act, StreamDomain: act.RngStream,
+                Ordinal: ordinal, ConditionId: "event-sequence-" + index));
         }
         return unresolved ?? SearchQueryEvaluation.Match(evidence);
     }
@@ -1514,405 +1586,90 @@ public static partial class ProductionQueryValidator
         ExactSearchEvaluationProjection filter,
         NormalCombatRewardRoutePredictionResult route,
         IReadOnlyList<NormalCombatRewardSearchCondition> legacyConditions,
-        IReadOnlyList<ModelKey>? availableCardIdentities)
+        IReadOnlyList<ModelKey>? availableCardIdentities, int player)
     {
-        var results = new List<RewardRouteEvaluation> { EvaluateLegacyRewardConditions(legacyConditions, route) };
+        var hits = new CombatRewardHitBuilder(player, route);
+        var ids = new List<string>();
+        var evidence = new List<EvidenceCode>();
+        int? representative = null;
+        string? unresolved = null;
+        CombatRewardWindow? window = null;
+        if (legacyConditions.Count > 0)
+        {
+            window = CombatRewardWindow.From(route);
+            for (int index = 0; index < legacyConditions.Count; index++)
+            {
+                var row = legacyConditions[index];
+                if (row.IsEmpty) continue;
+                var status = window.Legacy(row, out int ordinal);
+                if (status == SearchDisposition.NoMatch)
+                    return RewardRouteEvaluation.NoMatch("RewardConditionRejected:" + index);
+                if (status != SearchDisposition.Match)
+                {
+                    unresolved ??= route.Battles.Any(b => row.BattleOrdinal == 0
+                            ? b.BattleOrdinal is >= 1 and <= 3 : b.BattleOrdinal == row.BattleOrdinal)
+                        ? "RewardConditionNotReliablyEvaluated:" + index : "RewardBattleMissing:" + row.BattleOrdinal;
+                    continue;
+                }
+                ids.Add("normal-combat-reward-condition-" + index);
+                Record(ordinal);
+                hits.Legacy(row, ordinal, window[ordinal]);
+            }
+        }
         if (filter.CombatCardExclusion is { IsEmpty: false } exclusion)
         {
             var result = CombatCardExclusionMatcher.Evaluate(exclusion, route, availableCardIdentities);
-            results.Add(result.Disposition switch
+            if (result.Disposition == SearchDisposition.NoMatch) return RewardRouteEvaluation.NoMatch(result.FailureCode);
+            if (result.Disposition != SearchDisposition.Match) unresolved ??= result.FailureCode;
+            else
             {
-                SearchDisposition.Match => RewardRouteEvaluation.Match(["combat-card-exclusion"], null,
-                    FirstBattles(route, exclusion.BattleCount).Select(b => b.EvidenceCode).ToArray()),
-                SearchDisposition.NoMatch => RewardRouteEvaluation.NoMatch(result.FailureCode),
-                _ => RewardRouteEvaluation.Unknown(result.FailureCode)
-            });
-        }
-        if (filter.CombatCardRewardSequence is { IsEmpty: false } cards)
-            results.Add(EvaluateCardRewardSequence(cards, route));
-        if (filter.CombatPotionRewardSequence is { IsEmpty: false } potions)
-            results.Add(EvaluatePotionRewardSequence(potions, route));
-        // Independent proven contradictions reject this witness; otherwise any
-        // unfinished obligation prevents confirmation of the conjunction.
-        if (results.FirstOrDefault(r => r.Disposition == SearchDisposition.NoMatch) is { } mismatch) return mismatch;
-        if (results.FirstOrDefault(r => r.Disposition != SearchDisposition.Match) is { } unresolved) return unresolved;
-        return RewardRouteEvaluation.Match(results.SelectMany(r => r.MatchedConditionIds).Distinct(StringComparer.Ordinal).ToArray(),
-            results.Select(r => r.MatchedBattleOrdinal).FirstOrDefault(o => o.HasValue),
-            results.SelectMany(r => r.EvidenceCodes).Where(c => !string.IsNullOrWhiteSpace(c.Value)).Distinct().ToArray());
-    }
-
-    private static RewardRouteEvaluation EvaluateLegacyRewardConditions(
-        IReadOnlyList<NormalCombatRewardSearchCondition> conditions,
-        NormalCombatRewardRoutePredictionResult route)
-    {
-        if (conditions.Count == 0)
-            return RewardRouteEvaluation.Match(Array.Empty<string>(), null, Array.Empty<EvidenceCode>());
-
-        var matchedIds = new List<string>();
-        var evidenceCodes = new List<EvidenceCode>();
-        int? representativeBattle = null;
-        string? unresolved = null;
-        foreach ((NormalCombatRewardSearchCondition condition, int index) in conditions.Select((item, index) => (item, index)))
-        {
-            NormalCombatRewardBattleResult[] battles = condition.BattleOrdinal == 0
-                ? route.Battles.Where(item => item.BattleOrdinal is >= 1 and <= 3).ToArray()
-                : route.Battles.Where(item => item.BattleOrdinal == condition.BattleOrdinal).ToArray();
-            if (battles.Length == 0)
-            {
-                unresolved ??= "RewardBattleMissing:" + condition.BattleOrdinal;
-                continue;
+                ids.Add(exclusion.Mode == CombatCardCollectionMode.AnyOffered ? "combat-card-any-offered" : "combat-card-exclusion");
+                var decisive = result.Evidence.FirstOrDefault();
+                representative ??= decisive?.Ordinal;
+                if (decisive is { Code: "CombatCardCollection.AnyOffered", RelatedKey: { } member, Ordinal: { } at })
+                    hits.Card(at, member, default);
+                evidence.AddRange(route.Battles.Where(b => b.BattleOrdinal >= 1 && b.BattleOrdinal <= exclusion.BattleCount)
+                    .OrderBy(b => b.BattleOrdinal).Select(b => b.EvidenceCode));
             }
+        }
+        CombatRewardAssignment cardAssignment = default, potionAssignment = default;
+        if (filter.CombatCardRewardSequence is { IsEmpty: false } cards &&
+            !Accept(cardAssignment = (window ??= CombatRewardWindow.From(route)).Cards(cards), cards.OrderMode,
+                "CombatCardRewardSequence", "combat-card-reward-"))
+            return RewardRouteEvaluation.NoMatch("CombatCardRewardSequenceRejected");
+        if (filter.CombatPotionRewardSequence is { IsEmpty: false } potions &&
+            !Accept(potionAssignment = (window ??= CombatRewardWindow.From(route)).Potions(potions), potions.OrderMode,
+                "CombatPotionRewardSequence", "combat-potion-reward-"))
+            return RewardRouteEvaluation.NoMatch("CombatPotionRewardSequenceRejected");
 
-            NormalCombatRewardBattleResult? matched = null;
-            bool unknownSeen = false;
-            foreach (NormalCombatRewardBattleResult battle in battles)
+        // Each independent contradiction rejects this opening, even if a
+        // different obligation could not be checked.
+        if (unresolved is not null) return RewardRouteEvaluation.Unknown(unresolved);
+        if (cardAssignment.Battles is { Length: > 0 })
+            hits.Cards(filter.CombatCardRewardSequence!, cardAssignment, window!);
+        if (potionAssignment.Battles is { Length: > 0 })
+            hits.Potions(filter.CombatPotionRewardSequence!, potionAssignment, window!);
+        return RewardRouteEvaluation.Match(ids, representative,
+            evidence.Where(c => !string.IsNullOrWhiteSpace(c.Value)).Distinct().ToArray(), hits.Finish());
+
+        bool Accept(CombatRewardAssignment assignment, CombatRewardSequenceOrderMode mode, string issue, string prefix)
+        {
+            if (assignment.Disposition == SearchDisposition.NoMatch) return false;
+            if (assignment.Disposition != SearchDisposition.Match) unresolved ??= issue + "NotReliablyEvaluated";
+            int index = 0;
+            foreach (int ordinal in assignment.Battles)
             {
-                BattleConditionEvaluation battleEvaluation = EvaluateBattleCondition(condition, battle);
-                if (battleEvaluation.Disposition == SearchDisposition.Match)
-                {
-                    matched = battle;
-                    break;
-                }
-                if (battleEvaluation.Disposition == SearchDisposition.Unknown)
-                    unknownSeen = true;
+                ids.Add(prefix + (mode == CombatRewardSequenceOrderMode.Ordered ? "slot-" + ordinal : "target-" + ++index));
+                Record(ordinal);
             }
-            if (matched is null)
-            {
-                if (!unknownSeen && (condition.BattleOrdinal != 0 || battles.Length == 3))
-                    return RewardRouteEvaluation.NoMatch("RewardConditionRejected:" + index);
-                unresolved ??= "RewardConditionNotReliablyEvaluated:" + index;
-                continue;
-            }
-            representativeBattle ??= matched.BattleOrdinal;
-            matchedIds.Add("normal-combat-reward-condition-" + index);
-            evidenceCodes.Add(matched.EvidenceCode);
-        }
-        return unresolved is null ? RewardRouteEvaluation.Match(matchedIds, representativeBattle, evidenceCodes)
-            : RewardRouteEvaluation.Unknown(unresolved);
-    }
-
-    private static RewardRouteEvaluation EvaluateCardRewardSequence(
-        CombatCardRewardSequenceSearchCondition sequence,
-        NormalCombatRewardRoutePredictionResult route)
-    {
-        NormalCombatRewardBattleResult[] battles = FirstBattles(route, sequence.Count);
-        BattleConditionEvaluation Evaluate(ModelKey target, NormalCombatRewardBattleResult battle) =>
-            EvaluateBattleCondition(
-                new NormalCombatRewardSearchCondition(
-                    battle.BattleOrdinal,
-                    new ModelKeySetFilter(new[] { target }, Array.Empty<ModelKey>(), Array.Empty<ModelKey>()),
-                    NormalCombatPotionRequirement.Any,
-                    ModelKeySetFilter.Empty,
-                    null,
-                    null),
-                battle);
-
-        if (sequence.OrderMode == CombatRewardSequenceOrderMode.Ordered)
-        {
-            var evidence = new List<EvidenceCode>();
-            bool unknown = false;
-            for (int slot = 0; slot < sequence.Count; slot++)
-            {
-                ModelKey? target = sequence.Slots[slot];
-                if (!target.HasValue) continue;
-                var battle = battles.FirstOrDefault(b => b.BattleOrdinal == slot + 1);
-                if (battle is null) { unknown = true; continue; }
-                BattleConditionEvaluation result = Evaluate(target.Value, battle);
-                if (result.Disposition == SearchDisposition.NoMatch)
-                    return RewardRouteEvaluation.NoMatch("CombatCardRewardSequenceRejected");
-                unknown |= result.Disposition == SearchDisposition.Unknown;
-                evidence.Add(battle.EvidenceCode);
-            }
-            if (unknown) return RewardRouteEvaluation.Unknown("CombatCardRewardSequenceNotReliablyEvaluated");
-            return RewardRouteEvaluation.Match(
-                Enumerable.Range(0, sequence.Count)
-                    .Where(index => sequence.Slots[index].HasValue)
-                    .Select(index => "combat-card-reward-slot-" + (index + 1))
-                    .ToArray(),
-                battles.FirstOrDefault()?.BattleOrdinal,
-                evidence);
-        }
-
-        ModelKey[] constraints = sequence.Slots.Where(key => key.HasValue).Select(key => key!.Value).ToArray();
-        if (!TryFindUnorderedAssignment(
-                constraints.Length,
-                sequence.Count,
-                (constraint, battle) => battle < battles.Length ? Evaluate(constraints[constraint], battles[battle])
-                    : BattleConditionEvaluation.Unknown("CombatCardRewardSequenceBattleMissing"),
-                out int[]? assignment,
-                out bool unknownPossible) || assignment is null)
-        {
-            return unknownPossible
-                ? RewardRouteEvaluation.Unknown("CombatCardRewardSequenceNotReliablyEvaluated")
-                : RewardRouteEvaluation.NoMatch("CombatCardRewardSequenceRejected");
-        }
-        return RewardRouteEvaluation.Match(
-            Enumerable.Range(0, constraints.Length).Select(index => "combat-card-reward-target-" + (index + 1)).ToArray(),
-            constraints.Length > 0 ? battles[assignment[0]].BattleOrdinal : battles.FirstOrDefault()?.BattleOrdinal,
-            assignment.Select(index => battles[index].EvidenceCode).ToArray());
-    }
-
-    private static RewardRouteEvaluation EvaluatePotionRewardSequence(
-        CombatPotionRewardSequenceSearchCondition sequence,
-        NormalCombatRewardRoutePredictionResult route)
-    {
-        NormalCombatRewardBattleResult[] battles = FirstBattles(route, sequence.Count);
-        BattleConditionEvaluation Evaluate(CombatPotionRewardSlotSearchCondition slot, NormalCombatRewardBattleResult battle)
-        {
-            if (slot.IsNeutral)
-                return BattleConditionEvaluation.Match();
-            NormalCombatPotionRequirement requirement = slot.Requirement == CombatPotionSlotRequirement.NoDrop
-                ? NormalCombatPotionRequirement.MustNotDrop
-                : NormalCombatPotionRequirement.MustDrop;
-            ModelKeySetFilter potionKeys = slot.Requirement == CombatPotionSlotRequirement.DropSpecific && slot.PotionKey.HasValue
-                ? new ModelKeySetFilter(new[] { slot.PotionKey.Value }, Array.Empty<ModelKey>(), Array.Empty<ModelKey>())
-                : ModelKeySetFilter.Empty;
-            return EvaluateBattleCondition(
-                new NormalCombatRewardSearchCondition(
-                    battle.BattleOrdinal,
-                    ModelKeySetFilter.Empty,
-                    requirement,
-                    potionKeys,
-                    null,
-                    null),
-                battle);
-        }
-
-        if (sequence.OrderMode == CombatRewardSequenceOrderMode.Ordered)
-        {
-            var evidence = new List<EvidenceCode>();
-            bool unknown = false;
-            for (int slotIndex = 0; slotIndex < sequence.Count; slotIndex++)
-            {
-                CombatPotionRewardSlotSearchCondition slot = sequence.Slots[slotIndex];
-                if (slot.IsNeutral) continue;
-                var battle = battles.FirstOrDefault(b => b.BattleOrdinal == slotIndex + 1);
-                if (battle is null) { unknown = true; continue; }
-                BattleConditionEvaluation result = Evaluate(slot, battle);
-                if (result.Disposition == SearchDisposition.NoMatch)
-                    return RewardRouteEvaluation.NoMatch("CombatPotionRewardSequenceRejected");
-                unknown |= result.Disposition == SearchDisposition.Unknown;
-                evidence.Add(battle.EvidenceCode);
-            }
-            if (unknown) return RewardRouteEvaluation.Unknown("CombatPotionRewardSequenceNotReliablyEvaluated");
-            return RewardRouteEvaluation.Match(
-                Enumerable.Range(0, sequence.Count)
-                    .Where(index => !sequence.Slots[index].IsNeutral)
-                    .Select(index => "combat-potion-reward-slot-" + (index + 1))
-                    .ToArray(),
-                battles.FirstOrDefault()?.BattleOrdinal,
-                evidence);
-        }
-
-        CombatPotionRewardSlotSearchCondition[] constraints = sequence.Slots.Where(slot => !slot.IsNeutral).ToArray();
-        if (!TryFindUnorderedAssignment(
-                constraints.Length,
-                sequence.Count,
-                (constraint, battle) => battle < battles.Length ? Evaluate(constraints[constraint], battles[battle])
-                    : BattleConditionEvaluation.Unknown("CombatPotionRewardSequenceBattleMissing"),
-                out int[]? assignment,
-                out bool unknownPossible) || assignment is null)
-        {
-            return unknownPossible
-                ? RewardRouteEvaluation.Unknown("CombatPotionRewardSequenceNotReliablyEvaluated")
-                : RewardRouteEvaluation.NoMatch("CombatPotionRewardSequenceRejected");
-        }
-        return RewardRouteEvaluation.Match(
-            Enumerable.Range(0, constraints.Length).Select(index => "combat-potion-reward-target-" + (index + 1)).ToArray(),
-            constraints.Length > 0 ? battles[assignment[0]].BattleOrdinal : battles.FirstOrDefault()?.BattleOrdinal,
-            assignment.Select(index => battles[index].EvidenceCode).ToArray());
-    }
-
-    private static bool TryFindUnorderedAssignment(
-        int constraintCount,
-        int battleCount,
-        Func<int, int, BattleConditionEvaluation> evaluate,
-        out int[]? assignment,
-        out bool unknownPossible)
-    {
-        assignment = null;
-        unknownPossible = false;
-        if (constraintCount == 0)
-        {
-            assignment = Array.Empty<int>();
             return true;
         }
-        if (constraintCount > battleCount) return false;
 
-        var chosen = new int[constraintCount];
-        var used = new bool[battleCount];
-        int[]? foundAssignment = null;
-        bool unknown = false;
-        bool Search(int constraint, bool allowUnknown)
+        void Record(int ordinal)
         {
-            if (constraint == constraintCount)
-            {
-                foundAssignment = chosen.ToArray();
-                return true;
-            }
-            for (int battle = 0; battle < battleCount; battle++)
-            {
-                if (used[battle]) continue;
-                BattleConditionEvaluation result = evaluate(constraint, battle);
-                if (result.Disposition == SearchDisposition.NoMatch) continue;
-                if (result.Disposition == SearchDisposition.Unknown)
-                {
-                    unknown = true;
-                    if (!allowUnknown) continue;
-                }
-                used[battle] = true;
-                chosen[constraint] = battle;
-                if (Search(constraint + 1, allowUnknown)) return true;
-                used[battle] = false;
-            }
-            return false;
+            representative ??= ordinal;
+            evidence.Add(route.Battles.First(b => b.BattleOrdinal == ordinal).EvidenceCode);
         }
-        bool matched = Search(0, false);
-        if (matched) assignment = foundAssignment;
-        else if (unknown) unknownPossible = Search(0, true);
-        return matched;
-    }
-
-    private static NormalCombatRewardBattleResult[] FirstBattles(
-        NormalCombatRewardRoutePredictionResult route,
-        int count) =>
-        route.Battles
-            .Where(item => item.BattleOrdinal >= 1 && item.BattleOrdinal <= count)
-            .OrderBy(item => item.BattleOrdinal)
-            .Take(count)
-            .ToArray();
-
-    private static int[]? FindSequencePermutation(
-        int count,
-        CombatRewardSequenceOrderMode orderMode,
-        Func<int, int, BattleConditionEvaluation> evaluate,
-        out bool unknownPossible)
-    {
-        unknownPossible = false;
-        IEnumerable<int[]> permutations = orderMode == CombatRewardSequenceOrderMode.Ordered
-            ? new[] { Enumerable.Range(0, count).ToArray() }
-            : EnumerateRewardPermutations(count);
-
-        foreach (int[] permutation in permutations)
-        {
-            bool anyUnknown = false;
-            bool rejected = false;
-            for (int slot = 0; slot < count; slot++)
-            {
-                BattleConditionEvaluation result = evaluate(slot, permutation[slot]);
-                if (result.Disposition == SearchDisposition.NoMatch)
-                {
-                    rejected = true;
-                    break;
-                }
-                if (result.Disposition == SearchDisposition.Unknown)
-                    anyUnknown = true;
-            }
-            if (!rejected && !anyUnknown)
-                return permutation;
-            if (!rejected && anyUnknown)
-                unknownPossible = true;
-        }
-        return null;
-    }
-
-    private static IEnumerable<int[]> EnumerateRewardPermutations(int count)
-    {
-        if (count <= 1)
-        {
-            yield return new[] { 0 };
-            yield break;
-        }
-        if (count == 2)
-        {
-            yield return new[] { 0, 1 };
-            yield return new[] { 1, 0 };
-            yield break;
-        }
-        yield return new[] { 0, 1, 2 };
-        yield return new[] { 0, 2, 1 };
-        yield return new[] { 1, 0, 2 };
-        yield return new[] { 1, 2, 0 };
-        yield return new[] { 2, 0, 1 };
-        yield return new[] { 2, 1, 0 };
-    }
-
-    private static BattleConditionEvaluation EvaluateBattleCondition(
-        NormalCombatRewardSearchCondition condition,
-        NormalCombatRewardBattleResult battle)
-    {
-        if (battle.Precision is PredictionPrecision.Unknown or PredictionPrecision.Unsupported)
-        {
-            return BattleConditionEvaluation.Unknown("BattlePrecisionUnknown");
-        }
-        string? unresolved = null;
-        if (!condition.Cards.IsEmpty)
-        {
-            var cards = battle.CardRewards.Count > 0
-                ? battle.CardRewards.SelectMany(reward => reward.Cards) : battle.Cards;
-            var known = new HashSet<ModelKey>(ModelKeyComparer.Instance);
-            bool complete = battle.CardRewardsComplete;
-            foreach (var card in cards)
-            {
-                if (card.Precision is PredictionPrecision.Unknown or PredictionPrecision.Unsupported || !card.CardKey.IsValid)
-                    complete = false;
-                else
-                    known.Add(card.CardKey);
-            }
-            if (condition.Cards.Ban.Any(known.Contains))
-                return BattleConditionEvaluation.NoMatch("RewardCardsRejected");
-            bool requiredPresent = condition.Cards.All.All(known.Contains) &&
-                (condition.Cards.Any.Count == 0 || condition.Cards.Any.Any(known.Contains));
-            if (complete && !requiredPresent)
-                return BattleConditionEvaluation.NoMatch("RewardCardsRejected");
-            if (!requiredPresent || !complete && condition.Cards.Ban.Count > 0)
-                unresolved = "RewardCardIdentityUnknown";
-        }
-
-        if (condition.PotionRequirement == NormalCombatPotionRequirement.MustDrop && !battle.Potion.Generated)
-        {
-            return BattleConditionEvaluation.NoMatch("PotionDropRequired");
-        }
-        if (condition.PotionRequirement == NormalCombatPotionRequirement.MustNotDrop && battle.Potion.Generated)
-        {
-            return BattleConditionEvaluation.NoMatch("PotionDropBanned");
-        }
-        if (!condition.Potions.IsEmpty)
-        {
-            if (!battle.Potion.Generated)
-            {
-                return BattleConditionEvaluation.NoMatch("PotionIdentityRequiresDrop");
-            }
-            if (battle.Potion.Precision is PredictionPrecision.Unknown or PredictionPrecision.Unsupported ||
-                !battle.Potion.PotionKey.HasValue)
-            {
-                unresolved ??= "PotionIdentityUnknown";
-            }
-            else if (!QueryKeySetPredicate.MatchesKeySet(new[] { battle.Potion.PotionKey.Value }, condition.Potions))
-            {
-                return BattleConditionEvaluation.NoMatch("PotionIdentityRejected");
-            }
-        }
-
-        if (condition.MinimumGold.HasValue || condition.MaximumGold.HasValue)
-        {
-            if (!battle.Gold.HasValue || battle.GoldStatus != NormalCombatGoldProjectionStatus.ConditionalDefaultMonsterFullKill)
-            {
-                return BattleConditionEvaluation.Unknown(unresolved ?? "GoldNotAvailableUnderSupportedBaseline");
-            }
-            int supportedGold = battle.GoldRewards.Count > 0
-                ? battle.GoldRewards.Sum(entry => entry.Amount)
-                : battle.Gold.Value;
-            if (condition.MinimumGold.HasValue && supportedGold < condition.MinimumGold.Value)
-            {
-                return BattleConditionEvaluation.NoMatch("GoldBelowMinimum");
-            }
-            if (condition.MaximumGold.HasValue && supportedGold > condition.MaximumGold.Value)
-            {
-                return BattleConditionEvaluation.NoMatch("GoldAboveMaximum");
-            }
-        }
-        return unresolved is null ? BattleConditionEvaluation.Match() : BattleConditionEvaluation.Unknown(unresolved);
     }
 
     private static SearchQueryEvaluation ValidateDomain(SeedDomainEvaluationStatus? status, string? issue, string domain)
@@ -2031,11 +1788,13 @@ public static partial class ProductionQueryValidator
         }
 
         PredictedEffectGroup[] groups = FilterGroupsForScope(source.Groups, condition.Scope).ToArray();
+        bool hasComparableOutput = RelevantEffects(groups, condition).Any();
+        if (source.Precision == PredictionPrecision.Partial && !hasComparableOutput)
+            return StructuredNeowConditionEvaluation.Unknown("StructuredEffectOutputIncomplete");
         if (groups.Length == 0)
         {
             return StructuredNeowConditionEvaluation.NoMatch("StructuredEffectGroupMissing");
         }
-        bool hasComparableOutput = RelevantEffects(groups, condition).Any();
         bool capabilityOnly = groups
             .SelectMany(group => group.OrderedItems)
             .Any(effect => effect.IsProductRelevant && effect.Kind == PredictedEffectKind.DescriptionOnly);
@@ -2496,18 +2255,14 @@ public static partial class ProductionQueryValidator
         IReadOnlyList<EvidenceCode> EvidenceCodes,
         string FailureCode)
     {
-        public static RewardRouteEvaluation Match(IReadOnlyList<string> ids, int? ordinal, IReadOnlyList<EvidenceCode> evidence) =>
-            new(SearchDisposition.Match, ids, ordinal, evidence, string.Empty);
+        internal CombatRewardHit[]? Hits { get; init; }
+
+        public static RewardRouteEvaluation Match(IReadOnlyList<string> ids, int? ordinal, IReadOnlyList<EvidenceCode> evidence,
+            CombatRewardHit[]? hits) => new(SearchDisposition.Match, ids, ordinal, evidence, string.Empty) { Hits = hits };
         public static RewardRouteEvaluation NoMatch(string code) =>
             new(SearchDisposition.NoMatch, Array.Empty<string>(), null, Array.Empty<EvidenceCode>(), code);
         public static RewardRouteEvaluation Unknown(string code) =>
             new(SearchDisposition.Unknown, Array.Empty<string>(), null, Array.Empty<EvidenceCode>(), code);
     }
 
-    private sealed record BattleConditionEvaluation(SearchDisposition Disposition, string FailureCode)
-    {
-        public static BattleConditionEvaluation Match() => new(SearchDisposition.Match, string.Empty);
-        public static BattleConditionEvaluation NoMatch(string code) => new(SearchDisposition.NoMatch, code);
-        public static BattleConditionEvaluation Unknown(string code) => new(SearchDisposition.Unknown, code);
-    }
 }

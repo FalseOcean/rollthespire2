@@ -9,16 +9,75 @@ namespace RolltheSpire2.Ui.Pages.Search;
 
 internal sealed partial class QueryWorkbenchFrame
 {
-    // Preserve hand-edited lobby settings within the current opening. Disk drafts omit transient lobby state.
-    private readonly Dictionary<SeedSearchEnvironment, WorkbenchSearchDraft> _environmentDrafts = [];
+    // A stored query represents one active roster. In memory the two modes
+    // and even temporarily absent seats belong to the same environment.
+    private readonly Dictionary<SeedSearchEnvironment, Action> _parkedEditors = [];
+    private WorkbenchSearchDraft? _firstActive, _firstOther;
 
     internal void SaveEnvironmentDraft(SeedSearchEnvironment previous)
     {
-        if (!_restored || _loadFailed || previous == SeedSearchEnvironment.Ordinary &&
-            !RolltheSpire2.Infrastructure.Snapshots.OrdinarySearchData.TryGet(_runtime.Detection.NormalizedVersion, out _)) return;
-        var draft = CaptureDraft().WithoutCapturedAuthority() with { Environment = previous };
-        _persistence.SaveWorkbench(draft);
-        _environmentDrafts[previous] = draft;
+        _firstActive = _firstOther = null;
+        if (!_restored || _loadFailed || OrdinarySearchUnavailable) return;
+        try
+        {
+            _firstActive = CaptureInputs(editorOnly: true).WithoutCapturedAuthority() with { Environment = previous };
+            _persistence.SaveWorkbench(_firstActive);
+        }
+        catch (Exception error) { AuxiliaryFailure(error, "DraftSave"); }
+        if (_parkedEditors.Count > 0 || !_multiplayer && !_partyConfigured) return;
+
+        // Only the first visit can inherit compatible inputs. Read the inactive
+        // mode while still bound to the original catalogs and local profile.
+        var current = (_multiplayer, _seat);
+        try
+        {
+            _multiplayer = !_multiplayer;
+            _seat = 0;
+            if (RefreshEditorContexts(false))
+                _firstOther = CaptureInputs(editorOnly: true).WithoutCapturedAuthority() with { Environment = previous };
+        }
+        catch (Exception error) { AuxiliaryFailure(error, "DraftCapture"); }
+        finally { (_multiplayer, _seat) = current; }
+    }
+
+    private Action ParkEditors()
+    {
+        DiscardClearUndo();
+        var solo = _soloDrafts.Park();
+        var party = _partyDrafts.Park();
+        var maps = _actInformationEditor.ParkMaps();
+        var ancients = _ancientEditor.ParkSharedAncients();
+        var events = _eventEditor.ParkSharedEvents();
+        var chests = _relicEditor.ParkChests();
+        var mode = (_multiplayer, _seat, _soloCharacter, _soloAscension, _partyAscension, _partyConfigured);
+        var roster = _seatCharacters.ToArray();
+        var unlocks = _lobbyUnlocks.ToArray();
+        var sources = _partyUnlockSources.ToArray();
+        var config = (_soloCustomRun, _partyCustomRun, _soloLobbyUnlocks, _readLobby);
+        var special = (_fishingRodDrawResearch, _fishingRodDrawRequirements, _manualFamilyOrder);
+        var binding = _lobbyBinding;
+        _multiplayer = _partyConfigured = false;
+        _seat = 0;
+        _soloCharacter = NewSeatCharacter();
+        _soloAscension = _partyAscension = 10;
+        Array.Fill(_seatCharacters, _soloCharacter);
+        _soloCustomRun = _partyCustomRun = null;
+        _soloLobbyUnlocks = null;
+        _readLobby = null;
+        _manualFamilyOrder = null;
+        _fishingRodDrawResearch = false;
+        _fishingRodDrawRequirements = null;
+        return () =>
+        {
+            solo(); party(); maps(); ancients(); events(); chests();
+            (_multiplayer, _seat, _soloCharacter, _soloAscension, _partyAscension, _partyConfigured) = mode;
+            roster.CopyTo(_seatCharacters, 0);
+            unlocks.CopyTo(_lobbyUnlocks, 0);
+            sources.CopyTo(_partyUnlockSources, 0);
+            if (binding == _lobbyBinding)
+                (_soloCustomRun, _partyCustomRun, _soloLobbyUnlocks, _readLobby) = config;
+            (_fishingRodDrawResearch, _fishingRodDrawRequirements, _manualFamilyOrder) = special;
+        };
     }
 
     internal void RestoreEnvironmentDraft(SeedSearchEnvironment selected)
@@ -32,13 +91,19 @@ internal sealed partial class QueryWorkbenchFrame
         _persistence.EnsureEnvironment(SearchEnvironmentSignatureBuilder.Capture(_runtime, selected));
         try
         {
-            if (!_environmentDrafts.TryGetValue(selected, out var draft))
+            if (_parkedEditors.Remove(selected, out var restore))
             {
-                var saved = _persistence.LoadWorkbench(selected);
-                if (saved is not null) draft = PrepareSavedEditorParty(saved);
-                else draft = InitialEnvironmentDraft(selected);
+                restore();
+                _checkEditedPreview = true;
+                return;
             }
-            RestoreDraft(draft with { Environment = selected }, render: false);
+            var saved = _persistence.LoadWorkbench(selected);
+            var active = saved is null ? InitialEnvironmentDraft(selected, _firstActive) : PrepareSavedEditorParty(saved);
+            var other = new[] { _firstActive, _firstOther }.FirstOrDefault(d =>
+                d is not null && (d.Players.Count > 0) != (active.Players.Count > 0));
+            if (other is not null && TransferableDraft(selected, other) is { } secondary)
+                RestoreDraft(secondary, render: false);
+            RestoreDraft(active with { Environment = selected }, render: false);
         }
         catch (Exception error)
         {
@@ -49,17 +114,20 @@ internal sealed partial class QueryWorkbenchFrame
         }
     }
 
-    private WorkbenchSearchDraft InitialEnvironmentDraft(SeedSearchEnvironment selected)
+    private WorkbenchSearchDraft? TransferableDraft(SeedSearchEnvironment selected, WorkbenchSearchDraft? previous)
     {
-        var other = selected == SeedSearchEnvironment.Ordinary ? SeedSearchEnvironment.Compatible : SeedSearchEnvironment.Ordinary;
-        if (_environmentDrafts.TryGetValue(other, out var previous) && previous.Query.CustomRun is not { ChangesRules: true })
+        if (previous is not null && previous.Query.CustomRun is not { ChangesRules: true })
         {
             var catalogs = SeedSearchEnvironmentInputs.Catalogs(selected, _runtime);
             var resolution = SearchPresetCompatibilityResolver.Resolve(previous.ToPresetIntent(), catalogs.Content, catalogs.Encounters);
             if (resolution is { CanLoad: true, Draft: { } intent })
                 return BindPresetEnvironment(intent with { UseFullUnlocks = selected == SeedSearchEnvironment.Ordinary }, selected);
         }
-        return new WorkbenchSearchDraft(BaseGameModelKeys.Characters.Ironclad, _soloAscension, SearchQuery.Empty,
-            AncientOptionConditionProfile.BroadDefault) { Environment = selected, UseFullUnlocks = selected == SeedSearchEnvironment.Ordinary };
+        return null;
     }
+
+    private WorkbenchSearchDraft InitialEnvironmentDraft(SeedSearchEnvironment selected, WorkbenchSearchDraft? previous) =>
+        TransferableDraft(selected, previous) ??
+        new WorkbenchSearchDraft(NewSeatCharacter(), _soloAscension, SearchQuery.Empty,
+            AncientOptionConditionProfile.BroadDefault) { Environment = selected, UseFullUnlocks = selected == SeedSearchEnvironment.Ordinary };
 }

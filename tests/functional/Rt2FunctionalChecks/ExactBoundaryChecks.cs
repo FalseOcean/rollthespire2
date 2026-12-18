@@ -1037,6 +1037,17 @@ internal static class ExactBoundaryChecks
         check(partialRelics.Lanes.Single(l=>l.Kind==RelicSequenceKind.Shop) is {Precision:PredictionPrecision.Unknown,Entries.Count:0,
             IssueCode:"MissingModernRelicShopEligibilityAuthority"},"Unknown Shop lane keeps its concrete missing prerequisite");
 
+        var bagEffects = context.Authority.EffectAuthority! with { OrderedRelicBag = [], RelicBagExact = true };
+        var firstOwner = context.Authority.WithEffectAuthority(bagEffects);
+        var revisedOwner = firstOwner.WithWorldAuthority(null).WithEffectAuthority(bagEffects with { SnapshotFingerprint = "revised" });
+        var firstFoundation = SearchAuthorityProjector.PreserveSeedIndependentEffectFoundation(firstOwner);
+        var revisedFoundation = SearchAuthorityProjector.PreserveSeedIndependentEffectFoundation(revisedOwner);
+        check(firstFoundation.WorldAuthority == firstOwner.WorldAuthority && revisedFoundation.WorldAuthority is null &&
+            firstFoundation.EffectAuthority is { OrderedRelicBag: null, RelicBagExact: false } &&
+            revisedFoundation.EffectAuthority is { OrderedRelicBag: null, RelicBagExact: false } &&
+            firstFoundation.EffectAuthority.SnapshotFingerprint != revisedFoundation.EffectAuthority.SnapshotFingerprint &&
+            firstOwner.EffectAuthority!.RelicBagExact,
+            "Clearing a captured bag preserves each actual owner's world, evidence and original bag");
         var missingSnapshots=context.Authority.WithEffectAuthority(null).WithWorldAuthority(null);
         var missingPlan=sourcePlan with {CompiledSearch=sourcePlan.CompiledSearch with {Context=sourcePlan.CompiledSearch.Context with {Authority=missingSnapshots}}};
         check(SearchAuthorityProjector.TryProjectForRootHash(missingPlan,input.RootHash,input.CanonicalSeed,out var preservedMissing,out _,out _) &&
@@ -1099,9 +1110,13 @@ internal static class ExactBoundaryChecks
         };
         var residualResult=ProductionExactSearchEvaluator.Evaluate(Compile(residualQuery),
             TrustedRootHashInput.FromCanonicalSeed(Beta111Profile.Instance,"0000000001FA"));
-        check(residualResult.Evaluation.Disposition==SearchDisposition.Unknown && residualResult.Evaluation.FailureCode==
-            "TransformationAggregate.NeowDependentRelicContinuationNotSupported" && residualResult.Evaluation.Witnesses.Count==0,
-            "Unsupported T/R continuation stays authored and unresolved without checking an unrelated initial bag");
+        var bound=Compile(residualQuery with { OpeningRoute=new(BaseGameModelKeys.Relics.NeowsBones),
+            OpeningRouteRelicRequirement=new(BaseGameModelKeys.Relics.NeowsBones,
+                [BaseGameModelKeys.Relics.LeafyPoultice, BaseGameModelKeys.Relics.NewLeaf]) });
+        check(residualResult.Evaluation.Disposition is SearchDisposition.Match or SearchDisposition.NoMatch &&
+            residualResult.Evaluation.Disposition==ProductionExactSearchEvaluator.Evaluate(bound,
+                TrustedRootHashInput.FromCanonicalSeed(Beta111Profile.Instance,"0000000001FA")).Evaluation.Disposition,
+            "The pair named by the transform alone must resolve the same relic bag");
 
         // Keep real World facts and one real N predicate; change only the observed
         // Neow domain to incomplete. No route-specific negations are combined.

@@ -26,21 +26,17 @@ internal sealed partial class PredictorMiniCard : PanelContainer
     public const float MaximumResponsiveWidth = 156f;
 
     private readonly IGameIconResolver _icons;
-    private readonly AnchoredTooltipHost _tooltipHost;
     private readonly Label _title;
     private readonly Control _artHost;
     private readonly TextureRect _artwork;
     private readonly Label _missing;
-    private GameContentDisplayViewModel? _card;
 
     public PredictorMiniCard(
         IGameIconResolver icons,
-        AnchoredTooltipHost tooltipHost,
         float width = DefaultWidth,
         float artworkHeight = DefaultArtworkHeight)
     {
         _icons = icons ?? throw new ArgumentNullException(nameof(icons));
-        _tooltipHost = tooltipHost ?? throw new ArgumentNullException(nameof(tooltipHost));
 
         CustomMinimumSize = new Vector2(width, 0f);
         SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
@@ -92,17 +88,7 @@ internal sealed partial class PredictorMiniCard : PanelContainer
         column.AddChild(_artHost);
         AddChild(column);
 
-        MouseEntered += () =>
-        {
-            if (_card is { } card)
-            {
-                _tooltipHost.ShowCardFor(this, card.ModelKey, card.DisplayName);
-            }
-        };
-        MouseExited += () => _tooltipHost.Dismiss(this);
-        TreeExiting += () => _tooltipHost.Dismiss(this);
     }
-
 
     public void SetResponsiveWidth(float requestedWidth)
     {
@@ -113,12 +99,13 @@ internal sealed partial class PredictorMiniCard : PanelContainer
 
     public void Bind(GameContentDisplayViewModel card, string visibleTitle, string missingIconText)
     {
-        _card = card ?? throw new ArgumentNullException(nameof(card));
+        ArgumentNullException.ThrowIfNull(card);
         _title.Text = visibleTitle;
         IconDescriptor descriptor = _icons.Resolve(card.ModelKey, GameContentKind.Card, IconVariant.CardPickerLarge);
         _artwork.Texture = descriptor.Texture;
         _artwork.Visible = !descriptor.IsMissing && descriptor.Texture is not null;
         _missing.Visible = !_artwork.Visible;
-        _missing.TooltipText = descriptor.IsMissing ? missingIconText : string.Empty;
+        UiTooltip.BindItem(this, card.ModelKey, GameContentKind.Card, card.DisplayName,
+            descriptor.IsMissing ? missingIconText : string.Empty);
     }
 }

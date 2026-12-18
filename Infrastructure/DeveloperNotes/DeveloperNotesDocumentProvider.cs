@@ -1,3 +1,4 @@
+using RolltheSpire2.Presentation.Localization;
 using System.Reflection;
 using System.Text.Json;
 using RolltheSpire2.Presentation.DeveloperNotes;
@@ -37,7 +38,7 @@ public sealed class DeveloperNotesDocumentProvider
     {
         string requested = string.IsNullOrWhiteSpace(locale) ? EnglishLocale : locale.Trim();
         string preferred = ResolveBundledLocale(requested);
-        bool localeFallback = !IsEnglishLocale(requested) && !IsChineseLocale(requested);
+        bool localeFallback = UiLanguages.Find(requested) is null;
 
         DeveloperNotesDocument? preferredDocument = null;
         string preferredIssue = string.Empty;
@@ -74,15 +75,7 @@ public sealed class DeveloperNotesDocumentProvider
     }
 
     public static string ResolveBundledLocale(string locale) =>
-        IsChineseLocale(locale) ? ChineseLocale : EnglishLocale;
-
-    private static bool IsChineseLocale(string locale) =>
-        string.Equals(locale, "zh", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(locale, ChineseLocale, StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsEnglishLocale(string locale) =>
-        string.Equals(locale, "en", StringComparison.OrdinalIgnoreCase) ||
-        string.Equals(locale, EnglishLocale, StringComparison.OrdinalIgnoreCase);
+        UiLanguages.Find(locale)?.Locale ?? EnglishLocale;
 
     private bool TryLoadValidated(
         string locale,
@@ -171,12 +164,7 @@ public sealed class DeveloperNotesDocumentProvider
             {
                 return null;
             }
-            string? language = documentKey[(localeSeparator + 1)..] switch
-            {
-                ChineseLocale => "zh",
-                EnglishLocale => "en",
-                _ => null
-            };
+            string? language = UiLanguages.Find(documentKey[(localeSeparator + 1)..])?.Code;
             if (language is null)
             {
                 return null;

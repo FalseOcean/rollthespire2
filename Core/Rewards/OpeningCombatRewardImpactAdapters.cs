@@ -78,6 +78,10 @@ public static class OpeningCombatRewardImpactAdapterRegistry
 {
     public const string RegistryVersion = "opening-relic-reward-impact-adapters-batch-b-v1";
 
+    private static readonly IReadOnlyDictionary<RuntimeProfileId, string> NeutralImpactFingerprints =
+        Enum.GetValues<RuntimeProfileId>().Distinct().ToDictionary(profile => profile,
+            profile => FingerprintImpactStates(profile, string.Empty));
+
     private static readonly IReadOnlyDictionary<string, Func<RuntimeProfileId, OpeningCombatRewardImpactAdapterDescriptor>> RelicAdapters =
         new Dictionary<string, Func<RuntimeProfileId, OpeningCombatRewardImpactAdapterDescriptor>>(StringComparer.Ordinal)
         {
@@ -197,6 +201,9 @@ public static class OpeningCombatRewardImpactAdapterRegistry
         IEnumerable<RewardImpactSourceKey> sources)
     {
         ArgumentNullException.ThrowIfNull(sources);
+        if (sources is RewardImpactSourceKey[] { Length: 0 } &&
+            NeutralImpactFingerprints.TryGetValue(profileId, out var neutral))
+            return neutral;
         string[] states = sources
             .Where(source => source.IsValid)
             .Distinct()
@@ -205,12 +212,15 @@ public static class OpeningCombatRewardImpactAdapterRegistry
                 ? descriptor.StateFingerprint
                 : $"unsupported:{source.Serialized}")
             .ToArray();
-        return FingerprintParts(
+        return FingerprintImpactStates(profileId, string.Join("|", states));
+    }
+
+    private static string FingerprintImpactStates(RuntimeProfileId profileId, string orderedStates) =>
+        FingerprintParts(
             "opening-combat-reward-impact-fingerprint-v2",
             profileId.ToString(),
             RegistryVersion,
-            string.Join("|", states));
-    }
+            orderedStates);
 
     internal static string FingerprintParts(params string[] values)
     {

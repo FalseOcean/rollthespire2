@@ -46,11 +46,14 @@ internal static class UnknownSequenceUiChecks
             // host does not run an engine frame while a test is executing.
             PrepareMaps(page);
             T Find<T>(string name) where T : Godot.Node => page.FindChild(name, true, false) as T ?? throw new Exception(name);
-            Find<Godot.Button>("OverviewTab").EmitSignal(Godot.BaseButton.SignalName.Pressed);
+            Find<Godot.Button>("UnknownSequenceToggle").EmitSignal(Godot.BaseButton.SignalName.Pressed);
             CheckButton Juzu() => Find<CheckButton>("UnknownJuzuToggle");
             Require(Juzu().IsVisibleInTree() && !Juzu().ButtonPressed && Juzu().Text == "假定持有佛珠手链",
                 "offline bracelet starts off and is labeled as an assumption");
-            Require(Find<Godot.ScrollContainer>("PredictorMainScroll").VerticalScrollMode == Godot.ScrollContainer.ScrollMode.ShowAlways, "persistent center scrollbar");
+            var report = Find<Godot.ScrollContainer>("PredictorMainScroll");
+            Require(report.VerticalScrollMode == Godot.ScrollContainer.ScrollMode.Reserve &&
+                report.HorizontalScrollMode == Godot.ScrollContainer.ScrollMode.Auto,
+                "reserve the vertical gutter and keep wide content inside the report");
             var localize = JsonUiTextProvider.CreatePredictorUi13("zh");
             var marks = new HashSet<int>();
             string[] Verify(bool juzu = false)
@@ -106,9 +109,19 @@ internal static class UnknownSequenceUiChecks
             Require(page.FindChild("Unknown1_1", true, false) is null, "zero visits");
             Verify();
             var card = Find<Godot.Control>("UnknownSequenceCard").GetParent();
-            Require(card.GetIndex() == card.GetParent().GetChildCount() - 1, "question marks at the bottom");
+            Require(card.GetIndex() < Find<Control>("EventSection").GetParent().GetIndex(),
+                "question marks precede the independent candidate queue");
+            Find<Button>("UnknownSequenceToggle").EmitSignal(BaseButton.SignalName.Pressed);
+            Require(Find<Control>("UnknownAct1").IsVisibleInTree() && page.FindChild("UnknownAct2", true, false) is null,
+                "Act 1 keeps just its own room strip when details close");
+            Require(page.FindChild("UnknownCount1", true, false) is null && Find<Button>("Unknown1_1").IsVisibleInTree(),
+                "first Act glance follows the map even when zero visits were used for a later Act");
             var tabs = Find<Godot.HBoxContainer>("PredictorPages");
             tabs.GetChild<Godot.Button>(1).EmitSignal(Godot.BaseButton.SignalName.Pressed);
+            Require(Find<Control>("UnknownAct1").IsVisibleInTree() && Find<Control>("UnknownAct2").IsVisibleInTree() &&
+                page.FindChild("UnknownAct3", true, false) is null, "Act 2 retains the first Act premise without a third row");
+            Require(Find<OptionButton>("UnknownCount1").Selected == 1 && page.FindChild("Unknown1_1", true, false) is null,
+                "Act 2 remembers the zero-visit premise");
             var toggle = Find<Godot.CheckButton>("SpoilsMapToggle");
             toggle.ButtonPressed = true;
             Require(Find<Godot.CheckButton>("SpoilsMapToggle").ButtonPressed, "Act 2 Spoils preview toggled");
@@ -128,7 +141,7 @@ internal static class UnknownSequenceUiChecks
             controller.AnalyzeCurrentDraft();
             ShowUnknownSequence(page);
             Require(page.LastFacts!.CanonicalSeed == seed && !Juzu().ButtonPressed, "a new seed clears the old offline assumption");
-            Console.WriteLine("UNKNOWN_SERIES_UI_PASS rows=3 toggle=on/off priorActCount=0 scrollbar=always-visible");
+            Console.WriteLine("UNKNOWN_SERIES_UI_PASS rows=3 toggle=on/off priorActCount=0 scrollbar=reserved");
         }
         finally { page.Free(); tooltip.Free(); }
         return 0;
@@ -149,8 +162,9 @@ internal static class UnknownSequenceUiChecks
     {
         PrepareMaps(page);
         ((HBoxContainer)page.FindChild("PredictorPages", true, false)).GetChild<Button>(0).EmitSignal(BaseButton.SignalName.Pressed);
-        ((Button)page.FindChild("OverviewTab", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
         typeof(AnalysisPage).GetMethod("RenderWorkbench", Private)!.Invoke(page, null);
+        if (!((Control)page.FindChild("UnknownJuzuToggle", true, false)).IsVisibleInTree())
+            ((Button)page.FindChild("UnknownSequenceToggle", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
     }
 
     private static void CheckJuzu(AnalysisPage page, AnalysisPageController controller, SearchWorkspace workspace,
@@ -161,7 +175,7 @@ internal static class UnknownSequenceUiChecks
         foreach (int count in new[] { 1, 2 })
         {
             var players = Enumerable.Range(1, count).Select(i => Player.CreateForNewRun<Ironclad>(UnlockState.all, (ulong)i)).ToArray();
-            var run = RunState.CreateForTest(players, seed: seed);
+            var run = NativeGameFixture.CreateRun(players, seed);
             run.AppendToMapPointHistory(MegaCrit.Sts2.Core.Map.MapPointType.Unknown, RoomType.Treasure, null);
             // Make the next ordinary roll a guaranteed Monster unless the bracelet excludes it.
             run.Rng.UnknownMapPoint.NextFloat();

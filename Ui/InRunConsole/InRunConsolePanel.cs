@@ -29,7 +29,7 @@ internal sealed partial class InRunConsolePanel : Panel
     private readonly IGameIconResolver _icons = new ReflectionGameIconResolver("inrun-console");
     private IGameContentNameResolver _names = null!;
     private IUiTextProvider _uiText = null!;
-    private bool _zh;
+    private bool _compact;
     private int _tab, _page;
     private bool _contentOpen;
     private Panel _rail = null!, _content = null!;
@@ -85,7 +85,7 @@ internal sealed partial class InRunConsolePanel : Panel
         AddThemeStyleboxOverride("panel", new StyleBoxEmpty());
         string language = UiLanguagePreferences.LanguageCode;
         _uiText = JsonUiTextProvider.CreateUi13(language);
-        _zh = language == "zh";
+        _compact = UiLanguages.Compact(language);
         _names = RuntimeGameContentNameResolver.Create(language);
         _characterIcons = new NativeCharacterPoolIconProvider(_icons);
         _categoryIcons = new SearchCategoryTabIconProvider(_icons);

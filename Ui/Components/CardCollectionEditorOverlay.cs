@@ -10,6 +10,7 @@ using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Theme;
+using RolltheSpire2.Ui.Tooltips;
 
 namespace RolltheSpire2.Ui.Components;
 
@@ -46,7 +47,8 @@ internal sealed partial class CardCollectionEditorOverlay : Control
     private IGameContentNameResolver _names = null!;
     private IGameIconResolver _icons = null!;
     private Control? _previousFocus;
-    private bool _zh, _opening, _refreshing, _revealSelected;
+    private IUiTextProvider _labels = JsonUiTextProvider.CreateUi13("en");
+    private bool _opening, _refreshing, _revealSelected;
     private string? _id;
     private string[] _poolValues = [], _rarities = [], _types = [];
     private int _poolSelection, _raritySelection, _typeSelection;
@@ -107,12 +109,15 @@ internal sealed partial class CardCollectionEditorOverlay : Control
     public event Action<string?, string, IReadOnlyList<ModelKey>>? SaveRequested;
     public event Action? Cancelled;
     public bool IsOpen => Visible;
-    public override void _Ready() => ResizePanel();
+    public override void _EnterTree()
+    {
+        GetViewport().SizeChanged += ResizePanel;
+        ResizePanel();
+    }
+    public override void _ExitTree() => GetViewport().SizeChanged -= ResizePanel;
     public override void _Process(double delta)
     {
-        if (!Visible) return;
-        ResizePanel();
-        if (!_revealSelected) return;
+        if (!Visible || !_revealSelected) return;
         int target = Math.Max(0, (int)(_selected.Count * _selectedRowHeight - _selectedScroll.Size.Y));
         _selectedScroll.ScrollVertical = target;
         _revealSelected = _selectedScroll.ScrollVertical + 1 < target;
@@ -122,20 +127,19 @@ internal sealed partial class CardCollectionEditorOverlay : Control
     public void Open(string language, CardCollectionSnapshot? source, bool copy = false)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
-        _previousFocus = GetViewport().GuiGetFocusOwner(); _opening = true; _zh = language == "zh";
+        _previousFocus = GetViewport().GuiGetFocusOwner(); _opening = true; _labels = JsonUiTextProvider.CreateUi13(language);
         _id = copy ? null : source?.Id; _selected.Clear(); _selectedKeys.Clear();
         if (source is not null) foreach (var key in source.Cards) if (_selectedKeys.Add(key)) _selected.Add(key);
-        _name.Text = (source?.Name ?? "") + (copy && source is not null ? (_zh ? " 副本" : " copy") : "");
-        _name.PlaceholderText = _zh ? "牌集名称" : "Collection name";
-        _title.Text = _zh ? (source is null ? "新建牌集" : copy ? "复制牌集" : "编辑牌集")
-            : source is null ? "New card collection" : copy ? "Copy card collection" : "Edit card collection";
-        _search.Text = ""; _search.PlaceholderText = _zh ? "卡名或 ID" : "Name or ID";
-        _filtersTitle.Text = _zh ? "筛选" : "Filters";
-        _poolLabel.Text = _zh ? "角色／牌池" : "Character / pool";
-        _rarityLabel.Text = _zh ? "稀有度" : "Rarity"; _typeLabel.Text = _zh ? "类型" : "Type";
-        _cancel.Text = _zh ? "取消" : "Cancel"; _save.Text = _zh ? "保存" : "Save";
-        _emptyAvailable.Text = _zh ? "没有匹配的卡牌。" : "No matching cards.";
-        _emptySelected.Text = _zh ? "点击左侧卡牌加入。" : "Click cards on the left to add.";
+        _name.Text = copy && source is not null ? _labels.Format("collection.copy", source.Name) : source?.Name ?? "";
+        _name.PlaceholderText = _labels.Get("collection.collection_name");
+        _title.Text = source is null ? _labels.Get("collection.new_card_collection") : copy ? _labels.Get("collection.copy_card_collection") : _labels.Get("collection.edit_card_collection");
+        _search.Text = ""; _search.PlaceholderText = _labels.Get("collection.name_or_id");
+        _filtersTitle.Text = _labels.Get("collection.filters");
+        _poolLabel.Text = _labels.Get("collection.character_pool");
+        _rarityLabel.Text = _labels.Get("collection.rarity"); _typeLabel.Text = _labels.Get("collection.type");
+        _cancel.Text = _labels.Get("collection.cancel"); _save.Text = _labels.Get("collection.save");
+        _emptyAvailable.Text = _labels.Get("collection.no_matching_cards");
+        _emptySelected.Text = _labels.Get("collection.empty_selection");
         _names = RuntimeGameContentNameResolver.Create(language); _icons = new ReflectionGameIconResolver("card-collection-editor");
         CaptureCatalog(); PopulateFilters();
         _filterScroll.ScrollVertical = _availableScroll.ScrollVertical = _selectedScroll.ScrollVertical = 0;
@@ -156,7 +160,7 @@ internal sealed partial class CardCollectionEditorOverlay : Control
     private void RequestSave()
     {
         if (string.IsNullOrWhiteSpace(_name.Text))
-        { ShowIssue(_zh ? "请填写牌集名称。" : "Enter a collection name."); _name.GrabFocus(); return; }
+        { ShowIssue(_labels.Get("collection.enter_a_collection_name")); _name.GrabFocus(); return; }
         ShowIssue(""); SaveRequested?.Invoke(_id, _name.Text.Trim(), Array.AsReadOnly(_selected.ToArray()));
     }
 
@@ -199,7 +203,7 @@ internal sealed partial class CardCollectionEditorOverlay : Control
                 {
                     if (pool is not MegaCrit.Sts2.Core.Models.CardPools.ColorlessCardPool) continue;
                     var key = new ModelKey(pool.Id.Category, pool.Id.Entry);
-                    string filter = "pool:" + key.Serialized; _poolNames[filter] = _zh ? "无色" : "Colorless";
+                    string filter = "pool:" + key.Serialized; _poolNames[filter] = _labels.Get("collection.colorless");
                     Membership(pool.AllCards, filter);
                 }
                 catch (Exception exception) { issues++; RecordIssue(exception, "PoolMembership", pool.Id.ToString()); }
@@ -228,7 +232,7 @@ internal sealed partial class CardCollectionEditorOverlay : Control
         }
         catch (Exception exception) { issues++; RecordIssue(exception, "Catalog", ""); }
         _sortedCatalog = _catalog.Values.Where(IsCandidate).OrderBy(c => c.Name, StringComparer.CurrentCulture).ThenBy(c => c.Key.Serialized, StringComparer.Ordinal).ToArray();
-        _catalogIssue.Text = JsonUiTextProvider.CreateUi13(_zh ? "zh" : "en")
+        _catalogIssue.Text = _labels
             .Format("issues.card_catalog_partial", issues);
         _catalogIssue.Visible = issues > 0;
         // Views survive close/open, but cached presentation belongs to this language/catalog.
@@ -242,7 +246,7 @@ internal sealed partial class CardCollectionEditorOverlay : Control
         _types = ["Attack", "Skill", "Power"];
         _poolValues = _poolNames.Keys.Prepend("").ToArray();
         _poolSelection = _raritySelection = _typeSelection = 0;
-        string all = _zh ? "全部" : "All";
+        string all = _labels.Get("collection.all");
         using var characters = new NativeCharacterPoolIconProvider(_icons);
         var icons = new CardPickerFilterIconProvider();
         Texture2D? PoolIcon(string value)
@@ -312,12 +316,12 @@ internal sealed partial class CardCollectionEditorOverlay : Control
             (rarity is null || c.Rarity is null || c.Rarity == rarity) && (type is null || c.Type is null || c.Type == type)).ToArray();
         _availableScroll.ScrollVertical = 0;
         _availableRows.CustomMinimumSize = new(0, Math.Max(1, (_filtered.Length + Columns - 1) / Columns) * _availableRowHeight);
-        _availableTitle.Text = (_zh ? "卡牌目录" : "Card catalog") + $" · {_filtered.Length}";
+        _availableTitle.Text = _labels.Format("collection.card_catalog", _filtered.Length);
         RenderViewport(false);
     }
     private void RefreshMembers()
     {
-        _selectedTitle.Text = (_zh ? "已加入" : "Added cards") + $" · {_selected.Count}";
+        _selectedTitle.Text = _labels.Format("collection.added_cards", _selected.Count);
         _selectedRows.CustomMinimumSize = new(0, Math.Max(1, _selected.Count) * _selectedRowHeight);
         foreach (var view in _availableViews.Where(v => v.Button.Visible && v.Key.HasValue)) UpdateState(view, false);
         RenderViewport(true); RefreshFocus();
@@ -407,8 +411,10 @@ internal sealed partial class CardCollectionEditorOverlay : Control
         {
             view.Key = card.Key; view.Button.SetMeta("card_key", card.Key.Serialized); view.Title.Text = card.Name;
             bool missing = !_catalog.ContainsKey(card.Key);
-            view.Detail.Text = missing ? (_zh ? "目录缺失 · 点击移除" : "Missing · click to remove") : card.MetadataIssue
-                ? (_zh ? "元数据不完整" : "Incomplete metadata") : MetadataName(card.Rarity) + " · " + MetadataName(card.Type);
+            if (missing) UiTooltip.Set(view.Button, string.Empty);
+            else UiTooltip.BindItem(view.Button, card.Key, GameContentKind.Card, card.Name);
+            view.Detail.Text = missing ? _labels.Get("collection.missing_click_to_remove") : card.MetadataIssue
+                ? _labels.Get("collection.incomplete_metadata") : MetadataName(card.Rarity) + " · " + MetadataName(card.Type);
             view.Icon.Texture = null;
             if (!missing) try { view.Icon.Texture = _icons.Resolve(card.Key, GameContentKind.Card, IconVariant.Small).Texture; }
                 catch (Exception exception) { RecordIssue(exception, "Icon", card.Key.Serialized); }
@@ -476,11 +482,11 @@ internal sealed partial class CardCollectionEditorOverlay : Control
             GetViewport().SetInputAsHandled();
         }
     }
-    private string MetadataName(string? value) => !_zh ? value ?? "Unknown" : value switch
+    private string MetadataName(string? value) => value switch
     {
-        "Basic" => "基础", "Common" => "普通", "Uncommon" => "罕见", "Rare" => "稀有", "Special" => "特殊",
-        "Ancient" => "先古", "Event" => "事件", "Curse" => "诅咒", "Status" => "状态",
-        "Attack" => "攻击", "Skill" => "技能", "Power" => "能力", "Quest" => "任务", null => "未知", _ => value
+        "Basic" => _labels.Get("collection.basic"), "Common" => _labels.Get("collection.common"), "Uncommon" => _labels.Get("collection.uncommon"), "Rare" => _labels.Get("collection.rare"), "Special" => _labels.Get("collection.special"),
+        "Ancient" => _labels.Get("collection.ancient"), "Event" => _labels.Get("collection.event"), "Curse" => _labels.Get("collection.curse"), "Status" => _labels.Get("collection.status"),
+        "Attack" => _labels.Get("collection.attack"), "Skill" => _labels.Get("collection.skill"), "Power" => _labels.Get("collection.power"), "Quest" => _labels.Get("collection.quest"), null => _labels.Get("collection.unknown"), _ => value
     };
     private static void RecordIssue(Exception exception, string stage, string identity)
     {

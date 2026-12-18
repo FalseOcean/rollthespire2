@@ -409,8 +409,13 @@ internal sealed class PredictorCrystalGoldSearch
         int actual=run.Rewards.Where(r=>r.Kind==PredictorRewardKind.Gold).Sum(r=>r.GoldAmount);
         if(actual!=node.Gold) throw new InvalidOperationException("CrystalGoldRewardAmountContractChanged");
         PredictorCrystalSolution? proof;
-        if(_selected.IsEmpty && run.Phase==PredictorPhase.Complete && run.Rewards.IsEmpty)
-            proof=new("Found",_nodes,path,[]);
+        if(run.Phase==PredictorPhase.Complete && run.Rewards.IsEmpty)
+        {
+            // A blank finish has no reward screen to reroll with Driftwood.
+            // It is legal for the unconstrained gold query only.
+            if(!_selected.IsEmpty) return null;
+            proof=new("Found",_nodes,path,[]) { BoardOutcome=run.ReadCrystalOutcome() };
+        }
         else
         {
             var row=new CrystalRewardRoute(path,run.Rewards) {EnchantmentTargets=CrystalRewardOption.UsesEnchantments(_source.State)};

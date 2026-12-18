@@ -74,8 +74,8 @@ internal sealed partial class AnalysisPage
                     updated.Validate();
                     popup.QueueFree();
                     RouteAction(() => run.CombatDefaults = updated);
-                }).TooltipText = "";
+                }, hint: false);
             });
-        }, run != null).TooltipText = "";
+        }, run != null, hint: false);
     }
 }

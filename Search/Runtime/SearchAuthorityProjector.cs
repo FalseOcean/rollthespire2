@@ -50,7 +50,20 @@ public static class SearchAuthorityProjector
         out SearchDisposition disposition,
         out string issue,
         Lazy<IReadOnlyList<NeowEffectRelicSnapshot>>? preparedRelicBag = null)
+        => TryProjectForRootHash(plan, rootHash, seedIdentity, out projected, out disposition, out issue,
+            out _, preparedRelicBag);
+
+    internal static bool TryProjectForRootHash(
+        SearchModel plan,
+        ulong rootHash,
+        string seedIdentity,
+        out RuntimeContextAuthoritySnapshot projected,
+        out SearchDisposition disposition,
+        out string issue,
+        out Lazy<IReadOnlyList<NeowEffectRelicSnapshot>>? projectedBag,
+        Lazy<IReadOnlyList<NeowEffectRelicSnapshot>>? preparedRelicBag = null)
     {
+        projectedBag = null;
         projected = plan.Authority;
         disposition = SearchDisposition.Unknown;
         issue = string.Empty;
@@ -71,12 +84,22 @@ public static class SearchAuthorityProjector
             // not consume the RelicGrabBag. Do not make an unrelated Mod relic-pool
             // uncertainty reject every Production Exact candidate. Rebuild the bag
             // only for query shapes whose exact opening route can actually consume it.
-            if (RequiresPerSeedRelicBagProjection(plan.Evaluation) && source is { HasExactRelicBagSourcePools: true } &&
+            if (plan.Evaluation.NeowRoute?.RouteRelicKey == BaseGameModelKeys.Relics.NeowsBones &&
+                RuntimeProfilePolicies.IsModernCore(plan.ProfileId))
+            {
+                // The offer itself consumes no bag. Its Capsule projection
+                // (if present) owns the root-local order for both pickups.
+                projected = PreserveSeedIndependentEffectFoundation(projected);
+                projectedBag = preparedRelicBag ?? new(() => NeowRewardGenerator.BuildSearchRelicBag(
+                    profile, rootHash, plan.Authority), LazyThreadSafetyMode.None);
+            }
+            else if (RequiresPerSeedRelicBagProjection(plan.Evaluation) && source is { HasExactRelicBagSourcePools: true } &&
                 (projected.PlayersCount == 1 || projected.WorldAuthority?.Beta109Generation is { HasExactPartyRelicBags: true }))
             {
                 IReadOnlyList<NeowEffectRelicSnapshot> ordered = preparedRelicBag?.Value ??
-                    NeowRewardGenerator.BuildOrderedRelicBag(profile, rootHash, projected);
-                string relicFingerprint = Fingerprint(ordered.Select(RelicDescriptor));
+                    NeowRewardGenerator.BuildSearchRelicBag(profile, rootHash, projected);
+                projectedBag = preparedRelicBag ?? new(ordered);
+                string relicFingerprint = RelicBagFingerprint(ordered);
                 string snapshotFingerprint = Fingerprint(new[]
                 {
                     source.SnapshotFingerprint,
@@ -144,6 +167,9 @@ public static class SearchAuthorityProjector
             condition.SourceRelicKey == BaseGameModelKeys.Relics.LargeCapsule);
     }
 
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<
+        RuntimeContextAuthoritySnapshot, RuntimeContextAuthoritySnapshot> IndependentEffectFoundations = new();
+
     public static RuntimeContextAuthoritySnapshot PreserveSeedIndependentEffectFoundation(
         RuntimeContextAuthoritySnapshot authority)
     {
@@ -159,36 +185,44 @@ public static class SearchAuthorityProjector
             return authority;
         }
 
-        string snapshotFingerprint = Fingerprint(new[]
+        // Dropping a captured bag has no seed input. Key the whole owner by
+        // reference so replacement worlds, seats and observations stay distinct.
+        return IndependentEffectFoundations.GetValue(authority, static snapshot =>
         {
-            source.SnapshotFingerprint,
-            source.CatalogFingerprint,
-            source.UnlockFingerprint,
-            "search-seed-independent-effect-foundation-v1"
-        });
-        return authority.WithEffectAuthority(source with
-        {
-            OrderedRelicBag = null,
-            RelicBagExact = false,
-            RelicBagFingerprint = string.Empty,
-            SnapshotFingerprint = snapshotFingerprint,
-            CaptureDiagnosticCode = "SearchSeedIndependentEffectFoundation"
+            var effects = snapshot.EffectAuthority!;
+            string snapshotFingerprint = Fingerprint(new[]
+            {
+                effects.SnapshotFingerprint,
+                effects.CatalogFingerprint,
+                effects.UnlockFingerprint,
+                "search-seed-independent-effect-foundation-v1"
+            });
+            return snapshot.WithEffectAuthority(effects with
+            {
+                OrderedRelicBag = null,
+                RelicBagExact = false,
+                RelicBagFingerprint = string.Empty,
+                SnapshotFingerprint = snapshotFingerprint,
+                CaptureDiagnosticCode = "SearchSeedIndependentEffectFoundation"
+            });
         });
     }
 
-    private static string RelicDescriptor(NeowEffectRelicSnapshot relic) => string.Join("|", new[]
+    private static string RelicBagFingerprint(IReadOnlyList<NeowEffectRelicSnapshot> ordered)
     {
-        relic.RelicKey.Serialized,
-        relic.BagOrder.ToString(System.Globalization.CultureInfo.InvariantCulture),
-        relic.Rarity.ToString(),
-        relic.RarityCode,
-        relic.NestedEffectKind.ToString(),
-        relic.NestedClassificationExact.ToString()
-    });
+        var descriptors = new StringBuilder();
+        foreach (var relic in ordered)
+        {
+            if (descriptors.Length > 0) descriptors.Append('\n');
+            descriptors.Append(System.Globalization.CultureInfo.InvariantCulture,
+                $"{relic.RelicKey.Category}:{relic.RelicKey.Entry}|{relic.BagOrder}|{relic.Rarity.ToString()}|{relic.RarityCode}|{relic.NestedEffectKind.ToString()}|{relic.NestedClassificationExact}");
+        }
+        return HashText(descriptors.ToString());
+    }
 
     private static string Fingerprint(IEnumerable<string> values)
-    {
-        string joined = string.Join("\n", values);
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(joined))).ToLowerInvariant();
-    }
+        => HashText(string.Join("\n", values));
+
+    private static string HashText(string value) =>
+        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 }

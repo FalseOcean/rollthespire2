@@ -9,6 +9,8 @@ namespace RolltheSpire2.Core.Prediction;
 /// <summary>Inputs to a conditional replay. Captured authority remains the only input to strict validation.</summary>
 internal static class SeedModelAssumptions
 {
+    internal const string StandardRewardCards = "StandardRewardCardSelection";
+
     internal static bool TryCreate(RuntimeContextAuthoritySnapshot captured, out RuntimeContextAuthoritySnapshot modeled,
         out IReadOnlyDictionary<SeedPredictionDomainSelection, string> reasons,
         SeedPredictionDomainSelection requestedDomains = SeedPredictionDomainSelection.All | SeedPredictionDomainSelection.MerchantColorless)
@@ -49,6 +51,23 @@ internal static class SeedModelAssumptions
         {
             modeled = modeled.WithEffectAuthority(merchantEffects);
             changes.Add(SeedPredictionDomainSelection.MerchantColorless, merchantAssumptions);
+        }
+
+        // The selector was deliberately not executed. A copy can still supply
+        // a labeled standard-pool estimate. Strict matching and history keep
+        // the original gap, including when an estimate agrees with a condition.
+        if (modeled.EffectAuthority is { RewardCardOptionsUnobserved: true } effect &&
+            (requestedDomains & (SeedPredictionDomainSelection.Neow | SeedPredictionDomainSelection.NormalCombatRewards)) != 0)
+        {
+            modeled = modeled.WithEffectAuthority(effect with
+            {
+                RewardCardOptionsUnobserved = false,
+                KaleidoscopePoolIssue = effect.KaleidoscopePoolIssue == "CardFactoryOptionsUnobserved"
+                    ? null : effect.KaleidoscopePoolIssue
+            });
+            foreach (var domain in new[] { SeedPredictionDomainSelection.Neow, SeedPredictionDomainSelection.NormalCombatRewards })
+                if ((requestedDomains & domain) != 0)
+                    changes[domain] = changes.TryGetValue(domain, out var reason) ? reason + "|" + StandardRewardCards : StandardRewardCards;
         }
 
         if (captured.NoRunModifiers == false)

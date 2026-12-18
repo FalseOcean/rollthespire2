@@ -9,6 +9,10 @@ namespace RolltheSpire2.Core.Transformation;
 // Source card types identify output pools independently of material availability.
 internal static class SearchOpeningTransformations
 {
+    // A direct opening or two distinct Bones pickups can include New Leaf
+    // and Leafy Poultice at most once each.
+    internal const int MaximumOpeningDraws = 3;
+
     private sealed class Pools(NeowEffectAuthoritySnapshot effects)
     {
         internal readonly Lazy<NeowEffectCardSnapshot[][]?> Leafy = new(() => Build(effects, 2));
@@ -18,6 +22,11 @@ internal static class SearchOpeningTransformations
 
     internal static int DrawCount(ModelKey relic) => relic == BaseGameModelKeys.Relics.LeafyPoultice ? 2 :
         relic == BaseGameModelKeys.Relics.NewLeaf ? 1 : 0;
+
+    // The seed-search premise spends a Strike or Defend for each declared
+    // transform. Large Capsule adds one of each without advancing this stream.
+    internal static int RemainingStrikeDefendCount(int baseline, int consumed, bool largeCapsule) =>
+        (int)Math.Clamp((long)baseline - consumed + (largeCapsule ? 2 : 0), 0, int.MaxValue);
 
     internal static NeowEffectCardSnapshot[][]? CapturePools(NeowEffectAuthoritySnapshot? effects, ModelKey relic)
     {

@@ -51,8 +51,9 @@ internal static partial class PredictorOperationCapture
             source.Cards.Select((card, index) => CrystalSphereCatalogCapture.CardSnapshot(card, index, source.Pool)).ToImmutableArray(),
             source.Issue)).ToImmutableArray();
 
-    private static string OperationStamp(string native, PredictorOperationScene scene, KaleidoscopeSource[]? sources) =>
-        Hash(new { Native = native, Scene = (object)scene, Kaleidoscope = sources?.Select(source => new {
+    private static string OperationStamp(string native, PredictorOperationScene scene, KaleidoscopeSource[]? sources,
+        ImmutableArray<RolltheSpire2.Core.Identity.ModelKey>? bones) =>
+        Hash(new { Native = native, Scene = (object)scene, Bones = bones, Kaleidoscope = sources?.Select(source => new {
             Source = Key(source.Pool), Cards = source.Cards.Select(card => new { Id = Key(card), card.Rarity,
                 card.CurrentUpgradeLevel, card.MaxUpgradeLevel }), source.Issue }) });
 }

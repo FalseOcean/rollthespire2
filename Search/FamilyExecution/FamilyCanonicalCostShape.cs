@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using RolltheSpire2.Core.Events;
@@ -33,12 +34,25 @@ internal static partial class FamilyCanonicalCostShape
 {
     internal const int SchemaVersion = 1;
 
+    // A prepared body owns its structural descriptor. Windows, hardware,
+    // optimizations and ordered child bodies are resolved for every quote.
+    private static readonly ConditionalWeakTable<Func<bool, string?>, PreparedShapes> Shapes = new();
+
+    // A failed optional descriptor must remain eligible for a later retry.
+    private sealed class PreparedShapes(Func<bool, string?> describe)
+    {
+        internal readonly Lazy<string?> Dense = new(() => describe(false), LazyThreadSafetyMode.PublicationOnly);
+        internal readonly Lazy<string?> Compact = new(() => describe(true), LazyThreadSafetyMode.PublicationOnly);
+    }
+
     // Null means no source-reviewed structural descriptor yet. It is not an
     // execution rejection and must not become a guessed/default canonical price.
     internal static FamilyCanonicalCostKey? Describe(FilterBodyDescription body, bool compact, int rootWindow)
     {
         if (rootWindow <= 0 || !FamilyCanonicalMeasuredCost.InScope(body)) return null;
-        string? work = body.Cost.CanonicalWorkShape?.Invoke(compact);
+        if (body.Cost.CanonicalWorkShape is not { } describe) return null;
+        var prepared = Shapes.GetValue(describe, static build => new(build));
+        string? work = (compact ? prepared.Compact : prepared.Dense).Value;
         if (work is null) return null;
         work += body.Cost.OptimizationShape?.Invoke(compact) ?? "";
         if (body.RequiredPassedCoverage is { } required)

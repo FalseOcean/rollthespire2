@@ -1,3 +1,4 @@
+using RolltheSpire2.Presentation.Localization;
 using Godot;
 
 namespace RolltheSpire2.Ui.Settings;
@@ -8,7 +9,6 @@ internal static class UiLanguagePreferences
 {
     internal static string LanguageCode => Resolve(InRunFeaturePreferences.LanguageOverride);
 
-    internal static string Resolve(string? languageOverride) => languageOverride is "zh" or "en"
-        ? languageOverride
-        : TranslationServer.GetLocale().StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
+    internal static string Resolve(string? languageOverride) => UiLanguages.Resolve(languageOverride,
+        TranslationServer.GetLocale());
 }

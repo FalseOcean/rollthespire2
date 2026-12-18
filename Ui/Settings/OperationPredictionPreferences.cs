@@ -3,6 +3,8 @@ using System.Text.Json.Serialization;
 
 namespace RolltheSpire2.Ui.Settings;
 
+internal enum OperationTier { Off, Fair, Full }
+
 internal enum OperationPredictionCategory
 {
     RewardReroll,
@@ -11,7 +13,8 @@ internal enum OperationPredictionCategory
     CardTransform,
     RelicEffect,
     EventOption,
-    PotionResult
+    PotionResult,
+    TopBar
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<OperationPredictionMode>))]
@@ -19,11 +22,22 @@ internal enum OperationPredictionMode { Auto, On, Off }
 
 internal sealed record OperationPredictionPreferences
 {
+    // Stored independently of UI density. Old enabled profiles keep their explicit exclusions
+    // until a tier is chosen. A fresh tier always starts with automatic RF de-duplication.
+    public bool FairOnly { get; init; }
+
     // Categories are batch commands over leaves, never inherited defaults.
     public ImmutableDictionary<string, OperationPredictionMode> Entries { get; init; } =
         ImmutableDictionary.Create<string, OperationPredictionMode>(StringComparer.Ordinal);
 
-    internal OperationPredictionMode Get(string id) => Entries.TryGetValue(id, out var mode) ? mode : OperationPredictionMode.Auto;
+    internal OperationPredictionMode Get(string id)
+    {
+        // These observations require entering a different room, winning a fight
+        // (which creates a new checkpoint), or spending resources in a later room.
+        if (FairOnly && id is "extra:next-rooms" or "extra:combat-potion-drop" or "extra:event-combat" or
+            "extra:frond-belt" or "extra:brew-route") return OperationPredictionMode.Off;
+        return Entries.TryGetValue(id, out var mode) ? mode : OperationPredictionMode.Auto;
+    }
 
     internal OperationPredictionMode? GetAllMode()
     {

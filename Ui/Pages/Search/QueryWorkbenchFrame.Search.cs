@@ -1,3 +1,4 @@
+using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Tooltips;
 using Godot;
@@ -40,7 +41,7 @@ internal sealed partial class QueryWorkbenchFrame
     private string _savedUiDomain = "";
     private bool _restored, _showResults;
     private bool _loadFailed;
-    private bool _useFullUnlocks;
+    private bool SoloFullUnlocks => !CompatibleSearch || _soloDrafts.UseFullUnlocks;
     private string _restoreFailure = "";
     private bool _restoreAdjusted;
     private string? _restoredCaptureStamp;
@@ -48,25 +49,81 @@ internal sealed partial class QueryWorkbenchFrame
     private readonly Dictionary<BaseButton, bool> _runBlocked = [];
     private int _target = 30;
     private double _saveTick;
+    private bool _checkEditedPreview;
+    private Callable? _optionPreviewSelected;
 
-    // Restored queries carry the scope that produced their results, independently of today's default.
-    private readonly Dictionary<int, bool> _savedRewardOpeningBySeat = new();
+    // A number, selection or accepted text edit may change an authored condition.
+    // The GUI handles the input first. All gestures before the next process tick
+    // share one draft check, and an unchanged analysis key does no numerical work.
+    public override void _Input(InputEvent input)
+    {
+        bool pointer = input is InputEventMouseButton { ButtonIndex: MouseButton.Left or MouseButton.Right }
+            or InputEventScreenTouch;
+        if (!pointer && input is not (InputEventKey or InputEventJoypadButton)) return;
+        if (input.IsEcho()) return;
+        if (!_restored || _showResults || !IsVisibleInTree()) return;
+        var viewport = GetViewport();
+        var source = pointer ? viewport.GuiGetHoveredControl() : viewport.GuiGetFocusOwner();
+        if (source is null || !(IsAncestorOf(source) || _objectPicker.IsAncestorOf(source))) return;
+        if (!input.IsPressed()) _checkEditedPreview = true;
+        else if (source is OptionButton option)
+        {
+            // Its popup owns the next pointer/key release. Recheck the draft once the choice is applied.
+            var selected = _optionPreviewSelected ??= Callable.From<long>(_ => _checkEditedPreview = true);
+            if (!option.IsConnected(OptionButton.SignalName.ItemSelected, selected))
+                option.Connect(OptionButton.SignalName.ItemSelected, selected, (uint)GodotObject.ConnectFlags.OneShot);
+        }
+    }
+
+    // Only replace the destination mode, once its incoming shape is validated.
+    private void ReplaceDrafts(WorkbenchSearchDraft draft)
+    {
+        DiscardClearUndo();
+        if (draft.Players.Count == 0)
+        {
+            _soloDrafts.Replace(1, draft.UseFullUnlocks);
+            _soloDrafts.At(0).Import(draft.Query);
+        }
+        else
+        {
+            _partyDrafts.Replace(draft.Players.Count, draft.UseFullUnlocks);
+            foreach (var player in draft.Query.Players)
+                _partyDrafts.At(player.Slot).Import(player.Conditions);
+        }
+        _manualFamilyOrder = draft.ManualFamilyOrder?.ToArray();
+    }
 
     internal void ApplyRewardOpeningPreference()
     {
-        _savedRewardOpeningBySeat.Clear();
+        _soloDrafts.UseDefaultOpening();
+        _partyDrafts.UseDefaultOpening();
+        _renderedEditorDomains.Remove("combat");
         SyncSearchPreferences();
     }
 
+    private bool AcceptsAnyRewardOpening(SearchQuery query, int seat) =>
+        query.OpeningRoute is null &&
+        (OpeningFor(seat).AllowAnyRewardOpening ?? _persistence.Preferences.AllowAnyCombatRewardOpening);
+
     private SearchQuery WithRewardOpeningPreference(SearchQuery query, int seat) => query with
     {
-        AllowAnyCombatRewardOpening = query.OpeningRoute is null && query.HasCombatRewardConstraints &&
-            _savedRewardOpeningBySeat.GetValueOrDefault(seat, _persistence.Preferences.AllowAnyCombatRewardOpening)
+        AllowAnyCombatRewardOpening = query.HasCombatRewardConstraints && AcceptsAnyRewardOpening(query, seat)
     };
 
-    internal WorkbenchSearchDraft CaptureDraft()
+    // The very first picker has no authored reward yet. Consult the effective
+    // seat preference before applying CaptureDraft's empty-query serialization rule.
+    private SearchQuery CombatOpeningForPicker(int players, int seat)
     {
-        if (_multiplayer) return CapturePartyDraft() with
+        var query = players > 1 ? _neowEditor.ExportPartyConditions(seat) : _neowEditor.ExportQuery();
+        if (!AcceptsAnyRewardOpening(query, players > 1 ? seat : -1)) return query;
+        return _ancientEditor.NeowOfferConditions(seat) with { AllowAnyCombatRewardOpening = true };
+    }
+
+    internal WorkbenchSearchDraft CaptureDraft() => CaptureInputs(editorOnly: false);
+
+    private WorkbenchSearchDraft CaptureInputs(bool editorOnly)
+    {
+        if (_multiplayer) return CapturePartyDraft(editorOnly) with
         { Environment = _persistence.SearchEnvironment, ManualFamilyOrder = _manualFamilyOrder?.ToArray() };
         SearchQuery q = _neowEditor.ExportQuery();
         q = q with { RelicSequenceConstraints = _relicEditor.BuildConditions(), TreasureRelics = _relicEditor.BuildTreasureCondition(), CombatCardRewards = _combatEditor.ExportCondition(), CombatPotionRewards = _combatEditor.ExportPotionCondition(), CombatCardExclusion = _combatEditor.ExportExclusionCondition() };
@@ -74,17 +131,22 @@ internal sealed partial class QueryWorkbenchFrame
         q = _eventEditor.ExportQuery(q);
         q = _actInformationEditor.ExportQuery(q);
         q = _shopEditor.ExportQuery(q);
+        string? unfinished = null;
+        var aggregate = q.TransformationAggregate;
+        try { aggregate = _transformationEditor.ExportCondition(q, _ancientEditor.ExportTransformationResults()); }
+        catch (InvalidOperationException ex) when (editorOnly && IsUnfinishedTransformation(ex))
+        { unfinished = ex.Message; }
         q = q with
         {
             CustomOpeningCardGoals = ExportGoals(-1), CombatRelicRewards = _combatEditor.ExportRelicCondition(),
-            TransformationAggregate = _transformationEditor.ExportCondition(q, _ancientEditor.ExportTransformationResults()),
+            TransformationAggregate = aggregate,
             CustomRun = CurrentCustomRun,
             FishingRodDrawResearch = _fishingRodDrawResearch,
             FishingRodDrawRequirements = _fishingRodDrawRequirements
         };
         return new(_soloCharacter, _soloAscension, WithRewardOpeningPreference(q, -1), _ancientEditor.OptionConditions)
-        { Environment = _persistence.SearchEnvironment, UseFullUnlocks = _persistence.SearchEnvironment == SeedSearchEnvironment.Ordinary ||
-              (_soloLobbyUnlocks is null && _useFullUnlocks),
+        { UnfinishedTransformation = unfinished, Environment = _persistence.SearchEnvironment, UseFullUnlocks = _persistence.SearchEnvironment == SeedSearchEnvironment.Ordinary ||
+              (_soloLobbyUnlocks is null && SoloFullUnlocks),
             SoloLobbyUnlocks = _soloLobbyUnlocks is null ? null : LobbyUnlockReadout.Copy(_soloLobbyUnlocks),
             ManualFamilyOrder = _manualFamilyOrder?.ToArray(), AncientEditor = _ancientEditor.ExportEditorState(), NeowEditor = _neowEditor.ExportEditorState(),
             EventEditor = _eventEditor.ExportEditorState(), TransformationEditor = _transformationEditor.ExportEditorState(),
@@ -96,25 +158,17 @@ internal sealed partial class QueryWorkbenchFrame
         using var observation = _editorInputs.Observe(_runtime);
         if (draft.Version is not (1 or 2 or 3 or 4)) throw new InvalidOperationException("integration.load_version");
         draft = NormalizeEditableAncientPremises(draft);
-        if (draft.Players.Count == 0) _openingGoals[-1] = draft.Query.CustomOpeningCardGoals ?? [];
-        else
+        if (draft.Players.Count > 0)
         {
-            foreach (var slot in _openingGoals.Keys.Where(s => s >= 0).ToArray()) _openingGoals.Remove(slot);
-            foreach (var p in draft.Query.Players) _openingGoals[p.Slot] = p.Conditions.CustomOpeningCardGoals ?? [];
+            RestorePartyDraft(draft, render);
+            _checkEditedPreview = true;
+            return;
         }
-        _savedRewardOpeningBySeat.Clear();
-        if (draft.Query.OpeningRoute is null && draft.Query.HasCombatRewardConstraints)
-            _savedRewardOpeningBySeat[-1] = draft.Query.AllowAnyCombatRewardOpening;
-        foreach (var player in draft.Query.Players)
-            if (player.Conditions.OpeningRoute is null && player.Conditions.HasCombatRewardConstraints)
-                _savedRewardOpeningBySeat[player.Slot] = player.Conditions.AllowAnyCombatRewardOpening;
-        _useFullUnlocks = draft.UseFullUnlocks;
-        _manualFamilyOrder = draft.ManualFamilyOrder?.ToArray();
-        if (draft.Players.Count > 0) { RestorePartyDraft(draft, render); return; }
         if (draft.RequiresLobbyRead) throw new InvalidOperationException("Party.DraftModeMismatch");
         ValidateRepresentable(draft.Query);
         draft.Query.CustomRun?.Validate();
         MarkSearchContextManual();
+        ReplaceDrafts(draft);
         StoreCustomRun(draft.Query.CustomRun, multiplayer: false);
         _soloLobbyUnlocks = draft.SoloLobbyUnlocks is null ? null : LobbyUnlockReadout.Copy(draft.SoloLobbyUnlocks);
         _multiplayer = false; _seat = 0; _soloCharacter = draft.Character; _soloAscension = draft.Ascension;
@@ -135,7 +189,9 @@ internal sealed partial class QueryWorkbenchFrame
         _transformationEditor.ImportQuery(draft.Query);
         if (draft.TransformationEditor is { } transformState) _transformationEditor.ImportEditorState(transformState);
         RefreshEditorContexts(render: false);
-        if (migrateLegacyTransformations)
+        // Moving this aggregate back to the opening page changes the query key.
+        // A snapshot-free history would then lose its own coverage and replay ledger.
+        if (migrateLegacyTransformations && TransformationAggregateCondition.PreviousFixedCompanionIssue(draft.Query) is null)
         {
             _transformationEditor.MigrateLegacyRequirements(draft.Query.TransformationAggregate?.AncientAct ?? 0,
                 _ancientEditor.TryRestorePandoraCount, (source, cards) => source.IsAncient
@@ -147,8 +203,9 @@ internal sealed partial class QueryWorkbenchFrame
         }
         if (render) RenderEditorDomain(_selectedDomain);
         _restoreAdjusted=JsonSerializer.Serialize(draft.WithoutCapturedAuthority().Query)!=
-            JsonSerializer.Serialize(CaptureDraft().WithoutCapturedAuthority().Query);
-        _restoredCaptureStamp = _restoreAdjusted ? JsonSerializer.Serialize(CaptureDraft().WithoutCapturedAuthority()) : null;
+            JsonSerializer.Serialize(CaptureInputs(editorOnly: true).WithoutCapturedAuthority().Query);
+        _restoredCaptureStamp = _restoreAdjusted ? JsonSerializer.Serialize(CaptureInputs(editorOnly: true).WithoutCapturedAuthority()) : null;
+        _checkEditedPreview = true;
     }
 
     // This UI has a narrower grammar than the backend. Never truncate foreign/older drafts.
@@ -202,15 +259,18 @@ internal sealed partial class QueryWorkbenchFrame
         }
         unsupported |= q.MerchantRelicConditions is null || q.MerchantRelicConditions.Any(c => c is null || c.FirstMerchant < 1 ||
             c.LastMerchant > 5 || c.LastMerchant < c.FirstMerchant);
+        unsupported |= q.MerchantPotionConditions?.Any(c => c is null || c.FirstMerchant < 1 || c.LastMerchant > 5 ||
+            c.LastMerchant < c.FirstMerchant || !c.TargetPotionKey.IsValid || c.TargetPotionKey.Category != "POTION") == true;
         var horizons=q.MerchantColorlessSequenceConditions.Select(c=>c.Count).Concat(q.RelicShopSequenceConditions.Select(c=>c.Count)).Distinct().ToArray();
         unsupported |= horizons.Any(n=>n is <1 or >5) || q.RelicShopSequenceConditions.Count>1 ||
             q.MerchantColorlessSequenceConditions.GroupBy(c=>c.Slot).Any(g=>g.Count()>1);
         if (q.TransformationAggregate is { } t)
         {
+            var sourceCounts = t.SourceCapacities(PandoraRewardOpening.ForDraft(q));
+            long capacity = sourceCounts.Values.Sum(count => (long)count);
             unsupported |= !Enum.IsDefined(t.Opening) || !Enum.IsDefined(t.Predicate) || !Enum.IsDefined(t.PickupOrder) ||
                 !Enum.IsDefined(t.AncientSource) || t.TargetMultiset is null || t.ResultRequirements is null ||
-                t.TargetMultiset.Count > t.OpportunityCount || t.MinimumRareCount > t.OpportunityCount;
-            var sourceCounts = t.SourceCounts();
+                t.TargetMultiset.Count > capacity || t.MinimumRareCount > capacity;
             unsupported |= t.ResultRequirements?.Any(group => group is null || !Enum.IsDefined(group.Predicate) ||
                 group.Sources is not { Count: > 0 } || group.TargetMultiset is null ||
                 group.Sources.Any(id => id is null || !sourceCounts.ContainsKey(id))) == true;
@@ -237,6 +297,7 @@ internal sealed partial class QueryWorkbenchFrame
     {
         ["n.guide"]=_neowEditor.GuideOpen,["c.guide"]=_combatEditor.GuideOpen,["r.guide"]=_relicEditor.GuideOpen,
         ["a.guide"]=_ancientEditor.GuideOpen,["e.guide"]=_eventEditor.GuideOpen,["t.guide"]=_transformationEditor.GuideOpen,
+        ["t.party.guide"] = _partyTransformations.GuideOpen,
         ["s.guide"]=_shopEditor.GuideOpen,["r.advanced"]=_relicEditor.AdvancedOpen,
         ["e.advanced"]=_eventEditor.AdvancedOpen,["m.advanced"]=_actInformationEditor.AdvancedOpen
     };
@@ -246,6 +307,7 @@ internal sealed partial class QueryWorkbenchFrame
         _neowEditor.GuideOpen=f.GetValueOrDefault("n.guide"); _combatEditor.GuideOpen=f.GetValueOrDefault("c.guide");
         _relicEditor.GuideOpen=f.GetValueOrDefault("r.guide"); _ancientEditor.GuideOpen=f.GetValueOrDefault("a.guide");
         _eventEditor.GuideOpen=f.GetValueOrDefault("e.guide"); _transformationEditor.GuideOpen=f.GetValueOrDefault("t.guide");
+        _partyTransformations.GuideOpen = f.GetValueOrDefault("t.party.guide");
         _shopEditor.GuideOpen=f.GetValueOrDefault("s.guide"); _relicEditor.AdvancedOpen=f.GetValueOrDefault("r.advanced");
         // Ancient mode is restored with the query/editor state, not a display preference.
         _eventEditor.AdvancedOpen=f.GetValueOrDefault("e.advanced");
@@ -258,7 +320,9 @@ internal sealed partial class QueryWorkbenchFrame
     private void BuildProductionDock()
     {
         BuildSearchSidebar();
-        _analysisKey="";
+        // A display-mode switch can reuse the quote frozen for this result.
+        // PollProbabilityPreview keys it by batch and language.
+        if (!_showResults) _analysisKey = "";
         var statusScroll = new ScrollContainer { Name = "SearchStatus", Position = new(CenterLeft + 8, DockTop + 6),
             Size = new(CenterWidth - 16, DockHeight - 6), HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         AddChild(statusScroll);
@@ -302,13 +366,17 @@ internal sealed partial class QueryWorkbenchFrame
             {
                 var recover = StatusButton("integration.recover_draft");
                 recover.Name = "RecoverWorkbenchDraft";
-                SearchTooltip.Set(recover, _text.Get("integration.recover_draft_hint"));
+                UiTooltip.Set(recover, _text.Get("integration.recover_draft_hint"));
                 recover.Pressed += RecoverDraft;
                 statusRow.AddChild(recover);
             }
         }
         BuildRuntimeSurface();
-        if(_showResults) RenderResults();
+        if (_showResults)
+        {
+            TryAuxiliary(PollProbabilityPreview, "ResultEstimate");
+            RenderResults();
+        }
         UpdateDraftStatus();
         if (_loadFailed && _status is not null) _status.Text=Explain(new InvalidOperationException(_restoreFailure.Length == 0 ? "integration.load_shape" : _restoreFailure));
         else if (_restoreAdjusted) Receipt("integration.revalidated");
@@ -322,12 +390,15 @@ internal sealed partial class QueryWorkbenchFrame
         if (_loadFailed && ex.Message == _restoreFailure && ex.Message.StartsWith("integration.", StringComparison.Ordinal))
             return _text.Get(ex.Message);
         if (ex.Message.StartsWith("query.environment.", StringComparison.Ordinal)) return _text.Get(ex.Message);
+        if (DreadSearchText.Issue(_text, ex.Message) is { } dreadIssue) return dreadIssue;
         if (ex.Message is "query.custom.paused_only" or "query.combat.paused_only" or "query.custom.legacy_combined_paused") return _text.Get(ex.Message);
         if (ex.Message.StartsWith("CustomRun.UnsupportedMode:", StringComparison.Ordinal) ||
             ex.Message.StartsWith("CustomRun.UnsupportedModifier:", StringComparison.Ordinal))
             return _text.Get("query.context.custom_unsupported");
         // An unfinished local transformation condition is actionable editor
         // state. It must still block export, but is not a system/save failure.
+        if (IsUnfinishedTransformation(ex) && ex.Data["TransformationSeat"] is int seat)
+            return $"P{seat + 1} · " + _text.Get(ex.Message);
         if (!IsUnfinishedTransformation(ex)) _persistence.RecordPresentationFailure(ex, stage);
         if (ex.Message.StartsWith("Party.UnlocksUnread:", StringComparison.Ordinal))
             return _text.Format("query.context.slot_unlocks_needed", ex.Message["Party.UnlocksUnread:".Length..]);
@@ -380,10 +451,11 @@ internal sealed partial class QueryWorkbenchFrame
         {
             // Unavailable catalogs must not replace the saved intent on panel closure.
             _ = RolltheSpire2.Compatibility.ProfileSeedGenerator.CreateProbeSeed(_runtime.Profile);
-            var draft=CaptureDraft().WithoutCapturedAuthority();
+            var draft = CaptureInputs(editorOnly: true).WithoutCapturedAuthority();
             stage = "DraftSave";
             string serialized = JsonSerializer.Serialize(draft);
             if (_restoredCaptureStamp == serialized || _lastSaved == serialized) return;
+            _checkEditedPreview = true;
             _persistence.SaveWorkbench(draft); _lastSaved = serialized;
             _loadFailed=false;
             TryAuxiliary(UpdateResultNavigation, "ResultNavigation");
@@ -397,7 +469,9 @@ internal sealed partial class QueryWorkbenchFrame
         if (!_loadFailed || _persistence.Runtime.Receiving) return;
         try
         {
-            var fresh = new WorkbenchSearchDraft(BaseGameModelKeys.Characters.Silent, 0, SearchQuery.Empty,
+            var character = _characters.Contains(BaseGameModelKeys.Characters.Silent)
+                ? BaseGameModelKeys.Characters.Silent : NewSeatCharacter();
+            var fresh = new WorkbenchSearchDraft(character, 0, SearchQuery.Empty,
                 RolltheSpire2.Core.World.AncientOptionConditionProfile.BroadDefault);
             _persistence.RecoverWorkbench(fresh);
             RestoreDraft(fresh, render: false);
@@ -408,7 +482,16 @@ internal sealed partial class QueryWorkbenchFrame
         }
         catch (Exception ex) { if (_status is not null) _status.Text = Explain(ex); }
     }
-    private void UpdateDraftStatus()
+    private string UpdateDraftProbability(WorkbenchSearchDraft draft)
+    {
+        string serialized = JsonSerializer.Serialize(draft);
+        UpdateProbabilityPanel(draft.ForNewSearch(), serialized);
+        return serialized;
+    }
+
+    private void UpdateDraftStatus() => RefreshDraftStatus(saveDraft: true);
+
+    private void RefreshDraftStatus(bool saveDraft)
     {
         if (!IsVisibleInTree() || _persistence.Runtime.Receiving) return;
         if (OrdinarySearchUnavailable)
@@ -429,9 +512,19 @@ internal sealed partial class QueryWorkbenchFrame
         }
         catch (Exception exception)
         {
+            if (!saveDraft || IsUnfinishedTransformation(exception)) SuspendProbabilityPreview();
+            if (saveDraft && IsUnfinishedTransformation(exception)) SaveDraft();
             _lastIssue = exception.Message;
             if (_start is not null) _start.Disabled = true;
             if (_status is not null) _status.Text = Explain(exception, "DraftCapture");
+            return;
+        }
+        if (!saveDraft)
+        {
+            // Input and completion only refresh the estimate. Persistence, failure
+            // recovery and navigation still use the normal workbench refresh.
+            try { UpdateDraftProbability(draft); }
+            catch (Exception ex) { SuspendProbabilityPreview(); AuxiliaryFailure(ex, "DraftPresentation"); }
             return;
         }
         bool recoveredCapture = _persistence.ResolvePresentationFailure("DraftCapture", _ => true);
@@ -445,8 +538,7 @@ internal sealed partial class QueryWorkbenchFrame
         if (_start is not null) _start.Disabled = _presetBlocked.Count > 0 || _persistence.Runtime.HasSearchInFlight;
         TryAuxiliary(() =>
         {
-            string serialized = JsonSerializer.Serialize(draft);
-            UpdateProbabilityPanel(draft.ForNewSearch(), serialized);
+            string serialized = UpdateDraftProbability(draft);
             if (serialized != _lastSaved && !_loadFailed && serialized != _restoredCaptureStamp)
             {
                 _restoredCaptureStamp = null;
@@ -461,6 +553,14 @@ internal sealed partial class QueryWorkbenchFrame
         _lastIssue = "";
     }
 
+    private WorkbenchSearchDraft CaptureExecutionDraft()
+    {
+        if (_loadFailed) throw new InvalidOperationException(_restoreFailure.Length == 0 ? "integration.load_shape" : _restoreFailure);
+        if (_followLobby) SyncSearchLobby();
+        if (_editorContextIssue.Length > 0) throw new InvalidOperationException(_editorContextIssue);
+        return CaptureDraft();
+    }
+
     private async void StartSearch()
     {
         if (OrdinarySearchUnavailable || _presetBlocked.Count > 0 || _persistence.Runtime.HasSearchInFlight) return;
@@ -468,10 +568,7 @@ internal sealed partial class QueryWorkbenchFrame
         using var startupLog = RuntimeLog.SearchScope(Guid.NewGuid().ToString("N"));
         try
         {
-            if (_loadFailed) throw new InvalidOperationException(_restoreFailure.Length == 0 ? "integration.load_shape" : _restoreFailure);
-            if (_followLobby) SyncSearchLobby();
-            if (_editorContextIssue.Length > 0) throw new InvalidOperationException(_editorContextIssue);
-            var pending = _persistence.Runtime.StartAsync(CaptureDraft(), _runtime, _target, _persistence.SearchWorkers,
+            var pending = _persistence.Runtime.StartAsync(CaptureExecutionDraft(), _runtime, _target, _persistence.SearchWorkers,
                 IsInsideTree() ? GetTree() : null, requestedAt);
             if (!pending.IsCompleted) TryAuxiliary(() => LockForRun(true), "StartControls");
             var feasibility = await pending;
@@ -552,10 +649,10 @@ internal sealed partial class QueryWorkbenchFrame
                 catch { count = 0; }
             }
             _savedResultsEntry.Text = _text.Format("workflow.results.view_last", count);
-            SearchTooltip.Set(_savedResultsEntry, _text.Get("workflow.results.saved_hint"));
+            UiTooltip.Set(_savedResultsEntry, _text.Get("workflow.results.saved_hint"));
         }
         if (_familyHeading is not null && GodotObject.IsInstanceValid(_familyHeading))
-            _familyHeading.Text = _text.Get("workflow.family_estimates");
+            _familyHeading.Text = _text.Get("workflow.current_conditions");
     }
 
     internal void ShowLastResults()
@@ -580,6 +677,7 @@ internal sealed partial class QueryWorkbenchFrame
         if (!_probabilityPending && (_persistence.ResultBatch?.Start is null || _runEta is null)) _analysisKey = "";
         RenderResults();
         LockForRun(_persistence.Runtime.Receiving);
+        UpdateRuntimeVisibility();
     }
     private void RenderResults()
     {
@@ -588,24 +686,24 @@ internal sealed partial class QueryWorkbenchFrame
             _start.Disabled = OrdinarySearchUnavailable || _presetBlocked.Count > 0 || _persistence.Runtime.HasManualCandidateValidation;
         foreach (var child in _resultRows.GetChildren())
         {
-            if (child == _displayRangeControl) continue;
             _resultRows.RemoveChild(child); child.QueueFree();
         }
-        var header = new HBoxContainer();
+        var header = new HBoxContainer { Name = "ResultHeader" };
         header.AddThemeConstantOverride("separation", 12);
+        _resultRows.AddChild(header);
         var groups = ResultGroups();
         _visibleResultCount = groups.Sum(group => group.Rows.Count);
         var activeRows = groups.FirstOrDefault(group => group.Active)?.Rows ?? [];
-        bool unverifiedMode = _persistence.Workspace.ResultsSkipExactValidation || activeRows.Any(row => row.IsUnverified);
-        int unverifiedCount = activeRows.Count(row => row.IsUnverified);
-        int historicalCount = activeRows.Count(row => _persistence.IsHistoricalTrialMatch(row));
-        var title = _p.Label(groups.Any(group => !group.Active)
-            ? (_language == "zh" ? $"显示的结果记录 · {_visibleResultCount}" : $"Result records shown · {_visibleResultCount}")
-            : historicalCount > 0
-            ? _text.Format("workflow.trial_history_results_count", activeRows.Count - unverifiedCount - historicalCount, unverifiedCount, historicalCount)
-            : unverifiedMode
-            ? _text.Format("workflow.mixed_results_count", activeRows.Count - unverifiedCount, unverifiedCount)
-            : _text.Format("workflow.results_count", activeRows.Count), 22);
+        bool multipleGroups = groups.Any(group => !group.Active);
+        string counts = ResultCounts(activeRows, _persistence.ActiveHistory, _persistence.Workspace.ResultsSkipExactValidation);
+        if (multipleGroups)
+        {
+            string previous = _text.Format("workbench.result_records_shown", _visibleResultCount - activeRows.Count);
+            counts = activeRows.Count > 0 || _persistence.Runtime.Receiving ? counts + "　·　" + previous : previous;
+        }
+        var title = _p.Label(counts, 22);
+        title.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        title.VerticalAlignment = VerticalAlignment.Center;
         title.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         header.AddChild(title);
         if(!_persistence.Runtime.Receiving)
@@ -616,13 +714,12 @@ internal sealed partial class QueryWorkbenchFrame
             back.Pressed+=()=> { _showResults=false; Refresh(_language,_text); };
             header.AddChild(back);
         }
-        _resultRows.AddChild(header);
-        ShowResultRangeControl();
-        if (activeRows.Count > SearchWorkspace.ResultsPerQuery)
+        if (_persistence.DisplayResults.Count > SearchWorkspace.ResultsPerQuery)
         {
             var retained = _p.Label(_text.Format("workflow.result_history_limit", SearchWorkspace.ResultsPerQuery), 15, true);
             retained.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            _resultRows.AddChild(retained);
+            _resultRows.AddChild(new RolltheSpire2.Ui.Components.WorkbenchHint(_persistence,
+                "workflow.result_history_limit", retained, _text));
         }
         void AddWarning(string key)
         {
@@ -633,7 +730,8 @@ internal sealed partial class QueryWorkbenchFrame
             AddWarning("workflow.replay_non_hit_sample");
         if (_persistence.DisplaysPreviousRngRules) AddWarning("workflow.rng_history_warning");
         else if (_persistence.DisplaysPreviousTreasureRules) AddWarning("workflow.treasure_history_warning");
-        if (historicalCount > 0) AddWarning("workflow.trial_history_warning");
+        if (groups.Any(group => group.Rows.Any(row => _persistence.IsHistoricalTrialMatch(row, group.History))))
+            AddWarning("workflow.trial_history_warning");
         if (activeRows.Any(r => r.IsUnfiltered)) AddWarning("workflow.unfiltered_warning");
         if (activeRows.Any(r => !r.IsUnfiltered && r.EffectiveValidationDisposition == SearchDisposition.NotEvaluatedByPolicy))
             AddWarning("workflow.candidates_warning");
@@ -641,7 +739,7 @@ internal sealed partial class QueryWorkbenchFrame
         if (_visibleResultCount == 0 || _persistence.Runtime.Receiving && activeRows.Count == 0)
         {
             var empty = _p.Label(_persistence.Runtime.Receiving ? _text.Get("workflow.results.waiting") :
-                _language == "zh" ? "当前显示范围内没有这组条件的结果。" : "No results for these conditions in the selected range.", 17, true);
+                _text.Get("workbench.results.empty_range"), 17, true);
             empty.AutowrapMode = TextServer.AutowrapMode.WordSmart; _resultRows.AddChild(empty);
         }
         RenderResultGroups(groups);
@@ -653,7 +751,7 @@ internal sealed partial class QueryWorkbenchFrame
     private bool _observedReceiving;
     private void ObserveWorkspaceRuntime(SearchWorkspaceRuntimeSnapshot snapshot)
     {
-        if (_observedRunRevision != snapshot.RunRevision)
+        if (_observedRunRevision != snapshot.RunRevision || !ReferenceEquals(_runEta, snapshot.Eta))
         {
             _observedRunRevision = snapshot.RunRevision;
             if (snapshot.Eta is { } eta && snapshot.Progress is { } initial) BeginRuntimeProgress(eta, initial);
@@ -692,7 +790,18 @@ internal sealed partial class QueryWorkbenchFrame
                 TryAuxiliary(() => PresentSearchStatus(_lastProgress), "ReceiptPresentation");
         }
         _saveTick += delta;
-        if (_saveTick < .75 || !_restored) return;
+        if (!_restored) return;
+        bool edited = _checkEditedPreview;
+        _checkEditedPreview = false;
+        if (_saveTick < .75)
+        {
+            bool editable = !snapshot.Receiving && !_showResults;
+            bool completed = _probabilityPending && _probabilityPreview.HasCompletion;
+            if ((editable && edited) || (completed && (editable || _showResults && _runEta is not null &&
+                _persistence.ResultBatch?.Start is not null)))
+                TryAuxiliary(RefreshDuePreview, "WorkbenchRefresh");
+            return;
+        }
         _saveTick = 0;
         TryAuxiliary(() =>
         {
@@ -709,11 +818,20 @@ internal sealed partial class QueryWorkbenchFrame
             if (_showResults && _receiptRemaining <= 0) PresentSearchStatus(_lastProgress);
         }, "WorkbenchRefresh");
     }
+    private void RefreshDuePreview()
+    {
+        // The editor can change while a worker runs. Submit its current request
+        // before TryTake decides whether the completed result is still current.
+        if (!_showResults) RefreshDraftStatus(saveDraft: false);
+        PollProbabilityPreview();
+    }
+
     internal void CloseSearch()
     {
         SuspendProbabilityPreview();
         TryAuxiliary(CloseAllPresetModals, "ClosePresetPresentation");
         if (!_persistence.Runtime.Receiving && !_loadFailed) SaveDraft();
+        _checkEditedPreview = false;
         _persistence.Runtime.Close(IsInsideTree() ? GetTree() : null);
     }
 

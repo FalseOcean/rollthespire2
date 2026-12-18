@@ -213,7 +213,7 @@ internal static class FamilyWorldChecks
         string[] owners = ["PAEL", "OROBAS", "TEZCATARA", "NONUPEIPE", "TANX", "DARV"];
         var derivedPandora = new ModelKey("RELIC", "PANDORAS_BOX");
         if (!owners.SelectMany(owner => AncientOptionConditionProfile.OptionsForAncient(new("EVENT", owner)))
-                .Where(key => key != derivedPandora).SequenceEqual(options) || options.Contains(derivedPandora))
+                .SequenceEqual(options) || options.Contains(derivedPandora))
             throw new InvalidOperationException("Ancient premises must preserve the authoring order across owners");
         foreach (var option in options)
         {

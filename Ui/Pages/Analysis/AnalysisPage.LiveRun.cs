@@ -1,7 +1,10 @@
 using Godot;
+using RolltheSpire2.Core.Authority;
+using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Shell;
+using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Ui.Pages.Analysis;
 
@@ -11,28 +14,67 @@ internal sealed partial class AnalysisPage
     private Infrastructure.Snapshots.LiveMerchantStock? _displayedShopStock;
     private LiveRunPredictionPremises? _liveRunPremises;
     private CustomRunSearchConfig? _searchRunConfiguration;
+    private bool _configurationFromSearch;
     private LiveRunPredictionPremises? _searchRunPremises;
-    private bool ShowsStandardMapReference => (_liveRunPremises ?? _searchRunPremises)?.IsStandardReference == true;
+    private string? _dreadIssue;
+    private IReadOnlyList<string> _progressSources = [];
+    private bool HasDreadWorld => _liveRunPremises is null && _dreadIssue == "";
+    private bool ShowsStandardMapReference => !HasDreadWorld && (_liveRunPremises ?? _searchRunPremises)?.IsStandardReference == true;
+    private bool UsesHunterMap => AppliesMapModifier("BIG_GAME_HUNTER");
 
-    internal void SetSearchRunConfiguration(CustomRunSearchConfig? config)
+    // Live 0.111 runs expose Custom as a game mode. Search uses Standard plus modifiers.
+    private bool AppliesMapModifier(string id) =>
+        (_liveRunPremises ?? _searchRunPremises) is { } premises &&
+        (string.Equals(premises.GameMode, "Standard", StringComparison.OrdinalIgnoreCase) ||
+            _liveRunPremises is { GameMode: "Custom" }) &&
+        premises.Modifiers.Any(m => m.Key.Entry == id) &&
+        premises.Modifiers.All(m => m.Key.Category == "MODIFIER" && PredictorSeedState.KnownModifier(m.Key.Entry));
+
+    internal void SetSearchRunConfiguration(CustomRunSearchConfig? config, bool fromSearch = false,
+        IReadOnlyList<string>? lobbySources = null)
     {
-        if (ReferenceEquals(_searchRunConfiguration, config)) return;
+        if (ReferenceEquals(_searchRunConfiguration, config) && _configurationFromSearch == fromSearch &&
+            lobbySources is null) return;
+        bool wasHunter = UsesHunterMap;
         _searchRunConfiguration = config;
+        _dreadIssue = null;
+        _progressSources = lobbySources ?? [];
+        _configurationFromSearch = fromSearch;
         _customOpening = null;
         _showStandardOpening = false;
         _searchRunPremises = config is null ? null : LiveRunPredictionPremises.FromSearch(config);
+        if (wasHunter != UsesHunterMap) ClearOverviewMaps();
         RefreshLiveRunNotice();
     }
 
     private Label _liveRunNotice = null!;
 
+    internal bool UseDreadWorld(int ascension, IReadOnlyList<RuntimeContextAuthoritySnapshot> players, IReadOnlyList<string> sources)
+    {
+        if (_liveRunPremises != null || _searchRunConfiguration is null) return false;
+        _progressSources = sources;
+        if (!DreadSearchRules.IsDread(_searchRunConfiguration)) return false;
+        var rejection = DreadSearchRules.CheckSetup(_searchRunConfiguration!, _runtime.Detection.NormalizedVersion,
+            ascension, players);
+        _dreadIssue = rejection?.FailureCode ?? "";
+        RefreshLiveRunNotice();
+        return HasDreadWorld;
+    }
+
     internal void SetLiveRunPredictionPremises(LiveRunPredictionPremises? premises)
     {
-        bool leavingRun = premises is null && _liveRunPremises is not null;
+        bool wasLive = _liveRunPremises is not null;
+        bool leavingRun = premises is null && wasLive;
+        bool wasHunter = UsesHunterMap;
+        bool startedWithNeow = OverviewStartsWithNeow;
         _liveRunPremises = premises;
+        RefreshEnvironmentPicker();
+        bool mapChanged = wasHunter != UsesHunterMap || startedWithNeow != OverviewStartsWithNeow;
+        if (leavingRun || mapChanged) ClearOverviewMaps();
         if (premises is not null) ClearResultNavigation();
         if (leavingRun)
         {
+            _markedPrices.Clear();
             _liveShopRun = null;
             _displayedShopStock = null;
             _liveRouteKey = null;
@@ -42,9 +84,13 @@ internal sealed partial class AnalysisPage
             _liveJuzu = null;
             _liveJuzuPreview = null;
             _hasSpoilsCard = false;
-            RefreshUnknownRoomPreview();
-            if (_wbPage == 3) RenderWorkbench();
+            // ClearOverviewMaps retired both the live map and its question-mark
+            // controls. Rebind the visible report to the offline seed, including
+            // its own Juzu assumption and routes, before accepting further input.
+            if (_wbHasResult) RenderWorkbench();
         }
+        else if (wasLive && mapChanged && _wbHasResult && _wbPage is >= 0 and < 3)
+            RenderWorkbench();
         RefreshLiveRunNotice();
         RefreshFavoriteSeed();
     }
@@ -52,6 +98,12 @@ internal sealed partial class AnalysisPage
     private string LiveRunNotice()
     {
         if ((_liveRunPremises ?? _searchRunPremises) is not { } premises || _uiText is null) return "";
+        if (_liveRunPremises is null && _dreadIssue is { } issue)
+        {
+            var scope = DreadSearchText.Issue(_uiText, issue) is { } reason
+                ? _uiText.Format("predictor.dread.reference", reason) : Text("predictor.dread.scope");
+            return scope + DreadSearchText.Progress(_uiText, _progressSources);
+        }
         if (premises.IsOrdinaryDreadOpening) return Text("predictor.live.dread_current");
         if (!premises.IsStandardReference) return Text("predictor.live.standard_current");
         string mode = premises.GameMode switch
@@ -70,11 +122,15 @@ internal sealed partial class AnalysisPage
             var modifiers = premises.Modifiers.Select(m => Name(m.Key, GameContentKind.Modifier) +
                 (m.Character is { } character ? " (" + Name(character, GameContentKind.Character) + ")" : ""));
             if (!premises.Modifiers.IsEmpty) mode += " · " + string.Join(", ", modifiers);
-            return _uiText.Format(HasCustomOpeningCards ? "predictor.custom.scope" : "predictor.search.standard_reference", mode);
+            if (!HasCustomCombatRewards) return _uiText.Format("predictor.search.standard_reference", mode);
+            if (_configurationFromSearch) mode = _uiText.Format("predictor.custom.search_mode", mode);
+            var unread = LobbyUnlockReadout.SlotsWithSource(_progressSources, LobbyUnlockReadout.AssumedUnreadSlot);
+            return _uiText.Format("predictor.custom.scope", mode) +
+                (unread.Length == 0 ? "" : " " + _uiText.Format("query.context.unread_assumed", unread));
         }
         if (!premises.Modifiers.IsEmpty) mode += " · " + Text("predictor.live.with_modifiers");
         if (!premises.StartedWithNeow) mode += " · " + Text("predictor.live.without_neow");
-        return _uiText.Format(HasCustomOpeningCards ? "predictor.custom.scope" : "predictor.live.standard_reference", mode);
+        return _uiText.Format(HasCustomCombatRewards ? "predictor.custom.scope" : "predictor.live.standard_reference", mode);
     }
 
     private void RefreshLiveRunNotice()

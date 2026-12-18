@@ -107,6 +107,9 @@ internal sealed record PredictorRouteNodeKnowledge(PredictorPosition Position,
     public ImmutableArray<PredictorPaelsToothStorageKnowledge> PaelsToothStorage { get; init; } = [];
     public PredictorRestHealOutcome? RestHeal { get; init; }
     public bool Advanced { get; init; }
+    // Only present for a confirmed charge spent on the way into this room.
+    public int? WingedBootsUsesAfterCrossing { get; init; }
+    public int? WingedBootsUsesAtDeparture { get; init; }
     public int AppliedRestActions { get; init; }
     public PredictorPlannedRestAction? DefaultRestAction { get; init; }
     public bool RestDefaultApplied { get; init; }

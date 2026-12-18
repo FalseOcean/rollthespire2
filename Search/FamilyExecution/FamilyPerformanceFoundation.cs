@@ -162,11 +162,9 @@ internal static class FamilyDeviceProfileFoundation
         Godot.RenderingDevice? device = Godot.RenderingServer.GetRenderingDevice();
         string backend = Godot.RenderingServer.GetCurrentRenderingDriverName();
         Initialization.ObserveEnvironment($"{backend}|{device?.GetDeviceName()}|{device?.GetInstanceId()}", device is not null, backend);
-        if (device is not null)
-        {
-            var known = SearchPerformanceProfileFoundation.CaptureKnownDeviceIdentity();
-            SearchPerformanceProfileFoundation.ObserveGpuIdentity(device.GetDeviceName(), known.RenderingBackend);
-        }
+        string? adapter = Godot.RenderingServer.GetVideoAdapterName();
+        SearchPerformanceProfileFoundation.ObserveRenderer(Initialization.Capture().NumericEnvironmentKey,
+            string.IsNullOrWhiteSpace(adapter) ? device?.GetDeviceName() ?? "" : adapter, backend);
     }
 
     internal static FamilyDeviceProfile Capture()
@@ -206,10 +204,10 @@ internal static class FamilyDeviceProfileFoundation
             ]);
     }
 
-    internal static void ObserveFamilyComputeAvailable(string deviceName)
+    internal static void ObserveFamilyComputeAvailable(string deviceName, string environment)
     {
         SearchPerformanceDeviceIdentity known = SearchPerformanceProfileFoundation.CaptureKnownDeviceIdentity();
-        SearchPerformanceProfileFoundation.ObserveGpuIdentity(deviceName, known.RenderingBackend);
+        SearchPerformanceProfileFoundation.ObserveGpuIdentity(deviceName, known.RenderingBackend, environment);
         RuntimeLog.TryBackgroundInfo(
             "familyDeviceRuntimeAvailable=true;source=LocalRenderingDevice;" + Capture().FormatSummary());
     }

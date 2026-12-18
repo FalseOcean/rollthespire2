@@ -6,6 +6,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.Map;
 using MegaCrit.Sts2.Core.Runs;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Ui.InRunMap;
+using RolltheSpire2.Ui.InRunOperations;
 
 namespace RolltheSpire2.Bootstrap;
 
@@ -46,9 +47,21 @@ internal static class InRunMapPredictionPatch
         try { InRunMapPredictionPanel.EnsureAttached(__instance, runState, ModRuntime.Snapshot); }
         catch (Exception ex) { RuntimeLog.WarnException("inRunMapPredictionAttachFailed=true", ex); }
     }
-    private static void MapChanged(NMapScreen __instance) => Surface(__instance)?.OnMapChanged();
-    private static void Opened(NMapScreen __instance) => Surface(__instance)?.OnMapOpened();
-    private static void Closed(NMapScreen __instance) => Surface(__instance)?.OnMapClosed();
+    private static void MapChanged(NMapScreen __instance)
+    {
+        FurCoatPreview.Refresh(__instance);
+        Surface(__instance)?.OnMapChanged();
+    }
+    private static void Opened(NMapScreen __instance)
+    {
+        FurCoatPreview.Refresh(__instance);
+        Surface(__instance)?.OnMapOpened();
+    }
+    private static void Closed(NMapScreen __instance)
+    {
+        FurCoatPreview.Clear();
+        Surface(__instance)?.OnMapClosed();
+    }
     private static bool DrawingDispatch(NMapScreen __instance, InputEvent inputEvent)
     {
         try { return Surface(__instance)?.AllowsNativeDrawing(inputEvent) ?? true; }

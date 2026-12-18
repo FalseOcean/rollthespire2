@@ -3,7 +3,6 @@ using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Merchant;
 using RolltheSpire2.Core.Relics;
 using RolltheSpire2.Core.World;
-using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Semantics;
 
@@ -37,12 +36,11 @@ internal static class MerchantRelicProbability
             "Ordinary shop relics", "Initial personal bags and normal shops", probability, "Probability.MerchantRelic." + reason,
             JointSelectivityCombinationMethod.WithoutReplacementJoint, SearchSelectivityDependencyClass.AssumedIndependent,
             probability.HasValue, probability > 0, reason, ["NormalShopWindows;TwoOrdinarySlots;NoRefill;UniformEligibleBagOrder"]);
-        if (authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113 ||
-            authority.PlayersCount != 1 || authority.PredictionGameMode != WorldGameMode.Singleplayer)
-            return Result(null, "UnsupportedContext");
+        if (!NormalMerchantRelicProjector.HasInitialSeat(authority)) return Result(null, "MissingInitialSeat");
         int shops = rows.Max(r => r.LastMerchant);
-        if (shops > 1 && authority.EffectAuthority?.MerchantInitialInventoryShapeExact != true &&
-            !Beta111NormalMerchantShopsContinuation.HasUnconditionalPotionStock(authority.EffectAuthority?.MerchantPotionStock))
+        if (shops > 1 && (!CustomWorldRules.HasMerchantCardStock(input.CompiledSearch.Context.AppliedCustomRun, authority) ||
+            authority.EffectAuthority?.MerchantInitialInventoryShapeExact != true &&
+            !Beta111NormalMerchantShopsContinuation.HasUnconditionalPotionStock(authority.EffectAuthority?.MerchantPotionStock)))
             return Result(null, "ShopContinuationUnknown");
         // Only membership, eligibility and stock counts are read. No shuffled
         // position of this layout enters the probability.
@@ -61,9 +59,7 @@ internal static class MerchantRelicProbability
             pools[lane] = [];
             foreach (var item in items.FullEntries)
             {
-                if (item.RelicKey == BaseGameModelKeys.Relics.MassiveScroll) continue;
-                var allowed = item.ShopEligible;
-                if (item.RelicKey == StandardOpeningRelicEligibility.LastingCandy) allowed &= bag.EarlyLastingCandyEligible;
+                bool? allowed = NormalMerchantRelicProjector.Eligible(item, authority.PlayersCount, bag.EarlyLastingCandyEligible);
                 if (!allowed.HasValue) return Result(null, "ShopEligibilityUnknown");
                 if (allowed.Value) pools[lane].Add(item.RelicKey);
             }

@@ -302,6 +302,8 @@ internal static class Beta110WorldFastPlanCompiler
                                          hasAncientOptionRequest || hasSeaGlassRequest;
         bool hasEventRequest = filter.EventSequenceConditions.Any(item => !item.IsEmpty);
         bool hasEncounterRequest = family && filter.EncounterQueues.Count > 0;
+        if (filter.EncounterQueues.Any(c => c.IsTrain))
+            return Beta110WorldFastPlan.Disabled("TrainQueuesRequireExact");
         if (!hasBossRequest && !hasAncientIdentityRequest && !hasAncientOptionRequest && !hasSeaGlassRequest && !hasEventRequest && !hasEncounterRequest && branches.Count == 0)
             return Beta110WorldFastPlan.Disabled("NoWorldFastPredicates");
         if (!family && filter.EventSequenceConditions.Any(item => !item.IsEmpty && item.RangeValue > byte.MaxValue))
@@ -321,6 +323,16 @@ internal static class Beta110WorldFastPlanCompiler
         // native Except semantics for repeated references without losing their initial weight.
         if (generation.SharedAncientReferenceIds is { } ids && ids.Distinct().Count() != ids.Count)
             return Beta110WorldFastPlan.Disabled("SharedAncientRepeatedReferences");
+        // Both the dense CPU and shader programs currently assume a single
+        // skipped event and an unmodified shuffled prefix. Keep other W gates.
+        if (hasEventRequest && filter.EventSequenceConditions.Any(c => !generation.HasStandardEventPrefix(c.Act, world.EncounterNumberOfRuns)))
+        {
+            filter = filter with { EventSequenceConditions = filter.EventSequenceConditions.Where(c =>
+                generation.HasStandardEventPrefix(c.Act, world.EncounterNumberOfRuns)).ToArray() };
+            hasEventRequest = filter.EventSequenceConditions.Any(c => !c.IsEmpty);
+            if (!hasEventRequest && !hasBossRequest && !hasAncientIdentityRequest && !hasEncounterRequest && branches.Count == 0)
+                return Beta110WorldFastPlan.Disabled("EventDiscoveryPrefixRequiresExact");
+        }
         int lastRequestedAct = filter.BossFilters.Select(f => f.Act).Concat(filter.BossOrdinalFilters.Select(f => f.Act))
             .Concat(filter.AncientIdentityFilters.Select(f => f.Act)).Concat(filter.AncientBranchConditions.Select(f => f.Act))
             .Concat(filter.AncientOptionFilters.Select(f => f.Act)).Concat(filter.AncientSeaGlassTargetFilters.Select(f => f.Act))
@@ -336,13 +348,20 @@ internal static class Beta110WorldFastPlanCompiler
             generation.DirectSourceAudited &&
             (generation.IsVanilla || authority.UsesBestEffortModel) &&
             ((generation.GameMode == WorldGameMode.Singleplayer && !generation.IsMultiplayer && generation.PlayerCount == 1) ||
-                family && generation.HasExactFixedParty);
+                family && generation.HasExactPartyRelicBags);
         if (!exactFoundation)
             return Beta110WorldFastPlan.Disabled("WorldNumericAuthorityIncomplete");
         // Family consumes exact numerical inputs; historical fixture-promotion
         // flags are not an execution Gate. Tutorial override is real semantics.
+        if (generation.OrderedActCatalog.Any(a => !generation.CanResolveBoss(a) &&
+            (filter.BossFilters.Any(b => b.Act == a.Act && !b.IsEmpty) ||
+             filter.BossOrdinalFilters.Any(b => b.Act == a.Act && !b.IsEmpty) ||
+             branches.Any(b => b.Act == a.Act && b.VariantKey == a.ActKey &&
+                 (!b.FirstBoss.IsEmpty || !b.SecondBoss.IsEmpty || b.IncludesSecondBoss)))))
+            return Beta110WorldFastPlan.Disabled("BossDiscoveryUnknown");
         if (family && ((hasBossRequest || branches.Any(b => !b.FirstBoss.IsEmpty || !b.SecondBoss.IsEmpty)) &&
-            generation.TutorialBossOverrideWillApply && !(generation.IsMultiplayer && generation.PartyBossDiscoveryExact) ||
+            generation.TutorialBossOverrideWillApply && !generation.PartyBossDiscoveryExact &&
+            !generation.OrderedActCatalog.Any(a => a.BossDiscovery is not null) ||
             hasEventRequest && (EventStaticEligibilityCatalog.ProjectionPrecision(profile) != PredictionPrecision.Exact || !generation.EventAuthority.HasExactFilteringAuthority)))
             return Beta110WorldFastPlan.Disabled("WRequestedAuthorityIncomplete");
         if (!family && hasBossRequest && !generation.CanReplayBossIdentityForFastSearch)
@@ -487,8 +506,7 @@ internal static class Beta110WorldFastPlanCompiler
         {
             // The game still consumes the boss draw before replacing its result.
             // Keep the original pool for that draw and the Act 3 second-boss pool.
-            ushort firstBossOverride = family && generation.IsMultiplayer &&
-                generation.PartyBossDiscoveryOverrides.TryGetValue(act.ActKey.Serialized, out var replacement)
+            ushort firstBossOverride = generation.ReplacementBoss(act) is { } replacement
                 ? Add(replacement) : ushort.MaxValue;
             ModelKey[] possibleAncients = act.OrderedAncients
                 .Concat(generation.SharedAncients)
@@ -622,10 +640,9 @@ internal static class Beta110WorldFastPlanCompiler
             // The compact encounter output indices assume a value was emitted for each requested slot.
             if (encounterPredicates.Length > 0 && (weak.Length == 0 || regular.Length == 0 || elite.Length == 0))
                 return Beta110WorldFastPlan.Disabled("EncounterQueueHasEmptySource");
-            bool needsDiscovery = !generation.CustomRunSkipsDiscovery && act.ActKey.Entry == "OVERGROWTH" && (!generation.TestModeFactExact || generation.TestModeIsOff);
+            bool needsDiscovery = generation.IsDiscoveryQueue(act);
             int discovery = !needsDiscovery || world.EncounterNumberOfRuns > 0 ? 0 :
-                world.EncounterNumberOfRuns == 0 && profile == RuntimeProfileId.Beta111 && generation.TestModeFactExact &&
-                generation.ModeFactsExact && generation.GameMode == WorldGameMode.Singleplayer ? 1 : 2;
+                generation.UsesFirstRunQueue(act, world.EncounterNumberOfRuns) ? 1 : 2;
             ushort[] normalPrefix = encounterPredicates.Length > 0 && discovery == 1
                 ? RolltheSpire2.Core.World.Beta109.Beta109EncounterSequenceProjection.FirstRunPrefix(false).Select(Add).ToArray() : [];
             ushort[] elitePrefix = encounterPredicates.Length > 0 && discovery == 1
@@ -866,10 +883,10 @@ internal static class Beta110WorldFastStage
         Beta110WorldFastPlan plan) => EvaluateCore(rootHash, checkpoint, plan, false);
 
     internal static Beta110WorldFastStageResult EvaluateForFamily(ulong rootHash, UpFrontRngCheckpoint checkpoint,
-        Beta110WorldFastPlan plan) => EvaluateCore(rootHash, checkpoint, plan, true);
+        Beta110WorldFastPlan plan, WorldCpuEncounterReplay?[]? encounters = null) => EvaluateCore(rootHash, checkpoint, plan, true, encounters);
 
     private static Beta110WorldFastStageResult EvaluateCore(ulong rootHash, UpFrontRngCheckpoint checkpoint,
-        Beta110WorldFastPlan plan, bool family)
+        Beta110WorldFastPlan plan, bool family, WorldCpuEncounterReplay?[]? encounters = null)
     {
         if (!plan.Enabled) return Beta110WorldFastStageResult.NotEvaluated;
 
@@ -1003,6 +1020,8 @@ internal static class Beta110WorldFastStage
                     return RejectCurrent(WorldFastStageDiagnosticCode.EncounterPredicateRejected);
                 if (!beyondEncounters) continue;
             }
+            else if (encounters?[actPlanIndex] is { } compact)
+                compact.Consume(ref upFront, ref encounterDrawCalls);
             else
             {
                 WorldFastEncounterEntry? previousNormal = null;
@@ -1017,7 +1036,7 @@ internal static class Beta110WorldFastStage
             if (act.Bosses.Length == 0)
                 return Keep(WorldFastStageDiagnosticCode.WorldContinuationUnavailable);
             ushort firstBoss = act.Bosses[upFront.NextInt(act.Bosses.Length)];
-            if (family && act.FamilyFirstBossOverride != ushort.MaxValue) firstBoss = act.FamilyFirstBossOverride;
+            if (act.FamilyFirstBossOverride != ushort.MaxValue) firstBoss = act.FamilyFirstBossOverride;
             bossDrawCalls++;
             firstBossBySelectedAct[selectedIndex] = firstBoss;
             if (family && !MatchesBossBranches(act, firstBoss))
@@ -1285,7 +1304,7 @@ internal static class Beta110WorldFastStage
         return true;
     }
 
-    private static void ConsumeEncounterQueue(
+    internal static void ConsumeEncounterQueue(
         ReadOnlySpan<WorldFastEncounterEntry> source,
         int slots,
         ReadOnlySpan<int> conflicts,
@@ -1345,7 +1364,7 @@ internal static class Beta110WorldFastStage
         }
     }
 
-    private static bool DoesNotRepeat(
+    internal static bool DoesNotRepeat(
         WorldFastEncounterEntry candidate,
         WorldFastEncounterEntry previous,
         ReadOnlySpan<int> conflicts)

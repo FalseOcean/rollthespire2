@@ -56,6 +56,13 @@ internal static class FamilyGpuReadback
     internal static Pending Queue(RenderingDevice rd, Rid buffer, uint offset, uint bytes, string scope) =>
         new(rd, buffer, offset, bytes, scope);
 
+    // The ordinal prefix goes into unaddressed space after the counters.
+    // Queue both transfers with the last dispatch. A short count consumes
+    // exactly that many ordinals, a longer one stays on the device.
+    internal static Pending QueueWithPrefix(RenderingDevice rd, Rid header, uint headerBytes,
+        Rid ordinals, int count, string scope) =>
+        new(rd, header, 0, headerBytes, scope, ordinals, count);
+
     internal sealed class Pending
     {
         private readonly int _owner = System.Environment.CurrentManagedThreadId;
@@ -67,19 +74,27 @@ internal static class FamilyGpuReadback
         private byte[]? _bytes;
         private int _callbacks, _callbackThread;
 
-        internal Pending(RenderingDevice rd, Rid buffer, uint offset, uint bytes, string scope)
+        internal Pending(RenderingDevice rd, Rid buffer, uint offset, uint bytes, string scope,
+            Rid ordinals = default, int count = 0)
         {
             _length = bytes;
             _scope = scope;
             try
             {
+                if (count > 0)
+                {
+                    uint prefixBytes = checked((uint)count * sizeof(uint));
+                    Error copy = rd.BufferCopy(ordinals, buffer, 0, bytes, prefixBytes);
+                    if (copy != Error.Ok) throw new InvalidOperationException(scope + ".PrefixCopy:" + copy);
+                    _length += prefixBytes;
+                }
                 _callback = Callable.From<byte[]>(data =>
                 {
                     _bytes = data;
                     _callbackThread = System.Environment.CurrentManagedThreadId;
                     Interlocked.Increment(ref _callbacks);
                 });
-                _error = rd.BufferGetDataAsync(buffer, _callback, offset, bytes);
+                _error = rd.BufferGetDataAsync(buffer, _callback, offset, _length);
             }
             catch (Exception exception)
             {

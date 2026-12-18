@@ -16,10 +16,9 @@ internal static class PredictorCardLevelEffects
     {
         if (definition.Levels.IsDefaultOrEmpty)
             throw new InvalidOperationException("PredictorCardLevelsMissing:" + definition.Prototype.Key);
-        int capturedLevel = HasInvariantLevelMetadata(definition.Prototype.Key) ? 0 : upgradeLevel;
-        var level = definition.Levels.FirstOrDefault(l => l.UpgradeLevel == capturedLevel)
+        var level = definition.CapturedLevel(upgradeLevel)
             ?? throw new InvalidOperationException("PredictorCardLevelMissing:" + definition.Prototype.Key + ":" + upgradeLevel);
-        return level with { UpgradeLevel = upgradeLevel };
+        return level.UpgradeLevel == upgradeLevel ? level : level with { UpgradeLevel = upgradeLevel };
     }
 
     internal static PredictorCardLevelMetadata Resolve(PredictorContext context, PredictorCard card)

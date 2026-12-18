@@ -11,15 +11,13 @@ internal sealed partial class CombatRewardSearchEditor
 {
     private void RenderPotions(Control content, float width, float top)
     {
-        Text(content, _text.Get("query.combat.potions.title"), 16, top, width - 32, 18, true);
-        RenderRewardControls(content, width, top + 36, _draft.PotionRange, _draft.PotionsUnordered, SetPotionRange,
+        RenderRewardControls(content, "query.combat.potions.title", top, _draft.PotionRange, _draft.PotionsUnordered, SetPotionRange,
             unordered => { if (_draft.PotionsUnordered == unordered) return; _draft.PotionsUnordered = unordered; Render(); },
             "CombatPotionSpecificMode");
 
         const int columns = 3;
-        const float columnGap = 16;
-        float cellWidth = (width - 32 - columnGap * (columns - 1)) / columns;
-        float rowTop = top + 88;
+        float cellWidth = TargetWidth(width, columns);
+        float rowTop = top + SlotTop;
         if (_draft.PotionRangeProblem.Length > 0)
         {
             var notice = Text(content, _draft.PotionRangeProblem, 16, rowTop, width - 32, 16, true);
@@ -32,20 +30,21 @@ internal sealed partial class CombatRewardSearchEditor
         {
             if (i > 0 && i % columns == 0)
                 rowTop += _draft.Potions.Skip(i - columns).Take(columns).Any(p => p.PotionKey.HasValue)
-                    ? 88 + WorkspaceResultTile.CompactHeight + 16 : 88;
+                    ? 78 + WorkspaceResultTile.CompactHeight + 8 : 78;
             int slot = i;
-            float left = 16 + (i % columns) * (cellWidth + columnGap);
+            float left = 16 + (i % columns) * (cellWidth + SlotGap);
             var condition = _draft.Potions[i];
-            Text(content, _text.Format(_draft.PotionsUnordered ? "query.combat.potions.target" : "query.combat.battle", i + 1),
-                left, rowTop, cellWidth, 17, true);
+            var label = Text(content, _text.Format(_draft.PotionsUnordered ? "query.combat.potions.target" : "query.combat.battle", i + 1),
+                left, rowTop, cellWidth, 16, true);
+            label.HorizontalAlignment = HorizontalAlignment.Center;
             var mode = new OptionButton
             {
-                Name = "CombatPotionRequirement" + i, Position = new(left, rowTop + 32), Size = new(cellWidth, 40),
+                Name = "CombatPotionRequirement" + i, Position = new(left, rowTop + 30), Size = new(cellWidth, 40),
                 FitToLongestItem = false, ClipText = true
             };
             mode.AddThemeFontSizeOverride("font_size", 17);
             mode.AddThemeColorOverride("font_color", _p.Color(_p.Text));
-            using var donor = _p.CompactButton("", 40, 17, selected: !condition.IsNeutral);
+            using var donor = _p.CompactButton("", 40, 17, selected: !condition.IsNeutral, inset: true);
             foreach (string state in new[] { "normal", "hover", "pressed", "disabled", "focus" })
                 mode.AddThemeStyleboxOverride(state, donor.GetThemeStylebox(state));
             foreach (var (requirement, key) in new[] {
@@ -53,10 +52,8 @@ internal sealed partial class CombatRewardSearchEditor
                 (CombatPotionSlotRequirement.DropAny, "any"), (CombatPotionSlotRequirement.DropSpecific, "specific") })
             {
                 mode.AddItem(_text.Get("query.combat.potions." + key), (int)requirement);
-                SearchTooltip.SetItem(mode, mode.ItemCount - 1, _text.Get("query.combat.potions." + key + "_tooltip"));
             }
             mode.Select(mode.GetItemIndex((int)condition.Requirement));
-            SearchTooltip.Set(mode, _text.Get("query.combat.potions.requirement_tooltip"));
             content.AddChild(mode);
             mode.ItemSelected += selected =>
             {
@@ -72,14 +69,14 @@ internal sealed partial class CombatRewardSearchEditor
             {
                 var target = new WorkspaceResultTile(_p, _icons, _names, _text, potion,
                     GameContentKind.Potion, () => OpenPotionPicker(slot),
-                    () => { _draft.Potions[slot] = new(CombatPotionSlotRequirement.Neutral, null); _draft.PotionRangeProblem = string.Empty; Render(); }, compact: true)
-                { Position = new(left, rowTop + 88) };
+                    () => { _draft.Potions[slot] = new(CombatPotionSlotRequirement.Neutral, null); _draft.PotionRangeProblem = string.Empty; Render(); }, compact: true, compactWidth: cellWidth)
+                { Position = new(left, rowTop + 78) };
                 content.AddChild(target);
             }
         }
         int lastRow = ((_draft.PotionRange - 1) / columns) * columns;
         bool hasSpecific = _draft.Potions.Skip(lastRow).Take(_draft.PotionRange - lastRow).Any(p => p.PotionKey.HasValue);
-        content.CustomMinimumSize = new(width, rowTop + (hasSpecific ? 88 + WorkspaceResultTile.CompactHeight + 16 : 88));
+        content.CustomMinimumSize = new(width, rowTop + (hasSpecific ? 78 + WorkspaceResultTile.CompactHeight + 8 : 78));
     }
 
     private void OpenPotionPicker(int slot)

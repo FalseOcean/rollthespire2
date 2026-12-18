@@ -52,7 +52,7 @@ internal static class PredictorOperationPotionTargetCapture
         RuntimeSnapshotThreadGuard.RequireMainThread();
         var target = Target(run, targetPlayerId);
         RequireSource(run, target, source);
-        var pools = NeededPools(target, source.Potion.Key, includeOrder);
+        var pools = NeededPools(target, source.Potion.Key, source.Aim == null && includeOrder);
         string before = Stamp(run, target, pools);
         var context = CaptureContext(run, target, version, previous?.Context, pools, verify: false);
         var stream = context.NonCombatStream(PredictorStream.CombatPotionGeneration);
@@ -71,7 +71,7 @@ internal static class PredictorOperationPotionTargetCapture
     {
         var target = Target(run, targetPlayerId);
         RequireSource(run, target, source);
-        return Stamp(run, target, NeededPools(target, source.Potion.Key, includeOrder));
+        return Stamp(run, target, NeededPools(target, source.Potion.Key, source.Aim == null && includeOrder));
     }
     internal static string ObservationStamp(RunState run) => Stamp(run,
         LocalContext.GetMe(run) ?? throw new InvalidOperationException("OperationLocalPlayerMissing"));
@@ -91,12 +91,23 @@ internal static class PredictorOperationPotionTargetCapture
             throw new ArgumentException("OperationPotionSourceInvalid", nameof(source));
         if (source.HeldSlot is { } slot)
         {
-            if (slot < 0 || slot >= target.PotionSlots.Count || target.PotionSlots[slot] is not { } bottle ||
+            var holder = target;
+            if (source.Aim is { } aim)
+            {
+                if (aim.Recipient != target.NetId || LocalContext.GetMe(run) is not { } local || local.NetId != aim.Holder ||
+                    !target.Creature.IsAlive || target.Creature.CombatState == null ||
+                    !ReferenceEquals(target.Creature.CombatState, local.Creature.CombatState))
+                    throw new ArgumentException("PotionPreviewTargetMismatch", nameof(source));
+                holder = local;
+            }
+            if (slot < 0 || slot >= holder.PotionSlots.Count || holder.PotionSlots[slot] is not { } bottle ||
+                source.Aim != null && (!ReferenceEquals(bottle.Owner, holder) || !bottle.CanThrowAtAlly()) ||
                 Id(bottle) != source.Potion.Id || Key(bottle) != source.Potion.Key)
                 throw new ArgumentException("PotionPreviewInstanceMismatch", nameof(source));
         }
         else
         {
+            if (source.Aim != null) throw new ArgumentException("OperationPotionSourceInvalid", nameof(source));
             var set = PredictorOperationCapture.CurrentNativeRewards(run, target, NRun.Instance);
             var matches = set == null ? Array.Empty<PotionReward>() : PredictorOperationCapture.NativeRewardLeaves(set.Rewards)
                 .OfType<PotionReward>().Where(r => Id(r) == source.RewardId && ReferenceEquals(r.Player, target) &&
@@ -111,10 +122,17 @@ internal static class PredictorOperationPotionTargetCapture
 
     private static bool AcquisitionBlocked(Player target) => target.IsActiveForHooks &&
         target.Relics.Any(r => r.GetType() == typeof(Sozu) && !r.IsMelted);
-    private static CardModel[] CharacterCards(RunState run, Player target) => target.Character.CardPool
-        .GetUnlockedCards(target.UnlockState, ((IRunState)run).CardMultiplayerConstraint).ToArray();
-    private static CardModel[] ColorlessCards(RunState run, Player target) => ModelDb.CardPool<ColorlessCardPool>()
-        .GetUnlockedCards(target.UnlockState, ((IRunState)run).CardMultiplayerConstraint).ToArray();
+    private static IEnumerable<CardModel> Candidates(IRunState run, Player target, CardPools kind)
+    {
+        IEnumerable<CardModel> Read(CardPoolModel pool) => pool.GetUnlockedCards(target.UnlockState, run.CardMultiplayerConstraint);
+        return CardFactoryPools.ForRun(run, kind switch
+        {
+            CardPools.Character => Read(target.Character.CardPool),
+            CardPools.Colorless => Read(ModelDb.CardPool<ColorlessCardPool>()),
+            CardPools.Melody => MelodyCards(target, Read),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        });
+    }
 
     internal static bool IsMelodyTag(CardTag tag) => tag.ToString() is "Wah" or "Cho" or "Ki";
 
@@ -155,12 +173,12 @@ internal static class PredictorOperationPotionTargetCapture
                 CanonicalCost = c.EnergyCost.Canonical, Levels = capturedLevels
             };
         }
-        ImmutableArray<PredictorOperationPotionCard> ReadPool(CardPools kind, Func<CardModel[]> read)
+        ImmutableArray<PredictorOperationPotionCard> ReadPool(CardPools kind)
         {
             if (!pools.HasFlag(kind)) return default;
             try
             {
-                var models = read();
+                var models = Candidates(run, target, kind).ToArray();
                 foreach (var model in models)
                 {
                     var key = Key(model);
@@ -183,10 +201,9 @@ internal static class PredictorOperationPotionTargetCapture
                 return default;
             }
         }
-        var own = ReadPool(CardPools.Character, () => CharacterCards(run, target));
-        var colorless = ReadPool(CardPools.Colorless, () => ColorlessCards(run, target));
-        var melodies = ReadPool(CardPools.Melody, () => MelodyCards(target, pool =>
-            pool.GetUnlockedCards(target.UnlockState, ((IRunState)run).CardMultiplayerConstraint)));
+        var own = ReadPool(CardPools.Character);
+        var colorless = ReadPool(CardPools.Colorless);
+        var melodies = ReadPool(CardPools.Melody);
         var catalog = new PredictorCatalog([], []) { CardDefinitions = definitions.Values.ToImmutableArray() };
         var cursor = run.Rng.CombatCardGeneration.ToSerializable();
         if (target.Character.GetType().Assembly != typeof(CardModel).Assembly) opaqueModels.Add(Key(target.Character));
@@ -223,10 +240,10 @@ internal static class PredictorOperationPotionTargetCapture
             Card = Card(c, new PredictorCatalog([], [])) with { Id = 0 }
         }).ToArray();
         bool cards = pools != CardPools.None;
-        object? PoolStamp(CardPools kind, Func<IEnumerable<CardModel>> read)
+        object? PoolStamp(CardPools kind)
         {
             if (!pools.HasFlag(kind)) return null;
-            try { return Cards(read()); }
+            try { return Cards(Candidates(run, target, kind)); }
             catch (Exception error) when (error is not OperationCanceledException)
             { return new { Unavailable = kind }; }
         }
@@ -239,10 +256,9 @@ internal static class PredictorOperationPotionTargetCapture
             CardRng = cards ? run.Rng.CombatCardGeneration.ToSerializable() : null,
             PotionRng = !cards ? run.Rng.CombatPotionGeneration.ToSerializable() : null,
             NonCombatPotionRng = !cards ? PredictorOperationCapture.TryNonCombatGeneration(target)?.ToSerializable() : null,
-            CharacterCards = PoolStamp(CardPools.Character, () => CharacterCards(run, target)),
-            ColorlessCards = PoolStamp(CardPools.Colorless, () => ColorlessCards(run, target)),
-            MelodyCards = PoolStamp(CardPools.Melody, () => MelodyCards(target, pool =>
-                pool.GetUnlockedCards(target.UnlockState, ((IRunState)run).CardMultiplayerConstraint))),
+            CharacterCards = PoolStamp(CardPools.Character),
+            ColorlessCards = PoolStamp(CardPools.Colorless),
+            MelodyCards = PoolStamp(CardPools.Melody),
             Potions = !cards ? PotionFactory.GetPotionOptions(target).Select(p => new
                 { Identity = Id(p), Key = Key(p), p.Rarity, p.CanBeGeneratedInCombat }).ToArray() : null,
             Inventory = target.PotionSlots.Select(p => p == null ? null : new PredictorPotion(Id(p), Key(p))).ToArray(),

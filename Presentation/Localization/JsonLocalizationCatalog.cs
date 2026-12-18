@@ -12,7 +12,7 @@ internal static class JsonLocalizationCatalog
 
     public static IReadOnlyDictionary<string, string> Load(string group, string languageCode)
     {
-        string language = string.Equals(languageCode, "zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
+        string language = UiLanguages.Normalize(languageCode);
         lock (EmbeddedCatalogs)
         {
             if (EmbeddedCatalogs.TryGetValue((group, language), out var cached)) return cached;
@@ -20,6 +20,22 @@ internal static class JsonLocalizationCatalog
             // Unknown groups and absent/invalid resources never occupy cache entries.
             if (embedded) EmbeddedCatalogs[(group, language)] = values;
             return values;
+        }
+    }
+
+    private static readonly Dictionary<(string, string), IReadOnlyDictionary<string, Dictionary<string, string>>> Entries = new();
+
+    internal static string? Entry(string group, string language, string id, string field)
+    {
+        lock (Entries)
+        {
+            if (!Entries.TryGetValue((group, language), out var rows))
+            {
+                rows = Load<Dictionary<string, string>>(group, language, out bool embedded);
+                if (embedded) Entries[(group, language)] = rows;
+            }
+            return rows.TryGetValue(id, out var row) && row is not null &&
+                row.TryGetValue(field, out var value) && !string.IsNullOrWhiteSpace(value) ? value : null;
         }
     }
 
@@ -31,9 +47,7 @@ internal static class JsonLocalizationCatalog
     {
         isEmbedded = false;
         Assembly assembly = typeof(JsonLocalizationCatalog).Assembly;
-        string normalizedLanguage = string.Equals(languageCode, "zh", StringComparison.OrdinalIgnoreCase)
-            ? "zh"
-            : "en";
+        string normalizedLanguage = UiLanguages.Normalize(languageCode);
         (string category, string name) = group switch
         {
             "rt2_ui_legacy" => ("UI", "legacy"),

@@ -190,8 +190,7 @@ internal static partial class UiSurfaceChecks
                     await liveEvent.BeginEvent(player, null, false);
                     run.PushRoom(new EventRoom(ModelDb.Event<CrystalSphere>()));
                     synchronizer = RunManager.Instance.EventSynchronizer;
-                    var events = (List<EventModel>)PanelOpenField(synchronizer, "_events")!;
-                    events.Clear(); events.Add(liveEvent);
+                    NativeGameFixture.SetEvents(synchronizer, liveEvent);
                 }
                 else run.PushRoom(new RestSiteRoom());
                 var runNode = new NRun(); detached.Add(runNode);

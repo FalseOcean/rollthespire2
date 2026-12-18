@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.PredictorRuntime;
+using RolltheSpire2.Infrastructure.Snapshots;
 
 namespace RolltheSpire2.Ui.Settings;
 
@@ -12,6 +13,7 @@ internal sealed record OperationPredictionEntry(string Id, OperationPredictionCa
 // card-reward hooks and rest effects. Public-only obtain text is not a preview.
 internal static class OperationPredictionCatalog
 {
+    internal const string BlitzTransform = "shop:blitz-transform";
     internal static readonly ImmutableArray<OperationPredictionEntry> Entries = Build();
     internal static readonly ImmutableDictionary<string, OperationPredictionEntry> ById =
         Entries.ToImmutableDictionary(entry => entry.Id, StringComparer.Ordinal);
@@ -37,6 +39,8 @@ internal static class OperationPredictionCatalog
         Named("reward:sacrifice", OperationPredictionCategory.RewardSacrifice);
         Named("extra:sacrifice-sequence", OperationPredictionCategory.RewardSacrifice, true);
         Named("shop:restock", OperationPredictionCategory.ShopRestock);
+        if (MerchantRuntimeBinding.BlitzCardTransform != null)
+            Named(BlitzTransform, OperationPredictionCategory.CardTransform);
         Named("extra:conditional-restock", OperationPredictionCategory.ShopRestock, true);
         Named("extra:restock-whetstone", OperationPredictionCategory.ShopRestock, true);
         Sources("RELIC", OperationPredictionCategory.CardTransform,
@@ -44,7 +48,7 @@ internal static class OperationPredictionCatalog
         Named("extra:transform-effects", OperationPredictionCategory.CardTransform, true);
         Sources("RELIC", OperationPredictionCategory.RelicEffect,
             "ALCHEMICAL_COFFER", "ARCANE_SCROLL", "BEAUTIFUL_BRACELET", "CALLING_BELL", "CAULDRON",
-            "DISTINGUISHED_CAPE", "FRAGRANT_MUSHROOM", "GLASS_EYE", "HEFTY_TABLET", "KALEIDOSCOPE",
+            "DISTINGUISHED_CAPE", "FRAGRANT_MUSHROOM", "FUR_COAT", "GLASS_EYE", "HEFTY_TABLET", "KALEIDOSCOPE",
             "LARGE_CAPSULE", "LEAD_PAPERWEIGHT", "LOST_COFFER", "MASSIVE_SCROLL", "NEOWS_BONES",
             "ORRERY", "PHIAL_HOLSTER", "SAND_CASTLE", "SCROLL_BOXES", "SEA_GLASS", "SMALL_CAPSULE",
             "TOY_BOX", "WAR_PAINT", "WHETSTONE", "SILKEN_TRESS", "WING_CHARM", "FRESNEL_LENS",
@@ -54,6 +58,7 @@ internal static class OperationPredictionCatalog
         entries.AddRange(RolltheSpire2.Compatibility.ModPrediction.ModOperationPredictions.Settings);
         Named("extra:frond-belt", OperationPredictionCategory.RelicEffect, true);
         Named("extra:combat-potion-drop", OperationPredictionCategory.PotionResult);
+        Named("extra:next-rooms", OperationPredictionCategory.TopBar);
         Named("extra:obtain-chain", OperationPredictionCategory.RelicEffect, true);
         Sources("EVENT", OperationPredictionCategory.EventOption, EventOperationForecast.InteractiveSources.ToArray());
         Named("extra:event-continuation", OperationPredictionCategory.EventOption, true);

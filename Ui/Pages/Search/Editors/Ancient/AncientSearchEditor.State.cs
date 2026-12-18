@@ -21,7 +21,7 @@ internal sealed partial class AncientSearchEditor
 
     internal AncientEditorStateSnapshot ExportPartyEditorState(int slot)
     {
-        return ExportEditorState(PartyDraftOrDefault(slot));
+        return ExportEditorState(PartyDraftOrDefault(slot)) with { PartyCombination = PartyCombinations?.ExportPartyState(slot) };
     }
 
     // An unvisited seat owns an independent empty personal draft, even while
@@ -50,8 +50,8 @@ internal sealed partial class AncientSearchEditor
 
     internal int NeowResearchConditionCount(bool party) => (party ? _partyDrafts : _drafts).Values.Count(HasActiveNeowResearch);
 
-    internal bool HasConditions(bool party) => (party ? _partyDrafts : _drafts).Values.Any(d =>
-        HasNeowResearchDraft(d) || d.Transformations.Values.Any(HasTransformationDraft) ||
+    internal bool HasConditions(bool party, bool includeResearch = true) => (party ? _partyDrafts : _drafts).Values.Any(d =>
+        (includeResearch && HasNeowResearchDraft(d)) || d.Transformations.Values.Any(HasTransformationDraft) ||
         d.Modes.Any(m => m.Acts.Values.Any(rows => rows.Count > 0))) ||
         party && _partyIdentities.Any(mode => mode.Values.Any(keys => keys.Count > 0));
 
@@ -83,7 +83,7 @@ internal sealed partial class AncientSearchEditor
     {
         var copy = new SeatDraft
         {
-            Context = draft.Context, Problem = draft.Problem, Catalog = draft.Catalog, NeowCatalog = draft.NeowCatalog,
+            Context = draft.Context, Vanilla = draft.Vanilla, Problem = draft.Problem, Catalog = draft.Catalog, NeowCatalog = draft.NeowCatalog,
             Eligibility = draft.Eligibility, EligibilityExpanded = draft.EligibilityExpanded,
             Mode = draft.Mode, LastAdvancedMode = draft.LastAdvancedMode,
             NeowAdvanced = draft.NeowAdvanced, NeowRelation = draft.NeowRelation
@@ -108,6 +108,7 @@ internal sealed partial class AncientSearchEditor
         if (keepResearch)
         {
             copy.NeowStateExplicit = draft.NeowStateExplicit;
+            copy.NeowUsesPlayerOffers = draft.NeowUsesPlayerOffers;
             copy.NeowEmptyWhitelist = draft.NeowEmptyWhitelist;
             copy.NeowBasic.AddRange(draft.NeowBasic);
             for (int i = 0; i < draft.Modes.Length; i++)
@@ -133,12 +134,13 @@ internal sealed partial class AncientSearchEditor
                 count += SharedAncients(act).Count(key => mode.Acts[act]
                     .Any(row => row.Ancient == key && (row.Options.Count > 0 || row.SeaGlassTarget.HasValue)));
             }
-            return count;
         }
-        foreach (List<AncientDraft> rows in mode.Acts.Values)
-            if (rows.Count > 0)
-                count += 1 + (rows.Any(row => row.Options.Count > 0) ? 1 : 0) +
-                    (rows.Any(row => row.SeaGlassTarget.HasValue) ? 1 : 0);
-        return StarterDeckReplaced?.Invoke() == true ? count : count + ExportTransformationResults().Count;
+        else
+            foreach (List<AncientDraft> rows in mode.Acts.Values)
+                if (rows.Count > 0)
+                    count += 1 + (rows.Any(row => row.Options.Count > 0) ? 1 : 0) +
+                        (rows.Any(row => row.SeaGlassTarget.HasValue) ? 1 : 0);
+        if (count == 0 || _draft.Transformations.Count == 0 || StarterDeckReplaced?.Invoke() == true) return count;
+        return count + IndependentTransformations().Count();
     }
 }

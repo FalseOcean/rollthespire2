@@ -27,6 +27,40 @@ internal sealed partial class ScopedTransformationGeneralPlan
     internal bool NeedsAllDraws { get; private set; }
     internal uint[][] PackGpu() => _packed;
 
+    internal TransformationCountPrefix? CompileRequiredDrawPrefix()
+    {
+        // Only use a single conjoined row. Other rows can reuse the same card.
+        // A draw outside this row's sources advances its stream but cannot pay
+        // this row's minimum. Credit all other eligible blocks in full.
+        foreach (var row in _requirements)
+        {
+            bool Counts(Block b) => b.Source is not null && row.Sources.Contains(b.Source);
+            int counted = _streams.SelectMany(s => s.Blocks).Where(Counts).Sum(b => b.Count);
+            var targets = row.TargetMultiset.ToHashSet();
+            foreach (var stream in _streams)
+            {
+                int skip = stream.PrefixRange == 0 ? 0 : 1;
+                foreach (var block in stream.Blocks)
+                {
+                    if (Counts(block))
+                    {
+                        TransformationCountPrefix? Probe(int required, Func<Card, bool> accepts) =>
+                            required < 2 ? null : TransformationCountPrefix.TryCompile(stream.Offset, block.Count, counted,
+                                required, block.Pool.Length, i => accepts(block.Pool[i]), skip);
+
+                        var prefix = Probe(row.TargetMultiset.Count, card => targets.Contains(card.Key))
+                            ?? Probe(row.MinimumRareCount, card => card.Rare is not false);
+                        if (row.Predicate == TransformationAggregatePredicate.ContainsMultisetAndRemainingRare)
+                            prefix ??= Probe(counted, card => card.Rare is not false || targets.Contains(card.Key));
+                        if (prefix is not null) return prefix;
+                    }
+                    skip += block.Count;
+                }
+            }
+        }
+        return null;
+    }
+
     private string? CompileCounters()
     {
         var counters = new List<Counter>();

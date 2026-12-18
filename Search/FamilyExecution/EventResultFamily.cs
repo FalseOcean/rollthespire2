@@ -49,11 +49,13 @@ internal static partial class EventResultFamily
         string ruleRevision = plan.Authority.UsesChildShuffle ? ".Modern113" : "";
         if (plan.HasLocalOpportunities) ruleRevision += ".EventLocalRewards.v1";
         ruleRevision += ".OrdinalPrefix.v1";
-        if (plan.UsesTransformIntervals) ruleRevision += ".TransformIntervals.v1";
+        if (plan.UsesTransformIntervals) ruleRevision += ".TransformIntervals.20261213.v2";
         var body = new FilterBodyDescription(preparation, "E.EventResult.Gpu.Whitelist" + ruleRevision, model.ProfileId) {
             UsesGpu = true, InputIdentity = identity, PlayersCount = model.Authority.PlayersCount,
             CpuWorkers = preferences.WorkerCount, WindowCapacity = plan.Capacity,
             NumericRequirements = plan.GpuNumericRequirements,
+            MirrorsCpuTail = finalHeader,
+            EventTransformSource = finalHeader && plan.UsesTransformIntervals ? plan : null,
             FirstDraw = finalHeader ? FamilyAuxiliaryEvidence.Read<FamilyFirstDraw?>(Id, "FirstDraw",
                 () => EventResultGpuPacking.CompileFirstDraw(plan), null, identity) : null,
             SmallTailCpuMatcher = cpu.SmallTailCpuMatcher,
@@ -61,7 +63,8 @@ internal static partial class EventResultFamily
             PerformanceProjection = compact => new(Id,
                 $"E.EventResult.Gpu.Whitelist.{(compact ? "CompactAbi1" : "Dense")}.CanonicalAbi1Ready.20260919.v1" +
                     (plan.NumericalVariant == GpuNumericalVariant.IntegerRne ? ".IntegerRne.20261025.v1" : "") +
-                    (plan.UsesPreparedGroups ? ".RequestGroups.20261030.v1" : "") + ruleRevision + GpuRngRotation.Revision,
+                    (plan.UsesPreparedGroups ? ".RequestGroups.20261030.v1" : "") + ruleRevision +
+                    (!compact && plan.UsesTransformIntervals ? ".PairedSuffixTiles.20261213.v2" : "") + GpuRngRotation.Revision,
                 "E.EventResult.Neutral.20260907.v1", 1, plan.NumericalVariant == GpuNumericalVariant.IntegerRne
                     ? "NoAcceptedWithinPathCurve;CanonicalAbi1Ready;PhysicalQuoteUnavailable=UnmeasuredIntegerRneVariant"
                     : "NoAcceptedWithinPathCurve;CanonicalAbi1Ready", true),
@@ -77,7 +80,8 @@ internal static partial class EventResultFamily
                 Quote = (selected, geometry, _) => {
                     var quote = FamilyCanonicalMeasuredCost.TryDenseQuote(selected, geometry) ??
                         (plan.Authority.UsesChildShuffle || plan.HasLocalOpportunities || plan.UsesTransformIntervals &&
-                            plan.NumericalVariant == GpuNumericalVariant.NativeFloat64 ? null : EventResultPhysicalPricing.Quote(plan, geometry)) ?? EventResultWorkEstimate.Gpu(plan, geometry);
+                            plan.NumericalVariant == GpuNumericalVariant.NativeFloat64 ? null : EventResultPhysicalPricing.Quote(plan, geometry)) ??
+                        EventResultWorkEstimate.Gpu(plan, geometry);
                     if (plan.UsesPreparedGroups && quote is not null)
                         quote = quote with { Evidence = quote.Evidence + ";RequestGroupsRetainedNumericalReference;NoNewGroupBodyMeasurement" };
                     return FamilyGpuReadback.Reference(selected, geometry.PrivateOutput && finalHeader && quote is not null
@@ -91,20 +95,61 @@ internal static partial class EventResultFamily
                 }, resource => resource.Dispose(), plan.Reference, profile, resource => (resource.Device, resource.SetupMs)),
             LargeWindowRole = GpuLargeWindowRole.Dense | GpuLargeWindowRole.Compact,
             SupportsStandaloneLargeWindow = true,
-            BindPrivate = !finalHeader ? null : (device, input, output) => {
-                var resource = new EventResultFamilyGpuExecutor(device, plan, input, output);
-                return new(resource, resource.Device, resource.SetupMs, input, output, (batch, count, token) => {
-                    FamilyCandidateSet? filtered = null; EventResultFamilyGpuMetrics metrics;
-                    if (output is not null) resource.ExecutePrivateStage(batch, count, token, out metrics);
-                    else filtered = input is null ? resource.Execute(FamilyCandidateSet.Dense(batch), token, out metrics) :
-                        resource.ExecutePrivate(batch, count, token, out metrics);
-                    return new(metrics.Output, filtered, metrics.DispatchSyncMs, metrics.ReadbackMs,
-                        metrics.ReadbackBytes, metrics.CanonicalMs, metrics.Dispatches);
-                });
-            }
+            BindPrivate = !finalHeader ? null : (device, input, output) => BindPrivate(plan, device, input, output)
         };
         result = new(plan, body);
         return true;
+    }
+
+    private static FamilyPrivateGpuExecution BindPrivate(EventResultFamilyPlan plan, Godot.RenderingDevice device,
+        PrivateOrdinalBuffer? input, PrivateOrdinalBuffer? output, TransformationCountPrefix? precheck = null)
+    {
+        var resource = new EventResultFamilyGpuExecutor(device, plan, input, output, precheck);
+        return new(resource, resource.Device, resource.SetupMs, input, output, (batch, count, token) =>
+        {
+            FamilyCandidateSet? filtered = null; EventResultFamilyGpuMetrics metrics;
+            if (output is not null) resource.ExecutePrivateStage(batch, count, token, out metrics);
+            else filtered = input is null ? resource.Execute(FamilyCandidateSet.Dense(batch), token, out metrics) :
+                resource.ExecutePrivate(batch, count, token, out metrics);
+            return new(metrics.Output, filtered, metrics.DispatchSyncMs, metrics.ReadbackMs,
+                metrics.ReadbackBytes, metrics.CanonicalMs, metrics.Dispatches) { SmallOutput = metrics.SmallOutput };
+        });
+    }
+
+    // A required pair leaves few lanes active. Test the same necessary draw
+    // count as the next transformation before emitting each ordinal. The next
+    // stage retains the entire transformation obligation and its own replay.
+    internal static FilterBodyDescription? TryPrecheckTransform(FilterBodyDescription e, FilterBodyDescription t)
+    {
+        if (e is not { FamilyId: Id, Coverage: [Id], EventTransformSource: { } plan } ||
+            plan.Buffers[0][9] != 5 || e.Survival.SurvivalProbability is not (> 0 and <= .0005) ||
+            t is not { FamilyId: TransformationAggregateFamily.Id, Coverage: [TransformationAggregateFamily.Id],
+                TransformPrefixSource.RequiredDrawPrefix: { } prefix } ||
+            t.RequiredPassedCoverage is not null || e.RequiredPassedCoverage is not null ||
+            t.Preparation.HasConditionalProjections || e.Preparation.HasConditionalProjections ||
+            t.Preparation.Remainders.Count != 0 || e.Preparation.Remainders.Count != 0 ||
+            t.Preparation.Issues.Count != 0 || e.Preparation.Issues.Count != 0 ||
+            t.InputIdentity != e.InputIdentity || t.ProfileId != e.ProfileId || t.PlayersCount != 1 || e.PlayersCount != 1 ||
+            t.NumericRequirements != e.NumericRequirements || !t.CanBindPrivateSerial || !e.CanBindPrivateSerial)
+            return null;
+
+        const string id = "ET.EventTransformPrefix";
+        string revision = e.PhysicalRevision + ".RequiredDrawPrefix.20261213.v1" + GpuRngRotation.Revision;
+        var prepared = new PreparedFilter(id)
+        {
+            Coverage = e.Coverage, Obligations = [.. e.Preparation.EffectiveObligations],
+            Survival = FamilySurvivalProjection.Unresolved(id, "FullTransformStillRequired")
+        };
+        return new(prepared, revision, e.ProfileId)
+        {
+            UsesGpu = true, InputModes = FilterInputModes.Dense, InputIdentity = e.InputIdentity,
+            PlayersCount = 1, CpuWorkers = e.CpuWorkers,
+            NumericRequirements = e.NumericRequirements, WindowCapacity = e.WindowCapacity,
+            LargeWindowRole = e.LargeWindowRole & GpuLargeWindowRole.Dense,
+            PrecheckedDraws = prefix, MirrorsCpuTail = true, SmallTailCpuMatcher = e.SmallTailCpuMatcher,
+            PerformanceProjection = _ => new(id, revision, "SharedRoot.EventBeforeTransform", 1, "RequiredDrawPrefix", true),
+            BindPrivate = (device, input, output) => BindPrivate(plan, device, input, output, prefix)
+        };
     }
 
     private static Func<ulong, bool> CreateMatcher(EventResultFamilyPlan plan)

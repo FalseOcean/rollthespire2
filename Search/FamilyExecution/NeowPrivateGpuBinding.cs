@@ -27,6 +27,7 @@ internal static class NeowPrivateGpuBinding
             return new(metrics.Survivors, filtered, metrics.DispatchSyncMs, metrics.ReadbackMs,
                 metrics.ReadbackBytes, metrics.CanonicalMs, metrics.Dispatches) { SmallOutput = metrics.SmallOutput };
         }) {
+            MaximumDenseOutput = gpu.MaximumDenseOutput,
             ScratchLease = new NeowScratchLease(gpu),
             DensePair = input is not null || output is null || plan.DirectNestedMode != 0 || plan.JointTransformMetaOffset >= 0
                 ? null : (rightBinding, first, second, token) => {

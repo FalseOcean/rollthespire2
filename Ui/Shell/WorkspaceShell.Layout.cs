@@ -19,20 +19,13 @@ internal sealed partial class WorkspaceShell
         _background.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         AddBackgroundLight(new(.28f, .34f), new(.48f, .64f), new Color("254A85"), .15f);
         AddBackgroundLight(new(.86f, .86f), new(.42f, .56f), new Color("1B4073"), .16f);
-        var divider = new ColorRect { Name = "WorkspaceHeaderDivider", Position = new(0, 84),
-            Size = new(CanvasSize.X, 1), MouseFilter = MouseFilterEnum.Ignore };
-        MainPanelTheme.SetBackground(divider, _palette.Line);
-        AddChild(divider);
+        AddChild(new WorkspaceDivider { Name = "WorkspaceHeaderDivider", Position = new(0, 84),
+            Size = new(CanvasSize.X, 1), Color = _palette.Color(_palette.Line) });
 
         var header = new HBoxContainer { Name = "WorkspaceHeader", Position = new(32, 20), Size = new(1536, 48) };
         header.AddThemeConstantOverride("separation", 8);
         AddChild(header);
-        _title = _palette.Label("RolltheSpire2", 24, heading: true);
-        _title.CustomMinimumSize = new(174, 0);
-        _title.VerticalAlignment = VerticalAlignment.Center;
-        header.AddChild(_title);
-        header.AddChild(new Control { Name = "WorkspaceIdentityGap", CustomMinimumSize = new(20, 0),
-            MouseFilter = MouseFilterEnum.Ignore });
+        header.AddChild(BuildAboutButton());
         foreach (var (button, icon) in new[] { (_search, "search"), (_analysis, "analysis"),
             (_currentPrediction, "crystal"), (_seeds, "library"), (_encyclopedia, "book"), (_status, "status") })
         {
@@ -41,11 +34,14 @@ internal sealed partial class WorkspaceShell
         }
         _currentPrediction.Visible = _liveRun is not null;
         header.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill, MouseFilter = MouseFilterEnum.Ignore });
-        foreach (var (button, icon) in new[] { (_notes, "about"), (_feedback, "feedback"), (_settings, "settings") })
-        {
-            SetNavigationIcon(button, icon);
-            header.AddChild(button);
-        }
+        header.AddChild(BuildModeSwitch());
+        SetNavigationIcon(_feedback, "feedback");
+        header.AddChild(_feedback);
+        SetNavigationIcon(_settings, "settings");
+        _settings.Name = "WorkspaceSettings";
+        _settings.IconAlignment = HorizontalAlignment.Center;
+        _settings.AddThemeConstantOverride("icon_max_width", 24);
+        header.AddChild(_settings);
         _close.CustomMinimumSize = new(48, 48);
         header.AddChild(_close);
         _content.Position = new(32, 96);
@@ -75,6 +71,37 @@ internal sealed partial class WorkspaceShell
             Size = extent * CanvasSize * 2
         };
         AddChild(light);
+    }
+
+    private Button BuildAboutButton()
+    {
+        _notes.Name = "WorkspaceAbout";
+        var identity = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
+        identity.AddThemeConstantOverride("separation", 8);
+        _notes.AddChild(identity);
+        identity.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        if (Rt2Artwork.Header is { } mark)
+            identity.AddChild(new TextureRect
+            {
+                Name = "WorkspaceHeaderMark", Texture = mark, CustomMinimumSize = new(Rt2Artwork.HeaderSize, 48),
+                ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+                TextureFilter = TextureFilterEnum.LinearWithMipmaps, MouseFilter = MouseFilterEnum.Ignore
+            });
+        _title = _palette.Label("RolltheSpire2", 24, heading: true);
+        _title.VerticalAlignment = VerticalAlignment.Center;
+        identity.AddChild(_title);
+        _notesMarker = _palette.Label("", 20, heading: true);
+        _notesMarker.Name = "AboutUnread";
+        // Reserve the dot's advance even after the final acknowledgement.
+        _notesMarker.CustomMinimumSize = new(20, 0);
+        _notesMarker.HorizontalAlignment = HorizontalAlignment.Center;
+        _notesMarker.VerticalAlignment = VerticalAlignment.Center;
+        identity.AddChild(_notesMarker);
+        // Keep the whole wordmark clickable even when the selected font changes.
+        void FitIdentity() => _notes.CustomMinimumSize = identity.GetCombinedMinimumSize();
+        identity.MinimumSizeChanged += FitIdentity;
+        FitIdentity();
+        return _notes;
     }
 
     private IEnumerable<Button> HeaderButtons() =>

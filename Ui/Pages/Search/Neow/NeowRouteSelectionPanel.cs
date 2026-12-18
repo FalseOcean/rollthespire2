@@ -20,7 +20,6 @@ internal sealed partial class NeowRouteSelectionPanel : VBoxContainer
     private const float RouteGridSeparation = 4f;
 
     private readonly IGameIconResolver _icons;
-    private readonly AnchoredTooltipHost _tooltipHost;
     private readonly Button _bonesButton;
     private readonly Label _bonesBadge;
     private readonly TextureRect _bonesIcon;
@@ -45,7 +44,7 @@ internal sealed partial class NeowRouteSelectionPanel : VBoxContainer
         AnchoredTooltipHost tooltipHost)
     {
         _icons = icons;
-        _tooltipHost = tooltipHost;
+        UiTooltip.AttachScope(this, tooltipHost);
         SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         SizeFlagsVertical = Control.SizeFlags.ExpandFill;
         AddThemeConstantOverride("separation", 10);
@@ -57,9 +56,6 @@ internal sealed partial class NeowRouteSelectionPanel : VBoxContainer
             FocusMode = Control.FocusModeEnum.All
         };
         _bonesButton.Pressed += ToggleBonesMode;
-        _bonesButton.MouseEntered += ShowBonesTooltip;
-        _bonesButton.MouseExited += () => _tooltipHost.Dismiss(_bonesButton);
-        _bonesButton.TreeExiting += () => _tooltipHost.Dismiss(_bonesButton);
 
         var bonesMargin = new MarginContainer
         {
@@ -180,7 +176,7 @@ internal sealed partial class NeowRouteSelectionPanel : VBoxContainer
 
         string bonesName = names.Resolve(BaseGameModelKeys.Relics.NeowsBones, GameContentKind.Relic);
         _bonesName.Text = bonesName;
-        _bonesButton.TooltipText = string.Empty;
+        UiTooltip.BindItem(_bonesButton, BaseGameModelKeys.Relics.NeowsBones, GameContentKind.Relic, bonesName);
         _bonesSubtitle.Text = text.Get(Ui1TextKey.SearchNeowBonesCombinationRoute);
         IconDescriptor icon = _icons.Resolve(BaseGameModelKeys.Relics.NeowsBones, GameContentKind.Relic, IconVariant.RelicLarge);
         _bonesIcon.Texture = icon.Texture;
@@ -307,18 +303,9 @@ internal sealed partial class NeowRouteSelectionPanel : VBoxContainer
         Changed?.Invoke();
     }
 
-    private void ShowBonesTooltip()
-    {
-        string fallbackTitle = _bonesName.Text;
-        _tooltipHost.ShowFor(
-            _bonesButton,
-            BaseGameModelKeys.Relics.NeowsBones,
-            fallbackTitle);
-    }
-
     private void RebuildGrid()
     {
-        _tooltipHost.Dismiss();
+        UiTooltip.DismissScope(this);
         foreach (Node child in _grid.GetChildren())
         {
             _grid.RemoveChild(child);
@@ -328,7 +315,7 @@ internal sealed partial class NeowRouteSelectionPanel : VBoxContainer
         if (_names is null) return;
         foreach (ModelKey key in _routeRelics)
         {
-            var tile = new NeowRouteRelicTile(key, _icons, _names, _tooltipHost);
+            var tile = new NeowRouteRelicTile(key, _icons, _names);
             tile.Pressed += () => OnRelicPressed(key);
             _tiles[key] = tile;
             _grid.AddChild(tile);

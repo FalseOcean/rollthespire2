@@ -32,6 +32,11 @@ internal static class NeowOfferEditorChecks
             editor.ImportQuery(q, AncientOptionConditionProfile.BroadDefault, saved);
             Check(JsonSerializer.Serialize(editor.ExportEditorState()) == JsonSerializer.Serialize(saved), "EveryInactiveRelationRetained");
             typeof(AncientSearchEditor).GetMethod("Render", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(editor, []);
+            Check(editor.FindChildren("AncientMode*", "BaseButton", true, false).Count == 0 &&
+                JsonSerializer.Serialize(editor.ExportEditorState()) == JsonSerializer.Serialize(saved),
+                "SimpleInterfaceRetainsInactiveRelations");
+            editor.Professional = true;
+            typeof(AncientSearchEditor).GetMethod("Render", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(editor, []);
             Check(editor.FindChildren("AncientMode*", "BaseButton", true, false).Count == 3 &&
                 editor.FindChild("AncientAdvancedDisclosure", true, false) is null &&
                 editor.FindChild("NeowOffersRelation0", true, false) is null, "DirectAncientModesAndSeparateNeowResearch");

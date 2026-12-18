@@ -37,7 +37,8 @@ internal sealed partial class EventSearchEditor
     private float RenderQueue(Control content, float width, float top)
     {
         float builderBottom = RenderQueueBuilder(content, width, top);
-        float y = builderBottom + 16;
+        _presentation.Section(content, 0, builderBottom);
+        float y = builderBottom;
         Text(content, _text.Format("query.event.queue.conditions", QueueConditions.Count), 16, y, width - 32, 17);
         y += 36;
         if (QueueConditions.Count == 0)
@@ -104,7 +105,13 @@ internal sealed partial class EventSearchEditor
             }
             var remove = Button(row, "×", width - 52, 22, 36, () => RemoveQueueCondition(captured), false, 36);
             remove.Name = "EventConditionRemove";
-            SearchTooltip.Set(remove, InlineText(_queuePickerPlayers > 1 ? "remove_party_hint" : "remove_hint"));
+            bool lastSource = !condition.Excluded &&
+                QueueConditions.Count(c => !c.Excluded && c.Event == condition.Event) == 1;
+            string removal = lastSource && (authored || managed || _queuePickerPlayers > 1)
+                ? InlineText(_queuePickerPlayers > 1 ? "remove_party_hint" : "remove_hint")
+                : _text.Get(_queuePickerPlayers > 1 ? "hint.event.remove_party" : "hint.event.remove");
+            remove.AccessibilityName = removal;
+            UiTooltip.Set(remove, removal);
             float height = stacked ? 124 : 80;
             if (expanded && OccurrenceDescription(condition.Event, includeActScope: false) is { } occurrence)
                 height = RenderOccurrenceNote(row, occurrence.Text, height - 8, width) + 8;
@@ -124,6 +131,7 @@ internal sealed partial class EventSearchEditor
             row.Size = new(width, height);
             y += height + 8;
         }
+        _presentation.Section(content, builderBottom, y);
         return RenderRetainedResults(content, width, y);
     }
 
@@ -136,11 +144,9 @@ internal sealed partial class EventSearchEditor
             index => { CloseQueuePicker(); _draft.QueueAct = index + 1; Render(); });
         _queueActControl.Name = "EventQueueAct";
         RenderQueuePosition(builder, 140, 16);
-        Button(builder, _text.Get("query.event.queue.choose"), 504, 16, 174, OpenQueuePicker, false, 40).Name = "EventQueueChoose";
-        var advanced = ModeButton(builder, _text.Get("query.event.queue.advanced"), 690, 16, 128,
-            ToggleQueueAdvanced, _draft.QueueAdvanced, 40);
-        advanced.Name = "EventQueueAdvanced";
-        advanced.AddThemeFontSizeOverride("font_size", 16);
+        var choose = Button(builder, _text.Get("query.event.queue.choose"), 504, 16, 174, OpenQueuePicker, false, 40);
+        choose.Name = "EventQueueChoose";
+        _p.ApplyCandidateSurface(choose);
         return top + builder.Size.Y;
     }
 
@@ -148,7 +154,7 @@ internal sealed partial class EventSearchEditor
     {
         var group = new Control { Name = "EventQueuePosition", Position = new(left, top), Size = new(352, 40) };
         host.AddChild(group);
-        if (_draft.QueueAdvanced)
+        if (Professional)
         {
             var mode = QueueOptions(group,
                 [_text.Get("query.event.position.first"), _text.Get("query.event.position.exact")],
@@ -163,12 +169,12 @@ internal sealed partial class EventSearchEditor
         }
         else
         {
-            var range = Text(group, _text.Get(_draft.QueueExact ? "query.event.position.exact" : "query.event.position.first"),
+            var range = Text(group, _text.Get("query.event.position.first"),
                 0, 0, 104, 16, true);
             range.Name = "EventQueueRangeMode";
             range.Size = new(104, 40);
             range.VerticalAlignment = VerticalAlignment.Center;
-            var match = Text(group, _text.Get(_draft.QueueExcluded ? "query.event.match.exclude" : "query.event.match.include"),
+            var match = Text(group, _text.Get("query.event.match.include"),
                 248, 0, 104, 16, true);
             match.Name = "EventQueuePolarity";
             match.Size = new(104, 40);
@@ -206,21 +212,14 @@ internal sealed partial class EventSearchEditor
         _draft.QueueAdvanced = advanced;
     }
 
-    private void ToggleQueueAdvanced()
-    {
-        SetQueueAdvanced(!_draft.QueueAdvanced);
-        Render();
-    }
-
     private float RenderBoundResults(Control host, ModelKey key, float width, float top)
     {
         bool transform = StarterDeckReplaced?.Invoke() != true && _queuePickerPlayers == 1 && TransformationSources(_activeSeat).Any(s => s.Identity == key);
         if (transform)
         {
             bool managed = TransformTakenOver?.Invoke(_activeSeat, "E." + key.Entry) == true;
-            var button = ModeButton(host, InlineText(managed ? "open_transform" : "use_transform"), 16, top, 268,
+            ModeButton(host, InlineText(managed ? "open_transform" : "use_transform"), 16, top, 268,
                 () => TransformationRequested?.Invoke("E." + key.Entry), managed, 36);
-            SearchTooltip.Set(button, InlineText("transform_hint"));
             if (managed && !OpportunitiesFor(key).Any()) return top + 40;
             top += 50;
         }
@@ -234,8 +233,7 @@ internal sealed partial class EventSearchEditor
         string[] retained = StoredResultEvents().Where(id => !QueueConditions.Any(c => !c.Excluded && c.Event.Entry == id)).ToArray();
         if (retained.Length == 0) return top;
         Text(content, InlineText("retained_title"), 16, top + 8, width - 32, 18);
-        Text(content, InlineText("retained_hint"), 16, top + 40, width - 32, 14, true);
-        float y = top + 80;
+        float y = top + 44;
         foreach (string id in retained)
         {
             var key = new ModelKey("EVENT", id);
@@ -277,7 +275,7 @@ internal sealed partial class EventSearchEditor
     private void AddQueueCondition(ModelKey key)
     {
         var condition = new QueueCondition(_draft.QueueAct, _draft.QueuePosition,
-            _draft.QueueExact, _draft.QueueExcluded, key);
+            Professional && _draft.QueueExact, Professional && _draft.QueueExcluded, key);
         int index = QueueConditions.IndexOf(condition);
         if (index < 0) { index = QueueConditions.Count; QueueConditions.Add(condition); }
         SetResultActivity(key.Entry, QueueConditions.Any(row => !row.Excluded && row.Event == key));
@@ -373,6 +371,7 @@ internal sealed partial class EventSearchEditor
     {
         var control = new OptionButton { FitToLongestItem = false, ClipText = true };
         using var donor = _p.CompactButton("", 40, 16);
+        _p.ApplyCandidateSurface(donor);
         foreach (string state in new[] { "normal", "hover", "pressed", "disabled", "focus" })
             control.AddThemeStyleboxOverride(state, donor.GetThemeStylebox(state));
         control.AddThemeColorOverride("font_color", _p.Color(_p.Text));

@@ -17,6 +17,7 @@ internal sealed partial class EncounterPortraitProvider : Node
     private readonly Dictionary<ModelKey, Task<Texture2D?>> _portraits = [];
     private Task<Texture2D?> _pending = Task.FromResult<Texture2D?>(null);
     private bool _closed;
+    internal bool SingleMonster { get; init; }
 
     internal Task<Texture2D?> Get(ModelKey encounter)
     {
@@ -35,7 +36,7 @@ internal sealed partial class EncounterPortraitProvider : Node
         try
         {
             var model = ModelDb.GetById<EncounterModel>(new ModelId(encounter.Category, encounter.Entry));
-            var monsters = model.AllPossibleMonsters.DistinctBy(m => m.Id).Take(3).ToArray();
+            var monsters = model.AllPossibleMonsters.DistinctBy(m => m.Id).Take(SingleMonster ? 1 : 3).ToArray();
             if (monsters.Length == 0) return null;
             viewport = new SubViewport
             {
@@ -75,7 +76,12 @@ internal sealed partial class EncounterPortraitProvider : Node
             using var rendered = viewport.GetTexture().GetImage();
             var used = rendered.GetUsedRect();
             if (used.Size == Vector2I.Zero) throw new InvalidOperationException("Empty monster portrait");
+            // The 30px elite marker needs the head and shoulders of a tall
+            // enemy. Keep full silhouettes for the larger encounter previews.
+            if (SingleMonster && used.Size.Y > used.Size.X * 1.25f)
+                used.Size = new(used.Size.X, (int)(used.Size.X * 1.12f));
             using var cropped = rendered.GetRegion(used);
+            if (SingleMonster) cropped.GenerateMipmaps();
             return ImageTexture.CreateFromImage(cropped);
         }
         catch (Exception ex)

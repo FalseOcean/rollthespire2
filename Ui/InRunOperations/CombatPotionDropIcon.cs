@@ -61,7 +61,13 @@ internal sealed partial class CombatPotionDropIcon : Node2D
 
             var room = run.CurrentRoom as CombatRoom;
             if (room != null && (room.IsPreFinished || NMapScreen.Instance?.IsOpen == true && !CombatManager.Instance.IsInProgress))
+            {
+                // The victory animation and map can precede GenerateForRoomEnd.
+                // Switch to the next fight only when our reward set is offered.
+                // Active Boss fights still have their own potion preview below.
+                if (NextRoomCombat.Read(run, player).Waiting) { ShowMarker(0); return; }
                 room = null;
+            }
             if (room != null && (room.RoomType is not (RoomType.Monster or RoomType.Elite or RoomType.Boss) ||
                 !(CombatManager.Instance.IsInProgress || CombatManager.Instance.IsStarting)))
             { ShowMarker(0); return; }

@@ -31,7 +31,12 @@ public sealed record SearchMatchEvidence(
     string? AuthorityFingerprint = null,
     IReadOnlyList<ModelKey>? OrderedOptionKeys = null,
     int? Ordinal = null,
-    string? ConditionId = null);
+    string? ConditionId = null)
+{
+    // Keep the proof on its branch through the party solver's backtracking.
+    // Only the selected opening's hits are projected to a saved result.
+    internal CombatRewardHit[]? RewardHits { get; init; }
+}
 
 /// <summary>
 /// Stable proof that all route-related conditions were satisfied by one legal

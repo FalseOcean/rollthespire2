@@ -108,6 +108,11 @@ public sealed class RuntimeContextAuthoritySnapshot
             // modeled draws or eligibility. Bones has its own effect fingerprint.
             CatalogFingerprint = OrderedPartyAuthority.Hash(CatalogFingerprint + "|" +
                 string.Join(",", capturedNeowOffers.Curses) + "|" + string.Join(",", capturedNeowOffers.Positives));
+            if (capturedNeowOffers.MenuGeneratorRewritten)
+                CatalogFingerprint = OrderedPartyAuthority.Hash(CatalogFingerprint + "|MenuGeneratorRewritten");
+            if (!capturedNeowOffers.PossibleExtraOffers.IsDefaultOrEmpty)
+                CatalogFingerprint = OrderedPartyAuthority.Hash(CatalogFingerprint + "|PossibleExtraOffers|" +
+                    string.Join(",", capturedNeowOffers.PossibleExtraOffers.Select(k => k.Serialized)));
             if (!capturedNeowOffers.BinaryChoices.SequenceEqual(ModernNeowIdentityRules.BinaryChoices) ||
                 !capturedNeowOffers.UnresolvedEligibility.IsEmpty)
                 CatalogFingerprint = OrderedPartyAuthority.Hash(CatalogFingerprint + "|" +
@@ -231,7 +236,7 @@ public sealed class RuntimeContextAuthoritySnapshot
     /// eligibility inputs are the relevant facts.
     /// </summary>
     public bool HasExactModernNeowIdentityInputs =>
-        NoRunModifiers == true &&
+        NoRunModifiers == true && CapturedNeowOffers?.MenuGeneratorRewritten != true &&
         (VanillaNeowCatalogExact == true && AllCharacterCardPoolsUnlocked.HasValue && IsScrollBoxesAllowed.HasValue &&
          !NeowPreparation.UnknownEligibilityAffectedPool ||
          CapturedNeowOffers != null && ProfileId == RuntimeProfileId.Beta111 &&

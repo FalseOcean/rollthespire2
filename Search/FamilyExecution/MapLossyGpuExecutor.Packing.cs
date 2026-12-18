@@ -1,6 +1,6 @@
+using System.Runtime.InteropServices;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Prediction.Maps;
-using RolltheSpire2.Core.Seed;
 using RolltheSpire2.Search.Semantics;
 
 namespace RolltheSpire2.Search.FamilyExecution;
@@ -80,31 +80,63 @@ internal sealed partial class MapLossyGpuExecutor
                 throw new InvalidDataException("MapLossy.DrawingAcceptanceNotAbsorbing");
     }
 
-    private static byte[] Prepare(SearchBatch batch, ReadOnlySpan<ulong> ordinals, MapLossyActPlan[] acts,
-        int ascension, CancellationToken token)
+    private byte[] Prepare(SearchBatch batch, ReadOnlyMemory<ulong> compact, int first, int count,
+        MapLossyActPlan[] acts, int ascension, CancellationToken token)
     {
-        var words = new ulong[checked(ordinals.Length * acts.Length * 5)]; Span<byte> seed = stackalloc byte[12];
+        // Write the five words of each RNG checkpoint directly into its upload.
+        // No partially prepared buffer escapes cancellation or an exception.
+        int size = checked(count * acts.Length * 5 * sizeof(ulong));
+        // One producer prepares at most one group and one lookahead. By the
+        // time a slot wraps, its prior upload has drained. A partial tail gets
+        // an exact-length array without evicting the reusable full chunk.
+        byte[] bytes;
+        if (count < _capacity)
+            bytes = GC.AllocateUninitializedArray<byte>(size);
+        else
+        {
+            ref var slot = ref _checkpointBuffers[(first / _capacity) % _checkpointBuffers.Length];
+            if (slot?.Length != size) slot = GC.AllocateUninitializedArray<byte>(size);
+            bytes = slot;
+        }
         var contexts = acts.Select(a => StandardMapFamily.Context(a.Act, ascension)).ToArray();
         var offsets = acts.Select(a => Beta111Profile.Instance.DeriveNamedStreamSeed(0, $"act_{a.Act}_map")).ToArray();
         var heights = contexts.Select(c => Beta111StandardMapGenerator.GetNumberOfRooms(c.Act, false)).ToArray();
-        for (int i = 0; i < ordinals.Length; i++)
+        void Fill(int begin, int end)
         {
-            token.ThrowIfCancellationRequested();
-            // Batch-local ABI1 ordinals identify true visible candidates; they
-            // are never substituted for root hashes or compacted RNG identities.
-            Beta110SeedCodec.WriteOrdinal(batch.GlobalCandidate(ordinals[i]), seed);
-            ulong root = XxHash64.Hash(seed, 0);
-            for (int a = 0; a < acts.Length; a++)
+            var words = MemoryMarshal.Cast<byte, ulong>(bytes.AsSpan());
+            var denseSeed = compact.IsEmpty
+                ? CpuPackedSeed12.FromOrdinal(batch.GlobalCandidate((ulong)(first + begin))) : default;
+            for (int i = begin; i < end; i++)
             {
-                var context = contexts[a]; var rng = new BoundedMapRng(unchecked(root + offsets[a]));
-                int rest = context.Act switch { ActKind.Overgrowth => rng.Gaussian(7, 6, 7),
-                    ActKind.Hive => rng.Gaussian(6, 6, 7), _ => rng.Int(2) + 5 };
-                int unknown = rng.Gaussian(12, 10, 14) - (context.ActIndex > 0 ? 1 : 0);
-                var s = rng.State; int k = (i * acts.Length + a) * 5;
-                words[k] = s.S0; words[k + 1] = s.S1; words[k + 2] = s.S2; words[k + 3] = s.S3;
-                words[k + 4] = (ulong)(rest | unknown << 4 | (context.HasSwarmingElites ? 8 : 5) << 8 | heights[a] << 16);
+                token.ThrowIfCancellationRequested();
+                // Batch-local ABI1 ordinals identify true visible candidates; they
+                // are never substituted for root hashes or compacted RNG identities.
+                if (compact.IsEmpty && i > begin && !denseSeed.Advance())
+                    throw new InvalidDataException("MapLossy.DenseSeedExhausted");
+                ulong root = compact.IsEmpty ? denseSeed.Hash() :
+                    CpuPackedSeed12.FromOrdinal(batch.GlobalCandidate(compact.Span[first + i])).Hash();
+                for (int a = 0; a < acts.Length; a++)
+                {
+                    var context = contexts[a]; var rng = new BoundedMapRng(unchecked(root + offsets[a]));
+                    int rest = context.Act switch { ActKind.Overgrowth => rng.Gaussian(7, 6, 7),
+                        ActKind.Hive => rng.Gaussian(6, 6, 7), _ => rng.Int(2) + 5 };
+                    int unknown = rng.Gaussian(12, 10, 14) - (context.ActIndex > 0 ? 1 : 0);
+                    var s = rng.State; int k = (i * acts.Length + a) * 5;
+                    words[k] = s.S0; words[k + 1] = s.S1; words[k + 2] = s.S2; words[k + 3] = s.S3;
+                    words[k + 4] = (ulong)(rest | unknown << 4 | (context.HasSwarmingElites ? 8 : 5) << 8 | heights[a] << 16);
+                }
             }
         }
-        var bytes = new byte[checked(words.Length * 8)]; Buffer.BlockCopy(words, 0, bytes, 0, bytes.Length); return bytes;
+        if (count >= 8192 && _context?.TryEnterAdditionalCpu() == true)
+        {
+            try
+            {
+                Parallel.Invoke(new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = token },
+                    () => Fill(0, count / 2), () => Fill(count / 2, count));
+            }
+            finally { _context.ExitCpu(); }
+        }
+        else Fill(0, count);
+        return bytes;
     }
 }

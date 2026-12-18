@@ -15,6 +15,8 @@ internal static class ReplayAssumptionPresentation
                 "RoomGenerationMethodPatched" => "rooms",
                 "RelicInitializationMethodPatched" => "bags",
                 "StandardNeowOfferPool" => "offer_pool",
+                "AdditionalNeowOptions" => "extra_neow",
+                "StandardRewardCardSelection" => "reward_card_selection",
                 "StandardNeowOfferRules" => "offer_rules",
                 Beta111MerchantColorlessAuthority.StandardRulesAssumption => "shop_colorless_rules",
                 Beta111MerchantColorlessAuthority.StandardLayoutAssumption => "shop_colorless_layout",

@@ -1,10 +1,17 @@
 using System.Reflection;
 using System.Text.Json;
 using Godot;
+using MegaCrit.Sts2.Core.Entities.Players;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Runs;
+using GoldenPathActMap = MegaCrit.Sts2.Core.Map.GoldenPathActMap;
+using MegaCrit.Sts2.Core.Models.Characters;
+using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.Prediction;
+using RolltheSpire2.Core.World;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Infrastructure.Diagnostics;
 using RolltheSpire2.Presentation.Localization;
@@ -15,6 +22,7 @@ using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Components;
 using RolltheSpire2.Ui.Controllers;
+using RolltheSpire2.Ui.InRunMap;
 using RolltheSpire2.Ui.Pages.Analysis;
 using RolltheSpire2.Ui.Pages.Search;
 using RolltheSpire2.Ui.Persistence;
@@ -25,6 +33,15 @@ internal static partial class UiSurfaceChecks
 {
     private static async Task RunMapWitnessChecksAsync(Node root, string output, ModRuntimeSnapshot runtime)
     {
+        var args = OS.GetCmdlineUserArgs();
+        int packFlag = Array.IndexOf(args, "--game-pck");
+        if (packFlag >= 0)
+        {
+            var release = Path.Combine(Path.GetDirectoryName(args[packFlag + 1])!, "release_info.json");
+            var detection = GameVersionDetector.DetectFromCandidates([release]);
+            if (!detection.IsExact) throw new InvalidOperationException("MAP_WITNESS missing version for " + release);
+            runtime = runtime with { Detection = detection, Profile = RuntimeProfileRegistry.Select(detection) };
+        }
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         T Field<T>(object value, string name) => (T)value.GetType().GetField(name, flags)!.GetValue(value)!;
         void Set(object value, string name, object data) => value.GetType().GetField(name, flags)!.SetValue(value, data);
@@ -90,8 +107,6 @@ internal static partial class UiSurfaceChecks
         try
         {
             shell.Open(); await AwaitPageReady(root, shell); await Frames();
-            if (shell.FindChild("ConfirmSearchEnvironment", true, false) is Button confirm && confirm.IsVisibleInTree())
-                confirm.EmitSignal(BaseButton.SignalName.Pressed);
             await Frames();
             var frame = Field<QueryWorkbenchFrame>(shell, "_references");
             var store = Field<SearchWorkspace>(shell, "_persistence");
@@ -108,21 +123,37 @@ internal static partial class UiSurfaceChecks
                     .Select(node => Enum.Parse<StandardMapRoomType>(node.PointType.ToString())).ToArray();
             }
             var initial = frame.CaptureDraft();
+            var environment = OrdinarySearchData.TryGet(runtime.Detection.NormalizedVersion, out _)
+                ? SeedSearchEnvironment.Ordinary : SeedSearchEnvironment.Compatible;
             var draft = new WorkbenchSearchDraft(initial.Character, 1, SearchQuery.Empty with
-            { StandardMapRoutes = [new(1, [new(RoomsFor(1))]), new(2, [new(RoomsFor(2))])] }, initial.AncientPremises);
+                { StandardMapRoutes = [new(1, [new(RoomsFor(1))]), new(2, [new(RoomsFor(2))])] }, initial.AncientPremises)
+                { Environment = environment };
+            async Task<SearchCandidate> ScanOne(PreparedSearch request)
+            {
+                var execution = FamilyPlanner.InOrder(
+                    [StandardMapFamily.Prepare(request.Model, FilterExecutionPreferences.From(request.RunOptions))]);
+                var eta = FamilySearchEtaProjectorV1.Project(SearchEstimationPreparation.ForRun(request, execution), execution);
+                await using var session = new ProductionSearchSession(request, execution, eta, 1, 4, null, "");
+                await session.Completion.WaitAsync(TimeSpan.FromSeconds(15));
+                if (!session.TryReadCandidate(out var hit) || hit is null)
+                    throw new InvalidOperationException("MAP_WITNESS production scan gave no candidate: " + session.GetProgress().State);
+                session.AcknowledgeCandidate(hit.Seed);
+                Check(hit.ValidationDisposition == SearchDisposition.Match && hit.Seed == seed,
+                    "one-seed production CPU scan publishes the true Exact match");
+                return hit;
+            }
             var compiled = draft.Compile(runtime, out _);
             var plan = SearchPreparationCompiler.Compile(compiled, new(seed, 1, 1, 1)).Plan!;
             var exact = ProductionExactSearchEvaluator.Evaluate(plan.Model, TrustedRootHashInput.FromCanonicalSeed(runtime.Profile, seed));
             File.WriteAllText(Path.Combine(output, "map-witness-source-exact.json"), JsonSerializer.Serialize(new
             {
-                seed, Query = draft.Query, exact.Evaluation, exact.FailureCode,
+                seed, draft.Environment, draft.Character, draft.Ascension, Query = draft.Query, exact.Evaluation, exact.FailureCode,
                 HasFacts = exact.Facts is not null, HasRequest = exact.Request is not null
             }, new JsonSerializerOptions { WriteIndented = true }));
             // Canonical map-only Exact owns the Match and route receipt directly;
             // it need not invoke Predictor or populate its optional Request/Facts.
             Check(exact.IsMatch, "bounded Production Exact fixture matches;disposition=" + exact.Evaluation.Disposition + ";failure=" + exact.FailureCode);
-            var candidate = new SearchCandidate(seed, plan.Model.ProfileId, plan.Model.CharacterKey, plan.Model.Ascension, plan.SnapshotFingerprint,
-                exact.Authority, exact.Evaluation) { Facts = exact.Facts };
+            var candidate = await ScanOne(plan);
             var prepared = store.PrepareSearchStart(draft, plan, SeedLibraryContextCapture.ForSearch(draft, runtime));
             store.BindPreparedResultWorkspace(prepared);
             store.AppendResult(candidate, compiled.SemanticFingerprint);
@@ -140,8 +171,27 @@ internal static partial class UiSurfaceChecks
                 [new(2, [new([StandardMapRoomType.Shop])])] } }, render: false);
             Set(frame, "_showResults", true); Call(frame, "RenderResults"); Call(frame, "LockForRun", false); await Frames();
             var analyze = Nodes(frame).OfType<Button>().Single(button => button.Text == JsonUiTextProvider.CreateUi13(store.Preferences.LanguageOverride).Get("integration.analyze"));
+            if (args.Contains("--map-witness-combinations-only"))
+            {
+                // Restore a pre-fingerprint drawing from disk on the first visit to Analysis.
+                var graph = MapRouteWitnessProjection.CreateMap(seed, 1, draft.Ascension, 1,
+                    RuntimeProfileRegistry.Resolve(runtime.Detection).SemanticProfileId, CancellationToken.None);
+                Check(MapRouteNotebook.Local().Edit(new RouteBookKey(seed, draft.Ascension, 1, ""), book =>
+                {
+                    book.Drawn["1"] = MapRouteWitnessProjection.Read(receipt, seed, graph);
+                    book.MapShapes.Remove("1");
+                }), "legacy route C is saved without a map fingerprint before opening Analysis");
+            }
             await Click(analyze); await AwaitPageReady(root, shell);
             var page = Field<AnalysisPage>(shell, "_predictor");
+            if (args.Contains("--map-witness-combinations-only"))
+            {
+                page.EnableDistributionFixture = true;
+                Call(page, "RenderWorkbench");
+                await Frames();
+                await CheckMapWitnessCombinationsAsync(page, runtime, store, saved, output, Click, Until, Check);
+                return;
+            }
             var controller = Field<AnalysisPageController>(shell, "_predictorController");
             await Until(() => page.LastFacts?.CanonicalSeed == seed, "original result opens Analysis");
             var open = (Button)page.FindChild("OpenMapWitness1", true, false);
@@ -187,8 +237,12 @@ internal static partial class UiSurfaceChecks
                 store.SetLanguageOverride(language); Set(shell, "_languageCode", ""); Call(shell, "RefreshLanguage");
                 workspace.ApplyLocalization(JsonUiTextProvider.CreatePredictorUi13(language));
                 await Screenshot("map-witness-" + language + ".png");
-                Check(Field<Label>(workspace, "_routeState").Text == JsonUiTextProvider.CreatePredictorUi13(language).Get("ui1.map.witness.preview"),
+                var localized = JsonUiTextProvider.CreatePredictorUi13(language);
+                Check(Field<Label>(workspace, "_routeState").Text == localized.Get("ui1.map.witness.preview"),
                     "localized witness state " + language);
+                var useRoute = (Button)workspace.FindChild("AdoptMapWitness", true, false);
+                Check(useRoute.Visible && !useRoute.Disabled && useRoute.Text == localized.Get("ui1.map.witness.adopt") &&
+                    !useRoute.Text.StartsWith("ui1.", StringComparison.Ordinal), "localized adoption action " + language);
             }
             var en = JsonUiTextProvider.CreatePredictorUi13("en");
             Button ActTab(int act) => (Button)workspace.FindChild("MapAct" + act, true, false);
@@ -204,8 +258,9 @@ internal static partial class UiSurfaceChecks
             await SwitchTo(2);
             Check(Shows(second), "the tab displays the second Act's original receipt");
             await SwitchTo(3);
-            Check(!workspace.IsWitnessPreview && WitnessStatus() == en.Get("ui1.map.witness.missing"),
-                "the only absent Act says it has no receipt");
+            Check(!workspace.IsWitnessPreview && WitnessStatus() == en.Get("ui1.map.witness.missing") &&
+                !workspace.FindChild("AdoptMapWitness", true, false).Get("visible").AsBool(),
+                "an absent Act has neither a receipt nor an adoption action");
             await SwitchTo(1);
             Check(Shows(receipt) && ReferenceEquals(overviewRoutes[1], overviewCommitment),
                 "returning restores the original receipt and preserves the selected overview route");
@@ -317,9 +372,275 @@ internal static partial class UiSurfaceChecks
                     "real stale witness remains visible and unavailable " + language);
                 await Screenshot("map-witness-stale-" + language + ".png");
             }
+            controller.OpenSavedSearchResult(saved);
+            var bookKey = new RouteBookKey(seed, plan.Model.Ascension, 1, "");
+            var notebook = MapRouteNotebook.Local();
+            Button UseRoute() => (Button)workspace.FindChild("AdoptMapWitness", true, false);
+            Button OpenWitness(int act) => (Button)page.FindChild("OpenMapWitness" + act, true, false);
+            var maps = Field<Dictionary<int, Task<MapPrediction>>>(page, "_overviewMaps");
+
+            bool NotebookPath(string key, IReadOnlyList<MapPosition> path) =>
+                notebook.Read(bookKey).Drawn.TryGetValue(key, out var written) && written.SequenceEqual(path);
+
+            await Frames();
+            if (Field<int>(page, "_wbPage") != 0) await Click(tabs[0]);
+            await Until(() => maps.TryGetValue(1, out var map) && map.IsCompletedSuccessfully, "first Act overview is loaded");
+            var firstPlan = overviewRoutes.GetValueOrDefault(1)?.Coordinates;
+            var firstOverview = maps[1].Result;
+            var firstOverviewAct = firstOverview.Act.Entry;
+            MapPrediction ReadNativeActMap(string id)
+            {
+                var act = ModelDb.GetById<ActModel>(new("ACT", id));
+                var run = NativeGameFixture.CreateRun([Player.CreateForNewRun<Ironclad>(UnlockState.all, 1)], seed,
+                    ascensionLevel: draft.Ascension, acts: [act]);
+                var manager = RunManager.Instance;
+                var state = typeof(RunManager).GetProperty("State", flags)!;
+                var ascension = typeof(RunManager).GetProperty("AscensionManager", flags)!;
+                var oldState = state.GetValue(manager);
+                var oldAscension = ascension.GetValue(manager);
+                try
+                {
+                    state.SetValue(manager, run);
+                    ascension.SetValue(manager, NativeGameFixture.StandardAscension(draft.Ascension));
+                    run.Map = run.Act.CreateMap(run, replaceTreasureWithElites: false);
+                    return InRunMapSnapshot.Actual(run);
+                }
+                finally
+                {
+                    state.SetValue(manager, oldState);
+                    ascension.SetValue(manager, oldAscension);
+                }
+            }
+
+            static object DescribeGraph(MapPrediction map) => new
+            {
+                map.Seed, map.ActIndex, map.Columns,
+                Points = map.Points.OrderBy(p => p.Position.Row).ThenBy(p => p.Position.Column).Select(p =>
+                    new { p.Position, p.Type, p.CanBeModified, Children = p.Children.OrderBy(c => c.Row).ThenBy(c => c.Column) })
+            };
+            var nativeOvergrowth = ReadNativeActMap("OVERGROWTH");
+            var nativeUnderdocks = ReadNativeActMap("UNDERDOCKS");
+            string nativeGeometry = JsonSerializer.Serialize(DescribeGraph(nativeOvergrowth));
+            var graphEvidence = new
+            {
+                Runtime = runtime.Detection.NormalizedVersion, draft.Ascension,
+                SearchWitness = DescribeGraph(displayedMap), Analysis = DescribeGraph(firstOverview),
+                NativeOvergrowth = DescribeGraph(nativeOvergrowth), NativeUnderdocks = DescribeGraph(nativeUnderdocks),
+                NativeMapsEqual = nativeGeometry == JsonSerializer.Serialize(DescribeGraph(nativeUnderdocks)),
+                AnalysisMatches = nativeGeometry == JsonSerializer.Serialize(DescribeGraph(firstOverview)),
+                WitnessMatches = nativeGeometry == JsonSerializer.Serialize(DescribeGraph(displayedMap)),
+                SourceAct = displayedMap.Act.Entry, TargetAct = firstOverviewAct
+            };
+            File.WriteAllText(Path.Combine(output, "act1-graph-parity.json"), JsonSerializer.Serialize(graphEvidence,
+                new JsonSerializerOptions { WriteIndented = true }));
+            Check(graphEvidence.NativeMapsEqual && graphEvidence.AnalysisMatches && graphEvidence.WitnessMatches,
+                "standard first-Act map parity includes seed, index, dimensions, room types, endpoints and every edge");
+            if (runtime.Detection.NormalizedVersion == "0.115.0")
+                Check(environment == SeedSearchEnvironment.Ordinary && displayedMap.Act.Entry == "OVERGROWTH" &&
+                    firstOverviewAct == "UNDERDOCKS", "ordinary search match uses Overgrowth while the same seed's Analysis Act is Underdocks");
+            var firstFacts = page.LastFacts;
+            await Click(OpenWitness(1));
+            await Until(() => Shows(receipt), "the canonical first Act witness opens from the result");
+            var firstWitnessPath = workspace.PreviewRoute!.ToArray();
+            var beforeMismatch = notebook.Read(bookKey).MapShapes.GetValueOrDefault("1");
+            var changedPoint = firstOverview.Points.First(point => !firstWitnessPath.Contains(point.Position));
+            maps[1] = Task.FromResult(firstOverview with
+            {
+                Points = firstOverview.Points.Select(point => point == changedPoint
+                    ? point with { Type = point.Type == MapPointType.Unknown ? MapPointType.Monster : MapPointType.Unknown }
+                    : point).ToArray()
+            });
+            await Click(UseRoute());
+            await Until(() => WitnessStatus() == en.Get("ui1.map.witness.different_map"),
+                "a changed room outside the witness path still makes this a different graph");
+            Check(Shows(receipt) && ReferenceEquals(overviewRoutes.GetValueOrDefault(1)?.Coordinates, firstPlan) &&
+                notebook.Read(bookKey).MapShapes.GetValueOrDefault("1") == beforeMismatch,
+                "rejecting a changed graph leaves the planning route and fingerprint alone");
+            maps[1] = Task.FromResult(firstOverview);
+            await Click(UseRoute());
+            await Until(() => !workspace.Visible || !UseRoute().Disabled, "first Act adoption finishes");
+            Check(!workspace.Visible && NotebookPath("1", firstWitnessPath), "matching first Act graphs permit adoption");
+            Check(ReferenceEquals(page.LastFacts, firstFacts) && overviewRoutes[1].Map.Act.Entry == firstOverviewAct,
+                "adopting coordinates retains the Analysis Act and its existing encounter and event facts");
+            if (args.Contains("--analysis-route-in-run-ui"))
+            {
+                File.WriteAllText(Path.Combine(output, "analysis-route-source.json"), JsonSerializer.Serialize(new
+                {
+                    Passed = checks, seed, draft.Ascension, Witness = receipt, firstOverviewAct, firstWitnessPath,
+                    SavedMapShape = notebook.Read(bookKey).MapShapes["1"],
+                    GameVersion = runtime.Detection.NormalizedVersion
+                }, new JsonSerializerOptions { WriteIndented = true }));
+                return;
+            }
+
+            await Click(tabs[1]);
+            await Until(() => maps.TryGetValue(2, out var map) && map.IsCompletedSuccessfully, "second Act overview is loaded");
+            var secondGraph = maps[2].Result;
+            var witnessPath = MapRouteWitnessProjection.Read(second, seed, secondGraph);
+            var identicalGraph = new MapRouteSet(secondGraph);
+            int witnessVisits = OrdinaryUnknownRoomPredictor.CountVisits(new(secondGraph, witnessPath));
+            var priorPath = Enumerable.Range(0, (int)System.Numerics.BigInteger.Min(identicalGraph.Count, 100))
+                .Select(rank => identicalGraph.At(rank))
+                .First(path => OrdinaryUnknownRoomPredictor.CountVisits(new(secondGraph, path)) != witnessVisits);
+
+            async Task DrawPriorRoute()
+            {
+                await Until(() => page.FindChild("Act2OverviewMap", true, false) is VerticalMapView map &&
+                    map.Size.X > 0 && Field<MapPrediction?>(map, "_map") is not null, "the editable second Act map is ready");
+                var surface = (VerticalMapView)page.FindChild("Act2OverviewMap", true, false);
+                var local = priorPath.Select(point => surface.StrokePosition(new(point.Column, point.Row))).ToArray();
+                var transform = surface.GetGlobalTransformWithCanvas();
+                // Drive the same right-drag handlers without using the desktop pointer.
+                surface._GuiInput(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = true, Position = local[0] });
+                foreach (var sample in local.Skip(1))
+                    surface._Input(new InputEventMouseMotion { ButtonMask = MouseButtonMask.Right, Position = transform * sample });
+                surface._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Right, Pressed = false, Position = transform * local[^1] });
+                Check(overviewRoutes[2].Coordinates.SequenceEqual(priorPath), "a player can draw a distinct prior route");
+            }
+
+            await DrawPriorRoute();
+            Check(NotebookPath("2", priorPath), "prior draw is stored before opening a witness");
+            await Click(tabs[0]);
+            Call(page, "InvalidateRouteMap", 2);
+            await Click(OpenWitness(1));
+            await Until(() => Shows(receipt), "adoption opens from the actual saved result");
+            await SwitchTo(2);
+            Check(Shows(second) && NotebookPath("2", priorPath), "viewing the second Act witness leaves the prior draw on disk");
+            await Click(UseRoute());
+            await Until(() => !workspace.Visible || !UseRoute().Disabled, "adoption finishes loading the editable map");
+            Check(!workspace.Visible && Field<int>(page, "_wbPage") == 1,
+                "explicit adoption returns to the Act chosen inside the witness panel: " + WitnessStatus());
+            Check(overviewRoutes[2].Coordinates.SequenceEqual(witnessPath) && NotebookPath("2", witnessPath),
+                "adoption copies the exact coordinates into the editable plan and the notebook");
+            string expectedVisits = en.Format("predictor.unknown_series.route", witnessVisits);
+            await Until(() => page.FindChild("UnknownCount2", true, false) is OptionButton count &&
+                count.GetItemText(0) == expectedVisits, "adopted route recomputes the question-mark sequence count");
+            await Click((Button)page.FindChild("UndoMapRoute", true, false));
+            Check(overviewRoutes[2].Coordinates.SequenceEqual(priorPath) && NotebookPath("2", priorPath),
+                "the normal Undo action restores the old draw on screen and disk even after opening from another Act");
+            await Click(OpenWitness(2));
+            await Until(() => Shows(second), "undo does not alter the saved witness");
+            await Click(UseRoute());
+            await Until(() => !workspace.Visible, "the same witness can be adopted after undo");
+            Call(page, "InvalidateRouteMap", 2);
+            Call(page, "RenderWorkbench");
+            await Until(() => overviewRoutes.TryGetValue(2, out var route) && route.Coordinates.SequenceEqual(witnessPath),
+                "recreating the analysis map loads the adopted route from the notebook");
+            await DrawPriorRoute();
+            Check(NotebookPath("2", priorPath), "a later right drag can edit the adopted route normally");
+
+            ((CheckButton)page.FindChild("SpoilsMapToggle", true, false)).ButtonPressed = true;
+            await Frames();
+            await Click(OpenWitness(2));
+            await Until(() => Shows(second), "the separate original witness still shows with Spoils Map enabled");
+            await Click(UseRoute());
+            await Until(() => WitnessStatus() == en.Get("ui1.map.witness.different_map"), "Spoils Map cannot adopt the standard route");
+            var rejectedSpoils = notebook.Read(bookKey);
+            Check(workspace.Visible && Shows(second) && NotebookPath("2", priorPath) &&
+                rejectedSpoils.MapShapes["2"] == RouteBook.MapShape(secondGraph) &&
+                !rejectedSpoils.Drawn.ContainsKey("2/spoils") && !rejectedSpoils.MapShapes.ContainsKey("2/spoils"),
+                "rejecting a different map leaves both the original plan and the Spoils variant unchanged");
+            workspace.Close();
+            ((CheckButton)page.FindChild("SpoilsMapToggle", true, false)).ButtonPressed = false;
+            await Frames();
+
+            string Coordinate(MapPosition point) => $"r{point.Row}:c{point.Column}";
+            var flightRoutes = new MapRouteSet(secondGraph, freeTravel: true);
+            var jumpPath = witnessPath.SelectMany((point, index) => secondGraph.Points
+                    .Where(node => node.Position.Row == point.Row && node.Position != point)
+                    .Select(node => witnessPath.Select((current, at) => at == index ? node.Position : current).ToArray()))
+                .First(path => flightRoutes.IsLegal(path) && !identicalGraph.IsLegal(path));
+            var flight = second with { Flight = true, RouteId = "act-2:" + string.Join(">", jumpPath.Select(Coordinate)),
+                OutcomeId = "[" + Coordinate(jumpPath[2]) + "]" };
+            var source = SeedLibraryResultProvenance.From(saved, null);
+            page.SetSearchSource(source with { MapRouteWitnesses = [receipt, flight] });
+            await Click(OpenWitness(2));
+            await Until(() => Shows(flight), "the controlled Flight receipt still has a readable original preview");
+            await Click(UseRoute());
+            await Until(() => WitnessStatus() == en.Get("ui1.map.witness.requires_travel"), "a Flight jump cannot be written as an ordinary route");
+            Check(Shows(flight) && NotebookPath("2", priorPath), "Flight rejection preserves the existing route");
+            workspace.Close();
+
+            page.SetSearchSource(source with { MapRouteWitnesses = [receipt, second with { Flight = true }] });
+            await Click(OpenWitness(2));
+            await Until(() => workspace.IsWitnessPreview, "a Flight receipt can also follow the printed edges");
+            var delayed = new TaskCompletionSource<MapPrediction>(TaskCreationOptions.RunContinuationsAsynchronously);
+            maps[2] = delayed.Task;
+            await Click(UseRoute());
+            Check(UseRoute().Disabled, "the adoption action is disabled while the target map is loading");
+            await SwitchTo(1);
+            delayed.SetResult(secondGraph);
+            await Frames();
+            Check(Shows(receipt) && NotebookPath("2", priorPath), "changing Act cancels adoption even when its old target map later arrives");
+            await SwitchTo(2);
+            await Click(UseRoute());
+            await Until(() => !workspace.Visible, "Flight receipt can be adopted if every edge is walkable");
+            Check(NotebookPath("2", witnessPath), "the walkable Flight receipt writes the exact path");
+
+            // Even a matching seed must not adopt through the observed live map.
+            var nativeRun = NativeGameFixture.CreateRun([Player.CreateForNewRun<Ironclad>(UnlockState.all, 1)], seed, ascensionLevel: 1);
+            var nativeMap = new GoldenPathActMap(nativeRun);
+            nativeRun.Map = nativeMap;
+            page.SetLiveRunPredictionPremises(LiveRunPredictionPremises.Capture(nativeRun));
+            page.SyncLiveRoute(nativeRun);
+            page.SetSearchSource(source);
+            await Frames();
+            if (Field<int>(page, "_wbPage") != 0) await Click(tabs[0]);
+            string liveBookBefore = JsonSerializer.Serialize(notebook.Read(RouteBookKey.ForRun(nativeRun)));
+            await Click(OpenWitness(1));
+            await Until(() => Shows(receipt), "original witness remains readable alongside the controlled native run map");
+            await Click(UseRoute());
+            await Until(() => WitnessStatus() == en.Get("ui1.map.witness.no_editable_map"), "observed native map cannot adopt a search witness");
+            Check(ReferenceEquals(nativeRun.Map, nativeMap) &&
+                JsonSerializer.Serialize(notebook.Read(RouteBookKey.ForRun(nativeRun))) == liveBookBefore, "live map and both its editable route channels remain unchanged");
+            workspace.Close();
+            page.SetLiveRunPredictionPremises(null);
+
+            // Validate a generated Hunter graph and the ordinary A10 second-Boss
+            // mismatch through actual Exact results, using a fresh notebook key.
+            var hunterDraft = draft with { Ascension = 10, Environment = SeedSearchEnvironment.Compatible,
+                Query = SearchQuery.Empty with { CustomRun = new("Standard", [new("VINTAGE"), new("BIG_GAME_HUNTER")]),
+                    StandardMapRoutes = [new(2, [new([StandardMapRoomType.Elite])]), new(3, [new([StandardMapRoomType.Elite])])] } };
+            var hunterCompiled = hunterDraft.Compile(runtime, out _);
+            var hunterRequest = SearchPreparationCompiler.Compile(hunterCompiled, new(seed, 1, 1, 1)).Plan!;
+            var hunterHit = await ScanOne(hunterRequest);
+            var hunterWorkspace = store.PrepareSearchStart(hunterDraft, hunterRequest, SeedLibraryContextCapture.ForSearch(hunterDraft, runtime));
+            store.BindPreparedResultWorkspace(hunterWorkspace);
+            store.AppendResult(hunterHit, hunterCompiled.SemanticFingerprint, hunterWorkspace.History, hunterWorkspace.Batch);
+            var hunterRow = store.DisplayResults.Single();
+            var hunterSecond = hunterRow.MapRouteWitnesses.Single(witness => witness.Act == 2);
+            var hunterThird = hunterRow.MapRouteWitnesses.Single(witness => witness.Act == 3);
+            Check(hunterSecond.BigGameHunter && hunterThird.BigGameHunter, "actual Hunter Exact emits both modified map receipts");
+            controller.OpenSavedSearchResult(hunterRow, source: hunterDraft);
+            await Frames();
+            if (Field<int>(page, "_wbPage") != 1) await Click(tabs[1]);
+            await Click(OpenWitness(2));
+            await Until(() => Shows(hunterSecond), "Hunter map witness is readable");
+            var hunterPath = workspace.PreviewRoute!.ToArray();
+            await Click(UseRoute());
+            await Until(() => !workspace.Visible || !UseRoute().Disabled, "Hunter adoption finishes");
+            var hunterBook = new RouteBookKey(seed, hunterDraft.Ascension, 1, "");
+            var adoptedHunter = notebook.Read(hunterBook);
+            Check(!workspace.Visible && adoptedHunter.Drawn["2/hunter"].SequenceEqual(hunterPath) &&
+                adoptedHunter.MapShapes["2/hunter"] == RouteBook.MapShape(overviewRoutes[2].Map) &&
+                !adoptedHunter.MapShapes.ContainsKey("2"),
+                "adopting on the same Hunter graph writes the Hunter variant only");
+            await Click(OpenWitness(2));
+            await SwitchTo(3);
+            Check(Shows(hunterThird), "the A10 third Act receipt still shows its single terminal Boss");
+            await Click(UseRoute());
+            await Until(() => WitnessStatus() == en.Get("ui1.map.witness.different_map"), "analysis's second Boss prevents copying the single-Boss path");
+            var rejectedBoss = notebook.Read(hunterBook);
+            Check(!rejectedBoss.Drawn.ContainsKey("3/hunter") && !rejectedBoss.MapShapes.ContainsKey("3/hunter"),
+                "the A10 rejection leaves the third Act plan and fingerprint empty");
+            workspace.Close();
+
             File.WriteAllText(Path.Combine(output, "map-witness.json"), JsonSerializer.Serialize(new { Passed = checks, seed, receipt, Receipts = saved.MapRouteWitnesses,
-                OriginalQuery = draft.Query, EditedQuery = frame.CaptureDraft().Query, PreviewDoesNotCommit = true }, new JsonSerializerOptions { WriteIndented = true }));
-            GD.Print("MAP_WITNESS_PASS checks=" + checks + ";original-result=true;persisted=true;multi-act=true;conflicts=true;act-seed-source-context-lifecycle=true;commitment-preserved=true");
+                OriginalQuery = draft.Query, EditedQuery = frame.CaptureDraft().Query, PreviewDoesNotCommit = true,
+                AdoptedCoordinates = witnessPath, PriorCoordinates = priorPath, WitnessVisits = witnessVisits,
+                RejectedFlightCoordinates = jumpPath, FirstActWitness = displayedMap.Act.Entry, FirstActAnalysis = firstOverviewAct,
+                MatchEnvironment = environment.ToString(), FirstActAdoptedCoordinates = firstWitnessPath, HunterCoordinates = hunterPath }, new JsonSerializerOptions { WriteIndented = true }));
+            GD.Print("MAP_WITNESS_PASS checks=" + checks + ";original-result=true;persisted=true;multi-act=true;conflicts=true;act-seed-source-context-lifecycle=true;commitment-preserved=true;adopted=true;undo=true;reloaded=true;wrong-graph=true");
         }
         finally { host.QueueFree(); save.Progress = originalProgress; await Frames(); }
     }

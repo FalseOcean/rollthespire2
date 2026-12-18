@@ -13,7 +13,8 @@ internal static class PartyNeowProjection
         SeedPredictionRequest request, ulong root, Xoshiro256StarStar niche, Xoshiro256StarStar potions,
         bool sharedRngKnown = true,
         IReadOnlyDictionary<ModelKey, IReadOnlySet<ModelKey>>? authoredCapsuleEffects = null,
-        Lazy<IReadOnlyList<NeowEffectRelicSnapshot>>? preparedRelicBag = null)
+        Lazy<IReadOnlyList<NeowEffectRelicSnapshot>>? preparedRelicBag = null,
+        bool captureTransformationContinuation = false)
     {
         var owner = request.Authority;
         if (owner.EffectAuthority is { } effects)
@@ -34,29 +35,35 @@ internal static class PartyNeowProjection
                 : !sharedRngKnown && sharedConsumer
                 ? NeowEffectProjection.UnknownAuthority(key, "party.earlier-player-shared-opening-unresolved")
                 : new NeowEffectProjectionEngine(Beta111Profile.Instance, "beta111.party-neow", root, owner,
-                    enableComplexBonesDeckInteractions: true) { AuthoredCapsuleEffects = authoredCapsuleEffects }.Project(key,
-                        NeowEffectRngContext.CreateFromRootHash(Beta111Profile.Instance, root, owner.PlayerSlotIndex,
-                                owner.VersionResolution.SemanticProfileId)
-                            .WithShared(niche.Clone(), potions.Clone()), preparedRelicBag);
+                    enableComplexBonesDeckInteractions: true)
+                {
+                    AuthoredCapsuleEffects = authoredCapsuleEffects,
+                    CaptureTransformationContinuation = captureTransformationContinuation
+                }.Project(key, NeowEffectRngContext.CreateFromRootHash(Beta111Profile.Instance, root,
+                    owner.PlayerSlotIndex, owner.VersionResolution.SemanticProfileId)
+                        .WithShared(niche.Clone(), potions.Clone()), preparedRelicBag);
             return Core.Neow.NeowChoiceFacts.Choice(index + 1, key, request,
                 identityExact ? PredictionPrecision.Exact : PredictionPrecision.Unknown,
-                "beta111.party-neow.initial", effect);
+                "beta111.party-neow.initial", effect) with { PartyMenu = identityExact ? offers.RelicKeys : null };
         }).ToArray();
     }
 
     internal static IEnumerable<Core.Neow.NeowChoiceResult> ConcreteRoutes(Core.Neow.NeowChoiceResult choice)
     {
-        if (choice.BonesOutcome is not { } bones) { yield return choice; yield break; }
+        // Even when resolving the first order exceeded its budget, the
+        // generated menu is still an observation. Give Exact a chance to
+        // check it. No unseen shared cursor is available to the next seat.
+        if (choice.BonesOutcome is not { OriginalRoutes.Count: > 0 } bones) { yield return choice; yield break; }
         foreach (var route in bones.OriginalRoutes)
         {
             var continuation = route.OpeningRewardContinuation;
-            if (continuation is null) continue;
             yield return choice with
             {
                 BonesOutcome = bones with { OriginalRoutes = [route], OutcomeGroups = bones.OutcomeGroups
                     .Where(g => g.OriginalRoutes.Any(r => r.RouteId == route.RouteId))
                     .Select(g => g with { RepresentativeRoute = route, OriginalRoutes = [route], EquivalentAcquisitionOrders = [route.AcquisitionOrder] }).ToArray() },
-                OpeningRewardContinuations = new([continuation], continuation.Precision, "", continuation.Route.EvidenceCode)
+                OpeningRewardContinuations = continuation is null ? null :
+                    new([continuation], continuation.Precision, "", continuation.Route.EvidenceCode)
             };
         }
     }
@@ -77,11 +84,12 @@ internal static class PartyNeowProjection
             if (!initial.Players[p.Slot].Offers.Contains(p.Plan.Option)) return null;
         }
         var streams = NeowEffectRngContext.CreateFromRootHash(Beta111Profile.Instance, initial.Root, 0);
-        var sharedBag = party.World.Beta109Generation!.SharedRelicBuckets.SelectMany(b => b.OrderedRelics).ToHashSet();
-        return Visit(0, streams.Niche, streams.CombatPotionGeneration, sharedBag, []);
+        // PartyNeowAdmission excludes Bones and both Capsules. None of the
+        // admitted transactions reads a bag or exposes its remaining contents.
+        return Visit(0, streams.Niche, streams.CombatPotionGeneration, []);
 
         IReadOnlyList<PartyNeowResult>? Visit(int progress, Xoshiro256StarStar niche, Xoshiro256StarStar potions,
-            HashSet<ModelKey> remainingShared, List<PartyNeowResult> prefix)
+            List<PartyNeowResult> prefix)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (progress == participants.Count) return accepts(prefix) ? prefix.ToArray() : null;
@@ -91,17 +99,12 @@ internal static class PartyNeowProjection
             var rng = NeowEffectRngContext.CreateFromRootHash(Beta111Profile.Instance, initial.Root, participant.Slot,
                     owner.VersionResolution.SemanticProfileId)
                 .WithShared(niche.Clone(), potions.Clone());
-            var nextShared = new HashSet<ModelKey>(remainingShared);
-            var personalBag = party.World.Beta109Generation.PartyRelicBuckets[participant.Slot]
-                .SelectMany(b => b.OrderedRelics).ToHashSet();
-            // RelicCmd.Obtain removal. Admitted Ancient options do not draw from either bag.
-            nextShared.Remove(participant.Plan.Option); personalBag.Remove(participant.Plan.Option);
             var engine = new NeowEffectProjectionEngine(Beta111Profile.Instance, "beta111.party-neow", initial.Root, owner);
             var projection = engine.ProjectPartyOption(participant.Plan.Option, rng);
             foreach (var result in Choices(participant, projection.EffectGroups))
             {
                 prefix.Add(result);
-                var found = Visit(progress + 1, rng.Niche, rng.CombatPotionGeneration, nextShared, prefix);
+                var found = Visit(progress + 1, rng.Niche, rng.CombatPotionGeneration, prefix);
                 prefix.RemoveAt(prefix.Count - 1);
                 if (found is not null) return found;
             }

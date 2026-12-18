@@ -145,8 +145,8 @@ internal static partial class UiSurfaceChecks
             Check(clipboardSeed == favorite.Seed, "favorite copy uses the selected seed");
             Press(Action("SeedLibraryPresets")); await Select(preset.Id);
             await FullTitle(longTitle);
-            await ActionsFit("UseLibraryPreset", "ViewPresetHistory", "EditLibraryPreset", "DeleteLibraryPreset", "LibraryOriginalRecord");
-            Check(library.FindChild("UpdatePresetEnvironment", true, false) is null, "preset update starts folded");
+            await ActionsFit("UseLibraryPreset", "ViewPresetHistory", "EditLibraryPreset", "DeleteLibraryPreset");
+            Check(library.FindChild("UpdatePresetEnvironment", true, false) is null, "preset has no environment update");
             Check(!Field<Label>(library, "_receipt").IsVisibleInTree() &&
                 !Field<Label>(library, "_loadNotice").IsVisibleInTree() &&
                 library.FindChild("LibraryCheckStatus", true, false) is null, "healthy Library shows no general notice or check counter");
@@ -159,11 +159,8 @@ internal static partial class UiSurfaceChecks
             Check(Action("SaveSharedPreset").IsVisibleInTree() && !Field<Label>(library, "_receipt").IsVisibleInTree(),
                 "a valid clipboard import opens the preview and clears the previous error");
             await Select(preset.Id);
-            Press(Action("LibraryOriginalRecord")); await Ready();
-            await ActionsFit("UpdatePresetEnvironment");
-            Press(Action("LibraryOriginalRecord")); await Ready();
             Press(Action("ViewPresetHistory")); await Ready();
-            Check(Action("RecordDisplayRange").IsVisibleInTree(), "History exposes its display range");
+            Check(library.FindChild("RecordDisplayRange", true, false) is null, "History shows all records without a range picker");
             ShowAllLibraryRecords(library); await Ready();
             string associatedTitle = string.Join(" / ", persistence.PresetsForQuery(query.QueryKey).Select(p => p.TitleFor(scenario.Language)));
             Check(persistence.PresetsForQuery(query.QueryKey).Count == 19, "history includes every associated preset");

@@ -20,6 +20,8 @@ internal static class CustomRunWorkbenchChecks
         Directory.CreateDirectory(evidence);
         var store = new SearchWorkspace(evidence, false);
         store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
+        // This scenario operates the advanced Ancient matching modes.
+        store.SetProfessionalInterface(true);
         var panel = new Control { Size = new(1600, 900), Theme = MainPanelTheme.Create() };
         var frame = new QueryWorkbenchFrame(runtime, store) { Size = new(1536, 772) };
         ((SceneTree)Engine.GetMainLoop()).CurrentScene.AddChild(panel);
@@ -125,7 +127,7 @@ internal static class CustomRunWorkbenchChecks
             Check(relicMode.IsVisibleInTree() && Find<Control>(frame, "CombatCardSpecificMode") is null,
                 "Vintage replaces the normal battle card target with the relic target controls");
             var relicAdd = relicMode.GetParent().GetChildren().OfType<Button>()
-                .First(button => button.Text == "+" && !button.Disabled && button.Position.Y >= 100);
+                .First(button => button.Text == "+" && !button.Disabled && button.AccessibilityName == text.Get("picker.any_choose_result"));
             Press(relicAdd);
             PickFirst();
             Check(Solo().CombatRelicRewards is { } rewards && rewards.Slots.Count(k => k.HasValue) == 1,
@@ -187,9 +189,9 @@ internal static class CustomRunWorkbenchChecks
                 "eligibility controls precede matching mode selection");
             Press(eligibility);
             settings = Named<Control>("AncientMatchingSettings");
-            Check(settings.GetChildren().OfType<Button>().Count(button => button.Position.Y == 44) == 8 &&
+            Check(settings.GetChildren().OfType<Button>().Count(button => button.Position.Y == 44) == 7 &&
                 frame.CaptureDraft().AncientPremises.DarvAllowPandorasBoxRelicSet,
-                "expanded eligibility retains eight editable premises and ignores the retired Pandora checkbox in an old draft");
+                "vanilla eligibility omits Touch and ignores the retired Pandora checkbox in an old draft");
             var ancient = Descend<AncientSearchEditor>(frame).Single();
             var pandoraAvailable = (Func<bool>)AccessTools.Property(typeof(AncientSearchEditor), "PandoraAvailable").GetValue(ancient)!;
             Check(!pandoraAvailable(), "Pandora runtime eligibility follows the enabled deck-clearing modifier");

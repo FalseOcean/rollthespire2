@@ -21,6 +21,7 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
 {
     private readonly ModRuntimeSnapshot _runtime;
     private readonly Label _pageTitle;
+    internal readonly Button RecordsButton = WorkspacePalette.MainPanel.Button("");
     private readonly VBoxContainer _gameRows;
     private readonly Label _semanticSummary;
     private readonly Label _semanticMessage;
@@ -28,24 +29,31 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
     private readonly Label _unlockSummary;
     private readonly Label _unlockMessage;
     private readonly VBoxContainer _unlockRows;
-    private readonly Label _fingerprintMeta;
+    internal bool Professional { get; set; }
+    private readonly HSeparator _semanticDivider, _unlockDivider;
     private readonly VBoxContainer _deviceRows;
     private readonly List<(Button Header, Control Body, string Key)> _sections = new();
+    private AssemblyFileComparison? _assemblyFileCheck;
 
     public SaveStatusPage(ModRuntimeSnapshot runtime)
     {
         _runtime = runtime ?? ModRuntimeSnapshot.NotInitialized;
         PageKey = AppPageKey.SaveStatus;
         Theme = MainPanelTheme.Create();
-        foreach (string side in new[] { "left", "top", "right", "bottom" })
-            AddThemeConstantOverride("margin_" + side, 16);
         SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
         SizeFlagsVertical = Control.SizeFlags.ExpandFill;
 
         var root = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, SizeFlagsVertical = Control.SizeFlags.ExpandFill };
         root.AddThemeConstantOverride("separation", 12);
-        _pageTitle = WorkspacePalette.MainPanel.Label(string.Empty, 24, heading: true);
-        root.AddChild(_pageTitle);
+        _pageTitle = WorkspacePalette.MainPanel.Label(string.Empty, 28, heading: true);
+        var heading = new HBoxContainer();
+        root.AddChild(heading);
+        _pageTitle.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        heading.AddChild(_pageTitle);
+        RecordsButton.Name = "SettingsRuntimeRecords";
+        RecordsButton.Visible = false;
+        RecordsButton.CustomMinimumSize = new(0, 38);
+        heading.AddChild(RecordsButton);
 
         var scroll = new ScrollContainer
         {
@@ -53,53 +61,27 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
             SizeFlagsVertical = Control.SizeFlags.ExpandFill,
             HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled
         };
-        var content = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        content.AddThemeConstantOverride("separation", 16);
-
-        (_gameRows, _) = CreateSection(content);
-        (_deviceRows, _) = CreateSection(content);
-        _semanticRows = CreateSectionWithHeader(content, out _semanticSummary, out _semanticMessage);
-        _unlockRows = CreateSectionWithHeader(content, out _unlockSummary, out _unlockMessage);
-
-        var fingerprintPanel = CreateStatusPanel();
-        _fingerprintMeta = MainPanelTheme.Label(string.Empty, Ui1TextRole.Code, true);
-        _fingerprintMeta.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        fingerprintPanel.AddChild(_fingerprintMeta);
-        content.AddChild(fingerprintPanel);
-
-        string[] titles = [Ui1TextKey.SaveStatusGameModelTitle, "ui1.devices.title",
-            Ui1TextKey.SaveStatusSemanticTitle, Ui1TextKey.SaveStatusUnlockTitle, "ui1.save_status.details"];
-        for (int i = 0; i < content.GetChildCount(); i++)
+        scroll.Name = "RuntimeStatusScroll";
+        scroll.FollowFocus = true;
+        var columns = new HBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        columns.AddThemeConstantOverride("separation", 16);
+        WorkspacePalette.AddScrollContent(scroll, columns);
+        VBoxContainer Column()
         {
-            var panel = content.GetChild<PanelContainer>(i);
-            var body = panel.GetChild<Control>(0);
-            panel.RemoveChild(body);
-            var section = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-            section.AddThemeConstantOverride("separation", 12);
-            var header = WorkspacePalette.MainPanel.CompactButton(string.Empty, 36, 18);
-            header.ToggleMode = true;
-            header.ButtonPressed = true;
-            header.Alignment = HorizontalAlignment.Left;
-            header.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-            // Expansion is disclosure, so keep the title on its content plane.
-            WorkspacePalette.MainPanel.SetModeActive(header, false, horizontalPadding: 0);
-            var hover = WorkspacePalette.MainPanel.Box(WorkspacePalette.MainPanel.Hover);
-            hover.ContentMarginLeft = hover.ContentMarginRight = 0;
-            hover.ContentMarginTop = hover.ContentMarginBottom = 2;
-            header.AddThemeStyleboxOverride("hover_pressed", hover);
-            header.Toggled += expanded => {
-                body.Visible = expanded;
-                header.Text = (expanded ? "▾ " : "▸ ") + header.Text[2..];
-            };
-            section.AddChild(header);
-            section.AddChild(body);
-            panel.AddChild(section);
-            _sections.Add((header, body, titles[i]));
+            var column = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+            column.AddThemeConstantOverride("separation", 12);
+            columns.AddChild(column);
+            return column;
         }
-        _semanticSummary.Visible = false;
-        _unlockSummary.Visible = false;
+        var environment = Column();
+        var comparison = Column();
+        _gameRows = CreateSection(environment, Ui1TextKey.SaveStatusGameModelTitle);
+        _deviceRows = CreateSection(environment, "ui1.devices.title");
+        _semanticRows = CreateComparison(comparison, Ui1TextKey.SaveStatusSemanticTitle,
+            out _semanticSummary, out _semanticMessage, out _semanticDivider);
+        _unlockRows = CreateComparison(comparison, Ui1TextKey.SaveStatusUnlockTitle,
+            out _unlockSummary, out _unlockMessage, out _unlockDivider);
 
-        scroll.AddChild(content);
         root.AddChild(scroll);
         AddChild(root);
     }
@@ -121,9 +103,22 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
         RebuildDeviceRows(uiText);
         RebuildSemanticRows(uiText, authority, interpretation);
         RebuildUnlockRows(uiText, authority, interpretation);
-        RebuildFingerprintMeta(uiText, environment);
         foreach (var section in _sections)
-            section.Header.Text = (section.Body.Visible ? "▾ " : "▸ ") + uiText.Get(section.Key);
+        {
+            section.Header.Text = (section.Header.ButtonPressed ? "▾ " : "▸ ") + uiText.Get(section.Key);
+            if (section.Key == Ui1TextKey.SaveStatusSemanticTitle)
+                SetComparisonMode(section.Header, _semanticSummary, _semanticDivider, _semanticRows);
+            if (section.Key == Ui1TextKey.SaveStatusUnlockTitle)
+                SetComparisonMode(section.Header, _unlockSummary, _unlockDivider, _unlockRows);
+        }
+    }
+
+    private static void SetComparisonMode(Button header, Label title, HSeparator divider, VBoxContainer rows)
+    {
+        bool hasDetails = rows.GetChildCount() > 0;
+        header.Visible = divider.Visible = hasDetails;
+        title.Visible = !hasDetails;
+        rows.GetParent<Control>().Visible = hasDetails && header.ButtonPressed;
     }
 
     public void ApplyDisplayMode(AppDisplayMode mode) => _ = mode;
@@ -132,16 +127,20 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
     {
         ClearRows(_deviceRows);
         var identity = SearchPerformanceProfileFoundation.CaptureKnownDeviceIdentity();
-        AddKeyValue(_deviceRows, "CPU", identity.CpuIdentity);
-        AddKeyValue(_deviceRows, text.Get("ui1.devices.cpu_usage"), text.Get("ui1.devices.cpu_available"));
-        var cpu = CpuCostCalibration.DisplaySummary();
-        if (cpu.Length == 0)
-            AddKeyValue(_deviceRows, text.Get("ui1.devices.relative"), text.Get("ui1.devices.reference_default"));
-        foreach (var row in cpu)
-            AddKeyValue(_deviceRows, text.Format("ui1.devices.cpu_workers", row.Workers),
-                text.Format("ui1.devices.factor", 1 / row.Ratio, row.Samples));
+        if (Professional)
+        {
+            AddKeyValue(_deviceRows, "CPU", identity.CpuIdentity);
+            AddKeyValue(_deviceRows, text.Get("ui1.devices.cpu_usage"), text.Get("ui1.devices.cpu_available"));
+            var cpu = CpuCostCalibration.DisplaySummary();
+            if (cpu.Length == 0)
+                AddKeyValue(_deviceRows, text.Get("ui1.devices.relative"), text.Get("ui1.devices.reference_default"));
+            foreach (var row in cpu)
+                AddKeyValue(_deviceRows, text.Format("ui1.devices.cpu_workers", row.Workers),
+                    text.Format("ui1.devices.factor", 1 / row.Ratio, row.Samples));
+        }
         AddKeyValue(_deviceRows, "GPU", identity.HasKnownGpu ? identity.GpuIdentity : text.Get("ui1.devices.unidentified"));
         _deviceRows.AddChild(new RolltheSpire2.Ui.Components.GpuInitializationPanel(text.LanguageCode, () => SearchBusy()));
+        if (!Professional) return;
         var gpu = GpuCostCalibration.DisplaySummary();
         AddKeyValue(_deviceRows, text.Get("ui1.devices.relative"), gpu.Comparable > 0
             ? text.Format("ui1.devices.factor", 1 / gpu.Ratio, gpu.Comparable)
@@ -163,7 +162,42 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
         AddKeyValue(_gameRows, uiText.Get(Ui1TextKey.SaveStatusTargetVersions),
             uiText.Format(Ui1TextKey.StableAndBetaGameVersions,
                 RuntimeVersionCompatibility.SupportedStableVersion, RuntimeVersionCompatibility.SupportedBetaVersion));
-        AddKeyValue(_gameRows, uiText.Get(Ui1TextKey.SaveStatusRulesVersion), RulesVersionText(uiText, compatibility));
+        AddKeyValue(_gameRows, uiText.Get(Ui1TextKey.SaveStatusRulesVersion), RulesVersionText(uiText, compatibility),
+            compatibility.IsReleaseSupported ? null : MainPanelTheme.Palette.Warning);
+
+        var assembly = _runtime.AssemblyEvidence;
+        string build = assembly.Build.Length > 0 ? assembly.Build : uiText.Get("ui1.save_status.rt2_build_unknown");
+        AddKeyValue(_gameRows, uiText.Get("ui1.save_status.rt2_build"), build.Split('+', 2)[0]);
+        if (!Professional) return;
+
+        var compare = WorkspacePalette.MainPanel.Button(uiText.Get("ui1.save_status.rt2_check"), inset: true);
+        compare.Name = "CheckRt2DiskBuild";
+        compare.AddThemeFontSizeOverride("font_size", 16);
+        compare.CustomMinimumSize = new(0, 36);
+        compare.SizeFlagsHorizontal = Control.SizeFlags.ShrinkBegin;
+        _gameRows.AddChild(compare);
+        var receipt = WorkspacePalette.MainPanel.Label(string.Empty, 15, secondary: true);
+        receipt.Name = "Rt2DiskBuildReceipt";
+        receipt.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _gameRows.AddChild(receipt);
+        RefreshComparison();
+        compare.Pressed += () =>
+        {
+            _assemblyFileCheck = assembly.CompareCurrentFile();
+            RefreshComparison();
+        };
+
+        void RefreshComparison()
+        {
+            receipt.Visible = _assemblyFileCheck.HasValue;
+            receipt.Text = _assemblyFileCheck switch
+            {
+                { Relation: AssemblyFileRelation.SameModule } => uiText.Get("ui1.save_status.rt2_check_same"),
+                { Relation: AssemblyFileRelation.DifferentModule } =>
+                    uiText.Get("ui1.save_status.rt2_check_different"),
+                _ => uiText.Get("ui1.save_status.rt2_check_unknown")
+            };
+        }
     }
 
     private static string RulesVersionText(IUiTextProvider uiText, RuntimeVersionResolution compatibility)
@@ -189,7 +223,7 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
     {
         ClearRows(_semanticRows);
         _semanticSummary.Text = uiText.Get(Ui1TextKey.SaveStatusSemanticTitle);
-        string differentDomains = string.Join(uiText.LanguageCode == "zh" ? "、" : ", ",
+        string differentDomains = string.Join(JsonUiTextProvider.CreateUi13(uiText.LanguageCode).Get("common.list_separator"),
             interpretation.DomainComparisons
                 .Where(domain => domain.Status == RuntimeAuthorityDomainComparisonStatus.Mismatch)
                 .Select(domain => LocalizeDomain(uiText, domain.Domain)));
@@ -211,9 +245,9 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
             _ =>
                 (uiText.Get(Ui1TextKey.SaveStatusSemanticAwaitingBaseline), MainPanelTheme.Palette.Unknown)
         };
-        _semanticSummary.AddThemeColorOverride("font_color", color);
         _semanticMessage.AddThemeColorOverride("font_color", color);
 
+        if (!Professional) return;
         foreach (string domain in RuntimeAuthorityDomains.Schema1SemanticDomains)
         {
             string label = LocalizeDomain(uiText, domain);
@@ -231,7 +265,7 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
                 RuntimeAuthorityDomainComparisonStatus.Mismatch => Ui1TextKey.SaveStatusDomainMismatch,
                 _ => Ui1TextKey.SaveStatusDomainCaptured
             });
-            AddKeyValue(_semanticRows, label, uiText.Format(Ui1TextKey.SaveStatusDomainValue, state, captured.Count, ShortHash(hash)),
+            AddKeyValue(_semanticRows, label, uiText.Format(Ui1TextKey.SaveStatusDomainValue, state, captured.Count),
                 status == RuntimeAuthorityDomainComparisonStatus.Mismatch ? MainPanelTheme.Palette.Warning : null);
         }
     }
@@ -249,13 +283,14 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
             VanillaUnlockOverallStatus.Partial => (uiText.Get(Ui1TextKey.SaveStatusUnlockPartial), MainPanelTheme.Palette.Partial),
             _ => (uiText.Get(Ui1TextKey.SaveStatusUnlockUnknown), MainPanelTheme.Palette.Unknown)
         };
-        _unlockSummary.AddThemeColorOverride("font_color", color);
         _unlockMessage.AddThemeColorOverride("font_color", color);
 
+        if (!Professional && interpretation.VanillaUnlockStatus != VanillaUnlockOverallStatus.Partial) return;
         if (interpretation.VanillaUnlockCoverage.Count > 0)
         {
             foreach (VanillaUnlockDomainCoverage coverage in interpretation.VanillaUnlockCoverage)
             {
+                if (!Professional && coverage.IsFull) continue;
                 string value = coverage.Complete
                     ? uiText.Format(Ui1TextKey.SaveStatusUnlockCoverage, coverage.Unlocked, coverage.VanillaUniverse)
                     : uiText.Get(Ui1TextKey.SaveStatusDomainUnavailable);
@@ -278,26 +313,6 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
         }
     }
 
-    private void RebuildFingerprintMeta(IUiTextProvider uiText, RuntimeAuthorityEnvironmentSnapshot environment)
-    {
-        RuntimeAuthoritySnapshot authority = environment.Authority;
-        string overall = string.IsNullOrWhiteSpace(authority.Fingerprint.OverallSemanticHash)
-            ? uiText.Get(Ui1TextKey.SaveStatusHashUnavailable)
-            : authority.Fingerprint.OverallSemanticHash;
-        string baseline = string.IsNullOrWhiteSpace(environment.Interpretation.ComparisonBaselineGameVersion)
-            ? uiText.Get(Ui1TextKey.SaveStatusBaselineNone)
-            : environment.Interpretation.ComparisonBaselineGameVersion;
-        string candidate = string.IsNullOrWhiteSpace(environment.BaselineCandidatePath)
-            ? uiText.Get(Ui1TextKey.SaveStatusHashUnavailable)
-            : environment.BaselineCandidatePath;
-        _fingerprintMeta.Text = uiText.Format(
-            Ui1TextKey.SaveStatusFingerprintMeta,
-            authority.FingerprintSchemaVersion,
-            overall,
-            baseline,
-            candidate);
-    }
-
     private static string LocalizeDomain(IUiTextProvider uiText, string domain) => domain switch
     {
         RuntimeAuthorityDomains.Characters => uiText.Get(Ui1TextKey.SaveStatusDomainCharacters),
@@ -310,60 +325,52 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
         _ => domain
     };
 
-    private static PanelContainer CreateStatusPanel()
+    private VBoxContainer CreateSection(VBoxContainer parent, string key, Control? summary = null)
     {
-        var panel = new PanelContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        var box = WorkspacePalette.MainPanel.ContentBox(borderWidth: 0);
-        box.ContentMarginLeft = box.ContentMarginRight = 16;
-        box.ContentMarginTop = box.ContentMarginBottom = 12;
-        panel.AddThemeStyleboxOverride("panel", box);
-        return panel;
-    }
-
-    private static (VBoxContainer Rows, PanelContainer Panel) CreateSection(VBoxContainer parent)
-    {
-        var panel = CreateStatusPanel();
-        var rows = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        rows.AddThemeConstantOverride("separation", 8);
-        panel.AddChild(rows);
+        var panel = WorkspacePalette.MainPanel.InformationPanel(vertical: 10);
         parent.AddChild(panel);
-        return (rows, panel);
-    }
-
-    private static VBoxContainer CreateSectionWithHeader(
-        VBoxContainer parent,
-        out Label title,
-        out Label message)
-    {
-        var panel = CreateStatusPanel();
-
-        var section = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        section.AddThemeConstantOverride("separation", 12);
-        title = WorkspacePalette.MainPanel.Label(string.Empty, 18, heading: true);
-        message = WorkspacePalette.MainPanel.Label(string.Empty, 16);
-        message.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        section.AddChild(title);
-        section.AddChild(message);
-        var separator = new HSeparator();
-        MainPanelTheme.ApplySeparator(separator);
-        section.AddChild(separator);
-
-        // Only this body is rebuilt. Header/message/separator are fixed children so
-        // localization refresh cannot QueueFree the controls retained by the page.
-        var body = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
-        body.AddThemeConstantOverride("separation", 8);
-        section.AddChild(body);
+        var section = new VBoxContainer();
+        section.AddThemeConstantOverride("separation", 8);
         panel.AddChild(section);
-        parent.AddChild(panel);
+        var header = WorkspacePalette.MainPanel.CompactButton("", 36, 19);
+        header.ToggleMode = true;
+        header.ButtonPressed = true;
+        header.Alignment = HorizontalAlignment.Left;
+        WorkspacePalette.MainPanel.SetModeActive(header, false, horizontalPadding: 0);
+        header.AddThemeStyleboxOverride("hover_pressed", header.GetThemeStylebox("hover"));
+        section.AddChild(header);
+        if (summary is not null) section.AddChild(summary);
+        var body = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        body.AddThemeConstantOverride("separation", 6);
+        section.AddChild(body);
+        header.Toggled += expanded =>
+        {
+            body.Visible = expanded;
+            header.Text = (expanded ? "▾ " : "▸ ") + header.Text[2..];
+        };
+        _sections.Add((header, body, key));
         return body;
     }
 
-    private static void AddSectionTitle(VBoxContainer rows, string text)
+    private VBoxContainer CreateComparison(VBoxContainer parent, string key, out Label title,
+        out Label message, out HSeparator separator)
     {
-        rows.AddChild(WorkspacePalette.MainPanel.Label(text, 18, heading: true));
-        var separator = new HSeparator();
+        // The verdict remains readable when the player folds the domain counts.
+        var summary = new VBoxContainer();
+        summary.AddThemeConstantOverride("separation", 8);
+        title = WorkspacePalette.MainPanel.Label("", 19, heading: true);
+        message = WorkspacePalette.MainPanel.Label("", 17);
+        message.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        summary.AddChild(title);
+        summary.AddChild(message);
+        var details = CreateSection(parent, key, summary);
+        separator = new HSeparator();
         MainPanelTheme.ApplySeparator(separator);
-        rows.AddChild(separator);
+        details.AddChild(separator);
+        var rows = new VBoxContainer();
+        rows.AddThemeConstantOverride("separation", 6);
+        details.AddChild(rows);
+        return rows;
     }
 
     private static void AddKeyValue(VBoxContainer rows, string key, string value, Color? valueColor = null)
@@ -372,7 +379,8 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
         row.AddThemeConstantOverride("separation", 16);
         var keyLabel = WorkspacePalette.MainPanel.Label(key, 16, secondary: true);
         keyLabel.VerticalAlignment = VerticalAlignment.Top;
-        keyLabel.CustomMinimumSize = new Vector2(220f, 0f);
+        keyLabel.CustomMinimumSize = new Vector2(184f, 0f);
+        keyLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         var valueLabel = WorkspacePalette.MainPanel.Label(value, 16);
         valueLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         valueLabel.VerticalAlignment = VerticalAlignment.Top;
@@ -391,8 +399,4 @@ internal sealed partial class SaveStatusPage : MarginContainer, IAppPage
             child.QueueFree();
         }
     }
-
-    private static string ShortHash(string hash) => string.IsNullOrWhiteSpace(hash)
-        ? "—"
-        : hash.Length <= 12 ? hash : hash[..12] + "…";
 }

@@ -55,6 +55,12 @@ internal static partial class UiSurfaceChecks
         }
         async Task Frames(int count = 4)
         { for (int i = 0; i < count; i++) await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame); }
+        bool shopPrices = OS.GetCmdlineUserArgs().Contains("--shop-prices-ui");
+        if (shopPrices)
+        {
+            string version = NativeGameFixture.GameVersionOr("0.115.0");
+            runtime = runtime with { Detection = new(version, version, "beta", "ShopPrices", true, "") };
+        }
         var host = new Control { Size = new(1600, 900) }; root.AddChild(host);
         var shell = new WorkspaceShell();
         shell.InitializeWithPersistence(runtime, Path.Combine(output, "mainpanel-ui-state", Guid.NewGuid().ToString("N")));
@@ -62,6 +68,7 @@ internal static partial class UiSurfaceChecks
         var frame = Field<QueryWorkbenchFrame>(shell, "_references");
         var references = frame;
         var store = Field<SearchWorkspace>(shell, "_persistence");
+        store.SetProfessionalInterface(true);
         var session = new UiPendingSession();
         bool sessionInstalled = false;
         void Navigate(string name)
@@ -131,7 +138,7 @@ internal static partial class UiSurfaceChecks
         }
         void Geometry(Node page, string scenario)
         {
-            Check(shell.GetNode<Control>("WorkspaceHeader").GetChildren().OfType<Button>()
+            Check(Nodes(shell.GetNode<Control>("WorkspaceHeader")).OfType<Button>()
                 .Where(button => button.IsVisibleInTree()).All(Fits) && Fits(shell.CloseButton), "header reachable " + scenario);
             foreach (Control group in Nodes(page).OfType<Control>().Where(c => c.Name.ToString().StartsWith("SearchConditionGroup") && c is Panel && c.IsVisibleInTree()))
                 foreach (Control action in Nodes(group).OfType<Control>().Where(c => c is BaseButton or SpinBox && c.IsVisibleInTree()))
@@ -167,10 +174,39 @@ internal static partial class UiSurfaceChecks
                 }
             }
         }
-        void SaveScreenshot(string name)
+        void CheckFrameArtwork(Image image, string scenario)
+        {
+            var about = Field<Button>(shell, "_notes");
+            var mark = (TextureRect)about.FindChild("WorkspaceHeaderMark", true, false);
+            var title = Field<Label>(shell, "_title");
+            var settings = Field<Button>(shell, "_settings");
+            Check(settings.Icon is not null && settings.Text.Length == 0 && settings.AccessibilityName.Length > 0 &&
+                settings.Size.X >= 48 && about.IsAncestorOf(title), "title opens About and Settings is a named icon " + scenario);
+            Check(mark.IsVisibleInTree() && mark.Texture is not null && mark.Size.X == 42 &&
+                mark.MouseFilter == Control.MouseFilterEnum.Ignore && Fits(mark) &&
+                about.GetGlobalRect().Encloses(mark.GetGlobalRect()) && about.GetGlobalRect().Encloses(title.GetGlobalRect()) &&
+                mark.GetGlobalRect().End.X <= title.GetGlobalRect().Position.X &&
+                title.GetGlobalRect().End.X <= Field<Button>(shell, "_search").GetGlobalRect().Position.X,
+                "header mark and title precede navigation " + scenario);
+
+            // Logical bounds alone cannot detect a one-unit rectangle lost during rasterization.
+            var canvas = Field<Control>(shell, "_content");
+            var transform = canvas.GetViewport().GetFinalTransform() * canvas.GetGlobalTransformWithCanvas();
+            var line = WorkspacePalette.MainPanel.Color(WorkspacePalette.MainPanel.Line);
+            foreach (float x in new[] { WorkspaceLayout.LeftRailWidth + WorkspaceLayout.RailGap / 2,
+                         WorkspaceLayout.RightRailLeft - WorkspaceLayout.RailGap / 2 })
+                foreach (float y in new[] { 120f, 360f, 640f })
+                {
+                    Vector2 point = (transform * new Vector2(x, y)).Round();
+                    Check(image.GetPixel((int)point.X, (int)point.Y).IsEqualApprox(line),
+                        $"visible column divider at {point} in {scenario}");
+                }
+        }
+        void SaveScreenshot(string name, bool checkFrame = false)
         {
             RenderingServer.ForceDraw();
-            Image image = root.GetViewport().GetTexture().GetImage();
+            using Image image = root.GetViewport().GetTexture().GetImage();
+            if (checkFrame) CheckFrameArtwork(image, name);
             Check(image.SavePng(Path.Combine(output, name + ".png")) == Error.Ok, "screenshot " + name);
             screenshots.Add(name + ".png");
             Check(image.GetWidth() == root.GetWindow().Size.X && image.GetHeight() == root.GetWindow().Size.Y,
@@ -200,9 +236,9 @@ internal static partial class UiSurfaceChecks
             Set(frame, "_saveTick", .75d);
             await Frames(3);
         }
-        async Task Snapshot(string name, Node page, bool fonts = true)
+        async Task Snapshot(string name, Node page, bool fonts = true, bool checkFrame = false)
         {
-            await Frames(); SaveScreenshot(name);
+            await Frames(); SaveScreenshot(name, checkFrame);
             Geometry(page, name); if (fonts) FontCheck(page, name);
         }
         async Task RefreshPreserved(string scenario)
@@ -228,12 +264,14 @@ internal static partial class UiSurfaceChecks
         }
         void CheckSearchFrame(bool party)
         {
-            Rect2 clear = frame.GetNode<Button>("ClearAllConditions").GetGlobalRect();
+            Rect2 clear = Field<Button>(frame, "_clearConditions").GetGlobalRect();
             Rect2 categories = frame.GetNode<ScrollContainer>("SearchCategoryScroll").GetGlobalRect();
             Rect2 presets = frame.GetNode<Button>("OpenPresets").GetGlobalRect();
             Rect2 ascension = frame.GetNode<OptionButton>("SearchAscension").GetGlobalRect();
-            Check(ascension.End.Y <= clear.Position.Y && clear.End.Y <= categories.Position.Y &&
-                categories.End.Y < presets.Position.Y, "context, clear, scrolling categories and fixed presets ordered");
+            var filters = Field<Label>(frame, "_familyHeading").GetGlobalRect();
+            Check(ascension.End.Y <= categories.Position.Y && categories.End.Y < presets.Position.Y &&
+                filters.End.X <= clear.Position.X && Math.Abs(filters.GetCenter().Y - clear.GetCenter().Y) < 2,
+                "context, categories and presets ordered, clear all follows current filters");
             Check(Fits(frame.GetNode<Button>("OpenPresets")) && Fits(frame.GetNode<Button>("SavePreset")), "bottom presets reachable");
             foreach (Button mode in new[] { frame.GetNode<Button>("SearchMode0"), frame.GetNode<Button>("SearchMode1") })
                 Check(mode.GetThemeStylebox("normal") is StyleBoxFlat box && box.BgColor.A == 0 &&
@@ -283,24 +321,34 @@ internal static partial class UiSurfaceChecks
                     "Neow guide redraw broadcasts zero semantic changes and renders C/T zero times");
                 Reset();
                 Call(frame, "RefreshEditorContexts");
-                Check(combatRenders == 1 && transformRenders == 1 && openingChanges == 0,
-                    "unchanged full editor refresh renders C/T exactly once without an opening broadcast");
+                Check(combatRenders == 0 && transformRenders == 0 && openingChanges == 0,
+                    "refreshing Neow binds but does not draw hidden editors or broadcast an opening change");
+                Call(frame, "SelectDomain", "transform");
+                Check(combatRenders == 0 && transformRenders == 1,
+                    $"first transformation visit renders once, hidden combat remains lazy ({combatRenders}/{transformRenders})");
                 Reset();
-                Call(frame, "SelectDomain", "transform"); Reset();
                 frame.Refresh("zh", JsonUiTextProvider.CreateUi13("zh"));
-                Check(combatRenders == 1 && transformRenders == 1,
-                    "full workbench refresh on the transformation tab renders C/T exactly once");
+                Check(combatRenders == 0 && transformRenders == 1,
+                    $"full refresh only draws the visible transformation editor once ({combatRenders}/{transformRenders})");
                 Call(frame, "SelectDomain", "neow");
                 Reset();
-                Set(frame, "_soloAscension", empty.Ascension + 1);
+                Set(frame, "_soloAscension", empty.Ascension - 1);
                 Call(frame, "RefreshEditorContexts");
-                Check(openingChanges == 1 && combatRenders == 1 && transformRenders == 1,
-                    "real ascension context change broadcasts once and refreshes C/T once");
+                Check(openingChanges == 1 && combatRenders == 0 && transformRenders == 0,
+                    $"ascension change broadcasts once without rendering hidden editors ({openingChanges}/{combatRenders}/{transformRenders})");
                 Reset();
                 Call(neow, "OnSourceRelicPressed", BaseGameModelKeys.Relics.LeafyPoultice);
                 Check(neow.ExportQuery().OpeningRoute?.RouteRelicKey == BaseGameModelKeys.Relics.LeafyPoultice &&
-                    openingChanges == 1 && combatRenders == 1 && transformRenders == 1,
-                    "real opening edit retains C/T dependency propagation exactly once");
+                    openingChanges == 1 && combatRenders == 0 && transformRenders == 0,
+                    "an opening edit invalidates dependent pages without rendering them");
+                Call(frame, "SelectDomain", "combat");
+                Check(combatRenders == 1 && transformRenders == 0, "combat builds on first visit after the opening edit");
+                Call(frame, "SelectDomain", "neow");
+                Reset();
+                Call(frame, "OpenTransformationSource", "N.LeafyPoultice");
+                Check(combatRenders == 0 && transformRenders == 1 &&
+                    Field<TransformationSearchEditor>(frame, "_transformationEditor").IsTakenOver(0, "N.LeafyPoultice"),
+                    $"opening a source binds the target and renders only the transformation page ({combatRenders}/{transformRenders})");
                 Reset();
                 var events = Field<EventSearchEditor>(frame, "_eventEditor");
                 Call(events, "AddQueueCondition", new ModelKey("EVENT", "MORPHIC_GROVE"));
@@ -312,11 +360,11 @@ internal static partial class UiSurfaceChecks
                 var transform = Field<TransformationSearchEditor>(frame, "_transformationEditor");
                 transform.ImportEditorState(new(["N.LeafyPoultice"], 1, 1, [BaseGameModelKeys.Cards.Claw],
                     [new("N.LeafyPoultice", BaseGameModelKeys.Relics.LeafyPoultice, 2)]));
-                string incompleteStamp = (string)Call(frame, "ConditionUndoStamp")!;
+                byte[] incompleteStamp = ((ReadOnlyMemory<byte>)Call(frame, "ConditionUndoStamp")!).ToArray();
                 Call(frame, "UpdateConditionActions"); frame.UndoClearConditions();
                 Check(frame.GetType().GetField("_restoreClearedConditions", flags)!.GetValue(frame) is null &&
                     transform.ExportEditorState().Cards.SequenceEqual([BaseGameModelKeys.Cards.Claw]) &&
-                    (string)Call(frame, "ConditionUndoStamp")! == incompleteStamp,
+                    ((ReadOnlyMemory<byte>)Call(frame, "ConditionUndoStamp")!).Span.SequenceEqual(incompleteStamp),
                     "incomplete transformation edits invalidate stale Undo without replacing authored targets");
                 frame.RestoreDraft(empty); frame.Refresh("zh", JsonUiTextProvider.CreateUi13("zh"));
                 await SettleWorkbenchPreferences();
@@ -324,6 +372,8 @@ internal static partial class UiSurfaceChecks
                 Call(frame, "PollProduction", 1d);
                 Check(ReferenceEquals(savedFlags, Field<object>(frame, "_savedUiFlags")),
                     "unchanged visible preferences retain their saved snapshot without reserializing");
+                // Completed estimates survive a hide. In-flight estimates are invalidated.
+                string retainedKey = Field<bool>(frame, "_probabilityPending") ? "" : Field<string>(frame, "_analysisKey");
                 // The page itself stays Visible while an ancestor is hidden.
                 host.Hide();
                 Check(frame.Visible && !frame.IsVisibleInTree(), "ancestor hidden fixture keeps local visibility enabled");
@@ -333,13 +383,15 @@ internal static partial class UiSurfaceChecks
                 frame._Process(1d); Call(frame, "PollProduction", 1d); Call(frame, "UpdateDraftStatus");
                 Check(Field<double>(frame, "_saveTick") == 1d && Field<double>(frame, "_receiptRemaining") == 2d &&
                     Field<string>(frame, "_lastSaved") == savedDraft && Field<string>(frame, "_lastPreferences") == savedPreferences &&
-                    Field<string>(frame, "_analysisKey").Length == 0 && !Field<bool>(frame, "_probabilityPending"),
+                    Field<string>(frame, "_analysisKey") == retainedKey && !Field<bool>(frame, "_probabilityPending"),
                     "ancestor-hidden Search does no presentation ticks, draft export or new probability submission");
                 host.Show();
+                retainedKey = Field<bool>(frame, "_probabilityPending") ? "" : Field<string>(frame, "_analysisKey");
                 frame.Hide();
                 Set(frame, "_saveTick", 1d);
                 frame._Process(1d); Call(frame, "PollProduction", 1d); Call(frame, "UpdateDraftStatus");
-                Check(Field<double>(frame, "_saveTick") == 1d && Field<string>(frame, "_analysisKey").Length == 0,
+                Check(Field<double>(frame, "_saveTick") == 1d && Field<string>(frame, "_analysisKey") == retainedKey &&
+                    !Field<bool>(frame, "_probabilityPending"),
                     "locally hidden Search also skips draft presentation and new estimates");
                 frame.Show();
                 Call(frame, "PollProduction", 1d);
@@ -415,14 +467,14 @@ internal static partial class UiSurfaceChecks
                 [new(1, null, SearchSequenceRangeMode.FirstN, 3, new([new ModelKey("EVENT", "TRASH_HEAP")], [], [])),
                  new(2, null, SearchSequenceRangeMode.ExactSlot, 7, new([], [], [new ModelKey("EVENT", "TINKER_TIME")]))] }, "events");
             var events = Field<EventSearchEditor>(frame, "_eventEditor");
-            events.AdvancedOpen = true; Call(events, "Render");
+            events.Professional = true; Call(events, "Render");
             var eventRows = frame.CaptureDraft().Query.EventSequenceConstraints;
             Check(eventRows[0].RangeValue == 3 && eventRows[1].RangeValue == 7 && eventRows[1].RangeMode == SearchSequenceRangeMode.ExactSlot &&
                 events.FindChild("EventCondition0", true, false).FindChild("EventConditionRange", true, false) is OptionButton { Selected: 2 } &&
                 events.FindChild("EventCondition1", true, false).FindChild("EventConditionRange", true, false) is OptionButton { Selected: 6 },
                 "selected event rows retain independent first-N and exact positions in their menus");
             string eventQuery = QueryText();
-            ((Button)events.FindChild("EventQueueAdvanced", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+            events.Professional = false; Call(events, "Render");
             Check(QueryText() == eventQuery, "closing event advanced input preserves exact and excluded requirements");
             await Snapshot("authoring-zh-events-independent-collapsed", frame);
 
@@ -430,14 +482,14 @@ internal static partial class UiSurfaceChecks
                 [new(RelicSequenceKind.Common, SearchSequenceRangeMode.FirstN, 3, new([BaseGameModelKeys.OrdinaryRelics.Whetstone], [], [])),
                  new(RelicSequenceKind.Common, SearchSequenceRangeMode.ExactSlot, 7, new([], [], [new ModelKey("RELIC", "WAR_PAINT")]))] }, "relics");
             var relics = Field<RelicSequenceSearchEditor>(frame, "_relicEditor");
-            relics.AdvancedOpen = true; Call(relics, "Render");
+            relics.Professional = true; Call(relics, "Render");
             var relicRows = frame.CaptureDraft().Query.RelicSequenceConstraints;
             Check(relicRows[0].RangeValue == 3 && relicRows[1].RangeValue == 7 && relicRows[1].Keys.Ban.Count == 1 &&
                 !Nodes(relics.FindChild("RelicCondition0", true, false)).OfType<SpinBox>().Any() &&
                 !Nodes(relics.FindChild("RelicCondition1", true, false)).OfType<SpinBox>().Any(),
                 "selected relic summaries retain independent ranges and exclusion without editable range controls");
             string relicQuery = QueryText();
-            ((Button)relics.FindChild("RelicSequenceAdvanced", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+            relics.Professional = false; Call(relics, "Render");
             Check(QueryText() == relicQuery, "closing relic advanced input preserves its authored requirements");
             await Snapshot("authoring-zh-relics-independent-collapsed", frame);
 
@@ -473,8 +525,8 @@ internal static partial class UiSurfaceChecks
             costs[FishingRodDrawResearch.Id] = (2000d, null);
             frame.DescribeProbability(compiled, preview with { Costs = costs });
             Call(frame, "RenderFamilyDashboard");
-            var researchRow = rows.GetNode<VBoxContainer>("ConditionEstimate_" + FishingRodDrawResearch.Id);
-            Check(researchRow.GetChild<Label>(0).Text == text.Get("query.ideas.fishing_rod.title") &&
+            var researchRow = Field<VBoxContainer>(frame, "_executionReadings").GetNode<VBoxContainer>("ConditionEstimate_" + FishingRodDrawResearch.Id);
+            Check(Nodes(researchRow).OfType<Label>().Any(l => l.Text == text.Get("query.ideas.fishing_rod.title")) &&
                 researchRow.FindChild("FamilyCheckSpeed", true, false) is Label speed &&
                 speed.Text == text.Format("workflow.quote.cpu", QueryWorkbenchFrame.CompactNumber(1e9 / 2000d)) &&
                 rows.HasNode("ConditionEstimate_N_R"),
@@ -510,10 +562,27 @@ internal static partial class UiSurfaceChecks
         try
         {
             shell.Open(); await Frames(12);
-            if (shell.FindChild("ConfirmSearchEnvironment", true, false) is Button environment && environment.IsVisibleInTree())
+            // Programmatic tab changes bypass the first-run modal, but it still owns pointer input.
+            if (shell.IntroFocus is { } introChoice)
             {
-                environment.EmitSignal(BaseButton.SignalName.Pressed);
-                await AwaitPageReady(root, shell); await Frames();
+                Check(introChoice.Name == "ChoosePro", "the first-run choice respects the configured interface");
+                introChoice.EmitSignal(BaseButton.SignalName.Pressed);
+                await Frames(3);
+                Check(shell.IntroFocus is null && store.Preferences.SearchModeIntroSeen,
+                    "close the first-run choice before testing the main panel");
+            }
+            if (shopPrices)
+            {
+                MegaCrit.Sts2.Core.Localization.LocManager.Instance.SetLanguage("zhs");
+                store.SetLanguageOverride("zh"); Set(shell, "_languageCode", ""); Call(shell, "RefreshLanguage");
+                Navigate("Analysis");
+                // The standalone host bypasses the usual startup patch for cards with beta-only portraits.
+                var portraits = new HarmonyLib.Harmony("rt2.tests.shop-prices.portraits");
+                if (!StartupPatchInstallation.Install(portraits, "NativeCardPortraits", RolltheSpire2.Ui.Icons.NativeCardPortraits.Install))
+                    throw new InvalidOperationException("Missing shop card portrait patch");
+                try { await CheckShopPrices(root, shell, runtime, output); }
+                finally { portraits.UnpatchAll(portraits.Id); }
+                return;
             }
             if (OS.GetCmdlineUserArgs().Contains("--analysis-scroll-ui"))
             {
@@ -553,7 +622,7 @@ internal static partial class UiSurfaceChecks
                         {
                             var mode = Mode(kind);
                             var label = mode.GetParent().GetChildren().OfType<Label>().Single(item =>
-                                item.Text == text.Get("query.combat.range") && Math.Abs(item.Position.Y - mode.Position.Y - 4) < 1);
+                                item.Name == "Combat" + kind + "SpecificModeRange" && Math.Abs(item.Position.Y - mode.Position.Y - 4) < 1);
                             var font = label.GetThemeFont("font");
                             int fontSize = label.GetThemeFontSize("font_size");
                             float glyphWidth = font.GetStringSize(label.Text, HorizontalAlignment.Left, -1, fontSize).X;
@@ -564,8 +633,8 @@ internal static partial class UiSurfaceChecks
                                 fontChoice == "game-serif" ? "Source Han Serif" : "Noto Sans Mono", StringComparison.OrdinalIgnoreCase),
                                 "range label uses the maintained selected font " + scenario);
                             var minus = RangeButton(kind, "−"); var plus = RangeButton(kind, "+");
-                            Check(label.GetGlobalRect().End.X <= minus.GetGlobalRect().Position.X + 1 &&
-                                minus.GetGlobalRect().End.X <= plus.GetGlobalRect().Position.X &&
+                            Check(minus.GetGlobalRect().End.X <= label.GetGlobalRect().Position.X + 1 &&
+                                label.GetGlobalRect().End.X <= plus.GetGlobalRect().Position.X + 1 &&
                                 plus.GetGlobalRect().End.X <= mode.GetGlobalRect().Position.X,
                                 "range text and editing controls remain separately reachable " + scenario);
                             var scroll = Nodes(combat).OfType<ScrollContainer>().Single();
@@ -744,12 +813,12 @@ internal static partial class UiSurfaceChecks
                         int act = Enumerable.Range(1, 3).First(a => catalog.CandidatesForAct(a).Any(candidate => candidate.EventKey == morphic));
                         ItemRestore(SearchQuery.Empty with { EventSequenceConstraints =
                             [new(act, null, SearchSequenceRangeMode.FirstN, 3, new([morphic], [], []))] }, "events");
-                        events.AdvancedOpen = false; events.FocusEvent(morphic); await Frames();
+                        events.Professional = false; events.FocusEvent(morphic); await Frames();
                         Check(events.FindChild("EventQueueRangeMode", true, false) is Label && events.FindChild("EventQueuePolarity", true, false) is Label,
                             "closed event parameters are accurate labels in their original slots");
                         var positions = BuilderGeometry(events, "EventConditionBuilder", "EventQueueRangeMode", "EventQueuePolarity", "EventQueuePositionDecrease", "EventQueuePositionValue", "EventQueuePositionIncrease", "EventQueueChoose");
                         string scope = ItemQuery();
-                        ((Button)events.FindChild("EventQueueAdvanced", true, false)).EmitSignal(BaseButton.SignalName.Pressed); await Frames();
+                        events.Professional = true; Call(events, "Render"); await Frames();
                         Check(events.FindChild("EventQueueRangeMode", true, false) is OptionButton && events.FindChild("EventQueuePolarity", true, false) is OptionButton,
                             "open event parameters replace the same labels with selectors");
                         CheckBuilderGeometry(events, positions);
@@ -765,12 +834,12 @@ internal static partial class UiSurfaceChecks
                         Check(CandidateButtons(events).Any(IsGoldCandidate), "requested Morphic target retains its gold selection border");
                         CheckCandidateSurface(events);
                         await Snapshot("items-zh-morphic-target-advanced", frame);
-                        ((Button)events.FindChild("EventQueueAdvanced", true, false)).EmitSignal(BaseButton.SignalName.Pressed); await Frames();
+                        events.Professional = false; Call(events, "Render"); await Frames();
                         CheckBuilderGeometry(events, positions);
-                        Check(events.FindChild("EventQueueRangeMode", true, false) is Label range && range.Text == itemText.Get("query.event.position.exact") &&
-                            events.FindChild("EventQueuePolarity", true, false) is Label polarity && polarity.Text == itemText.Get("query.event.match.exclude") &&
+                        Check(events.FindChild("EventQueueRangeMode", true, false) is Label range && range.Text == itemText.Get("query.event.position.first") &&
+                            events.FindChild("EventQueuePolarity", true, false) is Label polarity && polarity.Text == itemText.Get("query.event.match.include") &&
                             frame.CaptureDraft().Query.EventSequenceConstraints.Single().RangeValue == 3,
-                            "event parameter close retains changed modes and committed scope in place");
+                            "simple event additions reset while committed filters remain");
                         ItemRestore(SearchQuery.Empty, "boss"); await Frames();
                         var bosses = Field<Control>(frame, "_actInformationEditor");
                         CheckCandidateSurface(bosses);
@@ -802,23 +871,23 @@ internal static partial class UiSurfaceChecks
                     {
                         ItemRestore(SearchQuery.Empty with { RelicSequenceConstraints =
                             [new(RelicSequenceKind.Uncommon, SearchSequenceRangeMode.ExactSlot, 7, new([], [], [new ModelKey("RELIC", "WAR_PAINT")]))] }, "relics");
-                        relics.AdvancedOpen = false; Call(relics, "Render"); await Frames();
+                        relics.Professional = false; Call(relics, "Render"); await Frames();
                         Check(relics.FindChild("RelicBuilderRangeMode", true, false) is Label && relics.FindChild("RelicBuilderPolarity", true, false) is Label,
                             "closed relic parameters retain their named labels");
                         var positions = BuilderGeometry(relics, "RelicConditionBuilder", "RelicBuilderRangeMode", "RelicBuilderPolarity", "RelicBuilderPositionDecrease", "RelicBuilderPositionValue", "RelicBuilderPositionIncrease", "RelicBuilderChoose");
                         string scope = ItemQuery();
-                        ((Button)relics.FindChild("RelicSequenceAdvanced", true, false)).EmitSignal(BaseButton.SignalName.Pressed); await Frames();
+                        relics.Professional = true; Call(relics, "Render"); await Frames();
                         Check(relics.FindChild("RelicBuilderRangeMode", true, false) is OptionButton && relics.FindChild("RelicBuilderPolarity", true, false) is OptionButton,
                             "open relic parameters replace the original labels with selectors");
                         ChooseParameter(relics, "RelicBuilderRangeMode", 1); ChooseParameter(relics, "RelicBuilderPolarity", 1); await Frames();
                         CheckBuilderGeometry(relics, positions);
                         Check(ItemQuery() == scope, "relic builder parameter changes leave the authored scope intact");
                         await Snapshot("items-en-relic-advanced", frame);
-                        ((Button)relics.FindChild("RelicSequenceAdvanced", true, false)).EmitSignal(BaseButton.SignalName.Pressed); await Frames();
+                        relics.Professional = false; Call(relics, "Render"); await Frames();
                         CheckBuilderGeometry(relics, positions);
-                        Check(relics.FindChild("RelicBuilderRangeMode", true, false) is Label range && range.Text == itemText.Get("query.relic.position.exact_n") &&
-                            relics.FindChild("RelicBuilderPolarity", true, false) is Label polarity && polarity.Text == itemText.Get("query.relic.polarity.exclude") &&
-                            ItemQuery() == scope, "closed relic labels display preserved matching values and independent scope");
+                        Check(relics.FindChild("RelicBuilderRangeMode", true, false) is Label range && range.Text == itemText.Get("query.relic.position.first_n") &&
+                            relics.FindChild("RelicBuilderPolarity", true, false) is Label polarity && polarity.Text == itemText.Get("query.relic.polarity.include") &&
+                            ItemQuery() == scope, "simple relic additions reset while committed filters remain");
                         await Snapshot("items-en-relic-closed", frame);
                     }
                 }
@@ -868,6 +937,7 @@ internal static partial class UiSurfaceChecks
                     var entries = (System.Collections.IList)Field<object>(frame, "_familyEntries");
                     object[] oldEntries = entries.Cast<object>().ToArray();
                     string[] oldValues = Field<Label[]>(frame, "_expectationValues").Select(label => label.Text).ToArray();
+                    object? oldEstimate = frame.GetType().GetField("_shownEstimate", flags)!.GetValue(frame);
                     if (suspended)
                     {
                         frame.SetProcess(false); // Keep the injected display sample separate from scheduled live estimates.
@@ -884,15 +954,17 @@ internal static partial class UiSurfaceChecks
                             Type entryType = frame.GetType().GetNestedType("FamilyEntry", BindingFlags.NonPublic)!;
                             entries.Clear();
                             entries.Add(Activator.CreateInstance(entryType, ["N/R", Call(frame, "FamilyTitle", "N/R"), 2.26e-27,
-                                compactText.Format("workflow.quote.gpu", "3.2M"), "", compactText.Get("workflow.source.neow_capsule"), false]));
+                                compactText.Format("workflow.quote.gpu", "3.2M"), "", compactText.Get("workflow.source.neow_capsule"), false, "", null, false, ""]));
                             entries.Add(Activator.CreateInstance(entryType, ["W", Call(frame, "FamilyTitle", "W"), null,
-                                compactText.Format("workflow.quote.cpu", "520K"), "", compactText.Get("workflow.source.acts"), false]));
+                                compactText.Format("workflow.quote.cpu", "520K"), "", compactText.Get("workflow.source.acts"), false, "", null, false, ""]));
                             Call(frame, "RenderFamilyDashboard");
                         }
                         await Snapshot(name, frame);
                         if (!suspended) return;
                         var values = Field<Label[]>(frame, "_expectationValues");
-                        Check(values[0].Text == "1 / 4.42E+26", "tiny probability retains its readable complete rarity value");
+                        var combined = Field<Label>(frame, "_combinedEstimate");
+                        Check(combined.Text.Contains("1 / 4.42E+26", StringComparison.Ordinal),
+                            "tiny probability retains its complete rarity value in the condition summary");
                         var statistics = (Control)frame.FindChild("SearchEstimateStatistics", true, false);
                         foreach (var value in values)
                             Check(!value.ClipText && value.TextOverrunBehavior == TextServer.OverrunBehavior.NoTrimming &&
@@ -907,6 +979,8 @@ internal static partial class UiSurfaceChecks
                         {
                             var values = Field<Label[]>(frame, "_expectationValues");
                             for (int i = 0; i < values.Length; i++) values[i].Text = oldValues[i];
+                            frame.GetType().GetField("_shownEstimate", flags)!.SetValue(frame, oldEstimate);
+                            Call(frame, "UpdateCombinedEstimate");
                             frame.SetProcess(wasProcessing);
                         }
                     }
@@ -942,8 +1016,8 @@ internal static partial class UiSurfaceChecks
                         await CompactSnapshot("intent-zh-ancient-default");
                         var eligibility = Nodes(ancient).OfType<Button>().Single(button => button.Text == compactText.Get("query.ancient.eligibility.edit"));
                         var basic = (Button)ancient.FindChild("AncientModeBasic", true, false);
-                        Check(eligibility.GetGlobalRect().Position.Y >= basic.GetGlobalRect().End.Y,
-                            "Ancient eligibility follows the matching modes");
+                        Check(eligibility.GetGlobalRect().End.Y <= basic.GetGlobalRect().Position.Y,
+                            "Ancient eligibility precedes the matching modes");
                     }
                     if (locale != "zh" || !remainingOnly)
                     {
@@ -967,8 +1041,8 @@ internal static partial class UiSurfaceChecks
                             CompactRestore(SearchQuery.Empty with { EventSequenceConstraints =
                                 [new(1, null, SearchSequenceRangeMode.FirstN, 3, new([candidates[0].EventKey], [], [])),
                                  new(1, null, SearchSequenceRangeMode.ExactSlot, 7, new([], [], [candidates[1].EventKey]))] }, "events");
-                            events.AdvancedOpen = true; Call(events, "Render"); string authoredEvents = CompactQuery();
-                            ((Button)events.FindChild("EventQueueAdvanced", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+                            events.Professional = true; Call(events, "Render"); string authoredEvents = CompactQuery();
+                            events.Professional = false; Call(events, "Render");
                             Check(CompactQuery() == authoredEvents && frame.CaptureDraft().Query.EventSequenceConstraints.Select(c => c.RangeValue).SequenceEqual([3, 7]) &&
                                 frame.CaptureDraft().Query.EventSequenceConstraints[1].RangeMode == SearchSequenceRangeMode.ExactSlot &&
                                 frame.CaptureDraft().Query.EventSequenceConstraints[1].Keys.Ban.Single() == candidates[1].EventKey,
@@ -981,8 +1055,8 @@ internal static partial class UiSurfaceChecks
                             CompactRestore(SearchQuery.Empty with { RelicSequenceConstraints =
                                 [new(RelicSequenceKind.Uncommon, SearchSequenceRangeMode.FirstN, 3, new([BaseGameModelKeys.OrdinaryRelics.Whetstone], [], [])),
                                  new(RelicSequenceKind.Uncommon, SearchSequenceRangeMode.ExactSlot, 7, new([], [], [new ModelKey("RELIC", "WAR_PAINT")]))] }, "relics");
-                            relics.AdvancedOpen = true; Call(relics, "Render"); string authoredRelics = CompactQuery();
-                            ((Button)relics.FindChild("RelicSequenceAdvanced", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+                            relics.Professional = true; Call(relics, "Render"); string authoredRelics = CompactQuery();
+                            relics.Professional = false; Call(relics, "Render");
                             Check(CompactQuery() == authoredRelics && frame.CaptureDraft().Query.RelicSequenceConstraints.Select(c => c.RangeValue).SequenceEqual([3, 7]) &&
                                 frame.CaptureDraft().Query.RelicSequenceConstraints[1].RangeMode == SearchSequenceRangeMode.ExactSlot &&
                                 frame.CaptureDraft().Query.RelicSequenceConstraints[1].Keys.Ban.Single() == new ModelKey("RELIC", "WAR_PAINT"),
@@ -1119,8 +1193,8 @@ internal static partial class UiSurfaceChecks
                     MegaCrit.Sts2.Core.Localization.LocManager.Instance.SetLanguage(locale == "zh" ? "zhs" : "eng");
                     store.SetLanguageOverride(locale); Set(shell, "_languageCode", ""); Call(shell, "RefreshLanguage");
                     root.GetWindow().Size = size; host.Size = size;
-                    Set(layoutAnalysis, "_wbPage", 0); Set(layoutAnalysis, "_openingSubview", true);
-                    Set(layoutAnalysis, "_routeSubview", false); Set(layoutAnalysis, "_shopFullQueue", false);
+                    Set(layoutAnalysis, "_wbPage", 0);
+                    Set(layoutAnalysis, "_routeSubview", false);
                     Call(layoutAnalysis, "RenderWorkbench"); await Frames(12);
                     var tabs = Field<List<Button>>(layoutAnalysis, "_wbTabs");
                     var navigation = (Control)layoutAnalysis.FindChild("PredictorPages", true, false);
@@ -1173,21 +1247,21 @@ internal static partial class UiSurfaceChecks
                     {
                         var choice = openingChoices[choiceIndex];
                         var button = openingRow.GetChild<Button>(choiceIndex);
-                        bool needsInnerPickup = choice.BonesOutcome?.OutcomeGroups.Count(group => group.RelicResults.Count > 0 &&
-                            !string.IsNullOrWhiteSpace(group.RepresentativeRouteId)) > 1;
-                        Check(button.Icon is not null && button.Text == (needsInnerPickup ? string.Empty : choice.DisplayName),
-                            "only the Bones primary requiring inner pickup hides its caption " + locale);
-                        if (needsInnerPickup)
-                            Check(button.Disabled && openingRow.GetChildCount() > openingChoices.Length,
-                                "disabled Bones icon retains its inner pickup selectors " + locale);
+                        Check(button.AccessibilityName == choice.DisplayName &&
+                            button.FindChildren("*", "Label", true, false).OfType<Label>().Any(l => l.Text == choice.DisplayName) &&
+                            button.FindChildren("*", "TextureRect", true, false).OfType<TextureRect>().Any(i => i.Texture is not null),
+                            "every Neow option keeps its caption and icon " + locale);
                     }
                     await Snapshot($"analysis-layout-{locale}-act1", layoutAnalysis);
                     tabs[3].EmitSignal(BaseButton.SignalName.Pressed); await Frames(8);
+                    ((Button)layoutAnalysis.FindChild("ShopPreviewTab", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+                    await Frames(3);
                     Check(!auxiliary.IsVisibleInTree() && !divider.IsVisibleInTree() &&
                         Math.Abs(body.GetGlobalRect().End.X - fixedNavigation.End.X) < 1,
                         "shop preview consumes right rail with no ghost divider " + locale);
                     var shops = (GridContainer)layoutAnalysis.FindChild("ShopPreviews", true, false);
-                    Check(shops.GetChildCount() == 5 && shops.Columns >= 2, "all five shops retain responsive grid " + locale);
+                    Check(shops.GetChildCount() == 6 && shops.Columns is 2 or 3 &&
+                        shops.GetChildren().OfType<Control>().Count(c => c.Visible) == 3, "three shops visible by default " + locale);
                     var initialChestGrid = (GridContainer)layoutAnalysis.FindChild("InitialTreasureRelicEntries", true, false);
                     var profile = RuntimeProfileRegistry.Select(runtime.Detection);
                     var chestReference = TreasureRelicPredictor.PredictInitialOrderPreview(profile,
@@ -1206,8 +1280,11 @@ internal static partial class UiSurfaceChecks
                     Check(firstTwoChests is null, "solo shop preview omits the superseded first-two chest panel " + locale);
                     var playerBag = (VBoxContainer)layoutAnalysis.FindChild("PlayerRelicBagPreview", true, false);
                     var chestBag = (VBoxContainer)layoutAnalysis.FindChild("InitialTreasureRelicPreview", true, false);
+                    Check(playerBag.GetChild<Control>(1).Visible == chestBag.GetChild<Control>(1).Visible,
+                        "paired relic preview has no empty premise row " + locale);
                     for (int heading = 0; heading < 2; heading++)
                     {
+                        if (!playerBag.GetChild<Control>(heading).Visible) continue;
                         Rect2 left = playerBag.GetChild<Control>(heading).GetGlobalRect();
                         Rect2 right = chestBag.GetChild<Control>(heading).GetGlobalRect();
                         Check(Math.Abs(left.Position.Y - right.Position.Y) < 1 && Math.Abs(left.Size.Y - right.Size.Y) < 1,
@@ -1230,6 +1307,9 @@ internal static partial class UiSurfaceChecks
                     body.ScrollVertical = 0;
                     ((Button)layoutAnalysis.FindChild("FullRelicQueueTab", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
                     await Frames(8);
+                    var queuePane = (Control)layoutAnalysis.FindChild("RelicQueueResults", true, false);
+                    Check(queuePane.IsVisibleInTree() && !shops.IsVisibleInTree(),
+                        "only the queue is visible when leaving shop stock " + locale);
                     Check(layoutAnalysis.FindChild("FirstTwoTreasurePreview", true, false) is null,
                         "full relic queue omits the superseded first-two chest panel " + locale);
                     Check(!auxiliary.IsVisibleInTree() && !divider.IsVisibleInTree() &&
@@ -1249,8 +1329,14 @@ internal static partial class UiSurfaceChecks
                         body.GetGlobalRect().End.X < auxiliary.GetGlobalRect().Position.X && navigation.GetGlobalRect() == fixedNavigation,
                         "chapter switch restores split and populated map " + locale);
                     tabs[3].EmitSignal(BaseButton.SignalName.Pressed); await Frames(8);
-                    Check(Field<bool>(layoutAnalysis, "_shopFullQueue") && Field<bool>(layoutAnalysis, "_relicNames") != oldNames &&
+                    Check(ReferenceEquals(layoutAnalysis.FindChild("RelicQueueResults", true, false), queuePane) && queuePane.IsVisibleInTree() &&
+                        Field<bool>(layoutAnalysis, "_relicNames") != oldNames &&
                         !auxiliary.IsVisibleInTree() && !divider.IsVisibleInTree(), "subpage/display choices retained on return " + locale);
+                    ((Button)layoutAnalysis.FindChild("ShopPreviewTab", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+                    await Frames(4);
+                    Check(ReferenceEquals(layoutAnalysis.FindChild("ShopPreviews", true, false), shops) &&
+                        shops.IsVisibleInTree() && !queuePane.IsVisibleInTree() && body.ScrollVertical == 0,
+                        "the same report restores the shop overview at the top " + locale);
                 }
                 File.WriteAllText(Path.Combine(output, "analysis-layout-checks.json"), JsonSerializer.Serialize(new
                     { status = "PASS", checks, screenshots, fontNames, fontWeights, fixedAnalysisPredictions = 1 }, new JsonSerializerOptions { WriteIndented = true }));
@@ -1321,9 +1407,9 @@ internal static partial class UiSurfaceChecks
                     foreach (string simpleDomain in new[] { "shop", "relics", "combat", "ancient", "boss", "events" })
                     {
                         if (simpleDomain == "events")
-                        { var editor = Field<EventSearchEditor>(frame, "_eventEditor"); editor.AdvancedOpen = false; Call(editor, "Render"); }
+                        { var editor = Field<EventSearchEditor>(frame, "_eventEditor"); editor.Professional = false; Call(editor, "Render"); }
                         if (simpleDomain == "relics")
-                        { var editor = Field<RelicSequenceSearchEditor>(frame, "_relicEditor"); editor.AdvancedOpen = false; Call(editor, "Render"); }
+                        { var editor = Field<RelicSequenceSearchEditor>(frame, "_relicEditor"); editor.Professional = false; Call(editor, "Render"); }
                         Call(frame, "SelectDomain", simpleDomain); await Frames(8);
                         await Snapshot($"compact-{locale}-{simpleDomain}-default", frame, fonts: false);
                         Control visibleEditor = simpleDomain switch
@@ -1353,7 +1439,7 @@ internal static partial class UiSurfaceChecks
                     tabs[domain].EmitSignal(BaseButton.SignalName.Pressed);
                     Check(Field<string>(frame, "_selectedDomain") == domain, "real domain navigation " + domain);
                     if (locale == "zh" && domain == "neow") await RefreshPreserved(domain);
-                    await Snapshot($"mainpanel-{locale}-{size.X}-{domain}", frame);
+                    await Snapshot($"mainpanel-{locale}-{size.X}-{domain}", frame, checkFrame: frameOnly && domain == "neow");
                     if (centralOnly && locale == "zh" && domain == "events")
                     {
                         var eventEditor = Field<object>(frame, "_eventEditor");
@@ -1385,8 +1471,8 @@ internal static partial class UiSurfaceChecks
                 {
                     CheckSearchFrame(false);
                     string authored = Draft();
-                    frame.GetNode<Button>("ClearAllConditions").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
-                    Field<Button>(frame, "_undoClearConditions").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
+                    Field<Button>(frame, "_clearConditions").EmitSignal(BaseButton.SignalName.Pressed); await Frames();
+                    ((Button)frame.FindChild("UndoClearConditions", true, false)).EmitSignal(BaseButton.SignalName.Pressed); await Frames();
                     Check(Draft() == authored, "moved clear and undo preserve the authored draft");
                 }
                 ModelKey[] characters = [BaseGameModelKeys.Characters.Ironclad, BaseGameModelKeys.Characters.Silent,
@@ -1444,14 +1530,13 @@ internal static partial class UiSurfaceChecks
                 {
                     Call(shell, "OpenSettings");
                     await AwaitPageReady(root, shell);
-                    ((Button)shell.FindChild("SettingsCategory2", true, false)).EmitSignal(Button.SignalName.Pressed);
-                    await AwaitPageReady(root, shell);
-                    var history = Field<SpinBox>(shell, "_queryHistoryLimit"); history.Value = 7; history.GetLineEdit().GrabFocus();
+                    store.SetQueryHistoryLimit(7);
+                    var focused = Field<OptionButton>(shell, "_fontChoice"); focused.GrabFocus();
                     string cursor = store.CurrentPersistentOriginSeed; Control settings = Field<Control>(shell, "_settingsPage");
                     await RefreshPreserved("settings");
-                    Check(settings.IsVisibleInTree() && history.Value == 7 && store.CurrentPersistentOriginSeed == cursor,
+                    Check(settings.IsVisibleInTree() && store.Preferences.QueryHistoryLimit == 7 && store.CurrentPersistentOriginSeed == cursor,
                         "history limit and cursor preserved");
-                    Check(root.GetViewport().GuiGetFocusOwner() == history.GetLineEdit(), "input focus survives appearance changes");
+                    Check(root.GetViewport().GuiGetFocusOwner() == focused, "input focus survives appearance changes");
                     await Snapshot($"mainpanel-{locale}-{size.X}-settings", settings);
                     Call(shell, "CloseSettings");
                     Navigate("Encyclopedia"); await Snapshot($"mainpanel-{locale}-{size.X}-encyclopedia", Field<Control>(shell, "_encyclopediaCanvas"));
@@ -1488,7 +1573,7 @@ internal static partial class UiSurfaceChecks
                 store.Runtime.Snapshot.Progress?.State == SearchRunState.Completed,
                 "shared owner observes controlled completion and disposes the retained session once");
             Navigate("Analysis");
-            Control analysis = Field<Control>(shell, "_predictor");
+            var analysis = Field<RolltheSpire2.Ui.Pages.Analysis.AnalysisPage>(shell, "_predictor");
             using (var mapLoad = new CancellationTokenSource())
             {
                 Set(analysis, "_mapLoad", mapLoad); await RefreshPreserved("analysis-map-pending");
@@ -1504,19 +1589,17 @@ internal static partial class UiSurfaceChecks
                 context.EvaluationAssumptions.AncientEligibilityAssumptions, SeedPredictionDomainSelection.All,
                 SeedPredictionInputLimits.MaximumRelicSequencePreviewCount, false, out var request, out _), "fixed analysis fixture admitted");
             var document = RuntimeProfileRegistry.Observe(runtime.Detection, request!);
-            Call(analysis, "ShowFacts", request, document, null);
+            analysis.ShowFacts(request!, document, null);
             foreach ((string locale, Vector2I size) in new[] { ("zh", new Vector2I(1600, 900)), ("en", new Vector2I(1280, 720)) })
             {
                 store.SetLanguageOverride(locale); Set(shell, "_languageCode", ""); Call(shell, "RefreshLanguage");
                 root.GetWindow().Size = size; host.Size = size;
-                Set(analysis, "_wbPage", 0); Set(analysis, "_openingSubview", true); Set(analysis, "_routeSubview", false); Call(analysis, "RenderWorkbench");
-                await Snapshot($"mainpanel-{locale}-{size.X}-analysis-opening", analysis);
+                Set(analysis, "_wbPage", 0); Set(analysis, "_routeSubview", false); Call(analysis, "RenderWorkbench");
+                await Snapshot($"mainpanel-{locale}-{size.X}-analysis-opening", analysis, checkFrame: frameOnly);
                 if (frameOnly) CheckSharedFrame(analysis);
                 Check(analysis.FindChild("RoutePredictionTab", true, false) is null, "seed-information route entry temporarily hidden");
-                var overview = (Button)analysis.FindChild("OverviewTab", true, false);
-                Check(!overview.Disabled && Fits(overview), "analysis overview entry remains reachable");
-                overview.EmitSignal(BaseButton.SignalName.Pressed); await Frames();
-                Check(!Field<bool>(analysis, "_routeSubview") && !Field<bool>(analysis, "_openingSubview"), "overview opens its own surface");
+                Check(!Field<bool>(analysis, "_routeSubview") && analysis.FindChild("EventQueue", true, false) is not null &&
+                    analysis.FindChild("OpeningBattleRewards", true, false) is not null, "Act 1 combines the opening and world queues");
                 if (locale == "en") await RefreshPreserved("analysis-overview");
                 await Snapshot($"mainpanel-{locale}-{size.X}-analysis-overview", analysis);
             }

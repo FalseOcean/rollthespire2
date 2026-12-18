@@ -47,7 +47,8 @@ public enum NormalCombatRewardConditionalAssumption
     OpeningRouteContinuationApplied,
     FullKillGoldProportionOne,
     DefaultMonsterGoldRangeNoEncounterOverride,
-    KnownOpeningRelicRewardAdaptersApplied
+    KnownOpeningRelicRewardAdaptersApplied,
+    SuccessfulStandardPotionDrawWithUnknownOptions
 }
 
 public sealed record NormalCombatRewardRngTraceEntry(

@@ -81,16 +81,19 @@ internal static partial class TransformConfirmationPreview
         if (CurrentSelection(owner) is not { } selection) return false;
         var (screen, run, player) = selection;
         var obtain = PredictorOperationCapture.ObservedObtainOrigin(player, NGame.Instance);
+        bool merchant = obtain == null && ReferenceEquals(PredictorOperationCapture.ActiveBlitzTransform(player), screen);
         string source = obtain?.Relic.Id.Entry ?? (run.CurrentRoom as EventRoom)?.LocalMutableEvent.Id.Entry ?? "";
         // A known event can still lack a trustworthy branch observation;
         // Prepare must fail closed before the native lazy display is evaluated.
         bool supported = obtain != null ? TransformSelectionForecast.SupportsRelicPicker(source) :
-            TransformSelectionForecast.HasRandomEventTransform(source);
+            merchant || TransformSelectionForecast.HasRandomEventTransform(source);
         if (!supported) return false;
         if (owner.GetNodeOrNull<PolicyObserver>("Rt2TransformPolicy") == null)
             owner.AddChild(new PolicyObserver { Name = "Rt2TransformPolicy" });
+        if (InRunFeaturePreferences.CaptureOperationModes().FairOnly &&
+            run.CurrentRoom is EventRoom { LocalMutableEvent: MegaCrit.Sts2.Core.Models.AncientEventModel }) return false;
         var rf = RandomForeseerCompatibility.Capture();
-        string feature = (obtain != null ? "relic:" : "event:") + source;
+        string feature = merchant ? OperationPredictionCatalog.BlitzTransform : (obtain != null ? "relic:" : "event:") + source;
         bool transformEffects = InRunFeaturePreferences.GetOperationMode("extra:transform-effects") != OperationPredictionMode.Off &&
             NeowOperationHoverController.HasTransformExtras(player);
         bool chain = InRunFeaturePreferences.GetOperationMode("extra:obtain-chain") != OperationPredictionMode.Off &&

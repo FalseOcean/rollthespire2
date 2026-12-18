@@ -5,6 +5,8 @@ using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Theme;
 using GamePointType = MegaCrit.Sts2.Core.Map.MapPointType;
 
+using RolltheSpire2.Ui.Tooltips;
+
 namespace RolltheSpire2.Ui.Components;
 
 /// <summary>Pure display of an immutable standard map. All Godot work stays on the UI thread.</summary>
@@ -23,6 +25,29 @@ internal sealed partial class VerticalMapView : Control
     private MapPointType? _pointTypeHighlight;
     private MapPosition? _currentPosition;
     private Persistence.SeenAct? _walked;
+    private int _updateDepth;
+    private bool _redrawPending;
+    private MapPredictionPoint[] _rooms = [];
+    private readonly List<TextureRect> _icons = [];
+    private readonly Dictionary<TextureRect, Label> _captions = [];
+    private Node2D? _edges;
+    private readonly List<Line2D> _lines = [];
+
+    // Binding a map also restores its route, highlighted rooms and walked path.
+    // Keep the result synchronous while constructing only the final set of nodes.
+    internal IDisposable BeginUpdate()
+    {
+        _updateDepth++;
+        return new MapUpdate(this);
+    }
+
+    private sealed class MapUpdate(VerticalMapView owner) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (--owner._updateDepth == 0 && owner._redrawPending) owner.DrawMap();
+        }
+    }
 
     public VerticalMapView()
     {
@@ -35,11 +60,11 @@ internal sealed partial class VerticalMapView : Control
     }
     public void Bind(MapPrediction map, Texture2D?[] bosses, Texture2D? ancient, IUiTextProvider text)
     {
-        _walked = null;
-        CancelStroke();
-        _highlight = Array.Empty<MapPosition>(); _stroke.Clear(); _resolvedRooms.Clear();
-        _currentPosition = null; _previewRooms.Clear();
+        Clear();
         _map = map; _bossIcons = bosses; _ancientIcon = ancient; _text = text;
+        _rooms = map.Points.OrderBy(p => p.Position.Row).ThenBy(p => p.Position.Column).ToArray();
+        _icons.EnsureCapacity(_rooms.Length);
+        _lines.EnsureCapacity(_rooms.Length + _rooms.Length / 2);
         DrawMap();
     }
     internal void SetWalkedRoute(Persistence.SeenAct? seen)
@@ -50,18 +75,19 @@ internal sealed partial class VerticalMapView : Control
     }
     public void SetBackgroundColor(Color color)
     {
+        if (_backgroundColor == color) return;
         _backgroundColor = color;
-        _material?.Dispose();
-        _material = null;
-        DrawMap();
+        _material?.SetShaderParameter("map_color", color.Lerp(Colors.Gray, .5f));
     }
     public void SetPointTypeHighlight(MapPointType? type)
     {
+        if (_pointTypeHighlight == type) return;
         _pointTypeHighlight = type;
         DrawMap();
     }
     public void SetCurrentPosition(MapPosition? position)
     {
+        if (_currentPosition == position) return;
         _currentPosition = position;
         DrawMap();
     }
@@ -70,30 +96,54 @@ internal sealed partial class VerticalMapView : Control
         CancelStroke();
         _highlight = Array.Empty<MapPosition>(); _stroke.Clear(); _resolvedRooms.Clear();
         _currentPosition = null; _previewRooms.Clear();
-        _map = null;
-        foreach (var child in GetChildren()) child.Free();
+        _map = null; _walked = null; _bossIcons = []; _ancientIcon = null;
+        _rooms = []; _icons.Clear(); _captions.Clear();
+        _edges = null; _lines.Clear(); _strokeLine = null;
+        if (GetChildCount() > 0)
+            foreach (var child in GetChildren()) child.Free();
     }
     public void ApplyLocalization(IUiTextProvider text) { _text = text; DrawMap(); }
     public override void _ExitTree() { CancelStroke(); GetWindow().FocusExited -= CancelStroke; _material?.Dispose(); _material = null; }
     private void DrawMap()
     {
-        foreach (var child in GetChildren()) child.Free();
+        if (_updateDepth > 0) { _redrawPending = true; return; }
+        _redrawPending = false;
         if (_map is null || _text is null) return;
         _material ??= CreateIconMaterial(_backgroundColor);
         var layout = RouteLayout();
         float side = Math.Min(PreferredRoomSize > 0 ? PreferredRoomSize : 48,
             RoomFraction * Math.Min(layout.Row, layout.Column));
         float edgeInset = side * .32f;
-        Vector2 At(MapPosition p) => StrokePosition(new MapStrokePoint(p.Column, p.Row));
+        Vector2 At(MapPosition p) => layout.Position(new MapStrokePoint(p.Column, p.Row));
         var selected = _highlight.ToHashSet();
         var selectedEdges = _highlight.Zip(_highlight.Skip(1)).ToHashSet();
         Color accent = _committed ? new Color("187b62") : new Color("bd6515");
-        var edges = new Node2D(); AddChild(edges);
+        // For this immutable map, rooms retain their identities and links
+        // retain their draw order across highlights, route edits and resizes.
+        if (_edges is null) { _edges = new Node2D(); AddChild(_edges); }
+        int lineIndex = 0;
+        void Line(Vector2[] points, float width, Color color)
+        {
+            bool create = lineIndex == _lines.Count;
+            var line = create ? new Line2D { Antialiased = true } : _lines[lineIndex];
+            lineIndex++;
+            line.Points = points;
+            line.Width = width;
+            line.DefaultColor = color;
+            if (create) { _lines.Add(line); _edges.AddChild(line); }
+        }
+        void Ring(MapPosition position, float fraction, float width, Color color)
+        {
+            var center = At(position);
+            var ring = new Vector2[33];
+            for (int i = 0; i < ring.Length; i++) ring[i] = center + Vector2.FromAngle(i * Mathf.Tau / 32) * side * fraction;
+            Line(ring, width, color);
+        }
         void DrawEdge(MapPosition from, MapPosition to, bool active)
         {
             Vector2 a = At(from), b = At(to), d = (b - a).Normalized();
-            edges.AddChild(new Line2D { Points = [a + d * edgeInset, b - d * edgeInset], Width = active ? 3.5f : 1.25f,
-                DefaultColor = active ? accent : new Color("756b5c", selected.Count > 0 ? .35f : 1f), Antialiased = true });
+            Line([a + d * edgeInset, b - d * edgeInset], active ? 3.5f : 1.25f,
+                active ? accent : new Color("756b5c", selected.Count > 0 ? .35f : 1f));
         }
         foreach (var p in _map.Points)
             foreach (var child in p.Children)
@@ -105,12 +155,13 @@ internal sealed partial class VerticalMapView : Control
         foreach (var (from, to) in walked.Zip(walked.Skip(1)))
         {
             Vector2 a = At(from), b = At(to), d = (b - a).Normalized();
-            edges.AddChild(new Line2D { Points = [a + d * edgeInset, b - d * edgeInset], Width = 4,
-                DefaultColor = new Color("315b98"), Antialiased = true });
+            Line([a + d * edgeInset, b - d * edgeInset], 4, new Color("315b98"));
         }
         int bossIndex = 0;
-        foreach (var p in _map.Points.OrderBy(p => p.Position.Row).ThenBy(p => p.Position.Column))
+        var roomIcons = new Dictionary<MapPointType, Texture2D?>();
+        for (int index = 0; index < _rooms.Length; index++)
         {
+            var p = _rooms[index];
             Texture2D? icon;
             bool special = p.Type is MapPointType.Boss or MapPointType.Ancient;
             string label = _text.Get("ui1.map.type." + p.Type);
@@ -125,65 +176,56 @@ internal sealed partial class VerticalMapView : Control
             }
             else if (p.Type == MapPointType.Boss) icon = _bossIcons.ElementAtOrDefault(bossIndex++);
             else if (p.Type == MapPointType.Ancient) icon = _ancientIcon;
-            else
-            {
-                icon = ResolveRoomIcon(p.Type);
-            }
-            if (selected.Contains(p.Position))
-            {
-                var ring = Enumerable.Range(0, 33).Select(i => At(p.Position) + Vector2.FromAngle(i * Mathf.Tau / 32) * side * .4f).ToArray();
-                edges.AddChild(new Line2D { Points = ring, Width = 2, DefaultColor = accent, Antialiased = true });
-            }
-            if (_pointTypeHighlight == p.Type)
-            {
-                var ring = Enumerable.Range(0, 33).Select(i => At(p.Position) + Vector2.FromAngle(i * Mathf.Tau / 32) * side * .47f).ToArray();
-                edges.AddChild(new Line2D { Points = ring, Width = 1.25f, DefaultColor = new Color("ead39b"), Antialiased = true });
-            }
+            else if (!roomIcons.TryGetValue(p.Type, out icon))
+                roomIcons[p.Type] = icon = ResolveRoomIcon(p.Type);
+            if (selected.Contains(p.Position)) Ring(p.Position, .4f, 2, accent);
+            if (_pointTypeHighlight == p.Type) Ring(p.Position, .47f, 1.25f, new Color("ead39b"));
             if (_currentPosition == p.Position || walked.Length > 0 && walked[^1] == p.Position)
-            {
-                var ring = Enumerable.Range(0, 33).Select(i => At(p.Position) + Vector2.FromAngle(i * Mathf.Tau / 32) * side * .52f).ToArray();
-                edges.AddChild(new Line2D { Points = ring, Width = 3, DefaultColor = new Color("9b551b"), Antialiased = true });
-            }
-            float iconSide = special ? side * .85f : side;
-            var texture = new TextureRect { Texture = icon, ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
-                StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered, Size = Vector2.One * iconSide,
-                Position = At(p.Position) - Vector2.One * iconSide / 2, MouseFilter = MouseFilterEnum.Pass,
-                TooltipText = label + $" · {p.Position.Row}" };
-            if (selected.Count > 0 && !selected.Contains(p.Position) && !walkedSet.Contains(p.Position)) texture.Modulate = new Color(1, 1, 1, .38f);
-            if (resolved) texture.Name = $"ResolvedUnknown_{p.Position.Column}_{p.Position.Row}";
-            if (!special && !resolved) texture.Material = _material;
-            AddChild(texture);
+                Ring(p.Position, .52f, 3, new Color("9b551b"));
+            bool create = index == _icons.Count;
+            var texture = create ? new TextureRect { ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+                StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered, MouseFilter = MouseFilterEnum.Pass } : _icons[index];
+            var size = Vector2.One * (special ? side * .85f : side);
+            texture.Texture = icon;
+            texture.Position = At(p.Position) - size / 2;
+            // Godot stores the far edge as an offset. Derive it at the new
+            // position to avoid carrying rounding error across resizes.
+            texture.Size = size;
+            UiTooltip.Set(texture, label + $" · {p.Position.Row}");
+            texture.Modulate = selected.Count > 0 && !selected.Contains(p.Position) && !walkedSet.Contains(p.Position)
+                ? new Color(1, 1, 1, .38f) : Colors.White;
+            if (p.Type == MapPointType.Unknown)
+                texture.Name = (resolved ? "ResolvedUnknown_" : "Unknown_") + $"{p.Position.Column}_{p.Position.Row}";
+            texture.Material = special || resolved ? null : _material;
+            if (create) { _icons.Add(texture); AddChild(texture); }
             if (icon is null)
             {
-                var caption = MainPanelTheme.Label(label, Ui1TextRole.Meta);
+                if (!_captions.TryGetValue(texture, out var caption))
+                {
+                    caption = MainPanelTheme.Label(label, Ui1TextRole.Meta);
+                    caption.Size = new Vector2(130, 20);
+                    caption.HorizontalAlignment = HorizontalAlignment.Center;
+                    caption.MouseFilter = MouseFilterEnum.Ignore;
+                    _captions.Add(texture, caption);
+                    AddChild(caption);
+                    MoveChild(caption, texture.GetIndex() + 1);
+                }
+                caption.Text = label;
                 caption.Position = At(p.Position) + new Vector2(-65, 0);
-                caption.Size = new Vector2(130, 20); caption.HorizontalAlignment = HorizontalAlignment.Center;
-                caption.MouseFilter = MouseFilterEnum.Ignore; AddChild(caption);
             }
+            else if (_captions.Remove(texture, out var prior)) prior.Free();
         }
-        _strokeLine = new Line2D { Name = "RouteStroke", Width = 3, DefaultColor = new Color(.1f, .4f, .75f, .45f), Antialiased = true };
-        AddChild(_strokeLine);
+        for (int i = _lines.Count - 1; i >= lineIndex; i--) _lines[i].Free();
+        _lines.RemoveRange(lineIndex, _lines.Count - lineIndex);
+        if (_strokeLine is null)
+        {
+            _strokeLine = new Line2D { Name = "RouteStroke", Width = 3, DefaultColor = new Color(.1f, .4f, .75f, .45f), Antialiased = true };
+            AddChild(_strokeLine);
+        }
         UpdateStrokeLine();
     }
     internal static Texture2D? ResolveRoomIcon(MapPointType type) => NativeMapRoomIcons.Resolve((GamePointType)(int)type);
 
-    internal static ShaderMaterial CreateIconMaterial(Color backgroundColor)
-    {
-        // Preserve the official initial_color mask. A fresh ShaderMaterial defaults it to
-        // black, which recolors the ink instead of the map-paper fill. Do not mutate the
-        // shared scene resource or instantiate a gameplay-bound NNormalMapPoint.
-        using SceneState state = ResourceLoader.Load<PackedScene>("res://scenes/ui/normal_map_point.tscn").GetState();
-        for (int node = 0; node < state.GetNodeCount(); node++)
-            if (state.GetNodeName(node).ToString() == "Icon")
-                for (int prop = 0; prop < state.GetNodePropertyCount(node); prop++)
-                    if (state.GetNodePropertyName(node, prop).ToString() == "material" &&
-                        state.GetNodePropertyValue(node, prop).AsGodotObject() is ShaderMaterial donor)
-                    {
-                        var material = (ShaderMaterial)donor.Duplicate();
-                        material.SetShaderParameter("map_color", backgroundColor.Lerp(Colors.Gray, .5f));
-                        return material;
-                    }
-        throw new InvalidOperationException("Vanilla map icon material unavailable");
-    }
-
+    internal static ShaderMaterial CreateIconMaterial(Color backgroundColor) =>
+        NativeMapRoomIcons.CreateMaterial(ResourceLoader.Load<PackedScene>("res://scenes/ui/normal_map_point.tscn"), backgroundColor);
 }

@@ -112,7 +112,11 @@ internal static class ProbabilitySemanticProjection
     public static ProbabilitySemanticView From(SearchSelectivityInput plan)
     {
         ArgumentNullException.ThrowIfNull(plan);
+        return plan.SemanticView;
+    }
 
+    internal static ProbabilitySemanticView Build(SearchSelectivityInput plan)
+    {
         CompiledSearch semantics = plan.CompiledSearch;
         ProbabilitySemanticRelationProjection[] projections = semantics.Relations
             .Select(ProjectRelation)

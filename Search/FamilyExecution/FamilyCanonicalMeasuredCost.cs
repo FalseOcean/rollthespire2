@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text;
@@ -38,7 +39,8 @@ internal sealed class FamilyCanonicalCostSnapshot
     private readonly FamilyCompleteCallSnapshot _completeCalls;
     internal string AssetEvidence { get; init; } = "";
     internal bool IsEmpty => _byKey.Count == 0 && _denseByShape.Count == 0 && _completeCalls.IsEmpty;
-    internal FamilyCanonicalCostSnapshot(IEnumerable<FamilyCanonicalCostReferenceRow> rows, JsonElement? completeCallCurves = null)
+    internal FamilyCanonicalCostSnapshot(IEnumerable<FamilyCanonicalCostReferenceRow> rows, JsonElement? completeCallCurves = null,
+        FamilyCanonicalCostJsonContext? reader = null)
     {
         var described = new List<FamilyCanonicalCostReferenceRow>();
         foreach (var row in rows)
@@ -60,7 +62,7 @@ internal sealed class FamilyCanonicalCostSnapshot
         _byKey = Index(admitted.Where(row => row.RootSpanMode == "Exact"), key => key.PriceIdentity);
         _denseByShape = Index(admitted.Where(row => row.RootSpanMode == "DenseEqualsInputRange"), DenseShapeKey);
         _referencedShapes = admitted.Select(row => DenseShapeKey(row.Key)).ToHashSet();
-        _completeCalls = FamilyCompleteCallSnapshot.Parse(completeCallCurves);
+        _completeCalls = FamilyCompleteCallSnapshot.Parse(completeCallCurves, reader);
     }
 
     // Only the price index omits RootWindow. Stored keys and runtime batch/RNG
@@ -197,19 +199,62 @@ internal static class FamilyCanonicalMeasuredCost
         if (!string.IsNullOrWhiteSpace(path)) return ParseLoaded(File.ReadAllBytes(path), "Override:" + Path.GetFullPath(path));
         using var stream = typeof(FamilyCanonicalMeasuredCost).Assembly.GetManifestResourceStream(CompressedResourceName)
             ?? throw new FileNotFoundException("CanonicalCostReference.EmbeddedResourceMissing", CompressedResourceName);
-        using var gzip = new GZipStream(stream, CompressionMode.Decompress);
-        using var bytes = new MemoryStream();
-        gzip.CopyTo(bytes);
-        return ParseLoaded(bytes.ToArray(), "Embedded:" + ResourceName);
+        return ReadEmbeddedReference(stream);
     }
 
-    private static FamilyCanonicalCostSnapshot ParseLoaded(byte[] bytes, string source)
+    private static FamilyCanonicalCostSnapshot ReadEmbeddedReference(Stream stream)
+    {
+        int capacity = 0;
+        if (stream.CanSeek && stream.Length >= sizeof(uint))
+        {
+            // A gzip member ends with its uncompressed length modulo 2^32.
+            // Use it only as a bounded allocation hint; CopyTo still reads and
+            // validates the full payload, including longer or concatenated members.
+            Span<byte> size = stackalloc byte[sizeof(uint)];
+            stream.Seek(-size.Length, SeekOrigin.End);
+            stream.ReadExactly(size);
+            stream.Position = 0;
+            capacity = (int)Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(size), 16u * 1024 * 1024);
+        }
+        using var gzip = new GZipStream(stream, CompressionMode.Decompress);
+        using var bytes = new MemoryStream(capacity);
+        gzip.CopyTo(bytes);
+        return ParseLoaded(bytes.GetBuffer().AsSpan(0, checked((int)bytes.Length)), "Embedded:" + ResourceName);
+    }
+
+    // Most of the measured asset is repeated escaped JSON inside work-shape
+    // strings. A lookup belongs to just one parse. Compare the entire token,
+    // so a hash collision or an alternate spelling can only miss the cache.
+    private sealed class ReferenceStrings : JsonConverter<string>
+    {
+        private readonly Dictionary<int, (byte[] Token, string Value)> _values = [];
+
+        public override string? Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+        {
+            if (reader.TokenType != JsonTokenType.String || reader.HasValueSequence || reader.ValueSpan.Length < 80)
+                return reader.GetString();
+            var token = reader.ValueSpan;
+            var hash = new HashCode();
+            hash.AddBytes(token);
+            int key = hash.ToHashCode();
+            if (_values.TryGetValue(key, out var hit) && token.SequenceEqual(hit.Token)) return hit.Value;
+            string value = reader.GetString()!;
+            _values[key] = (token.ToArray(), value);
+            return value;
+        }
+
+        public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) =>
+            writer.WriteStringValue(value);
+    }
+
+    private static FamilyCanonicalCostSnapshot ParseLoaded(ReadOnlySpan<byte> bytes, string source)
     {
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var json = bytes.AsSpan();
+        var json = bytes;
         while (json.StartsWith(Encoding.UTF8.Preamble)) json = json[Encoding.UTF8.Preamble.Length..];
-        var snapshot = CreateSnapshot(JsonSerializer.Deserialize(json, FamilyCanonicalCostJsonContext.Default.FamilyCanonicalCostReference),
-            ";CanonicalAssetSource=" + source + ";CanonicalAssetSha256=" + Convert.ToHexString(SHA256.HashData(bytes)));
+        var reader = new FamilyCanonicalCostJsonContext(new JsonSerializerOptions { Converters = { new ReferenceStrings() } });
+        var snapshot = CreateSnapshot(JsonSerializer.Deserialize(json, reader.FamilyCanonicalCostReference),
+            ";CanonicalAssetSource=" + source + ";CanonicalAssetSha256=" + Convert.ToHexString(SHA256.HashData(bytes)), reader);
         Bootstrap.RuntimeLog.TryBackgroundInfo($"searchStartup=true;phase=CanonicalCostReferenceLoaded;elapsedMs={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F4}");
         return snapshot;
     }
@@ -217,12 +262,13 @@ internal static class FamilyCanonicalMeasuredCost
     internal static FamilyCanonicalCostSnapshot Parse(string json) =>
         CreateSnapshot(JsonSerializer.Deserialize(json, FamilyCanonicalCostJsonContext.Default.FamilyCanonicalCostReference), "");
 
-    private static FamilyCanonicalCostSnapshot CreateSnapshot(FamilyCanonicalCostReference? document, string assetEvidence)
+    private static FamilyCanonicalCostSnapshot CreateSnapshot(FamilyCanonicalCostReference? document, string assetEvidence,
+        FamilyCanonicalCostJsonContext? reader = null)
     {
         if (document is null) throw new InvalidDataException("CanonicalCostReference.NullDocument");
         if (document.SchemaVersion != 1 || document.Boundary != Boundary || document.Rows is null)
             throw new InvalidDataException("CanonicalCostReference.SchemaOrBoundaryMismatch");
-        return new(document.Rows, document.CompleteCallCurves) { AssetEvidence = assetEvidence };
+        return new(document.Rows, document.CompleteCallCurves, reader) { AssetEvidence = assetEvidence };
     }
 
     internal static bool InScope(FilterBodyDescription family) => family.PlayersCount == 1 && family.Cost.CanonicalScope;

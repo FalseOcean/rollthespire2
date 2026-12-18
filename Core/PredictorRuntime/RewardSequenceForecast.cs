@@ -47,15 +47,19 @@ internal static partial class RewardSequenceForecast
             {
                 token.ThrowIfCancellationRequested();
                 var available = before.Rewards.Where(CanReroll).ToImmutableArray();
-                bool customCursors = available.Any(reward => reward.RerollRecipe?.RerollCursor != null);
-                if (!customCursors && source == Driftwood && snapshot.Scene is PredictorOperationRewardsScene { CombatKind: not null } combat &&
+                bool byPosition = available.Any(reward => reward.RerollRecipe?.RerollCursor != null);
+                if (!byPosition && source == Driftwood && snapshot.Scene is PredictorOperationRewardsScene { CombatKind: not null } combat &&
                     CombatRerollIcon(snapshot, combat.CombatKind.Value, current) is { } targetIcon)
-                    return BuildCombatRerolls(snapshot, before, current, firstResult, source, targetIcon, token);
-                if (customCursors || snapshot.Scene is PredictorOperationEventScene { Event.Entry: "COLORFUL_PHILOSOPHERS" })
+                {
+                    if (current.RerollRecipe?.BlitzUpgradeCount == null || !NeedsBlitzPositions(snapshot, combat.CombatKind.Value, available))
+                        return BuildCombatRerolls(snapshot, before, current, firstResult, source, targetIcon, token);
+                    byPosition = true;
+                }
+                if (byPosition || snapshot.Scene is PredictorOperationEventScene { Event.Entry: "COLORFUL_PHILOSOPHERS" })
                 {
                     label = "RewardRerollOrdinal";
                     if (source == Driftwood) groups[0] = groups[0] with { IconPaths = [new([[Driftwood]])] };
-                    truncated = BuildPositionRerolls(before, current, available, groups, faults, source == Driftwood, customCursors, token);
+                    truncated = BuildPositionRerolls(before, current, available, groups, faults, source == Driftwood, byPosition, token);
                 }
                 else
                 {
@@ -159,8 +163,8 @@ internal static partial class RewardSequenceForecast
         {
             if (left.RerollIsCardReward != right.RerollIsCardReward) return false;
             if (left.RerollRecipe is not { } a || right.RerollRecipe is not { } b) return false;
-            // IsFromCombat affects this recipe only through Candy's currently
-            // active Power insertion. Existing option contents/count are irrelevant.
+            // Blitz's late upgrades are already captured in the plan. Only
+            // Candy's active Power insertion still needs the combat flag here.
             a = EffectiveCombatFlag(snapshot, a, left.RerollIsCardReward);
             b = EffectiveCombatFlag(snapshot, b, right.RerollIsCardReward);
             return SamePlan(a, b);
@@ -205,10 +209,8 @@ internal static partial class RewardSequenceForecast
                 faults.Add(new("RewardRerollRecipeComparison:" + reward.Id, [], new NotImplementedException("PredictorCardRewardRerollRecipeMissing")));
             var shown = before.Rewards.Where(r => r.Kind == PredictorRewardKind.Card &&
                 r.Status == PredictorRewardStatus.Open).Select(r => r.Id).ToList();
-            // Vanilla has three offers. Enumerating their finite prefixes is at
-            // most five paths including the already computed first-position path.
-            // In particular Lens before WingCharm may consume zero versus one
-            // Niche draw in a preceding rarity group.
+            // Philosophers has three offers. Combat can have more. Keep
+            // explicit orders bounded by the same whole-depth display limit.
             for (int length = 1; length <= others.Length; length++)
             {
                 var alternatives = new List<ImmutableArray<PredictorCard>>();
@@ -223,7 +225,7 @@ internal static partial class RewardSequenceForecast
                             path = path.Add(new EnterCardSelection(previous.Id)).Add(new RerollCardReward(previous.Id))
                                 .Add(new ExitCardSelection());
                         path = path.Add(new EnterCardSelection(target.Id)).Add(new RerollCardReward(target.Id));
-                        var result = RequireAccepted(execution.Evaluate(path, token), "PhilosophersRerollOrdinal");
+                        var result = RequireAccepted(execution.Evaluate(path, token), "RewardRerollOrdinal");
                         alternatives.Add(result.Rewards.Single(r => r.Id == target.Id).Cards);
                         orders.Add(string.Join(" → ", prefix.Select(r => shown.IndexOf(r.Id) + 1)));
                         if (nameEveryPath && groups.Count + alternatives.Count > CombatRerollDisplayLimit) return true;

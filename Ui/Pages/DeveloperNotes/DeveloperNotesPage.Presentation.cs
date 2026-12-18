@@ -40,9 +40,9 @@ internal sealed partial class DeveloperNotesPage
         _acknowledgement.Hide();
         _renderer.ClearBlocks();
         _acknowledge.Disabled = true;
-        _articlePreparation.Text = Local("本篇内容正在准备，已显示的段落可以阅读。", "Preparing this chapter. Completed paragraphs are available to read.");
+        _articlePreparation.Text = _labels.Get("notes.reader.preparing_chapter");
         _articlePreparation.Show();
-        _progress.Text = Local("内容准备中", "Preparing content");
+        _progress.Text = _labels.Get("notes.reader.preparing_content");
         ResetArticleScroll();
     }
 
@@ -81,11 +81,10 @@ internal sealed partial class DeveloperNotesPage
         {
             if (_nextBlock >= chapter.Blocks.Count) break;
             DeveloperNotesBlock block = chapter.Blocks[_nextBlock];
-            _renderer.AppendBlock(block);
+            var section = _renderer.AppendBlock(block, chapter.Id);
             _nextBlock++;
-            if (block.Type == DeveloperNotesBlockKinds.Heading)
-                AppendReadingSection(_renderer.Sections[^1]);
-            else _hasReadableBlock = true;
+            if (section is not null) AppendReadingSection(section);
+            if (block.Type != DeveloperNotesBlockKinds.Heading) _hasReadableBlock = true;
         }
         while (_nextBlock < chapter.Blocks.Count && Stopwatch.GetElapsedTime(started).TotalMilliseconds < 6);
         if (_nextBlock == chapter.Blocks.Count) CompleteArticleBuild();

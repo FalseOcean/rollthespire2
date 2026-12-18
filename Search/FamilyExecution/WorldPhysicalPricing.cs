@@ -61,7 +61,8 @@ internal static class WorldPhysicalPricing
     {
         if (plan is null || !FamilyPhysicalQuote.AdmittedRequest(g) || g.CompactInput || g.PrivateInput ||
             g.PrivateOutput || g.MeanInputPopulation < 4096 || !request.CanUseCurrentModel ||
-            request.PlayersCount != 1 || request.ProfileId != Compatibility.RuntimeProfileId.Beta111) return null;
+            request.PlayersCount != 1 || request.ProfileId != Compatibility.RuntimeProfileId.Beta111 ||
+            replay.HasCompactEncounterReplay) return null;
         var p = replay.Plan;
         if (p.UsesChildShuffle || p.Acts.Any(a => a.HasEncounterPredicate)) return null;
         double? ns = null;

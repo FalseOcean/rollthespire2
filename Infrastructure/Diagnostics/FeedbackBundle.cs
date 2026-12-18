@@ -1,3 +1,4 @@
+using RolltheSpire2.Presentation.Localization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
@@ -11,6 +12,7 @@ internal sealed record FeedbackBundleRequest(string OutputDirectory, string Rt2D
     IReadOnlyDictionary<string, string> PrivatePaths, IReadOnlyList<string> CaptureWarnings)
 {
     internal string? SearchEvidenceJson { get; init; }
+    internal string? SeedCheckEvidenceJson { get; init; }
     internal string? AnalysisEvidenceJson { get; init; }
     internal string? PlayEvidenceJson { get; init; }
     internal bool UsesGameLogApi { get; init; }
@@ -21,7 +23,11 @@ internal sealed record FeedbackBundleRequest(string OutputDirectory, string Rt2D
 internal sealed record FeedbackBundleResult(string Path, long Bytes, int Logs, int Warnings, bool Oversized,
     FeedbackIssueText ChineseIssue, FeedbackIssueText EnglishIssue)
 {
+    internal IReadOnlyDictionary<string, FeedbackIssueText>? AdditionalIssues { get; init; }
+    internal FeedbackIssueText Issue(string language) => language == "zh" ? ChineseIssue :
+        AdditionalIssues?.GetValueOrDefault(language) ?? EnglishIssue;
     internal FeedbackBundleGaps Gaps { get; init; }
+    internal FeedbackAttachmentIdentity? Attachment { get; init; }
 }
 
 [Flags]
@@ -48,6 +54,7 @@ internal static class FeedbackBundle
         var warnings = request.CaptureWarnings.ToList();
         var receipts = new List<Receipt>();
         var sources = new List<LogSource>();
+        Dictionary<string, FeedbackIssueText>? additional = null;
         FeedbackIssueText chineseIssue = null!, englishIssue = null!;
         string? currentLogSeed = null;
         var gaps = FeedbackBundleGaps.None;
@@ -84,6 +91,7 @@ internal static class FeedbackBundle
                 Write("environment.json", request.EnvironmentJson);
                 if (request.EditorJson is not null) Write("current-editor.json", request.EditorJson);
                 if (request.SearchEvidenceJson is not null) Write("search-evidence.json", request.SearchEvidenceJson);
+                if (request.SeedCheckEvidenceJson is not null) Write("seed-check-evidence.json", request.SeedCheckEvidenceJson);
                 if (request.AnalysisEvidenceJson is not null) Write("analysis-evidence.json", request.AnalysisEvidenceJson);
                 if (request.PlayEvidenceJson is not null) Write("play-evidence.json", request.PlayEvidenceJson);
                 if (request.UsesGameLogApi)
@@ -192,6 +200,11 @@ internal static class FeedbackBundle
                     request.EditorJson is null ? null : Redact(request.EditorJson), Path.GetFileName(path), rt2Logs, godotLogs, warnings.Count, currentLogSeed);
                 englishIssue = FeedbackIssueTemplate.Create("en", Redact(request.EnvironmentJson),
                     request.EditorJson is null ? null : Redact(request.EditorJson), Path.GetFileName(path), rt2Logs, godotLogs, warnings.Count, currentLogSeed);
+                // Keep the portable ZIP contract. Additional languages are for the current copy action only.
+                foreach (var language in UiLanguages.All)
+                    if (language.Code is not ("en" or "zh"))
+                        (additional ??= new())[language.Code] = FeedbackIssueTemplate.Create(language.Code, Redact(request.EnvironmentJson),
+                            request.EditorJson is null ? null : Redact(request.EditorJson), Path.GetFileName(path), rt2Logs, godotLogs, warnings.Count, currentLogSeed);
                 Write("issue-zh.md", chineseIssue.Body);
                 Write("issue-en.md", englishIssue.Body);
                 Write("README.txt", """
@@ -204,6 +217,10 @@ internal static class FeedbackBundle
 
                     environment.json: environment at export time; RT2 hash captured when the mod loaded.
                     search-evidence.json: bounded search results actually received by RT2, with their query and session.
+                    seed-check-evidence.json contains the latest manual verdict shown in this session from Search or a shared example.
+                    Its request, available seat context and reason belong to that check. Batch inputs and later edits are independent.
+                    seed-check-evidence.json 记录本次使用中最近一次在工作台或分享预览显示的单颗核验，含当时条件、可用的各席进度与判定依据。
+                    批量搜索的输入和导出时的编辑内容可能与这次核验不同。
                     analysis-evidence.json: the seed, route selection and model outputs in the analysis view.
                     prediction-inputs/search.json and analysis.json contain the archived inputs for the indicated batch or prediction request.
                     Match CorrelationId to BatchId or RequestId. Each seat keeps its observed and derived data, including ordered pools.
@@ -236,6 +253,7 @@ internal static class FeedbackBundle
                     Evidence = new Dictionary<string,string>
                     {
                         ["search-evidence.json"] = Availability("SearchEvidence", request.SearchEvidenceJson),
+                        ["seed-check-evidence.json"] = Availability("SeedCheckEvidence", request.SeedCheckEvidenceJson),
                         ["analysis-evidence.json"] = Availability("AnalysisEvidence", request.AnalysisEvidenceJson),
                         ["play-evidence.json"] = Availability("PlayEvidence", request.PlayEvidenceJson)
                     },
@@ -243,13 +261,16 @@ internal static class FeedbackBundle
                         : "Current log first, then newest; at most 5 RT2 + 5 Godot logs",
                     PredictionInputs = inputReceipts, Logs = receipts, Warnings = warnings }, Json));
             }
+            FeedbackAttachmentIdentity archiveIdentity;
+            using (var finished = new FileStream(pending, FileMode.Open, FileAccess.Read, FileShare.Read))
+                archiveIdentity = FeedbackAttachmentIdentity.Read(finished);
             File.Move(pending, path);
-            long size = new FileInfo(path).Length;
+            long size = archiveIdentity.Bytes;
             if (!HasCompleteCurrentLog("rt2/")) gaps |= FeedbackBundleGaps.Rt2Log;
             if ((!request.UsesGameLogApi && request.GodotFileLoggingEnabled == false) || !HasCompleteCurrentLog("godot/"))
                 gaps |= FeedbackBundleGaps.GodotLog;
             return new(path, size, receipts.Count(x => x.Status == "complete"), warnings.Count, size > AttachmentLimit,
-                chineseIssue, englishIssue) { Gaps = gaps };
+                chineseIssue, englishIssue) { Gaps = gaps, Attachment = archiveIdentity, AdditionalIssues = additional };
         }
         catch
         {

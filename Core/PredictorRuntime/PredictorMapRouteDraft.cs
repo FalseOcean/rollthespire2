@@ -1,11 +1,17 @@
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 using RolltheSpire2.Core.Prediction.Maps;
 
 namespace RolltheSpire2.Core.PredictorRuntime;
 
 internal enum PredictorMapStrokeMode { Draw, Erase }
 internal enum PredictorMapDraftEditResult { Invalid, NoChange, Changed }
-internal readonly record struct PredictorMapTravelAllowance(int WingedBootsUsesLeft = 0, bool Flight = false);
+internal readonly record struct PredictorMapTravelAllowance(int WingedBootsUsesLeft = 0, bool Flight = false,
+    bool WingedBootsExhausted = false);
+internal sealed record PredictorMapSavedFragment(
+    [property: JsonRequired] MapPosition[] Points,
+    [property: JsonRequired] int StartRow,
+    [property: JsonRequired] long Revision);
 
 /// <summary>
 /// Session-local authored point selection. Compatibility can cross unselected
@@ -17,6 +23,7 @@ internal sealed class PredictorMapRouteDraft
     private sealed record Fragment(ImmutableArray<MapPosition> Points, int StartRow, long Revision);
     private sealed record EditState(ImmutableArray<MapPosition> Selected, ImmutableArray<Fragment> Fragments);
     private readonly Stack<EditState> _undo = new();
+    private readonly Stack<EditState> _adoptionUndo = new();
     private ImmutableArray<Fragment> _fragments = [];
     private long _revision;
     private Dictionary<MapPosition, MapPredictionPoint> _points = [];
@@ -30,6 +37,7 @@ internal sealed class PredictorMapRouteDraft
     internal ImmutableArray<MapPosition> ReadyPrefix { get; private set; } = [];
     internal bool IsCompatible { get; private set; }
     internal bool CanUndo => _undo.Count > 0;
+    internal bool CanUndoAdoption => _adoptionUndo.Count > 0;
 
     internal PredictorMapRouteDraft(MapPrediction map, MapPosition? previous = null,
         PredictorMapTravelAllowance travel = default)
@@ -67,15 +75,71 @@ internal sealed class PredictorMapRouteDraft
         return PredictorMapDraftEditResult.Changed;
     }
 
-    internal void RestoreDrawnPoints(IEnumerable<MapPosition> saved)
+    internal PredictorMapSavedFragment[] CaptureFragments() => _fragments
+        .Select(fragment => new PredictorMapSavedFragment(fragment.Points.ToArray(), fragment.StartRow, fragment.Revision))
+        .ToArray();
+
+    internal bool CanAdopt(ImmutableArray<MapPosition> suffix, PredictorMapTravelAllowance actualTravel) =>
+        !suffix.IsEmpty && ReachablePrefix(suffix, actualTravel).Length == suffix.Length &&
+        _points[suffix[^1]] is { Type: MapPointType.Boss, Children.Count: 0 };
+
+    internal bool Adopt(ImmutableArray<MapPosition> suffix, PredictorMapTravelAllowance actualTravel)
     {
-        var points = Order(saved.Distinct().Where(p => _points.ContainsKey(p) &&
-            (Previous is null || p.Row > Previous.Value.Row)));
+        if (!CanAdopt(suffix, actualTravel) || suffix.SequenceEqual(Selected)) return false;
+        _adoptionUndo.Push(new(Selected, _fragments));
         _undo.Clear();
-        _fragments = points.IsEmpty ? [] : [new(points, points[0].Row, ++_revision)];
+        _fragments = [new(suffix, suffix[0].Row, ++_revision)];
+        SetSelection(suffix);
+        return true;
+    }
+
+    internal bool UndoAdoption()
+    {
+        if (!_adoptionUndo.TryPop(out var before)) return false;
+        _undo.Clear();
+        _fragments = before.Fragments;
+        SetSelection(before.Selected);
+        return true;
+    }
+
+    internal void RestoreDrawnPoints(IEnumerable<MapPosition> saved, PredictorMapSavedFragment[]? fragments = null)
+    {
+        var authored = saved.ToHashSet();
+        int firstEditableRow = Previous is { } boundary ? boundary.Row + 1 : 0;
+        var points = Order(authored.Where(point => _points.ContainsKey(point) && point.Row >= firstEditableRow));
+        _undo.Clear();
+        _adoptionUndo.Clear();
+        if (points.IsEmpty) _fragments = [];
+        else if (fragments != null && FragmentsMatch(fragments, authored))
+        {
+            var editable = points.ToHashSet();
+            // Future gestures only need the old relative chronology, including ties.
+            var revisions = fragments.Select(fragment => fragment.Revision).Distinct().Order()
+                .Select((revision, index) => (revision, rank: (long)index + 1))
+                .ToDictionary(pair => pair.revision, pair => pair.rank);
+            _fragments = fragments.Select(fragment => new Fragment(
+                    Order(fragment.Points.Where(editable.Contains)), Math.Max(firstEditableRow, fragment.StartRow),
+                    revisions[fragment.Revision]))
+                .Where(fragment => !fragment.Points.IsEmpty).ToImmutableArray();
+            _revision = revisions.Count;
+        }
+        else _fragments = [new(points, points[0].Row, ++_revision)];
         // Keep the visible intent after the player took a different branch.
         // SetSelection supplies a usable prediction prefix only when it is reachable.
         SetSelection(points);
+    }
+
+    private static bool FragmentsMatch(PredictorMapSavedFragment[] fragments, HashSet<MapPosition> authored)
+    {
+        var seen = new HashSet<MapPosition>();
+        foreach (var fragment in fragments)
+        {
+            if (fragment?.Points is not { Length: > 0 } points || fragment.StartRow < 0 || fragment.Revision <= 0)
+                return false;
+            foreach (var point in points)
+                if (point.Row < fragment.StartRow || !authored.Contains(point) || !seen.Add(point)) return false;
+        }
+        return seen.Count == authored.Count;
     }
 
     /// <summary>
@@ -163,6 +227,7 @@ internal sealed class PredictorMapRouteDraft
     {
         bool changed = !Selected.IsEmpty;
         _undo.Clear();
+        _adoptionUndo.Clear();
         _fragments = [];
         SetSelection([]);
         return changed ? PredictorMapDraftEditResult.Changed : PredictorMapDraftEditResult.NoChange;
@@ -196,11 +261,19 @@ internal sealed class PredictorMapRouteDraft
         Travel = travel;
         IndexMap();
         _undo.Clear();
+        _adoptionUndo.Clear();
         _fragments = RetainFragments(retained.ToHashSet()).Select(f =>
             f with { StartRow = Math.Max(f.StartRow, previous is { } boundary ? boundary.Row + 1 : 0) })
             .ToImmutableArray();
         SetSelection(retained);
         return removed;
+    }
+
+    internal void UpdateTravel(PredictorMapTravelAllowance travel)
+    {
+        if (Travel == travel) return;
+        Travel = travel;
+        SetSelection(Selected);
     }
 
     private void IndexMap()
@@ -209,20 +282,46 @@ internal sealed class PredictorMapRouteDraft
         _rows = Map.Points.GroupBy(p => p.Position.Row).ToDictionary(g => g.Key, g => g.ToArray());
     }
 
+    // Both the draft and replay use row-ordered selections. A damaged or old
+    // save with two targets on a row supplies no choice between them.
+    internal ImmutableArray<MapPosition> ContiguousSelection(ImmutableArray<MapPosition> selected)
+    {
+        int first = (Previous?.Row ?? -1) + 1;
+        for (int i = 0; i < selected.Length; i++)
+        {
+            var point = selected[i];
+            if (point.Row != first + i || !_points.ContainsKey(point) ||
+                i + 1 < selected.Length && selected[i + 1].Row == point.Row)
+                return selected[..i];
+        }
+        return selected;
+    }
+
     private void SetSelection(ImmutableArray<MapPosition> selected)
     {
         Selected = selected;
         IsCompatible = Compatible(selected);
-        if (!IsCompatible) { ReadyPrefix = []; return; }
-        int row = Previous is { } previous ? previous.Row + 1 : 0;
-        var prefix = ImmutableArray.CreateBuilder<MapPosition>();
-        foreach (var point in selected)
+        ReadyPrefix = ReachablePrefix(selected, Travel);
+    }
+
+    private ImmutableArray<MapPosition> ReachablePrefix(ImmutableArray<MapPosition> selected, PredictorMapTravelAllowance travel)
+    {
+        var prefix = ContiguousSelection(selected);
+        // A changed actual branch or a cancelled Boots choice only invalidates
+        // the route from the first unavailable crossing onward.
+        var previousPoint = Previous;
+        int remaining = travel.WingedBootsUsesLeft;
+        for (int i = 0; i < prefix.Length; i++)
         {
-            if (point.Row != row) break;
-            prefix.Add(point);
-            row++;
+            var point = prefix[i];
+            if (previousPoint is { } previousPosition && !_points[previousPosition].Children.Contains(point))
+            {
+                if (remaining == 0 && !travel.Flight) return prefix[..i];
+                if (remaining > 0) remaining--;
+            }
+            previousPoint = point;
         }
-        ReadyPrefix = prefix.ToImmutable();
+        return prefix;
     }
 
     private bool Compatible(ImmutableArray<MapPosition> selected)

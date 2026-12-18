@@ -293,17 +293,10 @@ internal static class TransformationRelicContinuationChecks
                 exact.IsMatch && exact.Evaluation.Witnesses.Count == 2,
                 "Fixed pair remains closed with a conditional event or a rarity objective: " + exact.FailureCode);
         }
-        foreach (var q in new[] {
-            positive with { OpeningRoute = null, OpeningRouteRelicRequirement = null },
-            positive with { OpeningRouteRelicRequirement = new(bones, [leafy, BaseGameModelKeys.Relics.SmallCapsule]),
-                TransformationAggregate = positive.TransformationAggregate! with { Opening = TransformationOpening.BonesLeafyOther,
-                    CompanionRelic = BaseGameModelKeys.Relics.SmallCapsule, TargetMultiset = [cards[0]] } }
-        })
-        {
-            var unresolved = SearchCompiler.Compile(q, context);
-            Check(TransformationAggregateCondition.HasUnresolvedRelicContinuation(unresolved.NormalizedQuery),
-                "Unbound opening and other companions retain unresolved R obligations");
-        }
+        var unbound = SearchCompiler.Compile(positive with { OpeningRoute = null, OpeningRouteRelicRequirement = null }, context);
+        Check(unbound.SemanticFingerprint == SearchCompiler.Compile(positive, context).SemanticFingerprint &&
+            ProductionExactSearchEvaluator.Evaluate(Compile(positive with { OpeningRoute = null, OpeningRouteRelicRequirement = null }).Model, root).IsMatch,
+            "The transformation pair supplies the same opening for the relic continuation");
         ProductionSearchReplay.Write(".build-evidence/transformation-relic/reported-workload.json", new ProductionSearchReplayWorkload(1, query, options));
         ProductionSearchReplay.Write(".build-evidence/transformation-relic/positive-workload.json", new ProductionSearchReplayWorkload(1, positive, options));
         Console.WriteLine($"TRANSFORM_RELIC PASS checks={checks};fixture=CapturedIroncladA10+ReconstructedTypedReport;originalUserFiles=false;cpuSessionRoots=2;gpuChanged=false");

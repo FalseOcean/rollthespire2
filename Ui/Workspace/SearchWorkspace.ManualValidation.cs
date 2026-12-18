@@ -34,12 +34,15 @@ internal sealed partial class SearchWorkspace
         if (recoveries.Length > 1) issue = "ManualValidationPendingSourceAmbiguous";
         else if (environment.Status != SearchEnvironmentComparisonStatus.Same)
             issue = "ManualValidationOriginalEnvironment" + environment.Status + ":" + string.Join(";", environment.Reasons);
-        else if (history is null || history.Draft is null || history.IdentityVersion != 2 || !history.EnvironmentKnown ||
-            history.EnvironmentFingerprint != QueryHistoryIdentity.EnvironmentKey(history.Draft, sourceEnvironment ?? _environment))
+        else if (history is null || history.Draft is null || history.IdentityVersion != 2 || !history.EnvironmentKnown)
             issue = "ManualValidationOriginalEnvironmentUnavailable";
-        else if (result is null || string.IsNullOrWhiteSpace(result.QueryFingerprint) || history.Draft is null ||
+        else if (result is null || string.IsNullOrWhiteSpace(result.QueryFingerprint) ||
             (result.Context ?? history.Context) is null)
             issue = "ManualValidationOriginalContextUnavailable";
+        else if ((history.Draft.Players.Count == 0 ? history.Draft :
+                SearchResultProjection.BindSavedValidationDraft(history, result)) is not { } bound ||
+            history.EnvironmentFingerprint != QueryHistoryIdentity.EnvironmentKey(bound, sourceEnvironment ?? _environment))
+            issue = "ManualValidationOriginalEnvironmentUnavailable";
         else if (pending is not null && (pending.Stage != "ManualCandidateCheck" ||
             !PendingForHistory(history).Any(candidate => SameManualPending(candidate, pending)) ||
             result.QueryFingerprint != pending.QueryFingerprint))
@@ -79,6 +82,14 @@ internal sealed partial class SearchWorkspace
     internal static bool ProvesManualValidationSource(QueryHistoryEntry history, PersistedSearchResult original, CompiledSearch compiled,
         CombatRewardRoutePolicyContract? policy = null)
     {
+        // A live or pending plan can bypass recompilation. It still belongs to
+        // the frozen row and must prove every seat, including its unlock source.
+        if ((compiled.Context.Party is not null || history.Draft.Players.Count > 0) &&
+            (compiled.Context.Party is not { } party ||
+             SearchResultProjection.BindSavedValidationDraft(history, original) is not { Profile: { } profile } bound ||
+             !bound.MatchesCapturedParty(party, profile, bound.GameVersion) ||
+             history.EnvironmentSignature is not { } environment ||
+             history.EnvironmentFingerprint != QueryHistoryIdentity.EnvironmentKey(bound, environment))) return false;
         var sources = (history.ManualValidationSources ?? []).Where(identity =>
             identity.SemanticFingerprint == original.QueryFingerprint && identity.QueryKey == history.QueryKey).ToArray();
         return sources.Length == 0 ? compiled.SemanticFingerprint == original.QueryFingerprint :
@@ -93,9 +104,12 @@ internal sealed partial class SearchWorkspace
         if (Runtime.HasManualCandidateDelivery(history.Id, original.Seed)) throw new InvalidOperationException("ManualValidationAwaitingDelivery");
         if (!ProvesManualValidationSource(history, original, plan.Model.CompiledSearch, plan.Model.CombatRewardRoutePolicy))
             throw new InvalidOperationException("ManualValidationOriginalAuthorityMismatch");
-        if (!TryManualValidationSource(original.Seed, out var selected, out _, out var sourceIssue, history.Id,
+        if (!TryManualValidationSource(original.Seed, out var selected, out var stored, out var sourceIssue, history.Id,
                 sourceEnvironment: sourceEnvironment) || selected.Id != history.Id)
             throw new InvalidOperationException(sourceIssue.Length > 0 ? sourceIssue : "ManualValidationOriginalHistoryMismatch");
+        if (selected.Draft.Players.Count > 0 && !ReferenceEquals(stored, original) &&
+            !ProvesManualValidationSource(selected, stored, plan.Model.CompiledSearch, plan.Model.CombatRewardRoutePolicy))
+            throw new InvalidOperationException("ManualValidationOriginalAuthorityMismatch");
         var source = ManualValidationContinuation(history, original.Seed, original.QueryFingerprint);
         if (source?.PendingCandidates.Any(candidate => candidate.Seed == original.Seed) != true) source = null;
         var frozen = System.Text.Json.JsonSerializer.Deserialize<PersistedSearchResult>(
@@ -185,6 +199,7 @@ internal sealed partial class SearchWorkspace
         var updated = SearchResultProjection.FromCandidate(candidate, plan.Model.CompiledSearch.SemanticFingerprint,
             original.Context ?? history.Context,
             exception => RecordPresentationFailure(exception, "ManualValidationResultContext", original.Seed));
+        updated.SearchStartedAtUtc = original.SearchStartedAtUtc;
         updated.SourceAssociation = AssociationFor(history, updated);
         if (operation.SourceContinuation is { } pendingSource)
         {
@@ -238,7 +253,7 @@ internal sealed partial class SearchWorkspace
         if (ActiveHistory?.Id == history.Id) RecordHistoryResult(observation);
         else
         {
-            if (_processBatches.TryGetValue(history.Id, out var batch)) Accumulate(batch.Results, observation);
+            if (_processBatches.TryGetValue(history.Id, out var batch)) batch.Accumulate(observation);
             Accumulate(history.Results, observation);
             if (history.Results.Count > ResultsPerQuery) history.Results.RemoveAt(0);
             ResultsRevision++; MarkHistoryDirty(history);

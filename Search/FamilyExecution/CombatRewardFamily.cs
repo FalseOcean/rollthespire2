@@ -92,10 +92,7 @@ internal static partial class CombatRewardFamily
     private static void ReportUnavailable(string cause, bool skipExact)
     {
         RuntimeLog.TryBackgroundInfo($"combatRewardFamilyUnavailable=true;reason={cause};remainingQueryOwner=ProductionExact;replacementCompleteness=NotClaimed");
-        if (RuntimeLog.SessionId.Length > 0)
-            RolltheSpire2.Infrastructure.Diagnostics.RuntimeIssueLedger.Current.RecordDegradation("CombatRewardFilterUnavailable",
-                nameof(CombatRewardFamily), "Filter.Construction", "issues.filter_incomplete",
-                $"cause={cause};predicatesRetained=true;finalValidationSkipped={skipExact};matchClaimed=false");
+        FilterConstructionWarning.Report("CombatRewardFilterUnavailable", nameof(CombatRewardFamily), cause, skipExact);
     }
     private static CombatRewardPreparation Prepare(SearchModel model, FilterExecutionPreferences preferences,
         CombatRewardReplay replay, bool preferGpu, GpuNumericalVariant numericalVariant)

@@ -59,7 +59,7 @@ internal static partial class UiSurfaceChecks
         async Task Frames() { for (int i = 0; i < 5; i++) await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame); }
         bool HiddenPagesAbsent() => new[] { "_settingsPage", "_feedbackPage", "_seedLibrary", "_language", "_fontChoice" }
             .All(name => Field(name) is null);
-        bool UnrequestedPagesAbsent() => new[] { "_feedbackPage", "_seedLibrary", "_language", "_fontChoice" }
+        bool UnrequestedPagesAbsent() => new[] { "_feedbackPage", "_seedLibrary" }
             .All(name => Field(name) is null);
         Check(HiddenPagesAbsent(), "unvisited Settings, Feedback and Library have no page or settings controls");
         shell.Open();
@@ -83,20 +83,9 @@ internal static partial class UiSurfaceChecks
         var retainedSettings = (Control)Field("_settingsPage");
         Check(retainedSettings.IsVisibleInTree() && Field("_feedbackPage") is null && Field("_seedLibrary") is null,
             "first Settings navigation constructs only its requested page");
-        Check(shell.FindChild("SettingsCategoryPage0", true, false) is not null &&
-            new[] { 1, 2, 3 }.All(i => shell.FindChild("SettingsCategoryPage" + i, true, false) is null) &&
-            Field("_language") is null && Field("_queryHistoryLimit") is null && Field("_logPath") is null,
-            "first Settings visit builds only its Features category");
-        ((Button)shell.FindChild("SettingsCategory1", true, false)).EmitSignal(Button.SignalName.Pressed);
-        Check(!shell.IsCurrentPageReady, "first General visit awaits its actual controls, text and draw");
-        object? suspendedLanguage = Field("_language"), suspendedFontChoice = Field("_fontChoice");
-        ((Button)shell.FindChild("SettingsCategory0", true, false)).EmitSignal(Button.SignalName.Pressed);
-        await Frames();
-        Check(shell.IsCurrentPageReady && (int)Field("_settingsCategory") == 0 &&
-            ReferenceEquals(suspendedLanguage, Field("_language")) && ReferenceEquals(suspendedFontChoice, Field("_fontChoice")),
-            "choosing Features cancels General delivery and leaves its own partial controls suspended");
-        ((Button)shell.FindChild("SettingsCategory1", true, false)).EmitSignal(Button.SignalName.Pressed);
-        await AwaitPageReady(root, shell);
+        Check(shell.FindChild("SettingsScroll", true, false) is ScrollContainer &&
+            shell.FindChild("SettingsOperationFair", true, false) is Button && Field("_language") is OptionButton &&
+            shell.FindChild("SettingsLogPath", true, false) is null, "gear delivers both columns without loading feedback");
         var choice = (OptionButton)Field("_fontChoice"); var language = (OptionButton)Field("_language");
         var sample = (Label)Field("_fontFeedback");
         Check(choice.ItemCount == 2 && choice.Selected == 1 && store.Preferences.FontChoice == "game-serif", "two choices, default game Source Han Serif");
@@ -134,13 +123,7 @@ internal static partial class UiSurfaceChecks
             using (var unchanged = new ThemeChangeBatch([probe])) { }
             Check(changed == 1 && !probe.IsBlockingSignals(), "unchanged batch stays silent and restores signals");
         }
-        ((Button)shell.FindChild("SettingsCategory2", true, false)).EmitSignal(Button.SignalName.Pressed);
-        await AwaitPageReady(root, shell);
-        var history = (SpinBox)Field("_queryHistoryLimit"); history.Value = 7;
-        ((Button)shell.FindChild("SettingsCategory1", true, false)).EmitSignal(Button.SignalName.Pressed);
-        await AwaitPageReady(root, shell);
-        Check(shell.FindChild("SettingsCategoryPage3", true, false) is null && Field("_logPath") is null,
-            "visiting General and Advanced leaves Diagnostics unconstructed");
+        store.SetQueryHistoryLimit(7);
         var runtime = store.Runtime; string initialCursor = store.CurrentPersistentOriginSeed;
         var independent = new PanelContainer { Theme = MainPanelTheme.CreateClassicBoundary(), Visible = false };
         var independentLabel = new Label { Text = "Native font boundary" }; independent.AddChild(independentLabel); shell.AddChild(independent);
@@ -176,7 +159,7 @@ internal static partial class UiSurfaceChecks
         void CheckRetainedState()
         {
             Check(ReferenceEquals(Field("_references"), frame) && ReferenceEquals(store.Runtime, runtime) &&
-                history.Value == 7 && store.CurrentPersistentOriginSeed == initialCursor,
+                store.Preferences.QueryHistoryLimit == 7 && store.CurrentPersistentOriginSeed == initialCursor,
                 "font changes preserve editor, runtime, history limit and search cursor");
             Check(independentLabel.GetThemeFont("font").GetInstanceId() == nativeFont.GetInstanceId() &&
                 independentLabel.GetThemeFont("font").GetRids().SequenceEqual(independentRids) &&
@@ -226,7 +209,7 @@ internal static partial class UiSurfaceChecks
                     CheckRetainedState();
                     if (firstFonts.TryGetValue(index, out ulong previous)) Check(shown.GetInstanceId() == previous, "font resources are reused");
                     else firstFonts.Add(index, shown.GetInstanceId());
-                    var page = (ScrollContainer)shell.FindChild("SettingsCategoryPage1", true, false);
+                    var page = (ScrollContainer)shell.FindChild("SettingsScroll", true, false);
                     Check(page.GetHScrollBar().MaxValue <= page.GetHScrollBar().Page + 2 &&
                         shell.GetGlobalRect().End.X <= width + 1, "font choice fits the actual viewport");
                     Check(shown.HasChar('涅'), "both choices provide Chinese glyphs without a system fallback");
@@ -253,11 +236,16 @@ internal static partial class UiSurfaceChecks
             libraryTitle.GetThemeFont("font").GetInstanceId() == MainPanelTheme.Regular.GetInstanceId() &&
             libraryTitle.GetThemeColor("font_color") == new Color("E5EDF8") && Field("_feedbackPage") is null,
             "first Library visit uses current English, sans and default colors without constructing Feedback");
+        // Favorites and History reopen with a fresh current-rules view. Presets
+        // keeps its filter and still exercises the same library controls.
+        library.ShowSection(SeedLibraryCanvas.LibrarySection.Presets);
         libraryFilter.Text = "retained-library-filter";
+        libraryFilter.EmitSignal(LineEdit.SignalName.TextChanged, libraryFilter.Text);
         ((Button)Field("_settings")).EmitSignal(Button.SignalName.Pressed);
         await AwaitPageReady(root, shell);
         ((Button)Field("_seeds")).EmitSignal(Button.SignalName.Pressed);
-        Check(ReferenceEquals(library, Field("_seedLibrary")) && libraryFilter.Text == "retained-library-filter" &&
+        Check(ReferenceEquals(library, Field("_seedLibrary")) && library.Section == SeedLibraryCanvas.LibrarySection.Presets &&
+            libraryFilter.Text == "retained-library-filter" &&
             Nodes(shell).Count(n => n.Name == "SeedLibraryCanvas") == 1,
             "repeated Library navigation retains its page and filter without duplicates");
         ((Button)Field("_settings")).EmitSignal(Button.SignalName.Pressed);
@@ -362,8 +350,6 @@ internal static partial class UiSurfaceChecks
                     activeStore.SetFontChoice(expectedFinalFont); activeStore.SetLanguageOverride(savedLanguage);
                     initialized.Open();
                 }
-                await AwaitPageReady(root, initialized);
-                ((Button)initialized.FindChild("SettingsCategory1", true, false)).EmitSignal(Button.SignalName.Pressed);
                 await AwaitPageReady(root, initialized);
                 var initializedSample = (Label)typeof(WorkspaceShell).GetField("_fontFeedback", flags)!.GetValue(initialized)!;
                 var initializedLanguage = (OptionButton)typeof(WorkspaceShell).GetField("_language", flags)!.GetValue(initialized)!;

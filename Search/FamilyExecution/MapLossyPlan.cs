@@ -45,6 +45,7 @@ internal sealed record MapLossyPlan
         var predicates = new List<MapLossyPredicate>(); var properties = new List<MapLossyProperty>();
         var remainders = new List<string>();
         if (!options.Enabled) return new([], ["Disabled"]);
+        if (!StandardMapFamily.SupportsRequest(request.CompiledSearch)) return new([], ["ActLayoutUnknown"]);
         if (request.ProfileId != RolltheSpire2.Compatibility.RuntimeProfileId.Beta111) return new([], ["Beta111StandardMapsOnly"]);
         if (request.Authority.PlayersCount != 1) return new([], ["SingleplayerOnly"]);
         if (request.CompiledSearch.NormalizedQuery.ElitePrefixResearch is not null)

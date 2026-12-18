@@ -247,7 +247,9 @@ internal static partial class PredictorClosureChecks
     {
         // CanonicalVars for product-bearing events resolve native ModelDb IDs.
         // Reuse the existing isolated native fixture, including its mock saves.
-        NativeWorkbenchCheckEnvironment.Initialize("SharedEventOptionEffects");
+        string gameVersion = NativeGameFixture.GameVersionOr("0.111.0");
+        NativeWorkbenchCheckEnvironment.Initialize("SharedEventOptionEffects", gameVersion);
+        bool modern = RuntimeProfileRegistry.Resolve(gameVersion).SemanticProfileId == RngSemanticProfileId.Modern113;
         int checks = 0;
         void Check(bool ok, string message) { checks++; if (!ok) throw new InvalidOperationException(message); }
         Dictionary<string, DynamicVar> Vars(Type type)
@@ -311,11 +313,13 @@ internal static partial class PredictorClosureChecks
                 "Tea purchase amount from native canonical vars: " + option);
         foreach (var (option, variable) in new[] { ("BREATHING_TECHNIQUES", "BreathingTechniquesCost"),
             ("EMOTIONAL_AWARENESS", "EmotionalAwarenessCost"), ("ARACHNID_ACUPUNCTURE", "ArachnidAcupunctureCost") })
-            Check(Beta111EventOptionRules.ZenWeaver(option).Cost.Amount == zen[variable].IntValue,
-                "Zen purchase amount from native canonical vars: " + option);
-        Check(Beta111EventOptionRules.Scriptorium("TENTACLE_QUILL").Cost.Amount == scriptorium["Gold"].IntValue &&
-            Beta111EventOptionRules.Scriptorium("PRICKLY_SPONGE").Cost.Amount == scriptorium["PricklySpongeGold"].IntValue &&
-            Beta111EventOptionRules.Scriptorium("PRICKLY_SPONGE").TargetCount == scriptorium["Cards"].IntValue,
+            Check(Beta111EventOptionRules.ZenWeaver(option, modern).Cost.Amount == zen[variable].IntValue &&
+                Beta111EventOptionRules.TryGoldCost("ZEN_WEAVER", option, out var price, modern) &&
+                price.Amount == zen[variable].IntValue,
+                "Zen purchase amount from native canonical vars: " + gameVersion + " " + option);
+        Check(Beta111EventOptionRules.Scriptorium("TENTACLE_QUILL", modern).Cost.Amount == scriptorium["Gold"].IntValue &&
+            Beta111EventOptionRules.Scriptorium("PRICKLY_SPONGE", modern).Cost.Amount == scriptorium["PricklySpongeGold"].IntValue &&
+            Beta111EventOptionRules.Scriptorium("PRICKLY_SPONGE", modern).TargetCount == scriptorium["Cards"].IntValue,
             "Scriptorium payment and target count agree with native vars");
         ModelKey Key(AbstractModel model) => new(model.Id.Category, model.Id.Entry);
         Check(Beta111EventOptionRules.BeaconClimb.Relic == Key(ModelDb.Relic<MegaCrit.Sts2.Core.Models.Relics.FresnelLens>()) &&

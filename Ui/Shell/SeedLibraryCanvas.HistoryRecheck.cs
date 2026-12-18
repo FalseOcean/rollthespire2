@@ -20,7 +20,11 @@ internal sealed partial class SeedLibraryCanvas
     }
 
     private readonly Dictionary<(string Key, string Seed), PersistedSearchResult> _verdicts = new();
+    // An explicit check belongs to one seed in the selected history. It must
+    // not enroll an old search, its siblings or a different lobby in auto-checks.
+    private readonly HashSet<string> _requestedHistorySeeds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string[]> _favoriteKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, WorkbenchSearchDraft> _favoriteDrafts = new(StringComparer.Ordinal);
     private readonly Queue<CheckGroup> _waiting = new();
     private Task<Dictionary<string, PersistedSearchResult>>? _checking;
     private CheckGroup? _running;
@@ -40,11 +44,11 @@ internal sealed partial class SeedLibraryCanvas
         return RecordDisplayEnvironment.CheckWindow(saved, _currentGameVersion);
     }
 
-    private string UncheckedLabel(SavedSeedCheckWindow window) => window switch
+    private string CheckSeedLabel(SavedSeedCheckWindow window) => window switch
     {
-        SavedSeedCheckWindow.Older => T("旧版本 · 未核验", "Older version · Not checked"),
-        SavedSeedCheckWindow.Newer => T("较新版本 · 未核验", "Newer version · Not checked"),
-        _ => T("版本未知 · 未核验", "Version unknown · Not checked")
+        SavedSeedCheckWindow.Older => _labels.Get("library.older_version_check_now"),
+        SavedSeedCheckWindow.Newer => _labels.Get("library.newer_version_check_now"),
+        _ => _labels.Get("library.version_unknown_check_now")
     };
 
     private void SelectHistory(string id)
@@ -85,7 +89,7 @@ internal sealed partial class SeedLibraryCanvas
 
     private void ResetChecks()
     {
-        StopChecking(); _verdicts.Clear(); _favoriteKeys.Clear(); _lobbyQueryKeys.Clear();
+        StopChecking(); _verdicts.Clear(); _favoriteKeys.Clear(); _favoriteDrafts.Clear(); _lobbyQueryKeys.Clear();
         _planNeeded = true; _verdictsChanged = false; _plannedRevision = -1;
         _checkEnvironment = CheckEnvironment();
     }
@@ -97,6 +101,8 @@ internal sealed partial class SeedLibraryCanvas
     {
         _checkCancel.Cancel(); _checkCancel.Dispose(); _checkCancel = new();
         _checking = null; _running = null; _waiting.Clear();
+        _requestedHistorySeeds.Clear();
+        _checkSharedSeed = false;
     }
 
     private void PlanChecks()
@@ -119,16 +125,23 @@ internal sealed partial class SeedLibraryCanvas
         }
         if (_section == LibrarySection.History)
         {
-            if (HistoriesInScope().FirstOrDefault(q => q.Id == _selectedHistory && HistoryInRange(q)) is { } record)
+            if (HistoriesInScope().FirstOrDefault(q => q.Id == _selectedHistory) is { } record)
             {
                 string key = HistoryKey(record);
                 foreach (var result in record.Results)
-                    if (HistoryWindow(record, result) == SavedSeedCheckWindow.Recent) Add(key, result.Seed, record.Draft);
+                    if (HistoryWindow(record, result) == SavedSeedCheckWindow.Recent || _requestedHistorySeeds.Contains(result.Seed))
+                        Add(key, result.Seed, record.Draft);
             }
+        }
+        else if (_section == LibrarySection.Presets)
+        {
+            if (_checkSharedSeed && _sharedSeed is { } seed && _sharePreview?.Workbench is { } intent)
+                Add(QueryHistoryIdentity.Key(intent), seed, intent);
         }
         else
         {
             _favoriteKeys.Clear();
+            _favoriteDrafts.Clear();
             var sources = new Dictionary<string, WorkbenchSearchDraft?>(StringComparer.Ordinal);
             foreach (var entry in _store.GetAll().Where(e => e.Source == SeedLibrarySource.User && FavoriteInRange(e)))
             {
@@ -149,6 +162,7 @@ internal sealed partial class SeedLibraryCanvas
                                 "ReadSavedQuery", "runtime.issue.manual_validation_failed", correlationId: entry.Id + "/" + key);
                         }
                     }
+                    if (draft is not null) _favoriteDrafts[key] = draft;
                     Add(key, entry.Seed, draft, issue);
                 }
             }
@@ -164,7 +178,14 @@ internal sealed partial class SeedLibraryCanvas
 
     private void PollRecheck(double delta)
     {
-        if (!HasCurrentView) return;
+        if (!HasCurrentView)
+        {
+            if (_section != LibrarySection.Presets || _sharedSeed is null || _selectedPreset != _sharePreview?.Id)
+            {
+                if (_checkSharedSeed) StopChecking();
+                return;
+            }
+        }
         if (_checkEnvironment != CheckEnvironment()) { ResetChecks(); _verdictsChanged = true; }
         if (_lobbyQueryKeys.Count > 0 && _checkLobby.Changed(this, delta, _checking?.IsCompleted == true))
         {
@@ -206,7 +227,7 @@ internal sealed partial class SeedLibraryCanvas
         else if (_verdictsChanged && _presentation is null)
         {
             _verdictsChanged = false;
-            RequestPresentation(refreshList: true);
+            RequestPresentation(refreshList: _section != LibrarySection.Presets);
         }
     }
 
@@ -227,8 +248,8 @@ internal sealed partial class SeedLibraryCanvas
 
     private string CurrentCheckStatus(PersistedSearchResult result) => result.ValidationDisposition switch
     {
-        SearchDisposition.Match => T("当前命中", "Matches now"),
-        SearchDisposition.NoMatch => T("当前不符", "Ruled out now"),
+        SearchDisposition.Match => _labels.Get("library.history.still_matches"),
+        SearchDisposition.NoMatch => _labels.Get("library.ruled_out_now"),
         _ => IssueText("issues.library_check_unconfirmed")
     };
 }

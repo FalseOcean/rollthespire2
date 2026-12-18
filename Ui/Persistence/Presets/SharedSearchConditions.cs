@@ -30,12 +30,19 @@ internal sealed record SharedSearchConditions(
 
     internal static SharedSearchConditions From(WorkbenchSearchDraft draft)
     {
+        // V2 saves seats by position. Never remove slot IDs from a mismatched
+        // roster and silently give a different player the conditions.
         var query = draft.WithoutCapturedAuthority().Query;
+        if (!CharacterIdentity.FromKey(draft.Character).IsValid || draft.Players.Count != query.Players.Count ||
+            draft.Players.Count == 1 || draft.Players.Count > SeedPredictionInputLimits.MaximumPlayers ||
+            draft.Players.Count > 0 && draft.Players[0].Character != draft.Character ||
+            draft.Players.Where((p, i) => p.Slot != i || query.Players[i].Slot != i ||
+                !CharacterIdentity.FromKey(p.Character).IsValid).Any())
+            throw new InvalidDataException("PresetShareRoster");
         var roster = draft.Players.Count == 0 ? new[] { draft.Character } : draft.Players.Select(p => p.Character).ToArray();
         var shared = Difference(Object(query with { Players = [] }), EmptyQuery);
         var seats = query.Players.Select(p => Difference(Object(p with { Slot = 0 }), EmptySeat)).ToArray();
         var eligibility = Difference(Object(draft.AncientPremises), DefaultEligibility);
-        if (roster.Any(key => key.Category != "CHARACTER")) throw new InvalidDataException("PresetShareRoster");
         return new(roster.Select(key => key.Entry).ToArray(), draft.Ascension, shared, seats.Any(s => s.Count > 0) ? seats : null,
             eligibility.Count > 0 ? eligibility : null);
     }
@@ -100,7 +107,8 @@ internal sealed record SharedSearchConditions(
             "RangeMode RangeValue ActKey VariantKey FirstBoss SecondBoss RequireSecondBoss Metric Comparison Value " +
             "Required StartingRelicKey RequiredRelicKey TargetCardKey TargetMultiset Sources Predicate MinimumRareCount " +
             "MorphicGroveSecondCard MorphicGroveScenario TrialCase TinkerCardType TinkerRider " +
-            "RouteRelicKey Lane Scope RouteObjective FirstBosses SecondBosses Requirement PotionKey"
+            "RouteRelicKey Lane Scope RouteObjective FirstBosses SecondBosses Requirement PotionKey " +
+            "MerchantPotionConditions TargetPotionKey"
         ).Split(' ').Select((name, index) => (name, code: index.ToString(System.Globalization.CultureInfo.InvariantCulture)))
             .ToDictionary(pair => pair.name, pair => pair.code, StringComparer.Ordinal);
 

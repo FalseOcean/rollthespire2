@@ -142,7 +142,7 @@ internal static class PredictorCrystalWing
             ImmutableHashSet<ModelKey> gifts, ImmutableArray<long> acquired)
         {
             if (remaining.IsEmpty && NonCards(run, gifts) && (!requireGift || gifts.Contains(preferredGift!.Value)) && acquired.All(run.Working.Deck.Contains))
-                return new("Found", 0, row.Steps, takes) { RewardActions = actions, SacrificeRelics = gifts };
+                return new("Found", 0, row.Steps, takes) { BoardOutcome = entry.ReadCrystalOutcome(), RewardActions = actions, SacrificeRelics = gifts };
             var open = run.Rewards.Select((r, i) => (Reward: r, Index: i))
                 .Where(p => p.Reward.Kind == PredictorRewardKind.Card && p.Reward.Status == PredictorRewardStatus.Open).ToArray();
             if (open.Length < remaining.Length) return null;

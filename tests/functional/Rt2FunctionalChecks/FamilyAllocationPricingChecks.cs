@@ -164,6 +164,12 @@ internal static class FamilyAllocationPricingChecks
         Check(Math.Abs(rolling.Observe(4.1,320)!.Value-200)<.001,"rolling speed excludes startup");
         var progress=new SearchProgressSnapshot(SearchRunState.Completed,1000,1,1000,1,10,100,SearchDisposition.Match,"",false)
             {ObservedScanningRoots=500,ObservedScanningSeconds=.1};
+        static double? Average(double? p, double? speed) =>
+            RolltheSpire2.Ui.Pages.Search.QueryWorkbenchFrame.AverageMilliseconds(p, speed);
+        Check(Math.Abs(Average(1 / 1.34e17, 28.2e9)!.Value / 1000 - 4751773.05) < 1 &&
+            Average(1e-21, 1e9) is > 9.99e14 and < 1.01e15, "rare mean survives P99 and ordinal overflow");
+        Check(Average(null, 1e9) is null && Average(0, 1e9) is null && Average(.2, null) is null &&
+            Average(.2, double.NaN) is null, "no estimate without a positive probability and a measured rate");
         Check(RolltheSpire2.Presentation.Ui1.SearchScanningSpeed.Terminal(progress,null)==5000,"short terminal speed excludes startup");
         Check(RolltheSpire2.Presentation.Ui1.SearchScanningSpeed.Terminal(progress with {State=SearchRunState.Running},null) is null,"running waits for rolling window");
         Check(RolltheSpire2.Presentation.Ui1.SearchScanningSpeed.Terminal(progress with {State=SearchRunState.Running},12345)==12345,"running uses its recent measured rate");
@@ -212,6 +218,7 @@ internal static class FamilyAllocationPricingChecks
         long transportAllocated = GC.GetAllocatedBytesForCurrentThread() - transportAllocatedBefore;
         Check(allocationBytes.Length == 65536 * sizeof(uint) && transportAllocated < 65536L * 5,
             "Compact physical upload allocates only its final byte payload");
+        CheckCanonicalWorkShape(Check);
         var emptyParty = SearchQuery.Empty with { Players = [new(0, ModelKeySetFilter.Empty), new(1, ModelKeySetFilter.Empty)] };
         var relicKey = RolltheSpire2.Core.Identity.BaseGameModelKeys.Relics.LeafyPoultice;
         var personalNeow = SearchQuery.Empty with { LegacyNeow = SearchQuery.Empty.LegacyNeow with { NeowRelics = new([relicKey], [], []) } };
@@ -302,6 +309,18 @@ internal static class FamilyAllocationPricingChecks
         Check(failedQuoteEta.Status == FamilySearchEtaStatus.Unavailable &&
             failedQuoteEta.AcceptedResultProbability == fullProbability.Probability && failedQuoteEta.TargetFamilyPipelineMs is null,
             "Failed auxiliary unit quote preserves the query probability without inventing time");
+        var etaInput = SearchEstimationPreparation.ForRun(fixtureRequest, failedQuotePlan);
+        foreach (double rare in new[] { 1 / 1.34e17, 2e-19, 1e-21 })
+        {
+            var bounds = FamilySearchEtaProjectorV1.Project(etaInput with
+            {
+                QueryProbability = fullProbability with { Probability = rare },
+                ScanCount = 1000, TargetMatchCount = 1000
+            }, failedQuotePlan);
+            Check(bounds.FirstMeanRootHorizon.HasValue == (rare >= 2e-19) &&
+                  bounds.FirstP99RootHorizon.HasValue == (rare > 2e-19) &&
+                  bounds.TargetMeanRootHorizon == 1000, "mean, P99 and scan limit are independent " + rare);
+        }
         var observationContext = new FilterRuntimeServices(false);
         try
         {
@@ -576,8 +595,6 @@ internal static class FamilyAllocationPricingChecks
         var template = ProductionSearchReplay.Read<ProductionSearchReplayWorkload>("tools/ProductionSearchHost/Corpus/bones-k-sameroute-v1/counterexample.json");
         PreparedSearch Request(SearchQuery query) => SearchPreparationCompiler.Compile(SearchCompiler.Compile(query, source),
             template.Options with { ScanCount = 67, WorkerCount = 1 }).Plan ?? throw new InvalidOperationException("BonesHiddenSelection.Compile");
-        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
-        var simple = typeof(FamilyExecutionCoordinator).GetMethod("PlanSimpleSingleplayer", flags)!;
         try
         {
             foreach (string control in controls) Environment.SetEnvironmentVariable(control, null);
@@ -639,7 +656,8 @@ internal static class FamilyAllocationPricingChecks
                 CorrectedStandalone(FamilyExecutionCoordinator.Plan(request, false), "CPU-only");
                 var blocked = registered.Select(b => b.FamilyId == "R.Relic" ? b with {
                     Preparation = b.Preparation with { Issues = [new("GpuPreparation", "InjectedFailure", "Dense entry unavailable fixture")] } } : b).ToArray();
-                CorrectedStandalone((FamilyExecutionPlan)simple.Invoke(null, [request, blocked, true, true])!, "Dense preparation unavailable");
+                CorrectedStandalone(FamilyExecutionCoordinator.PlanSimpleSingleplayer(request, blocked, replay,
+                    gpuAvailable: true, allowFloat64Units: true), "Dense preparation unavailable");
             }
             Environment.SetEnvironmentVariable("RT2_BONES_HIDDEN_UPGRADES", "legacy");
             Check(NeowReplayPlan.Compile(Request(template.Query).Model, false).CapsuleNicheContinuation is null,
@@ -1479,6 +1497,35 @@ internal static class FamilyAllocationPricingChecks
                 "Failed attempts retain their original cause and remain pending without target credit: " + fault);
         }
     }
+    private static void CheckCanonicalWorkShape(Action<bool, string> check)
+    {
+        int denseCalls = 0, compactCalls = 0;
+        string Describe(bool compact)
+        {
+            if (compact) { compactCalls++; return "compact"; }
+            if (++denseCalls == 1) throw new IOException("Transient shape failure");
+            return "dense";
+        }
+
+        var body = new LifecycleFixture("").Body with { Cost = new()
+        {
+            CanonicalScope = true, CanonicalWorkShape = Describe,
+            OrderedChildBodies = (_, window) => window.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        } };
+        bool failed = false;
+        try { FamilyCanonicalCostShape.Describe(body, false, 64); }
+        catch (IOException) { failed = true; }
+        var dense = FamilyCanonicalCostShape.Describe(body, false, 64);
+        var next = FamilyCanonicalCostShape.Describe(body with
+            { Cost = body.Cost with { OptimizationShape = _ => ".changed" } }, false, 128);
+        var compact = FamilyCanonicalCostShape.Describe(body, true, 64);
+        check(failed && denseCalls == 2 && dense is { WorkShape: "dense", RootWindow: 64, OrderedChildBodies: "64" },
+            "A failed structural quote retries on its next request");
+        check(next is { WorkShape: "dense.changed", RootWindow: 128, OrderedChildBodies: "128" } &&
+            compactCalls == 1 && compact is { WorkShape: "compact", CompactInput: true },
+            "Shared structure retains distinct input modes, optimization revisions and child windows");
+    }
+
     private sealed class LifecycleFixture(string fault, string id = "LifecycleFixture") : IFilterExecution
     {
         internal int Calls;

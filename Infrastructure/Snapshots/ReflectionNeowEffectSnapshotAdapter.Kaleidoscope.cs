@@ -7,7 +7,7 @@ namespace RolltheSpire2.Infrastructure.Snapshots;
 
 internal static partial class ReflectionNeowEffectSnapshotAdapter
 {
-    private static async Task<(IReadOnlyList<CharacterCardPoolSnapshot>? Pools, string? Issue)> ObserveKaleidoscopePools(
+    internal static async Task<(IReadOnlyList<CharacterCardPoolSnapshot>? Pools, string? Issue)> ObserveKaleidoscopePools(
         object character, object unlocks, IReadOnlyList<CharacterCardPoolSnapshot>? rawPools,
         int playersCount, int ascension, int playerSlotIndex, string canonicalSeed, NativeObservationSchedule schedule,
         IReadOnlyList<(ModelKey Character, UnlockState Unlocks)>? partyRoster)

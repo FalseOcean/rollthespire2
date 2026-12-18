@@ -57,6 +57,10 @@ internal static class InRunMapPrerequisiteProjection
         IUiTextProvider text) => VisibleCauses(causes)
         .Select(cause => Action(cause, text)).ToImmutableArray();
 
+    internal static IEnumerable<PredictorCombatPendingCause> AutomaticPurchaseInputs(PredictorShopNodeKnowledge shop) =>
+        VisibleCauses(shop.PendingCauses.Where(cause => cause.Code == "ShopAutomaticPurchasePending"))
+            .Where(cause => cause.Code != "ShopAutomaticPurchasePending");
+
     internal static ImmutableArray<InRunMapPrerequisiteView> Project(PredictorRouteNodeKnowledge node,
         Func<string?, string> sourceLabel, IUiTextProvider text,
         PredictorEventOptionResultKnowledge? selectedBranch = null)
@@ -162,6 +166,7 @@ internal static class InRunMapPrerequisiteProjection
         }
         if (node.Shop is { } shop)
         {
+            Observe(AutomaticPurchaseInputs(shop), L(text, "automatic_purchases"));
             Observe(shop.GoldPendingCauses, L(text, "gold_balance"));
             var goldRoots = PredictorRouteCauseEvidence.OriginalCauses(shop.GoldPendingCauses)
                 .Select(cause => cause.Identity).ToHashSet(StringComparer.Ordinal);
@@ -183,9 +188,15 @@ internal static class InRunMapPrerequisiteProjection
         // Missing optional Niche precision is not a node-wide task. A real
         // dependent reward above still exposes its original source and field.
 
+        string Instruction(PredictorCombatPendingCause cause) =>
+            cause.Code == "AncientChoice" && cause.NodeId == node.Position.NodeId &&
+            node.Ancient is { Offers.Length: > 0 } && results[cause.Identity].SequenceEqual([L(text, "node_continuation")])
+                ? L(text, "choose_gift")
+                : text.Format(Prefix + "line", sourceLabel(cause.NodeId), Action(cause, text),
+                    string.Join(L(text, "separator"), results[cause.Identity]));
+
         return causes.Values.Select(cause => new InRunMapPrerequisiteView(cause.Identity,
-            text.Format(Prefix + "line", sourceLabel(cause.NodeId), Action(cause, text),
-                string.Join(L(text, "separator"), results[cause.Identity])), results[cause.Identity].ToImmutableArray(),
+            Instruction(cause), results[cause.Identity].ToImmutableArray(),
             cause.NodeId != null && cause.NodeId != node.Position.NodeId ? sourceLabel(cause.NodeId) : null,
             EnemyCreationSource(cause) != null ? text.Format(Prefix + "input_summary",
                 sourceLabel(cause.NodeId), Action(cause, text)) : null))

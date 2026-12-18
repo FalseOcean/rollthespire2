@@ -27,7 +27,7 @@ internal static class Beta111CanonicalEventShopSearchEvaluator
 
         var evidence = new List<SearchMatchEvidence>();
 
-        SearchQueryEvaluation aggregate = TransformationAggregateValidator.Evaluate(plan, rootHash, authority);
+        SearchQueryEvaluation aggregate = TransformationAggregateValidator.Evaluate(plan, rootHash, authority, inspectRewardMenu: true);
         if (aggregate.Disposition == SearchDisposition.NoMatch) return aggregate;
         evidence.AddRange(aggregate.Evidence);
 
@@ -181,7 +181,7 @@ internal static class Beta111CanonicalEventShopSearchEvaluator
                     ConditionId: "event-result-" + index));
                 continue;
             }
-            projection ??= Beta111EventResultProjector.Project(rootHash, authority.PlayerSlotIndex, eventAuthority);
+            projection ??= ProjectRequestedEvents(rootHash, authority.PlayerSlotIndex, eventAuthority, plan.Evaluation.EventResultConditions);
             bool matched;
             ModelKey? relatedKey = condition.TargetKey;
             PredictionPrecision precision;
@@ -237,5 +237,21 @@ internal static class Beta111CanonicalEventShopSearchEvaluator
         }
 
         return unresolved ?? SearchQueryEvaluation.Match(evidence);
+    }
+
+    private static Beta111EventResultProjection ProjectRequestedEvents(ulong rootHash, int slot,
+        Beta111EventResultAuthority authority, IReadOnlyList<EventResultSearchCondition> conditions)
+    {
+        EventResultCatalogParts parts = EventResultCatalogParts.None;
+        bool colors = false;
+        foreach (var condition in conditions)
+            switch (condition.Kind)
+            {
+                case EventResultConditionKind.TrashHeapGrabCard: parts |= EventResultCatalogParts.TrashGrab; break;
+                case EventResultConditionKind.TrashHeapDiveRelic: parts |= EventResultCatalogParts.TrashDive; break;
+                case EventResultConditionKind.FakeMerchantOfferedFakeRelic: parts |= EventResultCatalogParts.FakeMerchant; break;
+                case EventResultConditionKind.ColorfulPhilosophersOfferedColor: colors = true; break;
+            }
+        return Beta111EventResultProjector.Project(rootHash, slot, authority, parts, colors);
     }
 }

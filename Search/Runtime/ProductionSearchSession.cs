@@ -128,9 +128,8 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         _beforeExactEvaluate = beforeExactEvaluate;
         _beforeCandidatePublish = beforeCandidatePublish;
         _executionPlan = executionPlan ?? throw new ArgumentNullException(nameof(executionPlan));
-        var cpuTailBodies = executionPlan.ExecutionOrderUnits
-            .Where(body => body.SmallTailCpuMatcher is not null && body.RequiredPassedCoverage is null &&
-                body.PlayersCount == 1 && _model.Authority.PlayersCount == 1).ToArray();
+        var cpuTailBodies = _model.Authority.PlayersCount == 1
+            ? executionPlan.ExecutionOrderUnits.Where(SmallCandidateExactPolicy.CanMatchRoot).ToArray() : [];
         void CaptureSkippedTail(IReadOnlyList<string> skipped)
         {
             foreach (var body in cpuTailBodies)
@@ -138,7 +137,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
                     _skippedCpuTail.Add(body);
         }
         _smallCandidateExactPolicy = executionPlan.AllowSmallCandidateExact && !plan.RunOptions.SkipExactValidation
-            ? new SmallCandidateExactPolicy(cpuTailBodies.Length > 0 ? CaptureSkippedTail : null) : null;
+            ? new SmallCandidateExactPolicy(cpuTailBodies.Length > 0 ? CaptureSkippedTail : null, cpuTailBodies) : null;
         _initialGpuCreationFallbackAllowed = allowInitialGpuCreationFallback && !failOnPhysicalRecovery &&
             !plan.RunOptions.SkipExactValidation && executionPlan.RankingAuthority != FamilyPlannerRankingAuthority.UnpricedPhysicalTrial &&
             !executionPlan.DecisionEvidence.Contains("ExplicitPhysicalSelection=true", StringComparer.Ordinal);
@@ -752,13 +751,58 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         }
     }
 
+    private bool PassesCpuTail(FilterBodyDescription[] tail, ulong ordinal, ulong root, CancellationToken token)
+    {
+        foreach (var body in tail)
+        {
+            token.ThrowIfCancellationRequested();
+            try { if (!body.SmallTailCpuMatcher!(root)) return false; }
+            catch (Exception error) when (error is not OperationCanceledException && !_executionContext.FailOnPhysicalRecovery)
+            {
+                // The complete original Exact request remains available for this seed.
+                if (_reportedSmallTailFailures.TryAdd(body.FamilyId, 0))
+                    RuntimeLog.TryBackgroundWarning($"smallCandidateCpuTailFallback=true;family={body.FamilyId};seed={VisibleSeedCandidateCodec.FormatOrdinal(_profile, ordinal)};plan={ExecutionPlan.PlanId};exception={error}");
+                break;
+            }
+        }
+        return true;
+    }
+
+    // Reject proven mismatches on the compact ordinals, before allocating
+    // visible seeds, Exact jobs and completion records for the survivors.
+    private FamilyCandidateSet FilterCpuTail(FamilyCandidateSet input, FilterBodyDescription[] tail, CancellationToken token)
+    {
+        List<ulong>? keep = null;
+        foreach (ulong logical in input.ExportAbi1().Span)
+        {
+            ulong ordinal = input.Batch.GlobalCandidate(logical);
+            if (PassesCpuTail(tail, ordinal, new CpuDenseSeedRoots(ordinal).Hash(), token))
+                (keep ??= []).Add(logical);
+        }
+        if (keep?.Count == input.Count) return input;
+        return FamilyCandidateSet.FromSortedAbi1(input.Batch, keep?.ToArray() ?? []);
+    }
+
     private async ValueTask EvaluateExactTerminalAsync(
         FamilyCandidateSet candidates, FilterBodyDescription[] cpuTail,
         long exactStartTimestamp,
         CancellationToken cancellationToken)
     {
+        Interlocked.Add(ref _terminalSurvivorCount, candidates.Count);
+        if (cpuTail.Length != 0 && !candidates.IsDense && ReferenceEquals(_profile, Beta111Profile.Instance) &&
+            candidates.Count is > SmallCandidateExactPolicy.MaximumCandidates and <= SmallCandidateExactPolicy.MaximumCpuTail)
+        {
+            await _executionContext.EnterCpuAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var filtered = FilterCpuTail(candidates, cpuTail, cancellationToken);
+                Interlocked.Add(ref _smallTailCpuRejected, candidates.Count - filtered.Count);
+                candidates = filtered;
+                cpuTail = [];
+            }
+            finally { _executionContext.ExitCpu(); }
+        }
         int survivorCount = candidates.Count;
-        Interlocked.Add(ref _terminalSurvivorCount, survivorCount);
         if (!candidates.IsDense)
             Interlocked.Add(ref _scanned, candidates.Batch.BatchCandidateCount - survivorCount);
 
@@ -840,8 +884,11 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         try
         {
             seed = VisibleSeedCandidateCodec.FormatOrdinal(_profile, globalCandidate);
-            ulong rootHash = _profile.ComputeRootSeed(seed);
-            if (!TrustedRootHashInput.TryBindCanonicalSeed(_profile, rootHash, seed, out input, out var issue))
+            // Every character of a generated Beta111 ordinal is already
+            // canonical. No external hash or seed is accepted at this boundary.
+            if (ReferenceEquals(_profile, Beta111Profile.Instance))
+                input = TrustedRootHashInput.FromCanonicalSeed(_profile, seed);
+            else if (!TrustedRootHashInput.TryBindCanonicalSeed(_profile, _profile.ComputeRootSeed(seed), seed, out input, out var issue))
                 throw new InvalidOperationException("CandidateSeedBindingRejected:" + issue);
         }
         finally { _executionContext.ExitCpu(); }
@@ -859,26 +906,11 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         bool exactCompleted = false;
         try
         {
-            if (cpuTail is not null)
+            if (cpuTail is { Length: > 0 } && !PassesCpuTail(cpuTail, globalCandidate, input.RootHash, cancellationToken))
             {
-                foreach (var body in cpuTail)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    bool survives;
-                    try { survives = body.SmallTailCpuMatcher!(input.RootHash); }
-                    catch (Exception error) when (error is not OperationCanceledException && !_executionContext.FailOnPhysicalRecovery)
-                    {
-                        // This optional rejection only saves work. The original root and
-                        // the complete Exact request are both available at this boundary.
-                        if (_reportedSmallTailFailures.TryAdd(body.FamilyId, 0))
-                            RuntimeLog.TryBackgroundWarning($"smallCandidateCpuTailFallback=true;family={body.FamilyId};seed={seed};plan={ExecutionPlan.PlanId};exception={error}");
-                        break;
-                    }
-                    if (survives) continue;
-                    Interlocked.Increment(ref _smallTailCpuRejected);
-                    Interlocked.Increment(ref _scanned);
-                    return true;
-                }
+                Interlocked.Increment(ref _smallTailCpuRejected);
+                Interlocked.Increment(ref _scanned);
+                return true;
             }
             Interlocked.Increment(ref _exactAttempts);
             exactAttemptStarted = Stopwatch.GetTimestamp();

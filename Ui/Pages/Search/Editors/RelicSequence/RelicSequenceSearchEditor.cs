@@ -15,11 +15,15 @@ using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Pages.Search.Relic;
 using RolltheSpire2.Ui.Theme;
+using RolltheSpire2.Ui.Tooltips;
 
 namespace RolltheSpire2.Ui.Pages.Search.Editors;
 
 internal sealed partial class RelicSequenceSearchEditor : Control
 {
+    internal RolltheSpire2.Ui.Workspace.SearchWorkspace? HintPreferences { get; init; }
+    internal bool Professional { get; set; }
+
     private ScrollContainer? _editorScroll;
     private readonly ModRuntimeSnapshot _runtime;
     private readonly ObjectPickerPanel _picker;
@@ -31,10 +35,21 @@ internal sealed partial class RelicSequenceSearchEditor : Control
     private SeatDraft _draft = new();
     private IUiTextProvider _text = JsonUiTextProvider.CreateUi13("zh");
     private IGameContentNameResolver _names = RuntimeGameContentNameResolver.Create("zh");
-    private bool _english;
+    private bool _wideText;
     private bool _guideExpanded;
     private bool _party;
-    private bool _treasurePage;
+    private bool _treasurePage = true;
+    private bool _partyTreasurePage = true;
+    internal bool TreasurePage
+    {
+        get => _party ? _partyTreasurePage : _treasurePage;
+        private set { if (_party) _partyTreasurePage = value; else _treasurePage = value; }
+    }
+    private readonly SeatDraft _partyChest = new() { TreasureSlots = new ModelKey?[4] };
+    private int _partySize;
+    private bool? _allowsCandy;
+    internal bool IsPartyChestPage => _party && _partyTreasurePage;
+    internal bool Vintage { get; set; }
     internal bool HasDeclaredCapsuleContents { get; set; }
 
     private sealed class BuilderDraft
@@ -67,18 +82,23 @@ internal sealed partial class RelicSequenceSearchEditor : Control
 
     public event Action? GuideRequested;
 
-    internal void StashPartySeat(int slot, List<Action> restore) =>
-        WorkbenchConditionReset.StashSeat(_partyDrafts, slot, restore);
+    internal ModelKey?[] SharedChestInputs => _partyChest.TreasureSlots;
+
+    internal void RegisterDrafts(WorkbenchDraftTable table) =>
+        table.Register(table.Party ? _partyDrafts : _drafts, draft => new
+        {
+            draft.Conditions, draft.TreasureStart, draft.TreasureCount, draft.TreasureOrder, draft.TreasureSlots
+        });
 
     public void Refresh(string language, IUiTextProvider text, ModelKey character, int ascension,
         int players, int seat, SerializableUnlockState? unlocks = null, bool render = true, EditorRefreshContext? sharedContext = null)
     {
         _text = text;
         _names = RuntimeGameContentNameResolver.Create(language);
-        _english = language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
+        _wideText = !UiLanguages.Compact(language);
         _party = players > 1;
+        _partySize = players;
         var drafts = players > 1 ? _partyDrafts : _drafts;
-        foreach (int removedSeat in drafts.Keys.Where(index => index >= players).ToArray()) drafts.Remove(removedSeat);
         if (!drafts.TryGetValue(seat, out var draft)) drafts[seat] = draft = new SeatDraft();
         _draft = draft;
 
@@ -86,6 +106,13 @@ internal sealed partial class RelicSequenceSearchEditor : Control
             ? System.Text.Json.JsonSerializer.Serialize(SaveManager.Instance.GenerateUnlockStateFromProgress().ToSerializable())
             : unlocks is null ? "unread" : System.Text.Json.JsonSerializer.Serialize(unlocks));
         string context = $"{character}/{ascension}/{players}/{seat}/{unlockKey}";
+        if (_party && _partyChest.Context != context)
+        {
+            var world = sharedContext?.Authority.WorldAuthority;
+            _partyChest.Context = context;
+            _partyChest.Catalog = RelicSequenceSearchUiCatalog.FromSharedBag(world);
+            _allowsCandy = world is null ? null : StandardOpeningRelicEligibility.AllowsLastingCandy(world);
+        }
         if (_draft.Context != context)
         {
             _draft.Context = context;
@@ -149,15 +176,21 @@ internal sealed partial class RelicSequenceSearchEditor : Control
         var content = new Control { CustomMinimumSize = new(Size.X - 20, 1) };
         scroll.AddChild(content);
         float width = Size.X - 28;
-        float tabsHeight = _party ? 0 : 56;
-        if (!_party)
+        float tabsHeight = 56;
+        Button(content, _text.Get(_party ? "query.treasure.party.title" : "query.treasure.tab"), 16, 0, 180,
+            () => ShowTreasurePage(true), TreasurePage, inset: false).Name = "TreasureRelicTab";
+        Button(content, _text.Get("query.relic.tab.sequence"), 208, 0, 180,
+            () => ShowTreasurePage(false), !TreasurePage, inset: false).Name = "RelicSequenceTab";
+        if (TreasurePage)
         {
-            Button(content, _text.Get("query.relic.tab.sequence"), 16, 0, 170,
-                () => { _treasurePage = false; Render(); }, !_treasurePage).Name = "RelicSequenceTab";
-            Button(content, _text.Get("query.relic.tab.treasure"), 198, 0, 210,
-                () => { _treasurePage = true; Render(); }, _treasurePage).Name = "TreasureRelicTab";
+            var group = SearchEditorLayout.Group(content, tabsHeight);
+            // Wrapped premises can grow after the language and fonts settle.
+            void FitChest() => content.CustomMinimumSize = new(width, tabsHeight + group.Size.Y + 4);
+            group.Resized += FitChest;
+            if (IsPartyChestPage) RenderPartyChest(group, width, 12);
+            else RenderTreasure(group, width, 12);
+            FitChest();
         }
-        if (!_party && _treasurePage) RenderTreasure(content, width, tabsHeight);
         else
         {
             if (HasDeclaredCapsuleContents)
@@ -170,6 +203,10 @@ internal sealed partial class RelicSequenceSearchEditor : Control
             content.AddChild(sequence);
             float builderHeight = RenderBuilder(sequence, width);
             RenderConditions(sequence, width, builderHeight);
+            var layout = new SearchEditorLayout();
+            layout.Section(sequence, 0, builderHeight);
+            layout.Section(sequence, builderHeight, sequence.CustomMinimumSize.Y);
+            layout.Finish();
             content.CustomMinimumSize = new(width, tabsHeight + sequence.CustomMinimumSize.Y);
         }
         _editorScroll = scroll;
@@ -177,9 +214,10 @@ internal sealed partial class RelicSequenceSearchEditor : Control
     }
 
     private VBoxContainer FamilyGuide(Control host, float width) =>
-        SearchEditorGuide.Build(host, _p, width, _text.Get(!_party && _treasurePage ? "query.relic.tab.treasure" : "query.relic.guide.title"),
-            _text.Get(!_party && _treasurePage ? "query.treasure.guide.summary" : "query.relic.guide.summary"),
-            [_text.Get(!_party && _treasurePage ? "query.treasure.guide.usage" : "query.relic.guide.usage")],
+        SearchEditorGuide.Build(_text, HintPreferences, host, _p, width, _text.Get(IsPartyChestPage ? "query.treasure.party.title" :
+                TreasurePage ? "query.relic.tab.treasure" : "query.relic.guide.title"),
+            IsPartyChestPage ? "hint.search.chest" : TreasurePage ? null : "hint.search.relic",
+            [_text.Get(IsPartyChestPage ? "query.treasure.party.usage" : TreasurePage ? Professional ? "query.treasure.guide.usage" : "query.simple.treasure" : "query.relic.guide.usage")],
             _guideExpanded, () => { _guideExpanded = !_guideExpanded; Render(); }, () => GuideRequested?.Invoke());
 
     private float RenderBuilder(Control content, float width)
@@ -191,15 +229,12 @@ internal sealed partial class RelicSequenceSearchEditor : Control
         RenderBuilderPosition(builder, 16, 16);
         var choose = Button(builder, _text.Get("query.relic.choose_button"), 380, 16, 174, OpenPicker, false, 40);
         choose.Name = "RelicBuilderChoose";
+        _p.ApplyCandidateSurface(choose);
         choose.AccessibilityName = _text.Get("query.relic.choose");
-        choose.AddThemeFontSizeOverride("font_size", _english ? 15 : 16);
+        choose.AddThemeFontSizeOverride("font_size", _wideText ? 15 : 16);
         choose.Disabled = _draft.Catalog is null || !_draft.Catalog.CatalogAvailable;
-        var advanced = Button(builder, _text.Get("query.relic.advanced"), 566, 16, 128,
-            ToggleAdvanced, _draft.Builder.Advanced, 40);
-        advanced.Name = "RelicSequenceAdvanced";
-        advanced.AddThemeFontSizeOverride("font_size", _english ? 15 : 16);
         if (hasProblem) Text(builder, _draft.Problem, 16, bottom, width - 32, 16, true);
-        return builder.Size.Y + 16;
+        return builder.Size.Y;
     }
 
     private void RenderConditions(Control content, float width, float top)
@@ -217,6 +252,7 @@ internal sealed partial class RelicSequenceSearchEditor : Control
             string name = _names.Resolve(condition.RelicKey, GameContentKind.Relic);
             var row = new Control { Name = "RelicCondition" + index, Position = new(0, y), Size = new(width, 76) };
             content.AddChild(row);
+            UiTooltip.BindItem(row, condition.RelicKey, GameContentKind.Relic, name);
             row.AddChild(new TextureRect
             {
                 Position = new(16, 16), Size = new(44, 44),
@@ -244,7 +280,7 @@ internal sealed partial class RelicSequenceSearchEditor : Control
     {
         var group = new Control { Name = "RelicBuilderPosition", Position = new(left, top), Size = new(352, 40) };
         host.AddChild(group);
-        if (_draft.Builder.Advanced)
+        if (Professional)
         {
             var mode = BuilderOptions(group,
                 [_text.Get("query.relic.position.first_n"), _text.Get("query.relic.position.exact_n")],
@@ -259,13 +295,11 @@ internal sealed partial class RelicSequenceSearchEditor : Control
         }
         else
         {
-            var range = Text(group, _text.Get(_draft.Builder.RangeMode == SearchSequenceRangeMode.FirstN
-                ? "query.relic.position.first_n" : "query.relic.position.exact_n"), 0, 0, 104, 16, true);
+            var range = Text(group, _text.Get("query.relic.position.first_n"), 0, 0, 104, 16, true);
             range.Name = "RelicBuilderRangeMode";
             range.Size = new(104, 40);
             range.VerticalAlignment = VerticalAlignment.Center;
-            var match = Text(group, _text.Get(_draft.Builder.MatchMode == RelicSequenceUiMatchMode.Appears
-                ? "query.relic.polarity.include" : "query.relic.polarity.exclude"), 248, 0, 104, 16, true);
+            var match = Text(group, _text.Get("query.relic.polarity.include"), 248, 0, 104, 16, true);
             match.Name = "RelicBuilderPolarity";
             match.Size = new(104, 40);
             match.VerticalAlignment = VerticalAlignment.Center;
@@ -291,7 +325,7 @@ internal sealed partial class RelicSequenceSearchEditor : Control
         float width, Action<int> changed)
     {
         var control = new OptionButton { FitToLongestItem = false, ClipText = true };
-        using var donor = _p.CompactButton("", 40, 16);
+        using var donor = _p.CompactButton("", 40, 16, inset: true);
         foreach (string state in new[] { "normal", "hover", "pressed", "disabled", "focus" })
             control.AddThemeStyleboxOverride(state, donor.GetThemeStylebox(state));
         control.AddThemeColorOverride("font_color", _p.Color(_p.Text));
@@ -326,19 +360,15 @@ internal sealed partial class RelicSequenceSearchEditor : Control
             !_draft.Catalog.TryResolveLane(relic, out RelicSequenceKind lane) ||
             lane is not (RelicSequenceKind.Common or RelicSequenceKind.Uncommon or RelicSequenceKind.Rare or RelicSequenceKind.Shop)) return;
         _draft.Conditions.Add(new RelicSequenceUiCondition(Guid.NewGuid(), lane,
-            _draft.Builder.RangeMode, _draft.Builder.RangeValue, relic, _draft.Builder.MatchMode));
+            Professional ? _draft.Builder.RangeMode : SearchSequenceRangeMode.FirstN,
+            _draft.Builder.RangeValue, relic,
+            Professional ? _draft.Builder.MatchMode : RelicSequenceUiMatchMode.Appears));
         Render();
     }
 
     private void RemoveCondition(Guid id)
     {
         if (_draft.Conditions.RemoveAll(condition => condition.Id == id) > 0) Render();
-    }
-
-    private void ToggleAdvanced()
-    {
-        _draft.Builder.Advanced = !_draft.Builder.Advanced;
-        Render();
     }
 
     private void SetRangeValue(int value)
@@ -378,10 +408,10 @@ internal sealed partial class RelicSequenceSearchEditor : Control
     });
 
     private Button Button(Control parent, string title, float x, float y, float width, Action action,
-        bool selected, float height = 40)
+        bool selected, float height = 40, bool inset = true)
     {
         var button = _p.CompactButton(title, height, height < 32 ? 16 : 18);
-        _p.SetModeActive(button, selected);
+        _p.SetModeActive(button, selected, inset: inset);
         button.Position = new(x, y);
         button.Size = new(width, height);
         button.CustomMinimumSize = new(0, height);

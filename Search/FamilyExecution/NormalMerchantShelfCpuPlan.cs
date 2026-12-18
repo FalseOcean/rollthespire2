@@ -8,6 +8,7 @@ internal sealed class NormalMerchantShelfCpuPlan
     private sealed record Row(int First, int Last, uint Target);
     private sealed record TailGate(int Fork, int Length, int[] Positions, int[] Deadlines);
     private static readonly ulong ShopsHash = Beta111Profile.Instance.DeriveNamedStreamSeed(0, "shops");
+    private readonly ulong _personalShopsHash;
     private readonly uint[] _entries;
     private readonly Lane[] _lanes;
     private readonly Row[] _rows;
@@ -18,10 +19,11 @@ internal sealed class NormalMerchantShelfCpuPlan
     private readonly double _gateWork, _replayReach;
 
     private NormalMerchantShelfCpuPlan(uint[] entries, Lane[] lanes, Row[] rows, TailGate[] gates,
-        int shopStock, int shopCalls, bool coversAll)
+        int shopStock, int shopCalls, bool coversAll, int playerSlot)
     {
         _entries = entries; _lanes = lanes; _rows = rows; _gates = gates;
         _shopStock = shopStock; _shopCalls = shopCalls; CoversAll = coversAll;
+        _personalShopsHash = unchecked(ShopsHash + (ulong)playerSlot);
         Visits = rows.Max(row => row.Last);
         double reach = 1;
         foreach (var gate in gates)
@@ -47,7 +49,7 @@ internal sealed class NormalMerchantShelfCpuPlan
             measuredWorkerScale: (ratio, $"WorkerScale=ShelfPartitionEstimate;Partitions={partitions};Above16Capped"));
     }
 
-    internal static NormalMerchantShelfCpuPlan? Prepare(uint[] meta, uint[] data)
+    internal static NormalMerchantShelfCpuPlan? Prepare(uint[] meta, uint[] data, int playerSlot = 0)
     {
         var lanes = new Lane[3];
         for (int i = 0; i < lanes.Length; i++)
@@ -73,6 +75,7 @@ internal sealed class NormalMerchantShelfCpuPlan
         for (int i = 0; i < gates.Length; i++)
         {
             int fork = (int)meta[cursor++], length = (int)meta[cursor++], count = (int)meta[cursor++];
+            cursor++; // GPU membership mask before the individual targets.
             var positions = new int[count]; var deadlines = new int[count];
             for (int j = 0; j < count; j++)
             {
@@ -81,7 +84,7 @@ internal sealed class NormalMerchantShelfCpuPlan
             gates[i] = new(fork, length, positions, deadlines);
         }
         return new(data.AsSpan(0, (int)meta[5]).ToArray(), lanes, rows.ToArray(), gates,
-            (int)meta[2], (int)meta[7], rows.Count == meta[1]);
+            (int)meta[2], (int)meta[7], rows.Count == meta[1], playerSlot);
     }
 
     internal bool Matches(ulong root)
@@ -89,7 +92,7 @@ internal sealed class NormalMerchantShelfCpuPlan
         var parent = new Beta110FastRng(unchecked(root + RelicCpuPlan.UpFrontHash));
         foreach (var gate in _gates)
             if (!PassesRawTail(parent, gate)) return false;
-        var shops = new Beta110FastRng(unchecked(root + ShopsHash));
+        var shops = new Beta110FastRng(unchecked(root + _personalShopsHash));
         Span<Beta110FastRng> shuffles = stackalloc Beta110FastRng[3];
         Span<int> remaining = stackalloc int[3];
         // Fork indices include shared and empty allocated buckets and may

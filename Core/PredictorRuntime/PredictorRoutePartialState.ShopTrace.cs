@@ -25,12 +25,12 @@ internal sealed partial class PredictorRun
             {
                 var reads = offer.Kind == PredictorShopEntryKind.CardRemoval ?
                     ShopLatest("relics.orderedInventory") : ShopLatest("rng.Shops.state", "relics.orderedInventory");
-                if (offer.Kind is PredictorShopEntryKind.CharacterCard or PredictorShopEntryKind.ColorlessCard or PredictorShopEntryKind.Relic)
+                if (run.RouteShopOfferDomains(offer.Slot).HasFlag(PredictorCombatDomain.RewardsRng))
                     reads = reads.AddRange(ShopLatest("rng.Rewards.state"));
                 if (offer.Kind == PredictorShopEntryKind.CharacterCard)
                     reads = reads.AddRange(ShopLatest("odds.cardRarity"));
                 if (offer.Kind == PredictorShopEntryKind.Relic)
-                    reads = reads.AddRange(ShopLatest("bags.personal", "bags.shared"));
+                    reads = reads.AddRange(ShopLatest("bags.personal"));
                 if (offer.Kind == PredictorShopEntryKind.CardRemoval)
                 {
                     reads = reads.Add(Facts.RecordResult("result.shop.removalPriceInput.used", node,
@@ -146,12 +146,17 @@ internal sealed partial class PredictorRun
                 Read("slot." + offer.Slot + ".stockRevision", value.StockRevision, sourceReads: stock);
                 Read("slot." + offer.Slot + ".stocked", value.Stocked, sourceReads: stock);
                 var baseCost = Read("slot." + offer.Slot + ".baseCost", value.BaseCost, sourceReads: stock);
-                var membership = Read("relics.shopDiscounts.membershipCard", PredictorSettlementEffects.Has(run.Working, "MEMBERSHIP_CARD"),
-                    _owner.Domain(PredictorCombatDomain.Relics), _owner.ShopLatest("relics.orderedInventory"));
-                var courier = Read("relics.shopDiscounts.courier", PredictorSettlementEffects.Has(run.Working, "THE_COURIER"),
-                    _owner.Domain(PredictorCombatDomain.Relics), _owner.ShopLatest("relics.orderedInventory"));
+                var membership = Discount("membershipCard", "MEMBERSHIP_CARD");
+                var courier = Discount("courier", "THE_COURIER");
                 _costReads[offer.Slot] = Read("slot." + offer.Slot + ".cost", value.Cost,
                     sourceReads: [baseCost, membership, courier]);
+
+                // Match RouteShopOfferCauses. A pending relic counter can mask
+                // orderedInventory without changing either ShopCost predicate.
+                PredictorKnowledgeFactId Discount(string field, string entry) =>
+                    Read("relics.shopDiscounts." + field, PredictorSettlementEffects.Has(run.Working, entry),
+                        RouteRelicMembershipCauses(run, _owner._dependencies, entry), _owner.ShopLatest("relics.orderedInventory"),
+                        derivation: $"ShopCost checks active {entry} membership. RouteRelicMembershipCauses retains every pending change to that membership.");
             }
 
             internal void ReadAffordability(PredictorRun run, PredictorShopOfferKnowledge offer)
@@ -190,8 +195,9 @@ internal sealed partial class PredictorRun
 
             internal void ReadRemovalQuote(PredictorRun run)
             {
-                var causes = _owner.Domain(PredictorCombatDomain.Relics);
-                Read("removal.quotedCost", run._shopRemovalQuotedCost, causes);
+                // ChooseShopRemovalCard charges the accepted quote stored when
+                // the picker opened (zero for Parasol), with no new price roll.
+                Read("removal.quotedCost", run._shopRemovalQuotedCost);
                 ReadGold(run);
             }
 

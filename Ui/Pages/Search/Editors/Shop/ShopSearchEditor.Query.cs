@@ -23,11 +23,14 @@ internal sealed partial class ShopSearchEditor
     {
         MerchantRelicConditions = _draft.OrdinaryShelf.Select(key => new MerchantRelicCondition(1, _draft.OrdinaryShopCount, key))
             .Concat(_draft.OtherShopWindows).ToArray(),
+        MerchantPotionConditions = _draft.SavedPotions.ToArray(),
         MerchantColorlessSequenceConditions = BuildCardConditions(),
         RelicShopSequenceConditions = BuildRelicConditions()
     };
     internal void ImportQuery(SearchQuery q)
     {
+        _draft.SavedPotions.Clear();
+        _draft.SavedPotions.AddRange(q.MerchantPotionConditions ?? []);
         _draft.OrdinaryShelf.Clear();
         _draft.OtherShopWindows.Clear();
         _draft.OrdinaryShopCount = q.MerchantRelicConditions

@@ -43,7 +43,12 @@ public static class TreasureRelicPredictor
         ArgumentNullException.ThrowIfNull(initialSequences);
         var result = Replay(profile, rootHash, initialSequences, [], InitialTreasureRelicPreviewResult.PreviewCount,
             "treasure-relic.initial-order-nine-singleplayer-before-floor41-reference");
-        return new(result.ProfileId, result.Status, result.Entries, result.Precision, result.Authority,
+        // The preview represents an ordered prefix. Never show an uncertain
+        // identity as an empty chest (the legacy view uses null for suppression).
+        var prefix = result.Entries.TakeWhile(entry => entry.Source != TreasureRelicSource.Unresolved).ToArray();
+        var status = prefix.Length == 0 && result.Status == SeedDomainEvaluationStatus.Evaluated
+            ? SeedDomainEvaluationStatus.Unknown : result.Status;
+        return new(result.ProfileId, status, prefix, result.Precision, result.Authority,
             result.Completeness, result.IssueCode, result.RngCallCount, result.EvidenceCode);
     }
 
@@ -62,7 +67,8 @@ public static class TreasureRelicPredictor
         if (initialSequences.Status != SeedDomainEvaluationStatus.Evaluated)
             return Unavailable(profile.ProfileId, "TreasureRelicInitialSequencesUnavailable");
 
-        var bags = new List<ModelKey>[Kinds.Length];
+        var bags = new List<RelicSequenceEntryResult>[Kinds.Length];
+        HashSet<RelicSequenceEntryResult>? uncertain = null;
         bool exact = true;
         for (int index = 0; index < Kinds.Length; index++)
         {
@@ -82,17 +88,35 @@ public static class TreasureRelicPredictor
                 lane.FullEntries.All(entry => entry.Precision == PredictionPrecision.Exact) &&
                 lane.Completeness == SnapshotCompleteness.Complete &&
                 SourceAuthorityRules.SupportsExactIdentity(lane.Authority);
-            bool CandyNeedsCheck(ModelKey key) => key == StandardOpeningRelicEligibility.LastingCandy &&
-                !acquiredOpeningRelics.Contains(key);
-            if (!initialSequences.EarlyLastingCandyEligible.HasValue && lane.FullEntries.Any(e => CandyNeedsCheck(e.RelicKey)))
-                return Unavailable(profile.ProfileId, "TreasureRelicLastingCandyEligibilityUnavailable");
-            // Native Remove removes every matching identity. IsAllowed removes
-            // Massive Scroll in solo play and Lasting Candy for first-run Ironclad.
-            bags[index] = lane.FullEntries.Select(entry => entry.RelicKey)
-                .Where(key => !acquiredOpeningRelics.Contains(key) && key.Entry != "MASSIVE_SCROLL" &&
-                    (initialSequences.EarlyLastingCandyEligible != false || !CandyNeedsCheck(key))).ToList();
+            bags[index] = [];
+            foreach (var entry in lane.FullEntries)
+            {
+                // SharedRelicGrabBag.Remove removes every copy of the identity.
+                if (acquiredOpeningRelics.Contains(entry.RelicKey)) continue;
+                bool? eligible = StandardOpeningRelicEligibility.AllowsEarly(entry.RelicKey, 1,
+                    initialSequences.EarlyLastingCandyEligible, entry.UnmodeledRunEligibility);
+                if (eligible == false) continue;
+                if (eligible is null) (uncertain ??= []).Add(entry);
+                bags[index].Add(entry);
+            }
         }
 
+        // No refresh in solo. Including more eligible entries can only delay
+        // exhaustion of this lane and reduce the number of pulls in higher lanes.
+        // Equality of both physical positions proves the same draw for every subset.
+        int[] possible = new int[Kinds.Length], certain = uncertain is null ? [] : new int[Kinds.Length];
+        (int Lane, int Position) Draw(int lane, int[] cursors, bool requireCertain)
+        {
+            for (; lane < bags.Length; lane++)
+                while (cursors[lane] < bags[lane].Count)
+                {
+                    int at = cursors[lane]++;
+                    if (!requireCertain || !uncertain!.Contains(bags[lane][at])) return (lane, at);
+                }
+            return (bags.Length, -1);
+        }
+
+        string issue = string.Empty;
         PredictionPrecision precision = exact ? PredictionPrecision.Exact : PredictionPrecision.Partial;
         var rng = new Xoshiro256StarStar(profile.DeriveNamedStreamSeed(rootHash, TreasureRelicPredictionResult.RngStream));
         int awardCalls = RuntimeProfilePolicies.SingleplayerTreasureAwardShuffleCalls(initialSequences.RngSemantics);
@@ -108,25 +132,36 @@ public static class TreasureRelicPredictor
             }
             float roll = rng.NextFloat();
             int rolledLane = roll < .5f ? 0 : roll < .83f ? 1 : 2;
-            int actualLane = rolledLane;
-            while (actualLane < bags.Length && bags[actualLane].Count == 0) actualLane++;
-            // Every generated reward in this reference is claimed, including Circlet.
+            var (actualLane, at) = Draw(rolledLane, possible, false);
+            // Allocation calls depend on the claimed encounter, not its identity.
             rng.Advance(awardCalls);
+            if (uncertain is not null && (actualLane, at) != Draw(rolledLane, certain, true))
+            {
+                issue = "TreasureRelicDropEligibilityUnavailable";
+                output[position] = new(position + 1, null, Kinds[rolledLane].ToString(), string.Empty,
+                    TreasureRelicSource.Unresolved, PredictionPrecision.Unknown, "treasure-relic.eligibility-unknown");
+                continue;
+            }
             if (actualLane == bags.Length)
             {
                 output[position] = new(position + 1, new ModelKey("RELIC", "CIRCLET"), Kinds[rolledLane].ToString(),
                     "None", TreasureRelicSource.ExhaustedBagCirclet, precision, "treasure-relic.exhausted-bag-circlet");
                 continue;
             }
-            ModelKey relic = bags[actualLane][0];
-            bags[actualLane].RemoveAt(0);
+            ModelKey relic = bags[actualLane][at].RelicKey;
             output[position] = new(position + 1, relic, Kinds[rolledLane].ToString(), Kinds[actualLane].ToString(),
                 TreasureRelicSource.SharedBag, precision, "treasure-relic.shared-bag.front");
+        }
+        if (issue.Length > 0)
+        {
+            exact = false;
+            precision = output.All(e => e.Precision == PredictionPrecision.Unknown)
+                ? PredictionPrecision.Unknown : PredictionPrecision.Partial;
         }
         return new(profile.ProfileId, SeedDomainEvaluationStatus.Evaluated, Array.AsReadOnly(output), precision,
             exact ? initialSequences.Authority : SourceAuthority.Incomplete,
             exact ? SnapshotCompleteness.Complete : SnapshotCompleteness.Partial,
-            string.Empty, rng.CallCount, evidenceCode);
+            issue, rng.CallCount, evidenceCode);
     }
 
     private static TreasureRelicPredictionResult Unavailable(RuntimeProfileId profileId, string issue, bool unsupported = false) =>

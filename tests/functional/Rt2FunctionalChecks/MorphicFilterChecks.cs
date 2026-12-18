@@ -42,6 +42,11 @@ internal static partial class MorphicFilterChecks
         var request = Request(query);
         var plan = new EventResultFamilyPlan(request.Model);
         Check(plan.GpuSupported, "Closed E GPU admitted");
+        Check(EventResultWorkEstimate.Gpu(plan, new(false, true, 65536))?.Evidence
+                .Contains("E.DenseDrawTiles.", StringComparison.Ordinal) == true &&
+            EventResultWorkEstimate.Gpu(plan, new(true, false, 1024))?.Evidence
+                .Contains("E.PrefixIntervalDenseCompact.", StringComparison.Ordinal) == true,
+            "Legacy transform interval uses the same dense suffix and compact lookup cost split");
         var roundtrip = JsonSerializer.Deserialize<SearchQuery>(JsonSerializer.Serialize(query, json), json)!;
         Check(Request(roundtrip).SnapshotFingerprint == request.SnapshotFingerprint, "Query/scenario replay fingerprint");
         var changed = condition with { MorphicGroveScenario = new(context.Authority, premises with { EventOccurrenceBasis = "Different authored premise" }, targets) };
@@ -70,8 +75,32 @@ internal static partial class MorphicFilterChecks
         double one = 1d / targets[0].OrderedSourceCandidates!.Count;
         Check(Math.Abs(plan.Survival.SurvivalProbability!.Value - (1 - (1 - one) * (1 - one))) < 1e-12, "Modeled two-draw survival");
         var modern = RolltheSpire2.Tests.FastSearch.Beta110FastSearchFixtureAuthority.CreateBeta111(
-            context.CharacterKey, 10, 0, 1, "0.113.1");
+            context.CharacterKey, 10, 0, 1, "0.113.1")
+            .WithEffectAuthority(context.Authority.EffectAuthority!);
         var modernContext = context with { Authority = modern, Detection = new("0.113.1", "0.113.1", "beta", "grove-price", true, "") };
+        // These two events advance their local stream before replacing cards.
+        // A packed interval must not turn either predicate into a first draw.
+        foreach (var (kind, prefix) in new[]
+        {
+            (EventResultConditionKind.WhisperingHollowInitialBasicTransform, 1u),
+            (EventResultConditionKind.TrialNondescriptInitialBasicsContains, 2u)
+        })
+        {
+            var entry = EventResultTransformSemantics.ForAggregate(kind, new(modern, premises, targets)) with
+            { TargetKey = condition.TargetKey };
+            var requestWithPrefix = SearchCompiler.Compile(query with { EventResultConditions = [entry] }, modernContext);
+            var prefixed = new EventResultFamilyPlan(SearchPreparationCompiler.Compile(requestWithPrefix, options).Plan!.Model);
+            Check(prefixed.UsesTransformIntervals && prefixed.TransformIntervalPrefix == prefix &&
+                EventResultGpuPacking.CompileFirstDraw(prefixed) is null, "Preserve the leading draw for " + kind);
+            int matches = 0;
+            for (ulong root = 0; root < 1024; root++)
+            {
+                bool hit = prefixed.Matches(root);
+                if (hit) matches++;
+                Check(hit == prefixed.Reference(root), "Event stream prefix for " + kind);
+            }
+            Check(matches is > 0 and < 1024, "Discriminating transform interval for " + kind);
+        }
         foreach (bool pair in new[] { false, true })
         {
             var filter = condition with { MorphicGroveScenario = new(modern, premises, targets),
@@ -85,6 +114,50 @@ internal static partial class MorphicFilterChecks
                 gpuPlan.TransformIntervalSecondDrawReach == expectedReach, "Two-draw CPU price is independent of GPU preparation");
             var quote = EventResultWorkEstimate.Cpu(cpuPlan, 1, new(false, false, 65536));
             Check(quote?.NanosecondsPerInput == 30 + 8 * expectedReach, "Only reachable second Grove draws are charged");
+            if (pair)
+            {
+                // Compete on the same dense input before either family compacts it.
+                var sixRare = new TransformationAggregateCondition(TransformationOpening.None, TransformationPickupOrder.Any,
+                    false, false, false, TransformationAggregatePredicate.RareCountAtLeast, 6, [])
+                {
+                    AncientSource = TransformationAncientSource.PandorasBox, AncientAct = 2, PandoraAutomaticCount = 6,
+                    ResultRequirements = [new(["A.PANDORAS_BOX"], TransformationAggregatePredicate.RareCountAtLeast, 6, [])]
+                };
+                var mixed = model with { Evaluation = model.Evaluation with { TransformationAggregate = sixRare.Normalize() } };
+                var preferences = FilterExecutionPreferences.From(options);
+                EventResultFamily.TryCreate(mixed, preferences, out var grove);
+                TransformationAggregateFamily.TryCreate(mixed, preferences, out var transform);
+                Check(grove is { UsesGpu: true } && transform is { UsesGpu: true } &&
+                    TransformationAncientNumericalPlan.TryCreate(mixed)?.CompileRequiredDrawPrefix() is { UsesMask: true },
+                    "Both Grove intervals and scattered rare ranks are available");
+                var ahead = EventResultFamily.TryPrecheckTransform(grove!, transform!);
+                Check(ahead?.PrecheckedDraws is { UsesMask: true } && ahead.Coverage.SequenceEqual(grove!.Coverage) &&
+                    !ahead.Coverage.Contains(TransformationAggregateFamily.Id),
+                    "Grove may reject insufficient rare draws but never discharges the complete transformation");
+                Check(EventResultFamily.TryPrecheckTransform(grove!, transform! with { InputIdentity = "different" }) is null &&
+                    EventResultFamily.TryPrecheckTransform(grove! with { PlayersCount = 2 }, transform!) is null &&
+                    EventResultFamily.TryPrecheckTransform(grove!, transform! with { TransformPrefixSource = null }) is null,
+                    "The independent count test requires the same solo root and the actual next draw prefix");
+                var exactTransform = TransformationAncientNumericalPlan.TryCreate(mixed)!;
+                int accepted = 0, rejected = 0;
+                for (ulong ordinal = 0; ordinal < 32768; ordinal++)
+                {
+                    ulong root = new CpuDenseSeedRoots(ordinal).Hash();
+                    bool keeps = ahead!.PrecheckedDraws!.MayMatch(root);
+                    bool match = exactTransform.Matches(root);
+                    Check(!match || keeps, "Event-side count gate rejected a full transformation");
+                    if (match) accepted++;
+                    if (!keeps) rejected++;
+                }
+                Check(accepted > 0 && rejected > 0, "Count gate exercises both outcomes");
+                Check(FamilyPlanner.PlanSimple([transform!, grove!]).OrderedFamilies[0] == grove,
+                    "Two identical Grove targets precede a six-rare Pandora mask with adaptive batches");
+                var fixedWindow = preferences with { GpuRootBatchSize = PrivateOrdinalBuffer.Capacity };
+                EventResultFamily.TryCreate(mixed, fixedWindow, out var fixedGrove);
+                TransformationAggregateFamily.TryCreate(mixed, fixedWindow, out var fixedTransform);
+                Check(FamilyPlanner.PlanSimple([fixedTransform!, fixedGrove!]).OrderedFamilies[0] == fixedGrove,
+                    "Fixed base windows use dense suffix tiles for the same two-card Grove gate");
+            }
         }
         Console.WriteLine($"MORPHIC_E_PARITY roots={options.ScanCount};accepted={expected.Count};falseNegative=0;referenceMs={watch.Elapsed.TotalMilliseconds:F2}");
 

@@ -133,8 +133,8 @@ internal static class HextechRuneRerollCapture
                 rarity = Convert.ToInt32(nativeRarity);
                 panel = panel.Select(option => option with { Rarity = rarity }).ToImmutableArray();
                 seen = ((IEnumerable)FindField(closure, "seenEnemyHexes")!).Cast<object>().Select(EnemyOption).Select(option => option.Key).ToImmutableHashSet();
-                var pool = ((IEnumerable)Invoke(Mod("HextechMonsterHexRoller"), "GetConfiguredRarityPool", nativeRarity,
-                    Read(modifier, "DisabledMonsterHexIdsForPool"))!).Cast<object>().Select(EnemyOption)
+                var pool = ReadEnemyPool(Mod("HextechMonsterHexRoller"), nativeRarity,
+                    Read(modifier, "DisabledMonsterHexIdsForPool"), run).Cast<object>().Select(EnemyOption)
                     .Select(option => new HextechRuneRerollPoolCandidate(option, 1, false)).ToImmutableArray();
                 pools.Add(new(rarity, pool));
             }
@@ -226,6 +226,19 @@ internal static class HextechRuneRerollCapture
         return snapshot with { Fingerprint = fingerprint };
     }
 
+    internal static IEnumerable ReadEnemyPool(Type roller, object rarity, object? disabled, RunState run)
+    {
+        // 0.10.6 checks external enemy hex availability in the current run.
+        // Older versions also have a three-argument overload taking a network
+        // flag. Do not call that override with the run or guess the flag.
+        const string name = "GetConfiguredRarityPool";
+        var current = roller.GetMethod(name, Members, null,
+            [rarity.GetType(), typeof(IReadOnlySet<string>), typeof(IRunState)], null);
+        return (IEnumerable)(current != null
+            ? current.Invoke(null, [rarity, disabled, run])!
+            : Invoke(roller, name, rarity, disabled)!);
+    }
+
     internal static (List<RelicModel> Eligible, Type[] Unverified) ReadSelectableRunes(Type builder, Type catalog,
         object rarity, RunState run, Player player)
     {
@@ -310,7 +323,8 @@ internal static class HextechRuneRerollCapture
             (type.GetField(name, Members) ?? throw new MissingMemberException(type.FullName, name)).GetValue(instance);
     }
     private static MethodInfo Method(Type type, string name, int count) => type.GetMethods(Members)
-        .Single(m => m.Name == name && m.GetParameters().Length == count);
+        .SingleOrDefault(m => m.Name == name && m.GetParameters().Length == count)
+        ?? throw new MissingMethodException(type.FullName, name + "/" + count);
     private static object? Invoke(Type type, string name, params object?[] args) => Method(type, name, args.Length).Invoke(null, args);
     private static object? InvokeInstance(Type type, string name, object instance) => Method(type, name, 0).Invoke(instance, null);
 }

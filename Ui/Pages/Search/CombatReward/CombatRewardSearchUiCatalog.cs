@@ -1,7 +1,9 @@
+using RolltheSpire2.Core.Rewards;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Ui.Controls.Pickers;
+using RolltheSpire2.Search.Semantics;
 
 namespace RolltheSpire2.Ui.Pages.Search.CombatReward;
 
@@ -21,10 +23,10 @@ internal sealed partial record CombatRewardSearchUiCatalog(
     public bool CardSupportModelAvailable { get; init; }
     public bool CardSupportProofAvailable { get; init; }
 
-    public CardPickerContext CreateCardPickerContext(string sourceId) => new(
-        CardCandidates,
+    public CardPickerContext CreateCardPickerContext(string sourceId, IReadOnlyList<ModelKey>? candidates = null) => new(
+        candidates ?? CardCandidates,
         CardPickerMetadata,
-        AllowCharacterFilter: false,
+        AllowCharacterFilter: true,
         SourceId: sourceId);
 
     public static CombatRewardSearchUiCatalog Empty(
@@ -43,54 +45,28 @@ internal sealed partial record CombatRewardSearchUiCatalog(
         RuntimeProfileId profileId,
         NeowEffectAuthoritySnapshot? authority,
         bool includeMultiplayerOnly = false,
-        ModelKey? characterKey = null)
+        ModelKey? characterKey = null,
+        CustomRunSearchConfig? config = null)
     {
         if (authority is null)
         {
             return Empty(profileId, "combat-reward-ui-effect-authority-missing");
         }
 
-        ModelKey[] cards = (authority.CharacterRewardPool ?? Array.Empty<NeowEffectCardSnapshot>())
-            .Where(card => includeMultiplayerOnly || !card.IsMultiplayerOnly)
-            .Where(card => card.EligibleForPostCombatRewardByPoolMembership)
-            .Where(card => card.IsUnlockedInCapturedPool)
-            .Where(card => card.Rarity is EffectCardRarity.Common or EffectCardRarity.Uncommon or EffectCardRarity.Rare)
-            .OrderBy(card => card.PoolOrder)
-            .Select(card => card.CardKey)
-            .Where(key => key.IsValid)
-            .Distinct(ModelKeyComparer.Instance)
-            .ToArray();
+        var picker = CardPickerMetadataCapture.Rewards(authority, characterKey, includeMultiplayerOnly, config);
+        ModelKey[] cards = picker.Metadata.Keys.ToArray();
 
-        ModelKey[] potions = (authority.PotionPool ?? Array.Empty<NeowEffectPotionSnapshot>())
-            .Where(potion => includeMultiplayerOnly || !potion.IsMultiplayerOnly)
-            .Where(potion => potion.Rarity is EffectPotionRarity.Common or EffectPotionRarity.Uncommon or EffectPotionRarity.Rare)
-            .OrderBy(potion => potion.PoolOrder)
-            .Select(potion => potion.PotionKey)
-            .Where(key => key.IsValid)
-            .Distinct(ModelKeyComparer.Instance)
-            .ToArray();
+        var potionCategories = CombatRewardPoolRules.Potions(authority.PotionPool ?? [], includeMultiplayerOnly)
+            .Where(potion => potion.PotionKey.IsValid && potion.PotionKey.Category == BaseGameModelKeys.Categories.Potion)
+            .DistinctBy(potion => potion.PotionKey)
+            .ToDictionary(potion => potion.PotionKey, potion => PotionCategory(potion.Rarity));
+        ModelKey[] potions = potionCategories.Keys.ToArray();
+        var cardCategories = picker.Metadata.ToDictionary(pair => pair.Key, pair => CardCategory(pair.Value.Rarity));
 
-        Dictionary<ModelKey, RelicPickerCategory> cardCategories =
-            (authority.CharacterRewardPool ?? Array.Empty<NeowEffectCardSnapshot>())
-            .Where(card => cards.Contains(card.CardKey, ModelKeyComparer.Instance))
-            .GroupBy(card => card.CardKey, ModelKeyComparer.Instance)
-            .ToDictionary(
-                group => group.Key,
-                group => CardCategory(group.First().Rarity),
-                ModelKeyComparer.Instance);
-
-        Dictionary<ModelKey, RelicPickerCategory> potionCategories =
-            (authority.PotionPool ?? Array.Empty<NeowEffectPotionSnapshot>())
-            .Where(potion => potions.Contains(potion.PotionKey, ModelKeyComparer.Instance))
-            .GroupBy(potion => potion.PotionKey, ModelKeyComparer.Instance)
-            .ToDictionary(
-                group => group.Key,
-                group => PotionCategory(group.First().Rarity),
-                ModelKeyComparer.Instance);
-
-        bool cardAvailable = authority.CharacterRewardPool is not null && cards.Length > 0;
-        bool potionAvailable = authority.PotionPool is not null && potions.Length > 0;
-        string precision = authority.CharacterRewardPoolExact && authority.PotionPoolExact
+        bool cardAvailable = cards.Length > 0;
+        bool standardCards = config?.Modifiers.Length is not > 0;
+        bool potionAvailable = potions.Length > 0;
+        string precision = standardCards && !authority.RewardCardOptionsUnobserved && authority.CharacterRewardPoolExact && authority.PotionPoolExact
             ? "exact"
             : "partial";
 
@@ -104,27 +80,14 @@ internal sealed partial record CombatRewardSearchUiCatalog(
             potionAvailable,
             $"combat-reward-ui-runtime-catalog:{precision}")
         {
-            CardSupportModelAvailable = cardAvailable && RuntimeProfilePolicies.UsesBeta110SharedAlgorithms(profileId),
+            CardSupportModelAvailable = standardCards && !authority.RewardCardOptionsUnobserved && cardAvailable && RuntimeProfilePolicies.UsesBeta110SharedAlgorithms(profileId),
             // HasExactCharacterRewardPool also admits best-effort Mod models. The
             // raw capture flags, not that admission property, authorize exclusions.
-            CardSupportProofAvailable = authority.HasCapturedIdentityFoundation &&
+            CardSupportProofAvailable = standardCards && !authority.RewardCardOptionsUnobserved && authority.HasCapturedIdentityFoundation &&
                 authority.CharacterRewardPoolExact && authority.CharacterRewardHooksNoOpExact &&
                 RuntimeProfilePolicies.UsesBeta110SharedAlgorithms(profileId),
-            MultiplayerOnlyCards = (authority.CharacterRewardPool ?? Array.Empty<NeowEffectCardSnapshot>())
-                .Where(card => card.IsMultiplayerOnly && cards.Contains(card.CardKey, ModelKeyComparer.Instance))
-                .Select(card => card.CardKey)
-                .ToHashSet(ModelKeyComparer.Instance),
-            CardPickerMetadata = (authority.CharacterRewardPool ?? Array.Empty<NeowEffectCardSnapshot>())
-                .Where(card => cards.Contains(card.CardKey, ModelKeyComparer.Instance))
-                .GroupBy(card => card.CardKey, ModelKeyComparer.Instance)
-                .ToDictionary(
-                    group => group.Key,
-                    group => new CardPickerCandidateMetadata(
-                        group.Key,
-                        characterKey is { IsValid: true } character ? new[] { character } : Array.Empty<ModelKey>(),
-                        group.First().Rarity,
-                        group.First().CardType),
-                    ModelKeyComparer.Instance)
+            MultiplayerOnlyCards = picker.MultiplayerOnly,
+            CardPickerMetadata = picker.Metadata
         };
     }
 

@@ -103,6 +103,14 @@ public sealed class FilterRuntimeServices : IAsyncDisposable
         _cpuWorkers?.Wait(token);
         ObserveCpuEntry();
     }
+    // A map upload already owns one worker. An optional second partition
+    // must never wait for a permit while holding the first one.
+    internal bool TryEnterAdditionalCpu()
+    {
+        if (PlayingBudget || _cpuWorkers is null || !_cpuWorkers.Wait(0)) return false;
+        ObserveCpuEntry();
+        return true;
+    }
     internal async ValueTask EnterCpuAsync(CancellationToken token)
     {
         if (_cpuWorkers is not null) await _cpuWorkers.WaitAsync(token).ConfigureAwait(false);
@@ -217,10 +225,10 @@ internal sealed class FamilyGpuExecutionOwner : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(createDevice);
         _createDevice = createDevice;
         _initialization = initialization;
-        var previousState = initialization?.Capture().State ?? FamilyGpuInitializationState.Unverified;
-        try { _initializationAttempt = initialization?.BeginCreation(explicitRetry) ?? 0; }
+        FamilyGpuInitializationSnapshot? environment = null;
+        try { _initializationAttempt = initialization?.BeginCreation(explicitRetry, out environment) ?? 0; }
         catch { _queue.Dispose(); throw; }
-        var environment = initialization?.Capture();
+        var previousState = environment?.State ?? FamilyGpuInitializationState.Unverified;
         _initializationEnvironment = environment?.EnvironmentKey ?? "UntrackedOwner";
         _numericEnvironment = environment?.NumericEnvironmentKey ?? "UntrackedOwner";
         RuntimeLog.TryBackgroundInfo($"searchStartup=true;phase=GpuOwnerRequested;processId={System.Environment.ProcessId};lifetime={(explicitRetry ? "InitializationProbe" : "PerSearch")}");
@@ -308,6 +316,7 @@ internal sealed class FamilyGpuExecutionOwner : IAsyncDisposable
     private void ThreadMain()
     {
         RenderingDevice? device = null;
+        FamilyGpuComputeUtility.ShaderReuse? modules = null;
         OwnerThreadId = Thread.CurrentThread.ManagedThreadId;
         RuntimeLog.TryBackgroundInfo(
             $"familyGpuOwnerStarted=true;ownerThreadId={OwnerThreadId};queueCapacity={QueueCapacity};" +
@@ -331,7 +340,7 @@ internal sealed class FamilyGpuExecutionOwner : IAsyncDisposable
             try
             {
                 LogDeviceFacts(device);
-                FamilyDeviceProfileFoundation.ObserveFamilyComputeAvailable(device.GetDeviceName()?.Trim() ?? string.Empty);
+                FamilyDeviceProfileFoundation.ObserveFamilyComputeAvailable(device.GetDeviceName()?.Trim() ?? string.Empty, _numericEnvironment);
             }
             catch (Exception diagnosticsFailure)
             { RuntimeLog.TryBackgroundWarning("familyGpuDeviceDiagnosticsFailed=true;failure=" + diagnosticsFailure); }
@@ -339,6 +348,10 @@ internal sealed class FamilyGpuExecutionOwner : IAsyncDisposable
             {
                 if (_numericKey is { } key) FamilyGpuNumerics.Invalidate(key);
             };
+            // Adaptive window changes retire their buffers before the next
+            // binding. The unchanged modules and pipelines belong to this owner.
+            modules = new FamilyGpuComputeUtility.ShaderReuse(device);
+            using var active = modules.Activate();
             foreach (IWorkItem item in _queue.GetConsumingEnumerable())
                 item.Execute(device, invalidateNumerics);
         }
@@ -356,6 +369,15 @@ internal sealed class FamilyGpuExecutionOwner : IAsyncDisposable
         }
         finally
         {
+            Exception? moduleFailure = null;
+            try { modules?.Dispose(); }
+            catch (Exception failure)
+            {
+                moduleFailure = failure;
+                Interlocked.Exchange(ref _faulted, 1);
+                RuntimeLog.TryBackgroundWarning($"familyGpuModuleReleaseFailed=true;ownerThreadId={OwnerThreadId};failure={Sanitize(failure.ToString())}");
+            }
+
             Exception? releaseFailure = null;
             if (device is not null)
             {
@@ -377,6 +399,9 @@ internal sealed class FamilyGpuExecutionOwner : IAsyncDisposable
             RuntimeLog.TryBackgroundInfo(
                 $"familyGpuOwnerStopped=true;ownerThreadId={OwnerThreadId};deviceCreated={device is not null};deviceReleased={device is not null && releaseFailure is null}");
             _initialization?.OwnerStopped();
+            if (moduleFailure is not null)
+                releaseFailure = releaseFailure is null ? moduleFailure :
+                    new AggregateException("FamilyGpuOwner.ResourceReleaseFailed", moduleFailure, releaseFailure);
             if (releaseFailure is null) _stopped.TrySetResult(true);
             else _stopped.TrySetException(releaseFailure);
         }

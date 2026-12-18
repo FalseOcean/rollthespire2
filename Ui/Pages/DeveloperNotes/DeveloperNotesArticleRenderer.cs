@@ -23,22 +23,26 @@ internal sealed partial class DeveloperNotesArticleRenderer : VBoxContainer
 
     internal void PlaceAcknowledgement(int blockIndex) => MoveChild(_acknowledgement, blockIndex);
 
-    internal void AppendBlock(DeveloperNotesBlock block)
+    internal Section? AppendBlock(DeveloperNotesBlock block, string chapterId)
     {
+        bool updateSubheading = chapterId is DeveloperNotesChapterIds.Release or DeveloperNotesChapterIds.Archive &&
+            block.ReleaseVersion is null && block.Type == DeveloperNotesBlockKinds.Heading;
         Control? control = null;
         try
         {
             control = block.Type switch
             {
-                DeveloperNotesBlockKinds.Heading => CreateHeading(block.Text!),
+                DeveloperNotesBlockKinds.Heading => CreateHeading(block.Text!, updateSubheading),
                 DeveloperNotesBlockKinds.Paragraph => CreateRichText(block.Text!, 20),
                 DeveloperNotesBlockKinds.BulletList => CreateBulletList(block.Items!),
                 DeveloperNotesBlockKinds.Callout => CreateCallout(block.Text!),
                 _ => CreateRichText(block.Text ?? string.Empty, 20)
             };
             AddChild(control);
-            if (block.Type == DeveloperNotesBlockKinds.Heading)
-                _sections.Add(new Section(block.Text ?? string.Empty, control));
+            if (block.Type != DeveloperNotesBlockKinds.Heading || updateSubheading) return null;
+            var section = new Section(block.Text!, control);
+            _sections.Add(section);
+            return section;
         }
         catch
         {
@@ -58,15 +62,15 @@ internal sealed partial class DeveloperNotesArticleRenderer : VBoxContainer
         }
     }
 
-    private Control CreateHeading(string text)
+    private Control CreateHeading(string text, bool subheading)
     {
         var margin = new MarginContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         try
         {
-            margin.AddThemeConstantOverride("margin_top", GetChildCount() == 1 ? 4 : 20);
-            var label = CreateRichText(text, 24);
+            margin.AddThemeConstantOverride("margin_top", GetChildCount() == 1 ? 4 : subheading ? 8 : 20);
+            var label = CreateRichText(text, subheading ? 22 : 24);
             margin.AddChild(label);
-            MainPanelTheme.SetColor(label, "default_color", WorkspacePalette.MainPanel.Selected);
+            if (!subheading) MainPanelTheme.SetColor(label, "default_color", WorkspacePalette.MainPanel.Selected);
             return margin;
         }
         catch { margin.Free(); throw; }

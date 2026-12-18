@@ -50,7 +50,10 @@ internal static class RecordDisplayEnvironment
 
     private static int? RuleGroup(GameVersionIdentity id)
     {
-        if (!Version.TryParse(id.ExactVersion, out var version) || version.Major != 0) return null;
+        var rules = RuntimeVersionCompatibility.Resolve(id.ExactVersion);
+        // A confirmed adaptation joins its rule source. Provisional execution alone does not establish an archive group.
+        string source = rules.IsAcceptedCompatible ? rules.ReferenceVersion : id.ExactVersion;
+        if (!Version.TryParse(source, out var version) || version.Major != 0) return null;
         return version.Minor switch
         {
             107 or 108 => 107,
@@ -99,10 +102,10 @@ internal static class RecordDisplayEnvironment
     {
         var changed = ChangedDomains(saved, current);
         if (changed.Count == 0) return string.Empty;
-        bool zh = language == "zh";
+        var labels = JsonUiTextProvider.CreateUi13(language);
         var text = JsonUiTextProvider.Create(language);
-        return (zh ? "内容变化 · " : "Content changed · ") + string.Join(zh ? "、" : ", ",
-            changed.Select(domain => text.Get("ui1.save_status.domain." + domain.ToLowerInvariant())));
+        return labels.Format("records.content_changed", string.Join(labels.Get("common.list_separator"),
+            changed.Select(domain => text.Get("ui1.save_status.domain." + domain.ToLowerInvariant()))));
     }
 
     internal static bool SameContentSchema(SearchEnvironmentSignature? saved, SearchEnvironmentSignature current) =>

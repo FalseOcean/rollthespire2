@@ -209,7 +209,8 @@ source edits and the full frozen Corpus, while excluding generated output and
 repository-only historical delivery/implementation evidence. It retains canonical
 internal development documents. Attached ZIP/7z audit evidence stays in the repository;
 unexpected archives outside those historical/generated exclusions remain errors.
-Both package kinds retain all embedded `Search/Selectivity/MapEvidence/*.gz` inputs
+Both package kinds retain the embedded `Search/Selectivity/MapEvidence/*.paired.br`
+tables and `*.hist.gz` inputs as well as the original `*.signatures.gz` research files
 with their hash records and source explanation. These records are provenance, not
 additional game-content permission or per-sample gameplay acceptance.
 

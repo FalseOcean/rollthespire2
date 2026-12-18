@@ -29,9 +29,7 @@ internal static class PersistentSearchUiChecks
         menu.Initialize(runtime);
         scene.AddChild(menu);
         menu.Open();
-        AccessTools.Field(typeof(WorkspaceShell), "_applyingPreparedPage").SetValue(menu, true);
-        ((Button)AccessTools.Field(typeof(WorkspaceShell), "_settings").GetValue(menu)!).EmitSignal(Button.SignalName.Pressed);
-        ((Button)menu.FindChild("SettingsCategory2", owned: false)).EmitSignal(BaseButton.SignalName.Pressed);
+        ((Button)menu.FindChild("OpenSearchSettings", owned: false)).ButtonPressed = true;
         var toggle = (CheckButton)menu.FindChild("SettingsPersistentSearch", owned: false);
         toggle.ButtonPressed = true;
         if (!store.Preferences.PersistentSearch) throw new Exception("Settings toggle did not enable persistent search");

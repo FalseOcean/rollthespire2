@@ -26,16 +26,16 @@ internal sealed partial class EncyclopediaCanvas
         _mentionedRelics.Clear();
         _readingId = definition.Id;
         ArticleDefinition? parent = Articles.FirstOrDefault(a => a.Id == definition.ParentId);
-        var back = Button(_main, parent is null ? T("‹  百科首页", "‹  Home") : "‹  " + ArticleName(parent), 0, 0, 270, 38,
+        var back = Button(_main, parent is null ? _labels.Get("encyclopedia.home") : "‹  " + ArticleName(parent), 0, 0, 270, 38,
             () => { if (parent is not null) ShowArticle(parent.Id); else { _articleId = null; Render(); } });
         back.Alignment = HorizontalAlignment.Left;
         StyleQuietButton(back, false);
-        var breadcrumb = Label(_main, (parent is null ? T("百科", "Encyclopedia") : ArticleName(parent)) + "  /  " + ArticleName(definition), 16, 288, 9, true);
+        var breadcrumb = Label(_main, (parent is null ? _labels.Get("encyclopedia.encyclopedia") : ArticleName(parent)) + "  /  " + ArticleName(definition), 16, 288, 9, true);
         breadcrumb.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         breadcrumb.Size = new Vector2(650, 26);
         if (definition.ReturnToSearch)
         {
-            var search = Button(_main, T("返回筛选  ↗", "Back to filters  ↗"), 1030, 0, 184, 38, () => ReturnToSearchRequested?.Invoke());
+            var search = Button(_main, _labels.Get("encyclopedia.back_to_filters"), 1030, 0, 184, 38, () => ReturnToSearchRequested?.Invoke());
             StyleQuietButton(search, false);
         }
 
@@ -51,23 +51,24 @@ internal sealed partial class EncyclopediaCanvas
         margin.AddChild(content);
 
         using Stream? source = OpenArticle(definition, out _readingEdition, out string textLanguage);
-        if (source is null) { content.AddChild(ArticleText(T("百科正文暂不可读取。", "Article text is unavailable."))); return; }
+        if (source is null) { content.AddChild(ArticleText(_labels.Get("encyclopedia.article_text_is_unavailable"))); return; }
         using var reader = new StreamReader(source);
         string[] lines = reader.ReadToEnd().Replace("\r\n", "\n").Split('\n');
         int firstHeading = Array.FindIndex(lines, line => Regex.IsMatch(line, @"^#{1,3}\s"));
         string title = firstHeading >= 0 ? lines[firstHeading].TrimStart('#', ' ') : ArticleName(definition);
-        string sourceVersion = _readingEdition == Edition.Beta113 ? "0.113" : "0.111.0";
-        var eyebrow = ArticleText(T("约定与设计说明", "CONVENTIONS & DESIGN") + "   /   BETA " + sourceVersion,
+        string sourceVersion = _readingEdition switch { Edition.Beta115 => "0.115", Edition.Beta113 => "0.113", _ => "0.111.0" };
+        var eyebrow = ArticleText(_labels.Get("encyclopedia.conventions_design") + "   /   BETA " + sourceVersion,
             14, _palette.Secondary);
         content.AddChild(eyebrow);
         var heading = ArticleText(title, 30, _palette.Selected, firstRelicIcons: false);
         content.AddChild(heading);
         if (_language != textLanguage)
-            content.AddChild(ArticleText("English translation pending · Showing the Chinese article.", 16, _palette.Secondary));
-        string? takeaway = Takeaway(definition.Id);
-        if (takeaway is not null) AddCallout(content, takeaway, T("阅读提示", "AT A GLANCE"));
+            content.AddChild(ArticleText(textLanguage == "zh"
+                ? _labels.Get("encyclopedia.fallback.chinese") : _labels.Get("encyclopedia.fallback.english"), 16, _palette.Secondary));
+        string? takeaway = Read115 ? null : Takeaway(definition.Id);
+        if (takeaway is not null) AddCallout(content, takeaway, _labels.Get("encyclopedia.at_a_glance"));
 
-        var chapters = new List<Chapter> { new(T("开篇", "Overview"), eyebrow, 1) };
+        var chapters = new List<Chapter> { new(_labels.Get("encyclopedia.overview"), eyebrow, 1) };
         RenderDocumentBlocks(content, lines, firstHeading, chapters);
         AddArticleFooter(content, definition);
         RenderTableOfContents(chapters, scroll);
@@ -80,11 +81,11 @@ internal sealed partial class EncyclopediaCanvas
 
     private string? Takeaway(string id) => id switch
     {
-        IntroductionId => T("同一个 Seed，在相同规则与选择下，会产生相同的随机过程。", "The same seed, rules and choices produce the same random process."),
-        NeowOfferId => T("“不限顺序”保留搜索时的选择；实际领取遵循结果中的顺序。", "Any order keeps search choices open; follow the order given by the result."),
-        TransformEventResultsId => T("默认变化开局初始牌：把指定的牌保留到事件，并在事件中选择它。", "Transform a starting Basic card: keep that card until the event, then select it."),
-        MapRoutesId => T("Guaranteed 看所有路线的最小值；Reachable Max 看所有路线的最大值。", "Guaranteed is the minimum across complete routes; Reachable Max is the maximum."),
-        "multiplayer" => T("共享事实一起看，个人结果按玩家区分。", "Shared facts belong to the party; personal results belong to each player."),
+        IntroductionId => _labels.Get("encyclopedia.takeaway.seed"),
+        NeowOfferId => _labels.Get("encyclopedia.takeaway.bones"),
+        TransformEventResultsId => _labels.Get("encyclopedia.takeaway.transform"),
+        MapRoutesId => _labels.Get("encyclopedia.takeaway.routes"),
+        "multiplayer" => _labels.Get("encyclopedia.takeaway.party"),
         _ => null
     };
 
@@ -232,7 +233,7 @@ internal sealed partial class EncyclopediaCanvas
 
     private void RenderTableOfContents(List<Chapter> chapters, ScrollContainer article)
     {
-        Label(_main, T("本篇目录", "ON THIS PAGE"), 15, 976, 72, true);
+        Label(_main, _labels.Get("encyclopedia.on_this_page"), 15, 976, 72, true);
         var nav = NewScroll(_main, 964, 110, 264, 488);
         var items = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         items.AddThemeConstantOverride("separation", 5); nav.AddChild(items);
@@ -260,7 +261,7 @@ internal sealed partial class EncyclopediaCanvas
         }
         var progress = Label(_main, string.Empty, 14, 976, 634, true);
         Rule(_main, 976, 618, 224);
-        var top = Button(_main, T("回到开篇  ↑", "Back to top  ↑"), 964, 662, 245, 34, () => article.ScrollVertical = 0);
+        var top = Button(_main, _labels.Get("encyclopedia.back_to_top"), 964, 662, 245, 34, () => article.ScrollVertical = 0);
         StyleQuietButton(top, false);
         int highlighted = -1;
         void Update()
@@ -268,7 +269,7 @@ internal sealed partial class EncyclopediaCanvas
             if (!GodotObject.IsInstanceValid(article) || !article.IsInsideTree()) return;
             double maximum = article.GetVScrollBar().MaxValue - article.GetVScrollBar().Page;
             int percent = maximum > 0 ? (int)Math.Clamp(article.ScrollVertical / maximum * 100, 0, 100) : 100;
-            progress.Text = T($"阅读进度  {percent}%", $"Reading progress  {percent}%");
+            progress.Text = _labels.Format("encyclopedia.reading_progress", percent);
             int current = 0;
             for (int i = 1; i < chapters.Count; i++) if (chapters[i].Anchor.Position.Y <= article.ScrollVertical + 28) current = i;
             if (current == highlighted) return;
@@ -284,7 +285,7 @@ internal sealed partial class EncyclopediaCanvas
         var spacer = new Control { CustomMinimumSize = new Vector2(0, 18) }; content.AddChild(spacer);
         if (definition.RelatedIds.Length > 0)
         {
-            content.AddChild(ArticleText(T("继续探索", "EXPLORE FURTHER"), 14, _palette.Secondary));
+            content.AddChild(ArticleText(_labels.Get("encyclopedia.explore_further"), 14, _palette.Secondary));
             var related = ArticleText(string.Empty, 18);
             foreach (string id in definition.RelatedIds)
                 if (Articles.FirstOrDefault(a => a.Id == id) is { } target)
@@ -294,7 +295,7 @@ internal sealed partial class EncyclopediaCanvas
         ArticleDefinition? previous = Articles.FirstOrDefault(a => a.NextId == definition.Id);
         ArticleDefinition? next = Articles.FirstOrDefault(a => a.Id == definition.NextId);
         var row = new HBoxContainer(); row.AddThemeConstantOverride("separation", 14); content.AddChild(row);
-        foreach (var (target, caption) in new[] { (previous, T("←  上一篇", "←  Previous")), (next, T("下一篇  →", "Next  →")) })
+        foreach (var (target, caption) in new[] { (previous, _labels.Get("encyclopedia.previous")), (next, _labels.Get("encyclopedia.next")) })
         {
             if (target is null) continue;
             var button = new Button { CustomMinimumSize = new Vector2(0, 84), SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -317,11 +318,21 @@ internal sealed partial class EncyclopediaCanvas
                 $"RolltheSpire2.Texts.{lang}.Encyclopedia.{folder}{definition.ResourceStem}.md");
             usedLanguage = _language;
             var stream = Read(usedLanguage);
-            if (stream is not null || usedLanguage == "zh") return stream;
+            if (stream is not null) return stream;
+            if (usedLanguage != "en")
+            {
+                usedLanguage = "en";
+                if (Read(usedLanguage) is { } english) return english;
+            }
             usedLanguage = "zh";
             return Read(usedLanguage);
         }
 
+        if (Read115)
+        {
+            edition = Edition.Beta115;
+            return Open("v115.", out language);
+        }
         if (ReadBeta113 && Open("v113.", out language) is { } modern)
         {
             edition = Edition.Beta113;
@@ -355,6 +366,6 @@ internal sealed partial class EncyclopediaCanvas
     private string ArticleName(ArticleDefinition article) => article.Id switch
     {
         NeowSilkenTressId => _contentNames.Resolve(BaseGameModelKeys.Relics.SilkenTress, GameContentKind.Relic),
-        _ => T(article.ZhName, article.EnName)
+        _ => _labels.Get(article.NameKey)
     };
 }

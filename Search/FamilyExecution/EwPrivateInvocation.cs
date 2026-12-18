@@ -8,7 +8,7 @@ internal static class EwPrivateInvocation
     {
         string id = "E.EventResult";
         string revision = "E.EventResult.Composite.W.World.PrivateOrdinal.CanonicalAbi1Ready.20260908.v2.OrdinalPrefix.v1" +
-            (e.UsesTransformIntervals ? ".TransformIntervals.v1" : "") + GpuRngRotation.Revision;
+            (e.UsesTransformIntervals ? ".TransformIntervals.20261213.v2" : "") + GpuRngRotation.Revision;
         var preparation = new PreparedFilter(id) {
             Coverage = ["E.EventResult", "W.World"],
             AnalyticalCost = new(id, EwPrivateGpuExecutor.MaxRoots, [], "EwPrivateInvocation.ExistingWholeKernelUnpriced"),

@@ -28,16 +28,15 @@ internal static partial class UiSurfaceChecks
 {
     private static void ShowAllLibraryRecords(SeedLibraryCanvas library)
     {
-        var picker = (OptionButton)library.FindChild("RecordDisplayRange", true, false);
-        int index = picker.GetItemIndex((int)RecordDisplayRange.All);
-        picker.Select(index);
-        picker.EmitSignal(OptionButton.SignalName.ItemSelected, (long)index);
+        if (library.Section == SeedLibraryCanvas.LibrarySection.Favorites)
+            ((CheckBox)library.FindChild("ShowOlderFavorites", true, false)).ButtonPressed = true;
     }
     // Rendering-only fixtures: no seed scan, session, planner or compute dispatch.
     internal static async Task RunPresetLibraryAsync(Node host, string output, string pck)
     {
         Directory.CreateDirectory(output);
         if (!ProjectSettings.LoadResourcePack(pck, false)) throw new InvalidOperationException("PresetUi.GameResourcesUnavailable");
+        LoadPredictorSpine(output, pck);
         Godot.Bridge.ScriptManagerBridge.LookupScriptsInAssembly(typeof(MegaCrit.Sts2.Core.Nodes.Cards.NCard).Assembly);
         TestMode.IsOn = true;
         typeof(MegaCrit.Sts2.Core.Modding.ModManager).GetProperty("State")!.SetValue(null,
@@ -102,7 +101,7 @@ internal static partial class UiSurfaceChecks
         void Navigate(string name)
         {
             MethodInfo method = shell.GetType().GetMethod("SelectTask", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            method.Invoke(shell, [Enum.Parse(method.GetParameters()[0].ParameterType, name), null, null]);
+            method.Invoke(shell, [Enum.Parse(method.GetParameters()[0].ParameterType, name), null, null, false]);
         }
         async Task Render(string name)
         {
@@ -201,8 +200,12 @@ internal static partial class UiSurfaceChecks
         seeds.Save(seed, context, note);
         var developerSeed = seeds.GetAll().Single(e => e.Source == SeedLibrarySource.Developer && e.Seed == "R93J1P8CQA34");
         Check(developerSeed.CanOpen && developerSeed.Context is { Players.Count: 2, Ascension: 10 }, "Owner-provided developer recommendation is available");
-        Check(JsonSerializer.Serialize(developerSeed.Context!.Players[0].Unlocks, SeedLibraryStore.CreateJsonOptions()) ==
-            JsonSerializer.Serialize(UnlockState.all.ToSerializable(), SeedLibraryStore.CreateJsonOptions()), "Curated full-unlock configuration matches current game authority");
+        // This bundled record predates the current game. Opening it must retain
+        // the recorded full unlocks, including content since removed by the game.
+        Check(developerSeed.Context!.GameVersion == "0.111.0" &&
+            developerSeed.Context.Players.All(player => player.UnlockSource == "AssumedFullyUnlocked" &&
+                player.Unlocks?.NumberOfRuns == 999999999 && player.Unlocks.UnlockedEpochs.Contains("ACT2_B_EPOCH")),
+            "The curated recommendation retains both players' recorded unlocks");
         var soloContext = SeedLibraryContextCapture.ForSearch(solo, runtime);
         persistence.BindPreparedResultWorkspace(persistence.PrepareResultWorkspace("library-ui-run", solo, soloContext));
         foreach (string resultSeed in new[] { "000000000111", "000000000112", "000000000113" })
@@ -261,18 +264,12 @@ internal static partial class UiSurfaceChecks
                     "Personal preset's chosen relic icon is visible in the left list");
                 Check(library.FindChild("LibraryConditionSummary", true, false) is SearchConditionSummary &&
                     library.FindChild("UpdatePresetEnvironment", true, false) is null &&
-                    Fits(Action("DeleteLibraryPreset")), "Preset conditions display by default and environment updates start folded");
+                    Fits(Action("DeleteLibraryPreset")), "Preset conditions display by default and no environment update is needed");
                 Check(!library.FindChildren("*", "Label", true, false).OfType<Label>()
                     .Any(l => l.Text.Contains("Best Effort") || l.Text.Contains(history.EnvironmentFingerprint)),
                     "Internal compatibility jargon and environment hashes are hidden");
-                string originalKey = QueryHistoryIdentity.Key(soloSaved.Workbench!);
-                await ShowOriginal("UpdatePresetEnvironment");
-                Action("UpdatePresetEnvironment").EmitSignal(BaseButton.SignalName.Pressed);
-                await LibraryReady();
-                var updated = persistence.Presets.GetAll().Single(p => p.Id == soloSaved.Id);
-                Check(updated.EnvironmentFingerprint == persistence.CurrentEnvironmentFingerprint &&
-                    QueryHistoryIdentity.Key(updated.Workbench!) == originalKey && history.Results.Count == 3,
-                    "Environment update preserves conditions and historical results");
+                Check(library.FindChild("UpdatePresetEnvironment", true, false) is null && history.Results.Count == 3,
+                    "Inspecting the preset leaves the original history intact without an environment update action");
 
                 Action("EditLibraryPreset").EmitSignal(BaseButton.SignalName.Pressed);
                 var save = Field<SearchPresetSaveTransactionOverlay>(frame, "_presetSave");
@@ -288,13 +285,10 @@ internal static partial class UiSurfaceChecks
                 await SelectEntry(saved.Id);
                 await Render("library-party-preset-" + language);
                 await SelectEntry(soloSaved.Id);
-                await ShowOriginal("UpdatePresetEnvironment");
                 library.SearchBusy = () => true; library._Process(1.1);
-                Check(Action("UseLibraryPreset").Disabled && Action("UpdatePresetEnvironment").Disabled,
+                Check(Action("UseLibraryPreset").Disabled,
                     "Active search disables context-changing operations");
                 library.SearchBusy = () => references.HasActiveSearch; library._Process(1.1);
-                Action("LibraryOriginalRecord").EmitSignal(BaseButton.SignalName.Pressed);
-                await LibraryReady();
                 frame.RestoreDraft(solo with { Ascension = 9 }, false);
                 Action("UseLibraryPreset").EmitSignal(BaseButton.SignalName.Pressed);
                 Check(!library.IsVisibleInTree() && frame.CaptureDraft().Ascension == 10 && !frame.HasActiveSearch,
@@ -410,8 +404,6 @@ internal static partial class UiSurfaceChecks
                 // Library and Settings share the fixed default theme.
                 Navigate("Settings");
                 await AwaitPageReady(host, shell);
-                Call(shell, "SelectSettingsCategory", 1);
-                await AwaitPageReady(host, shell);
                 Check(shell.FindChild("SettingsColorScheme", true, false) is null &&
                     shell.FindChildren("Appearance*", "ColorPickerButton", true, false).Count == 0,
                     "Settings has no retired color scheme or custom-color entry");
@@ -479,7 +471,8 @@ internal static partial class UiSurfaceChecks
             }
             // A checked-but-unresolved candidate is visually distinct and cannot
             // acquire a favorite's verified-search association from this page.
-            persistence.BindPreparedResultWorkspace(persistence.PrepareResultWorkspace("uncertain-ui-fixture", solo, soloContext));
+            var uncertain = persistence.PrepareResultWorkspace("uncertain-ui-fixture", solo, soloContext);
+            persistence.BindPreparedResultWorkspace(uncertain);
             persistence.AppendResult(new SearchCandidate("000000000222", RuntimeProfileId.Beta111,
                 solo.Character, solo.Ascension, "uncertain-ui-fixture", fixtureAuthority, SearchQueryEvaluation.Unknown("FixtureObservationUnavailable"))
                 { ValidationIssue = "FixtureObservationUnavailable" }, "uncertain-ui-fixture");
@@ -493,22 +486,25 @@ internal static partial class UiSurfaceChecks
             Check(reasonButton.Size.X >= 80 && reasonButton.GetGlobalRect().End.X <= resultRows.GetGlobalRect().End.X && Fits(reasonButton),
                 "Unverified reason action stays within the results column instead of clipping after row actions");
             Check(resultRows.FindChildren("*", "Label", true, false).OfType<Label>()
-                .Any(l => l.IsVisibleInTree() && l.Text.Contains("FixtureObservationUnavailable")),
+                .Any(l => l.IsVisibleInTree() && l.Text.Contains(RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13("en").Get("workflow.incomplete_detail"))),
                 "Unknown result retains an expandable reason in the Search result page");
-            Check(persistence.ResultAssociation("000000000222") is { Kind: SeedQueryAssociationKind.UnverifiedFromSearch },
+            Check(persistence.ResultAssociation("000000000222", uncertain.History) is { Kind: SeedQueryAssociationKind.UnverifiedFromSearch },
                 "Incomplete checking retains unverified search provenance without becoming confirmed");
             RolltheSpire2.Infrastructure.Diagnostics.RuntimeIssueLedger.Current.RecordEvidence(
                 "IssueSurfaceFixture", "NativeUiCheck", "Background", "issues.prediction_failed",
                 "Retained native UI fixture cause", correlationId: "fixture-request");
             Call(shell, "RefreshIssues");
             var issueEntry = Field<Button>(shell, "_issuesEntry");
-            Check(issueEntry.Visible && Fits(issueEntry), "Issue entry is visible within the shell");
-            issueEntry.EmitSignal(BaseButton.SignalName.Pressed);
+            Check(!issueEntry.Visible, "A saved observation issue does not interrupt a new search");
+            Field<Button>(shell, "_status").EmitSignal(BaseButton.SignalName.Pressed);
+            await AwaitPageReady(host, shell);
+            shell.FindChild("SettingsRuntimeRecords", true, false).EmitSignal(BaseButton.SignalName.Pressed);
             var issuePanel = Field<PanelContainer>(shell, "_issuesPanel");
             await Render("runtime-notices");
-            Check(Fits(issuePanel) && issuePanel.FindChildren("*", "TextEdit", true, false).OfType<TextEdit>()
-                .Any(t => t.Text.Contains("fixture-request") && t.Text.Contains("Retained native UI fixture cause")),
-                "Issue details retain correlation and cause without replacing the workspace");
+            Check(Fits(issuePanel) && issuePanel.FindChildren("RuntimeIssueDetails", "Label", true, false).Count > 0 &&
+                RolltheSpire2.Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Snapshot().Any(issue =>
+                    issue.CorrelationId == "fixture-request" && issue.ExceptionDetail.Contains("Retained native UI fixture cause")),
+                "The records panel opens and the original cause remains available with its correlation");
             shell.HandleBack();
             Check(Field<PanelContainer?>(shell, "_issuesPanel") is null && shell.IsVisibleInTree(),
                 "Back closes issue details before closing the workspace");

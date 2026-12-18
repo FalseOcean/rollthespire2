@@ -26,6 +26,8 @@ public static partial class FamilyExecutionCoordinator
             result.Add(neow);
         var children = model.CompiledSearch.PlayerSearches.Select(p => SearchPreparationCompiler.ForPlayer(model, p)).ToArray();
         Add(CreateShop);
+        Add(CreateOrdinaryShelf);
+        Add(CreatePotions);
         Add(CreateRelic);
         var arrivals = new Dictionary<int, (int? Niche, int? Potions)>();
         bool hasCombat = children.Any(c => c.CompiledSearch.NormalizedQuery.HasCombatRewardConstraints);
@@ -57,12 +59,24 @@ public static partial class FamilyExecutionCoordinator
         if (variant is not null) result.Add(variant.Body);
         Add(CreateWorld, sharedOnly: true);
         Add(CreateAncient);
+        if (!custom) Add(CreateTransformation);
         Add(CreateEvents);
         RuntimeLog.TryBackgroundInfo($"partyFamilyRegistration=true;familyMajor=true;families={string.Join(',', result.Select(f => f.FamilyId))};gpuAvailable={gpu};cost=FamilyOwnedStageProjection");
         return result;
 
         bool CreateShop(SearchModel child, out FilterBodyDescription? body) =>
             MerchantShopColorlessFamily.TryCreate(child, preferences, out body, gpu);
+        bool CreateOrdinaryShelf(SearchModel child, out FilterBodyDescription? body)
+        {
+            body = child.CompiledSearch.NormalizedQuery.MerchantRelicConditions.Count > 0
+                ? NormalMerchantShelfFilter.TryPrepare(child, preferences, preferGpu: false) : null;
+            return body is not null;
+        }
+        bool CreatePotions(SearchModel child, out FilterBodyDescription? body)
+        {
+            body = MerchantPotionFilter.TryPrepare(child, preferences);
+            return body is not null;
+        }
         bool CreateRelic(SearchModel child, out FilterBodyDescription? body)
         {
             if (!custom && ModernCapsuleRelicFamily.TryCreate(child, preferences, out body, gpu, numerical)) return true;
@@ -73,6 +87,12 @@ public static partial class FamilyExecutionCoordinator
         }
         bool CreateAncient(SearchModel child, out FilterBodyDescription? body) =>
             AncientOptionFamily.TryCreate(child, preferences, out body, gpu, numerical);
+        bool CreateTransformation(SearchModel child, out FilterBodyDescription? body)
+        {
+            body = null;
+            return child.Evaluation.TransformationAggregate is { IsAncientOnly: true } &&
+                TransformationAggregateFamily.TryCreate(child, preferences, out body, gpu, numerical);
+        }
         bool CreateWorld(SearchModel child, out FilterBodyDescription? body) =>
             WorldFamily.TryCreate(child, preferences, out body, gpu, numerical, variant?.Plan.CheckedPreparation);
         bool CreateEvents(SearchModel child, out FilterBodyDescription? body) =>

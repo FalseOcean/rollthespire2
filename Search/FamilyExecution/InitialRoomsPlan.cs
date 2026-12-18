@@ -98,6 +98,7 @@ internal sealed partial class InitialRoomsPlan
         {
             if (!includeUnknown || !PartyInitialRooms.TryOrdinaryUnknown(request, out int prefix, out _)) return null;
             return new(request, prefix, null, [], [], new int[3], [4, 4], [-1, -1], [-1, -1, -1], new bool[2], -1,
+                request.CompiledSearch.NormalizedQuery.TreasureRelics is { IsEmpty: false } ? "PartyTreasure.RetainedByExact" :
                 PartyInitialRooms.HasTreasure(request) ? "InitialRooms.SinglePlayerOnly" : "") { NumericalVariant = numericalVariant };
         }
         if (request.ProfileId != RuntimeProfileId.Beta111 || request.Authority.PlayersCount != 1) return null;
@@ -125,8 +126,14 @@ internal sealed partial class InitialRoomsPlan
         lengths = []; lanes = []; last = -1;
         var world = request.Authority.WorldAuthority;
         if (world is null || !SourceAuthorityRules.SupportsExactIdentity(world.SourceAuthority) ||
-            world.Completeness != SnapshotCompleteness.Complete || world.Beta109Generation is not { NoUnknownHooksOrModifiers: true })
+            world.Completeness != SnapshotCompleteness.Complete || world.Beta109Generation?.HasOrdinaryRelicRun() != true)
         { issue = "InitialRooms.SharedBagExactAuthorityUnavailable"; return false; }
+        // The fixed-position kernels cannot encode a per-run drop predicate.
+        // Never drop the physical entry before the shuffle or assume it is allowed.
+        if (world.Beta109Generation.SharedRelicBuckets.Any(bucket => PartyFirstChest.Lane(bucket) >= 0 &&
+            bucket.OrderedEntries.Any(entry => entry.UnmodeledRunEligibility &&
+                world.Beta109Generation.RemovedOpeningBagRelics?.Contains(entry.RelicKey) != true)))
+        { issue = "InitialRooms.SharedDropEligibilityUnknown"; return false; }
         if (!RelicFamilyPlanCompiler.TryCompilePool(request, out var pool, out var dense, out _, out issue)) return false;
         var shared = Enumerable.Range(0, pool.BucketCount).Where(i => pool.BucketScopes[i] == 0).ToArray();
         lengths = shared.Select(i => pool.BucketLengths[i]).ToArray();
@@ -137,8 +144,6 @@ internal sealed partial class InitialRoomsPlan
         var removedByModifier = (world.Beta109Generation.RemovedOpeningBagRelics ?? [])
             .Where(dense.ContainsKey).Select(key => dense[key]).ToHashSet();
         var seen = new HashSet<ushort>();
-        var massive = new ModelKey("RELIC", "MASSIVE_SCROLL");
-        var candy = StandardOpeningRelicEligibility.LastingCandy;
         bool? allowsCandy = pool.UsesChildShuffle ? StandardOpeningRelicEligibility.AllowsLastingCandy(request.Authority) : true;
         for (int index = 0; index < shared.Length; index++)
         {
@@ -151,11 +156,12 @@ internal sealed partial class InitialRoomsPlan
                 // One tracked position represents one identity. Keep duplicate
                 // source identities on Exact rather than silently collapsing them.
                 if (!seen.Add(id)) { issue = "InitialRooms.SharedIdentityNotUnique"; return false; }
-                bool isCandy = dense.TryGetValue(candy, out ushort candyId) && id == candyId;
-                if (isCandy && allowsCandy is null)
+                var entry = world.Beta109Generation.SharedRelicBuckets[index].OrderedEntries[position];
+                bool? eligible = removedByModifier.Contains(id) ? false :
+                    StandardOpeningRelicEligibility.AllowsEarly(entry.RelicKey, 1, allowsCandy, entry.UnmodeledRunEligibility);
+                if (!eligible.HasValue)
                 { issue = "InitialRooms.LastingCandyEligibilityUnavailable"; return false; }
-                if (removedByModifier.Contains(id) || isCandy && allowsCandy == false ||
-                    dense.TryGetValue(massive, out ushort massiveId) && id == massiveId)
+                if (!eligible.Value)
                 {
                     if (removed[lane] >= 0)
                     { issue = "InitialRooms.MultipleIneligibleRelicsInLane"; return false; }

@@ -8,6 +8,7 @@ using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Shell;
+using RolltheSpire2.Ui.Tooltips;
 
 namespace RolltheSpire2.Ui.Pages.Search.Editors;
 
@@ -89,6 +90,7 @@ internal sealed partial class EventSearchEditor
                 }, selected, tileHeight);
             tile.Name = "EventRelicChoice_" + key.Entry;
             tile.AccessibilityName = name;
+            UiTooltip.BindItem(tile, key, GameContentKind.Relic, name);
             AddPicture(tile, key, GameContentKind.Relic, IconVariant.RelicLarge, (tileWidth - 42) / 2, 3, 42);
             var caption = Text(tile, name, 4, 45, tileWidth - 8, 14);
             caption.Size = new(tileWidth - 8, 35);

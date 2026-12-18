@@ -136,10 +136,18 @@ internal sealed partial class SearchWorkspace
     internal string QueryKeyForPreset(SearchPresetDefinition preset) => preset.Workbench is { } draft
         ? _presetKeys.GetValue(draft, value => new(QueryHistoryIdentity.Key(value))).Key : "";
     internal string NormalizeQueryKey(string key) => _workspace.LegacyQueryAliases.GetValueOrDefault(key, key);
+    // Browsing compares authored conditions across environments. Execution, retries,
+    // automatic validation and favorite associations still require their original keys.
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorkbenchSearchDraft, PresetQueryIdentity> _browseKeys = new();
+    internal string BrowseKey(WorkbenchSearchDraft draft) => _browseKeys.GetValue(draft, value =>
+        new(QueryHistoryIdentity.Key(value with { UseFullUnlocks = true }))).Key;
+
     internal IReadOnlyList<QueryHistoryEntry> QueriesForPreset(SearchPresetDefinition preset)
     {
-        string key = QueryKeyForPreset(preset);
-        return _workspace.QueryHistory.Where(q => q.QueryKey == key).OrderByDescending(q => q.LastUsedAtUtc).ToArray();
+        if (preset.Workbench is not { } draft) return [];
+        string key = BrowseKey(draft.ForNewSearch());
+        return _workspace.QueryHistory.Where(record => BrowseKey(record.Draft) == key)
+            .OrderByDescending(record => record.LastUsedAtUtc).ToArray();
     }
     internal IReadOnlyList<SearchPresetDefinition> PresetsForQuery(string key)
     {
@@ -184,9 +192,13 @@ internal sealed partial class SearchWorkspace
     private QueryHistoryEntry? FindCurrentQuery(WorkbenchSearchDraft draft)
     {
         if (!SearchEnvironmentIdentity.IsComparable(_environment)) return null;
-        string key = QueryHistoryIdentity.Key(draft), environment = QueryHistoryIdentity.EnvironmentKey(draft, _environment);
-        return SearchQueryProjection.Find(_workspace.QueryHistory.Where(record => record.IdentityVersion == 2), key, environment, _environment, known: true, PreferredHistoryId);
+        return FindCurrentQuery(QueryHistoryKeys.For(draft, _environment));
     }
+
+    private QueryHistoryEntry? FindCurrentQuery(QueryHistoryKeys keys) => keys.KnownEnvironment is { } environment
+        ? SearchQueryProjection.Find(_workspace.QueryHistory.Where(record => record.IdentityVersion == 2),
+            keys.QueryKey, environment, _environment, known: true, PreferredHistoryId)
+        : null;
 
     internal int ResultCountForQuery(WorkbenchSearchDraft draft)
     {
@@ -260,7 +272,7 @@ internal sealed partial class SearchWorkspace
         }
         if (_resultBatch is null) InstallBatch(new(_workspace.ResultBatchId, _workspace.ActiveHistoryId,
             _workspace.ResultDraft, _workspace.ResultContext, _workspace.Results));
-        Accumulate((targetBatch ?? _resultBatch)!.Results, result);
+        (targetBatch ?? _resultBatch)!.Accumulate(result);
         ResultsRevision++;
         if ((targetBatch is null || ReferenceEquals(targetBatch, _resultBatch)) && (history?.Id ?? "") == _workspace.ActiveHistoryId)
         {
@@ -276,7 +288,7 @@ internal sealed partial class SearchWorkspace
         else MarkWorkspaceDirty();
     }
 
-    private static void Accumulate(List<PersistedSearchResult> rows, PersistedSearchResult result)
+    internal static void Accumulate(List<PersistedSearchResult> rows, PersistedSearchResult result)
     {
         var previous = rows.FirstOrDefault(r => r.Seed == result.Seed);
         if (previous is not null)

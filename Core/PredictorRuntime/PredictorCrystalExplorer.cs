@@ -1225,7 +1225,7 @@ internal sealed partial class PredictorCrystalExplorer
         if(takes==null) return null;
         // Non-card entries promise availability; native pickup follows card guidance.
         if(selected.Where(o=>o.Kind!=PredictorRewardKind.Card).Any(o=>!takes.Value.Run.Rewards.Any(r=>o.Matches(r) && r.Status==PredictorRewardStatus.Open))) return null;
-        return new("Found",0,row.Steps,takes.Value.Takes) { RerollActions=rerolls,
+        return new("Found",0,row.Steps,takes.Value.Takes) { BoardOutcome=entry.ReadCrystalOutcome(), RerollActions=rerolls,
             RerollRewardIndices=rerolls.OfType<RerollCardReward>().Select(a=>entry.Rewards.FindIndex(r=>r.Id==a.RewardId)).ToImmutableArray() };
     }
     // Search assignments through actual insertion, not just a matching on offers.

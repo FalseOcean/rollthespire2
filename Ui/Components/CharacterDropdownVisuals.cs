@@ -1,4 +1,5 @@
 using Godot;
+using RolltheSpire2.Core.Identity;
 
 namespace RolltheSpire2.Ui.Components;
 
@@ -6,6 +7,22 @@ namespace RolltheSpire2.Ui.Components;
 internal static class CharacterDropdownVisuals
 {
     internal const int IconExtent = 28;
+
+    // OptionButton selects its first row automatically. A saved or captured key
+    // outside this menu must still identify the request until the player changes it.
+    internal static void SelectCurrent(OptionButton picker, ModelKey[] choices, ModelKey current)
+    {
+        int index = Array.IndexOf(choices, current);
+        if (picker.ItemCount > choices.Length) picker.RemoveItem(choices.Length);
+        if (index >= 0 || !current.IsValid)
+        {
+            picker.Select(index);
+            return;
+        }
+        picker.AddItem(current.Serialized);
+        picker.Select(choices.Length);
+        picker.SetItemDisabled(choices.Length, true);
+    }
 
     internal static void Apply(OptionButton picker)
     {

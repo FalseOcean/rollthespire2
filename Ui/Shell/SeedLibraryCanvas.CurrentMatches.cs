@@ -1,6 +1,9 @@
 using Godot;
+using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Ui.Components;
 using RolltheSpire2.Ui.Persistence;
+using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Ui.Shell;
 
@@ -10,8 +13,6 @@ internal sealed partial class SeedLibraryCanvas
     {
         _queryFilter = null;
         _sourceHistoryId = history.Id;
-        _sourceNeedsAll = !_historyStore!.InDisplayRange(_historyStore.GetDisplayRange(RecordDisplayPage.History),
-            history.EnvironmentSignature, history.Context?.GameVersion ?? history.Draft.GameVersion);
         _section = LibrarySection.History; ResetChecks();
         _selectedHistory = history.Id; _expandedOriginal = null;
         ClearFilter(); HideReceipt(); RefreshEntries();
@@ -23,8 +24,23 @@ internal sealed partial class SeedLibraryCanvas
         foreach (var key in keys) yield return (key, _verdicts.GetValueOrDefault((key, entry.Seed)));
     }
 
-    private PersistedSearchResult? FavoriteMatch(SeedLibraryEntry entry) => FavoriteChecks(entry)
-        .Select(c => c.Result).FirstOrDefault(result => result?.ValidationDisposition == SearchDisposition.Match);
+    private PersistedSearchResult? FavoriteMatch(SeedLibraryEntry entry)
+    {
+        // Re-saving a seed updates its source but retains earlier links in insertion
+        // order. The source can prioritize a fresh match, never supply its context.
+        string? preferred = _favoriteKeys.GetValueOrDefault(entry.Id) is { Length: > 1 } &&
+            entry.Context is { } context && entry.ResultProvenance is { SourceQueryKey.Length: > 0 } origin &&
+            origin.ForContext(entry.Seed, context).AppliesToCurrentContext
+                ? _historyStore!.NormalizeQueryKey(origin.SourceQueryKey) : null;
+        PersistedSearchResult? fallback = null;
+        foreach (var (key, result) in FavoriteChecks(entry))
+        {
+            if (result?.ValidationDisposition != SearchDisposition.Match) continue;
+            if (result.Context is not null && key == preferred) return result;
+            if (fallback?.Context is null) fallback = result;
+        }
+        return fallback;
+    }
 
     private SearchEnvironmentSignature? FavoriteEnvironment(SeedLibraryEntry entry)
     {
@@ -49,10 +65,7 @@ internal sealed partial class SeedLibraryCanvas
             history.QueryKey == queryKey && history.EnvironmentFingerprint == environment)?.EnvironmentSignature;
 
     private bool FavoriteInRange(SeedLibraryEntry entry) => _historyStore is null ||
-        _historyStore.InDisplayRange(DisplayRange, FavoriteEnvironment(entry), entry.Context?.GameVersion);
-
-    private bool HistoryInRange(QueryHistoryEntry entry) => _historyStore!.InDisplayRange(DisplayRange,
-        entry.EnvironmentSignature, entry.Context?.GameVersion ?? entry.Draft.GameVersion);
+        ShowOlderFavorites || _historyStore.InDisplayRange(RecordDisplayRange.SameRules, FavoriteEnvironment(entry), entry.Context?.GameVersion);
 
     private enum FavoriteGroup { Match, Manual, Pending, Unknown, Miss, Developer }
 
@@ -71,51 +84,137 @@ internal sealed partial class SeedLibraryCanvas
 
     private string GroupTitle(FavoriteGroup group) => group switch
     {
-        FavoriteGroup.Match => T("当前命中", "Current matches"),
-        FavoriteGroup.Manual => T("手动收藏", "Manual favorites"),
+        FavoriteGroup.Match => _labels.Get("library.current_matches"),
+        FavoriteGroup.Manual => _labels.Get("library.manual_favorites"),
         FavoriteGroup.Unknown => IssueText("issues.library_check_unconfirmed"),
-        FavoriteGroup.Pending => T("正在核验", "Checking"),
-        FavoriteGroup.Miss => T("当前不符", "Ruled out now"),
-        _ => T("开发者推荐", "Developer picks")
+        FavoriteGroup.Pending => _labels.Get("library.checking"),
+        FavoriteGroup.Miss => _labels.Get("library.ruled_out_now"),
+        _ => _labels.Get("library.developer_picks")
     };
 
-    private void AddFavoriteChecks(SeedLibraryEntry entry)
+    private void AddFavoriteChecks(SeedLibraryEntry entry, PersistedSearchResult? preferred)
     {
         var checks = FavoriteChecks(entry).ToArray();
         if (checks.Length == 0) return;
-        string Status(PersistedSearchResult? result) => result is null ? T("正在核验…", "Checking…") : CurrentCheckStatus(result);
-        string? Reason(PersistedSearchResult? result) => result is { HasIncompleteValidation: true }
-            ? DescribeSavedIssue(result.ValidationIssue) ?? IssueText("workflow.incomplete_detail") : null;
-        bool sharedStatus = checks.Select(check => (Status(check.Result), Reason(check.Result))).Distinct().Count() == 1;
+        bool expanded = _expandedOriginal == (_section, entry.Id);
+        string Status(PersistedSearchResult? result) => result is null ? _labels.Get("library.verifying") : CurrentCheckStatus(result);
+        var text = JsonUiTextProvider.CreateUi13(_language);
+        string? Reason(PersistedSearchResult? result) => result?.EffectiveValidationDisposition switch
+        {
+            SearchDisposition.NoMatch => SearchMismatchText.Describe(text, result.ValidationIssue),
+            SearchDisposition.Unknown or SearchDisposition.Unsupported =>
+                DescribeSavedIssue(result.ValidationIssue) ?? IssueText("workflow.incomplete_detail"),
+            _ => null
+        };
+        bool sharedStatus = !expanded && checks.Select(check => (Status(check.Result), Reason(check.Result))).Distinct().Count() == 1;
+        int index = 0;
         foreach (var (key, result) in sharedStatus ? checks.Take(1) : checks)
         {
+            index++;
             string? title = null;
             if (!sharedStatus)
             {
                 title = _historyStore!.PresetsForQuery(key).FirstOrDefault()?.TitleFor(_language);
                 if (title is null && _historyStore.Workspace.QueryHistory.FirstOrDefault(h => HistoryKey(h) == key) is { } query)
                     title = QueryTitle(query);
+                title ??= _labels.Format("library.linked_conditions", index);
             }
             string status = Status(result);
-            _detail.AddChild(Text(string.IsNullOrWhiteSpace(title) ? status : title + " · " + status, 18));
+            string label = string.IsNullOrWhiteSpace(title) ? status : title + " · " + status;
+            if (expanded && checks.Length > 1 && result is { ValidationDisposition: SearchDisposition.Match, Context: not null })
+            {
+                string pick = Opening(result);
+                AddPrediction(result, pick.Length > 0 ? label + "\n" + pick : label, index);
+            }
+            else
+            {
+                _detail.AddChild(Text(label, 18));
+                if (expanded && result is { RewardHits.Length: > 0 } &&
+                    Opening(result) is { Length: > 0 } matched)
+                    _detail.AddChild(Text(matched, 16));
+            }
             if (Reason(result) is { } reason) _detail.AddChild(Text(reason, 16, true));
+            if (expanded) AddLinkedConditions(entry, key, index);
+        }
+        if (expanded || checks.Length < 2) return;
+
+        // Only distinct, witnessed opening choices need separate actions in
+        // the compact view. Different goals using the same pick stay folded.
+        var choices = checks.Select(c => c.Result).OfType<PersistedSearchResult>()
+            .Where(r => r is { ValidationDisposition: SearchDisposition.Match, Context: not null, RewardOpenings.Length: > 0 }
+                && r.Context.Players.Any(p => p.Selection is not null))
+            .OrderByDescending(r => ReferenceEquals(preferred, r))
+            .DistinctBy(r => string.Join("|", r.Context!.Players.Select(p =>
+                p.Selection is { Route.Length: > 0 } selection ? selection.Route : p.Selection?.ChoiceSlot.ToString()))).ToArray();
+        if (choices.Length > 1)
+            for (int i = 0; i < choices.Length; i++)
+                AddPrediction(choices[i], SearchResultValidationDisplay.RewardOpeningText(
+                    choices[i].RewardOpenings, JsonUiTextProvider.CreateUi13(_language)), i + 1);
+
+        string Opening(PersistedSearchResult result) => SearchResultValidationDisplay.RewardText(
+            result, JsonUiTextProvider.CreateUi13(_language));
+
+        void AddPrediction(PersistedSearchResult result, string label, int ordinal)
+        {
+            var row = new HBoxContainer();
+            row.AddThemeConstantOverride("separation", 10);
+            _detail.AddChild(row);
+            row.AddChild(Text(label, 18));
+            var predict = AddAction(row, _labels.Get("library.predict"), () => OpenRecheckedFavoriteRequested?.Invoke(entry, result));
+            predict.Name = "PredictFavoriteMatch" + ordinal;
+            predict.SizeFlagsVertical = SizeFlags.ShrinkCenter;
+        }
+    }
+
+    private void AddLinkedConditions(SeedLibraryEntry entry, string key, int index)
+    {
+        if (!_favoriteDrafts.TryGetValue(key, out var draft)) return;
+        string conditions;
+        try { conditions = SearchConditionSummary.LinkedConditions(draft, _language, _names); }
+        catch (Exception error)
+        {
+            Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(error, "LibraryOperationFailed",
+                nameof(SeedLibraryCanvas), "DescribeFavoriteConditions", "issues.saved_query_read_failed", correlationId: key);
+            conditions = IssueText("issues.saved_query_read_failed");
+        }
+        if (conditions.Length > 0) _detail.AddChild(Text(conditions, 16, true));
+        try
+        {
+            var original = QueryHistoryEntry.SavedConditions("favorite:" + entry.Id + ":" + index,
+                _labels.Format("library.linked_conditions", index), draft, entry.SavedAtUtc);
+            var actions = Actions();
+            var load = AddAction(actions, _labels.Get("library.load_conditions"), () => PresetUseRequested?.Invoke(original));
+            load.Name = "LoadFavoriteConditions" + index;
+            var canUse = CanUse(original, out string issue, out var replacement);
+            RequireIdle(load, !canUse);
+            AddAction(actions, _labels.Get("library.copy_condition_code"), () =>
+                CopySharedPreset(original, fromHistory: true)).Name = "CopyFavoriteConditions" + index;
+            AddAction(actions, IssueText("workflow.seed_check.copy_pair"), () =>
+                CopySeedAndConditions(entry.Seed, draft)).Name = "CopyFavoriteExample" + index;
+            if (!canUse) AddLoadIssue(original, issue, true, replacement);
+        }
+        catch (Exception error)
+        {
+            RecordLibraryIssue(error, "ReadFavoriteConditions");
+            _detail.AddChild(Text(IssueText("issues.saved_query_read_failed"), 16, true));
         }
     }
 
     private string? DescribeSavedIssue(string issue)
     {
+        if (DreadSearchText.Issue(JsonUiTextProvider.CreateUi13(_language), issue) is { } dreadIssue) return dreadIssue;
         if (issue == "query.environment.requires_compatible")
-            return T("这组条件需要兼容环境。", "These conditions require the compatible environment.");
+            return _labels.Get("library.these_conditions_require_live_content");
         if (issue == "query.environment.ordinary_data_unavailable")
-            return T("当前版本缺少普通环境数据。", "Ordinary environment data is unavailable for this version.");
+            return _labels.Get("library.vanilla_unavailable");
         if (issue == "SavedSeedRecheckFailed")
-            return T("这次核验未能完成。可重新打开资料库再试。", "The check could not finish. Reopen the Library to try again.");
+            return _labels.Get("library.verification_failed");
         string? key = issue.Split(':', 2)[0] switch
         {
             "SavedQueryUnavailable" => "issues.saved_query_missing",
             "SavedQueryUnreadable" or "PresetWorkbenchShapeUnresolved" => "issues.saved_query_read_failed",
             "SavedRequiredCardMissing" => "issues.saved_query_card_missing",
-            "PresetWorkbenchReferencesUnavailable" => "issues.saved_query_content_missing",
+            "SavedRequiredContentMissing" or "PresetWorkbenchReferencesUnavailable" => "issues.saved_query_content_missing",
             "CurrentSemanticAuthorityIncomplete" => "issues.saved_query_catalog_incomplete",
             _ => null
         };

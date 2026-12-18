@@ -8,7 +8,8 @@ using RolltheSpire2.Search.Semantics;
 namespace RolltheSpire2.Search.FamilyExecution;
 
 /// <summary>
-/// A single Ancient source with a seed-independent material count and cursor.
+/// A single Ancient source with a fixed pool. An unpinned reward opening can
+/// select one of several possible windows of the same personal stream.
 /// All requirements in this shape observe the same draws. The Ancient offer
 /// and final search disposition are established by their existing owners.
 /// </summary>
@@ -36,22 +37,46 @@ internal sealed partial class TransformationAncientNumericalPlan
         _requiresRareRemainder = requiresRareRemainder;
     }
 
-    internal static TransformationAncientNumericalPlan? TryCreate(SearchModel model)
+    internal static TransformationAncientNumericalPlan? TryCreate(SearchModel model) =>
+        TransformationAggregateCondition.UsesRewardOpening(model) ? null : CreateFixedPool(model);
+
+    internal static Func<ulong, bool>? TryCreateOpeningUnion(SearchModel model)
+    {
+        if (!TransformationAggregateCondition.UsesRewardOpening(model)) return null;
+        var windows = PandoraRewardOpening.PossibleWindows(model).ToArray();
+        int capacity = windows.Max(w => w.Count);
+        if (capacity > TransformationRelicProjector.ProjectionDrawBudget || CreateFixedPool(model, capacity) is not { } plan)
+            return null;
+        // In automatic mode every opening draw also spends one material.
+        // All shorter windows fit in the longest prefix, so one test suffices
+        // for targets and minimum rarity. Exact still selects the real opening.
+        if (model.Evaluation.TransformationAggregate!.IsAutomaticPandora && !plan._requiresRareRemainder)
+            return plan.Matches;
+        // Compile counters for the largest legal quantity, then test each
+        // actual length. Extra draws can invalidate a remaining-rare request.
+        return root =>
+        {
+            foreach (var (offset, count) in windows)
+                if (plan.Matches(root, offset, count)) return true;
+            return false;
+        };
+    }
+
+    private static TransformationAncientNumericalPlan? CreateFixedPool(SearchModel model, int? capacity = null)
     {
         var authority = model.Authority;
         var evaluation = model.Evaluation;
-        if (evaluation.TransformationAggregate is not { UsesAncient: true, UsesNeow: false, UsesEvents: false } condition ||
-            authority.ProfileId != RuntimeProfileId.Beta111 || authority.PlayersCount != 1 ||
-            authority.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113)
+        if (evaluation.TransformationAggregate is not { } condition ||
+            !ScopedTransformationPools.SupportsAncientOnly(model, condition))
             return null;
 
-        // Only the named opening advances this stream. The Ancient uses the authored count.
+        // Explicit openings are already accounted for in the editor's quantity.
         int openingDraws = ScopedTransformationPools.OpeningDrawCount(model, evaluation.NeowRoute?.RouteRelicKey);
-        int drawCount = condition.AncientOpportunityCount;
-        if (drawCount > TransformationRelicProjector.ProjectionDrawBudget) return null;
+        int drawCount = capacity ?? condition.AncientOpportunityCount;
         if (drawCount == 0) return Impossible;
 
-        var projector = TransformationRelicProjector.Capture(authority.EffectAuthority, assumeAuthoredBasics: true);
+        var projector = TransformationRelicProjector.Capture(authority.EffectAuthority,
+            assumeAuthoredBasics: true, multiplayer: authority.PlayersCount > 1);
         if (projector is null) return null;
         var ordered = projector.OrderedCandidates;
         var rarities = new Dictionary<ModelKey, bool>();
@@ -106,12 +131,58 @@ internal sealed partial class TransformationAncientNumericalPlan
         return new(streamSeedOffset, drawCount, candidateRules, counterCount, (int)minimumTargets, minimumRare, requiresRareRemainder, openingDraws);
     }
 
-    internal TransformationCountPrefix? CompileRequiredDrawPrefix() =>
-        _openingDraws == 0 && _drawCount == 3 && _counterCount == 2 && _minimumTargets == 2 &&
-            _minimumRare == 0 && !_requiresRareRemainder
-            ? TransformationCountPrefix.TryCompile(_streamSeedOffset, _drawCount, _drawCount, _minimumTargets,
-                _candidateRules.Length, i => _candidateRules[i].Minimum > 0, maxIntervals: 2)
-            : null;
+    internal TransformationCountPrefix? CompileRequiredDrawPrefix()
+    {
+        // A card can satisfy a target and a rarity constraint at the same
+        // time. Use one necessary condition, never add their minimums.
+        TransformationCountPrefix? Probe(int required, Func<CandidateRule, bool> accepts) =>
+            required < 2 ? null : TransformationCountPrefix.TryCompile(_streamSeedOffset, _drawCount, _drawCount,
+                required, _candidateRules.Length, i => accepts(_candidateRules[i]), _openingDraws);
+
+        return Probe(_minimumTargets, card => card.Minimum > 0)
+            ?? Probe(_minimumRare, card => card.Rare)
+            ?? (_requiresRareRemainder ? Probe(_drawCount, card => card.Maximum > 0) : null);
+    }
+
+    // Allocate one bit per requested copy. A draw can clear one live bit for
+    // its identity, even when several pool entries produce the same card.
+    internal Func<ulong, bool>? CompileRepeatedCardMatcher()
+    {
+        if (_minimumTargets <= _counterCount || _minimumTargets > 64 || _minimumRare != 0 ||
+            _requiresRareRemainder || _candidateRules.Any(rule => rule.Maximum < _drawCount)) return null;
+        var byCounter = new ulong[_counterCount];
+        int bits = 0;
+        for (int i = 0; i < _candidateRules.Length; i++)
+        {
+            var rule = _candidateRules[i];
+            if (rule.Counter < 0 || byCounter[rule.Counter] != 0) continue;
+            ulong copies = rule.Minimum == 64 ? ulong.MaxValue : (1UL << rule.Minimum) - 1;
+            byCounter[rule.Counter] = copies << bits;
+            bits += rule.Minimum;
+        }
+        ulong all = bits == 64 ? ulong.MaxValue : (1UL << bits) - 1;
+        var supplies = _candidateRules.Select(rule => rule.Counter < 0 ? 0UL : byCounter[rule.Counter]).ToArray();
+        return root =>
+        {
+            var rng = new Beta110FastRng(unchecked(root + _streamSeedOffset));
+            for (int i = 0; i < _openingDraws; i++) rng.NextDouble();
+            ulong missing = all;
+            int slack = _drawCount - _minimumTargets;
+            while (true)
+            {
+                ulong available = missing & supplies[rng.NextInt(supplies.Length)];
+                if (available == 0)
+                {
+                    if (--slack < 0) return false;
+                }
+                else
+                {
+                    missing ^= available & unchecked(0UL - available);
+                    if (missing == 0) return true;
+                }
+            }
+        };
+    }
 
     internal Func<ulong, bool>? CompileDistinctCardMatcher()
     {
@@ -136,15 +207,17 @@ internal sealed partial class TransformationAncientNumericalPlan
         };
     }
 
-    internal bool Matches(ulong root)
+    internal bool Matches(ulong root) => Matches(root, _openingDraws, _drawCount);
+
+    private bool Matches(ulong root, int openingDraws, int draws)
     {
-        if (_drawCount == 0) return false;
+        if (_drawCount == 0 || draws == 0) return false;
         var rng = new Beta110FastRng(unchecked(root + _streamSeedOffset));
-        for (int i = 0; i < _openingDraws; i++) rng.NextDouble();
+        for (int i = 0; i < openingDraws; i++) rng.NextDouble();
         Span<int> occurrences = stackalloc int[_counterCount];
         occurrences.Clear();
         int targets = _minimumTargets, rare = _minimumRare;
-        for (int remaining = _drawCount; remaining > 0; remaining--)
+        for (int remaining = draws; remaining > 0; remaining--)
         {
             if (targets > remaining || rare > remaining) return false;
             if (targets == 0 && rare <= 0 && !_requiresRareRemainder) return true;

@@ -271,7 +271,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             BehaviorMetadataExact: behaviorMetadataExact);
     }
 
-    private static object? ConvertPotionModel(object model, int order, string poolId)
+    internal static NeowEffectPotionSnapshot? ConvertPotionModel(object model, int order, string poolId)
     {
         if (!TryModelKey(model, out ModelKey key) || key.Category != BaseGameModelKeys.Categories.Potion ||
             !TryParsePotionRarity(ReadEnumName(model, "Rarity"), out EffectPotionRarity rarity))
@@ -298,6 +298,10 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         };
     }
 
+    private static bool? ReadShopFlag(object model) =>
+        model is MegaCrit.Sts2.Core.Models.RelicModel relic
+            ? RelicEligibilityObservation.ShopFlag(relic) : TryReadBool(model, "IsAllowedInShops");
+
     private static object? ConvertRelicModel(object model, int order, string poolId)
     {
         if (!TryModelKey(model, out ModelKey key) || key.Category != BaseGameModelKeys.Categories.Relic ||
@@ -306,7 +310,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             return null;
         }
         NestedRelicEffectKind kind = ClassifyNestedRelicEffect(model, key, out bool classificationExact);
-        bool? isAllowedInShops = TryReadBool(model, "IsAllowedInShops");
+        bool? isAllowedInShops = ReadShopFlag(model);
         return new NeowEffectRelicSnapshot(
             key,
             order,
@@ -321,8 +325,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             ShopEligibilityExact: isAllowedInShops.HasValue)
         {
             UsesDefaultDropEligibility = model.GetType().Assembly == typeof(MegaCrit.Sts2.Core.Models.RelicModel).Assembly ? null :
-                model.GetType().GetMethod("IsAllowedInternal", BindingFlags.NonPublic | BindingFlags.Instance,
-                    [typeof(MegaCrit.Sts2.Core.Runs.IRunState)])?.DeclaringType == typeof(MegaCrit.Sts2.Core.Models.RelicModel),
+                RelicEligibilityObservation.InheritsDefault(model.GetType()),
             ModStackable = model.GetType().Assembly == typeof(MegaCrit.Sts2.Core.Models.RelicModel).Assembly ? null : TryReadBool(model, "IsStackable")
         };
     }
@@ -354,16 +357,11 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         {
             return null;
         }
-        var seen = new HashSet<ModelKey>();
+        // GetPotionOptions concatenates both lists. Repeated canonical
+        // entries are separate positions until a caller supplies a blacklist.
         var output = new List<NeowEffectPotionSnapshot>();
-        foreach (NeowEffectPotionSnapshot potion in (character.Potions ?? Array.Empty<NeowEffectPotionSnapshot>())
-                     .Concat(shared.Potions ?? Array.Empty<NeowEffectPotionSnapshot>()))
-        {
-            if (seen.Add(potion.PotionKey))
-            {
-                output.Add(potion with { PoolOrder = output.Count });
-            }
-        }
+        foreach (var potion in (character.Potions ?? []).Concat(shared.Potions ?? []))
+            output.Add(potion with { PoolOrder = output.Count });
         return output;
     }
 
@@ -643,7 +641,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         catch (Exception ex) { RecordCaptureFailure(ex, instance.GetType().FullName + "." + name); return null; }
     }
 
-    private static bool? TryReadBool(object instance, params string[] names)
+    private static bool? TryReadBool(object instance, params ReadOnlySpan<string> names)
     {
         foreach (string name in names)
         {
@@ -653,7 +651,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         return null;
     }
 
-    private static int? TryReadInt(object instance, params string[] names)
+    private static int? TryReadInt(object instance, params ReadOnlySpan<string> names)
     {
         foreach (string name in names)
         {
@@ -670,13 +668,18 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
 
     private static string ReadEnumName(object instance, string name) => ReadProperty(instance, name)?.ToString() ?? string.Empty;
 
+    // Native cards expose Tags. On models with a separate HasTag method, cache
+    // the matching methods only. Tag values still come from this observation.
+    private static readonly ConcurrentDictionary<Type, MethodInfo[]> RuntimeTagMethods = new();
+
     private static bool HasTag(object model, string tagName)
     {
         foreach (object tag in Enumerate(ReadProperty(model, "Tags")))
         {
             if (string.Equals(tag.ToString(), tagName, StringComparison.OrdinalIgnoreCase)) return true;
         }
-        foreach (MethodInfo method in RuntimeMethodsFor(model.GetType(), PublicInstance).Where(method => string.Equals(method.Name, "HasTag", StringComparison.Ordinal)))
+        foreach (MethodInfo method in RuntimeTagMethods.GetOrAdd(model.GetType(), static type =>
+            type.GetMember("HasTag", MemberTypes.Method, PublicInstance).OfType<MethodInfo>().ToArray()))
         {
             ParameterInfo[] parameters = method.GetParameters();
             if (parameters.Length != 1 || !parameters[0].ParameterType.IsEnum) continue;
@@ -710,8 +713,9 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             id = ReadProperty(model, "Id");
         }
         if (id is null) return false;
-        string category = ReadProperty(id, "Category")?.ToString() ?? string.Empty;
-        string entry = ReadProperty(id, "Entry")?.ToString() ?? string.Empty;
+        var native = id.GetType() == typeof(MegaCrit.Sts2.Core.Models.ModelId) ? (MegaCrit.Sts2.Core.Models.ModelId)id : null;
+        string category = native?.Category ?? ReadProperty(id, "Category")?.ToString() ?? string.Empty;
+        string entry = native?.Entry ?? ReadProperty(id, "Entry")?.ToString() ?? string.Empty;
         if (string.IsNullOrWhiteSpace(category) || string.IsNullOrWhiteSpace(entry)) return false;
         key = new ModelKey(category, entry);
         return key.IsValid;
@@ -791,9 +795,15 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         return !string.IsNullOrWhiteSpace(value);
     }
 
+    private static readonly string[] MultiplayerConstraintNames =
+        ["MultiplayerConstraint", "CardMultiplayerConstraint", "PotionMultiplayerConstraint", "RelicMultiplayerConstraint"];
+
     private static bool IsMultiplayerOnly(object model)
     {
-        foreach (string name in new[] { "MultiplayerConstraint", "CardMultiplayerConstraint", "PotionMultiplayerConstraint", "RelicMultiplayerConstraint" })
+        // PotionFactoryOptionsPatch filters these at generation time. The
+        // menu has no live party, so GetUnlockedPotions alone cannot do it.
+        if (ThingsWorldObservation.PartyPotion(model.GetType())) return true;
+        foreach (string name in MultiplayerConstraintNames)
         {
             string value = ReadProperty(model, name)?.ToString() ?? string.Empty;
             if (string.Equals(value, "MultiplayerOnly", StringComparison.OrdinalIgnoreCase))

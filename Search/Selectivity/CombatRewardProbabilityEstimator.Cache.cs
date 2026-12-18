@@ -53,12 +53,12 @@ internal static partial class CombatRewardProbabilityEstimator
         if (cards.CollectionWindow > 0) { Integers(cards.SafeTotalByRarity!); Integers(cards.SafePowerByRarity!); }
 
         Integers(potions.TotalByRarity);
-        writer.Write(potions.TargetInfoByKey.Count);
-        foreach (var pair in potions.TargetInfoByKey)
+        writer.Write(potions.TargetPositions.Count);
+        foreach (var pair in potions.TargetPositions)
         {
             Key(pair.Key);
-            writer.Write(pair.Value.Rarity);
-            writer.Write(pair.Value.TargetIndex);
+            writer.Write(pair.Rarity);
+            writer.Write(pair.TargetIndex);
         }
         writer.Write(potions.TargetCount);
 

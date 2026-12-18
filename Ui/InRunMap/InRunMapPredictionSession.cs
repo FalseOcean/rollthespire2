@@ -82,6 +82,9 @@ internal sealed partial class InRunMapPredictionSession
         bool newRun = _native != null && !ReferenceEquals(_native, native);
         if (newRun) ResetForRun();
         _native = native;
+        // Capture can reuse canonical vanilla level definitions by reference.
+        // Inventory, unlocks, pools, map and RNG are always observed afresh.
+        var previous = _version == version ? Snapshot : null;
         var progress = PredictorLiveRunCapture.RoomProgress(native);
         var entry = PredictorLiveRunCapture.CurrentNodeEntry(native, version, progress);
         // An accepted event choice can still be awaiting an actual child picker.
@@ -102,16 +105,15 @@ internal sealed partial class InRunMapPredictionSession
         RoomChoiceInterrupted = interrupted;
         // An unfinished room never supplies inventory/RNG for a new snapshot.
         // Existing detached state remains a valid basis for hypothetical edits.
-        string? fingerprint = entry?.Fingerprint ?? (couldCapture ? PredictorLiveRunCapture.Fingerprint(native, true) : null);
         bool changedCapture = entry != null ? !ReferenceEquals(entry, Snapshot) : couldCapture &&
-            (Snapshot == null || Snapshot.Fingerprint != fingerprint || _version != version);
+            (Snapshot == null || _version != version || Snapshot.Fingerprint != PredictorLiveRunCapture.Fingerprint(native, true));
         // Freeze authored selection values; no live native map references are
         // retained in these dictionaries, and no absent rows are filled.
         var nextDrafts = drafts.Where(pair => pair.Key == native.CurrentActIndex).ToImmutableDictionary(pair => pair.Key, pair => new DraftSnapshot(pair.Value.Map,
             pair.Value.Previous, pair.Value.Selected, pair.Value.ReadyPrefix));
         if (changedCapture)
         {
-            Snapshot = entry ?? PredictorLiveRunCapture.Capture(native, version, true);
+            Snapshot = entry ?? PredictorLiveRunCapture.Capture(native, version, true, previous, timing: null);
             _version = version;
             _redrawUndo = null;
         }
@@ -187,22 +189,29 @@ internal sealed partial class InRunMapPredictionSession
         var detached = new PredictorMapRouteDraft(map, previous, travel);
         int after = bridge.IsEmpty ? previous?.Row ?? -1 : bridge[^1].Row;
         var selection = bridge.AddRange(draft?.Selected.Where(p => p.Row > after) ?? []);
-        ImmutableArray<MapPosition> ready;
-        if (detached.ApplyStroke(selection, PredictorMapStrokeMode.Draw) == PredictorMapDraftEditResult.Invalid)
-        {
-            // Actual travel can invalidate an authored future fragment. Keep
-            // that intent in the UI; project only the factual entered bridge.
-            if (detached.ApplyStroke(bridge, PredictorMapStrokeMode.Draw) == PredictorMapDraftEditResult.Invalid)
-                throw new InvalidOperationException("PredictorLiveSnapshotRouteBridgeInvalid");
-            ready = detached.ReadyPrefix;
-        }
-        else ready = detached.ReadyPrefix;
+        // The snapshot can validate the factual move into the current room.
+        // A future crossing can depend on a choice made inside that room.
+        if (detached.ApplyStroke(bridge, PredictorMapStrokeMode.Draw) == PredictorMapDraftEditResult.Invalid ||
+            !detached.ReadyPrefix.SequenceEqual(bridge))
+            throw new InvalidOperationException("PredictorLiveSnapshotRouteBridgeInvalid");
+        var ready = detached.ContiguousSelection(selection);
         // Observed entered coordinates are supplied as a route to replay from
         // the old completed boundary, never added to its Working.Visited state.
         // Thus the current room is still projected, including pending choices.
         if (draft != null || !bridge.IsEmpty)
             result[actIndex] = new(map, previous, selection, ready);
         return result.ToImmutable();
+    }
+
+    internal PredictorMapTravelAllowance TravelForDrawing(int actIndex, MapPosition? current,
+        PredictorMapTravelAllowance actual)
+    {
+        // In vanilla both the direct offer and Neow's Bones settle here.
+        // Looking at the offer, or hovering a hypothetical choice, grants nothing.
+        if (IsCurrentNodeReplay && current is { Row: 0 } start &&
+            Nodes.TryGetValue((actIndex, start), out var opening) && opening.Room == PredictorRoomKind.Opening)
+            return actual with { WingedBootsUsesLeft = opening.WingedBootsUsesAtDeparture ?? 0 };
+        return actual;
     }
 
     internal PredictorPlannedNode? GetPlan(int actIndex, MapPosition point)
@@ -294,8 +303,7 @@ internal sealed partial class InRunMapPredictionSession
         var path = visited.AddRange(draft.ReadyPrefix);
         // Current factual coordinates plus the connected ready selection are
         // the entire intent; only the actual Act receives a simulated route.
-        if (run.IsLegalRoute(run.RouteMap(currentAct), path, visited)) run.SetRoute(currentAct, path);
-        else run.SetRoutePreviewPrefix(currentAct, path);
+        run.SetLiveMapPreviewRoute(currentAct, path);
         int maximumNodes = Math.Min(64, draft.ReadyPrefix.Length);
         PredictorRouteContinuation forecast;
         // The ordinary case takes one projection. When a redraw reveals a

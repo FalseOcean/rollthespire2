@@ -41,10 +41,9 @@ internal sealed partial class EventSearchEditor
         if (effects is not null)
         {
             _draft.CrystalEffects = effects;
-            _draft.CardPickerMetadata = CardPickerMetadataCapture.FromAuthority(effects, character);
-            _draft.MultiplayerOnlyCards = (effects.CharacterRewardPool ?? []).Concat(effects.ColorlessRewardPool ?? [])
-                .Concat(effects.TransformPool ?? []).Concat((effects.OtherCharacterPools ?? []).SelectMany(pool => pool.Cards))
-                .Where(card => card.IsMultiplayerOnly).Select(card => card.CardKey).ToHashSet(ModelKeyComparer.Instance);
+            var picker = CardPickerMetadataCapture.FromAuthority(effects, character, effects.OtherCharacterPools);
+            _draft.CardPickerMetadata = picker.Metadata;
+            _draft.MultiplayerOnlyCards = picker.MultiplayerOnly;
         }
         IReadOnlyList<ModelKey> Candidates(int count)
         {

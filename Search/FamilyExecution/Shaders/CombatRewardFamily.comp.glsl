@@ -124,11 +124,13 @@ bool c_keep_root(uint64_t root){
 #else
     uint reasons;
     bool keep=c_observed_route(root,0u,bones_pair,reasons);
+#if !RT2_C_SINGLE_ROUTE
     if(batch_meta.values[7]==2u){
         uint other_reasons;
         bool other=c_observed_route(root,1u,bones_pair,other_reasons);
         keep=keep||other;reasons|=other_reasons;
     }
+#endif
 #endif
 #if RT2_C_OBSERVED_HOT == 1
     // Count one retained root, including unions whose other route hot-passed.

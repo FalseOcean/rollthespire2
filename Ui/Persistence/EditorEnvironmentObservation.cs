@@ -23,6 +23,8 @@ internal sealed record EditorEnvironmentObservedInputs(int Account, Serializable
         Unlocks.EncountersSeen.SequenceEqual(other.Unlocks.EncountersSeen) &&
         DiscoveredActs.SequenceEqual(other.DiscoveredActs) && StartingDecks.Count == other.StartingDecks.Count &&
         StartingDecks.Zip(other.StartingDecks).All(pair => pair.First.CharacterKey == pair.Second.CharacterKey &&
+            !pair.First.StartingRelicsUnavailable && !pair.Second.StartingRelicsUnavailable &&
+            (pair.First.StartingRewardRelics ?? []).SequenceEqual(pair.Second.StartingRewardRelics ?? []) &&
             pair.First.OrderedDeck.SequenceEqual(pair.Second.OrderedDeck));
 
     // May run on a worker once the supplied global authority has also been frozen.
@@ -32,7 +34,7 @@ internal sealed record EditorEnvironmentObservedInputs(int Account, Serializable
             runtime.Profile.ProfileId, runtime.Detection.NormalizedVersion, Account,
             global.Fingerprint, global.CurrentUnlockState, global.CaptureIssues,
             Unlocks, StartingDecks, DiscoveredActs });
-        if (StartingDecks is null || !global.Fingerprint.Complete)
+        if (StartingDecks is null || StartingDecks.Any(d => d.StartingRelicsUnavailable) || !global.Fingerprint.Complete)
             serialized += ":unavailable:" + Guid.NewGuid().ToString("N");
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(serialized)));
     }

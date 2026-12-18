@@ -68,6 +68,7 @@ internal static partial class ModernCapsuleRelicFamily
             InputIdentity = model.SnapshotFingerprint,
             PlayersCount = model.Authority.PlayersCount,
             CpuWorkers = workers,
+            SmallTailCpuMatcher = plan.Matches,
             WindowCapacity = window,
             CpuChunkCapacity = CpuFilterExecution.Capacity,
             Cost = new() { PartyChild = new(AllowsHistoricalEnvelope: false),
@@ -104,6 +105,7 @@ internal static partial class ModernCapsuleRelicFamily
             CpuWorkers = cpu.CpuWorkers,
             InputIdentity = identity,
             CpuAlternatives = [cpu],
+            SmallTailCpuMatcher = cpu.SmallTailCpuMatcher,
             Cost = new()
             {
                 PartyChild = new(AllowsHistoricalEnvelope: false),
@@ -159,6 +161,8 @@ internal static partial class ModernCapsuleRelicFamily
         return new(preparation, revision, ordinary.ProfileId)
         {
             UsesGpu = ordinary.UsesGpu,
+            SmallTailCpuMatcher = ordinary.SmallTailCpuMatcher is { } first && capsule.SmallTailCpuMatcher is { } second
+                ? root => first(root) && second(root) : null,
             NumericRequirements = ordinary.NumericRequirements,
             WindowCapacity = ordinary.WindowCapacity,
             PreferredRootWindowSize = ordinary.PreferredRootWindowSize,

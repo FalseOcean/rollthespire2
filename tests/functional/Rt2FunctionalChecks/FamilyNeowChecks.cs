@@ -729,8 +729,10 @@ internal static partial class FamilyNeowChecks
         ulong[] ExecutePrepared(NeowFamily.PartyInitial preparation, PreparedSearch input) =>
             Execute(preparation.Describe(), input);
         var expected = ExecutePrepared(new NeowFamily.PartyInitial(request.Model, FilterExecutionPreferences.From(request.RunOptions), optimize: false), request);
-        if (!ExecutePrepared(new NeowFamily.PartyInitial(request.Model, FilterExecutionPreferences.From(request.RunOptions)), request).SequenceEqual(expected))
-            throw new Exception("Party numerical offers/local observation reuse changed survivors");
+        var curseOnly = new NeowFamily.PartyInitial(request.Model, FilterExecutionPreferences.From(request.RunOptions));
+        if (!curseOnly.Describe().ConditionPerformance.PhysicalImplementationRevision.Contains(".CurseOnlyOffers.v1") ||
+            !ExecutePrepared(curseOnly, request).SequenceEqual(expected))
+            throw new Exception("Two curse-only offers and their local results diverged from full party replay");
         // This is controlled identity correctness evidence, not a real runtime
         // party throughput fixture. Distinct Any gates must remain an AND.
         foreach (int count in new[] { 2, 3, 4 })

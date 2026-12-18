@@ -56,6 +56,24 @@ internal static class CombatCardExclusionChecks
               compiled.SemanticFingerprint != SearchCompiler.Compile(Exclude(6, target), context).SemanticFingerprint,
             "horizon and card members participate in cache identity");
         var whitelist = query.CombatCardExclusion! with { Mode = CombatCardCollectionMode.Whitelist };
+        var any = query.CombatCardExclusion! with { Mode = CombatCardCollectionMode.AnyOffered };
+        var anyQuery = query with { CombatCardExclusion = any };
+        Check(new[] { query, query with { CombatCardExclusion = whitelist }, anyQuery }
+            .Select(q => SearchCompiler.Compile(q, context).SemanticFingerprint).Distinct().Count() == 3,
+            "the same authored set and window distinguish all three predicates");
+        var anyPlan = Compile(anyQuery);
+        Check(CombatRewardFamily.TryPrepare(anyPlan.Model, FilterExecutionPreferences.From(anyPlan.RunOptions),
+            out var anyPrepared, preferGpu: false) && anyPrepared!.Replay.Plan is { MaximumBattleOrdinal: 6, CollectionFilterCovered: true } &&
+            anyPrepared.Replay.Plan.Predicates is [{ IsAnyBattle: true, CardAny.Length: 1 }],
+            "a registered outside-pool member stays an existential target, never an empty wildcard");
+        var stale = Compile(anyQuery with { CombatCardExclusion = any with { CardKeys = [target, missing] } });
+        Check(!CombatRewardFamily.TryPrepare(stale.Model, FilterExecutionPreferences.From(stale.RunOptions),
+            out _, preferGpu: false), "unavailable members prevent Fast from rejecting an unverified absence");
+        var staleWithTarget = Compile(stale.Model.CompiledSearch.NormalizedQuery with {
+            CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [target]) });
+        Check(CombatRewardFamily.TryPrepare(staleWithTarget.Model, FilterExecutionPreferences.From(staleWithTarget.RunOptions),
+            out var partial, preferGpu: false) && partial!.Replay.Plan is { CollectionFilterCovered: false, CardPredicateCount: 1 },
+            "an unresolved collection leaves the independent battle target in the numerical filter");
         Check(compiled.SemanticFingerprint != SearchCompiler.Compile(query with { CombatCardExclusion = whitelist }, context).SemanticFingerprint,
             "blacklist and whitelist have distinct query identities");
         Check(System.Text.Json.JsonSerializer.Deserialize<CombatCardExclusionSearchCondition>(
@@ -65,12 +83,16 @@ internal static class CombatCardExclusionChecks
             "default blacklist does not add a field to legacy query JSON");
         Check(System.Text.Json.JsonSerializer.Serialize(whitelist).Contains("\"Mode\"", StringComparison.Ordinal),
             "whitelist mode is saved explicitly");
+        Check(System.Text.Json.JsonSerializer.Deserialize<CombatCardExclusionSearchCondition>(
+            System.Text.Json.JsonSerializer.Serialize(any))!.Mode == CombatCardCollectionMode.AnyOffered,
+            "new mode survives a query JSON round trip");
         Check(SearchCompiler.Compile(Exclude(6, target, absent, target), context).SemanticFingerprint ==
               SearchCompiler.Compile(Exclude(6, absent, target), context).SemanticFingerprint,
             "set order and duplicate identities canonicalize");
         Check(compiled.SemanticFingerprint != SearchCompiler.Compile(query, context with {
             Authority = context.Authority.WithAvailableCardIdentities(null) }).SemanticFingerprint, "identity authority participates in cache identity");
-        foreach (var invalid in new[] { Exclude(0, absent), Exclude(7, absent), Exclude(1), Exclude(1, new ModelKey("RELIC", "INVALID")) })
+        foreach (var invalid in new[] { Exclude(0, absent), Exclude(7, absent), Exclude(1), Exclude(1, new ModelKey("RELIC", "INVALID")),
+            anyQuery with { CombatCardExclusion = any with { Mode = (CombatCardCollectionMode)99 } } })
         {
             bool rejected = false;
             try { SearchCompiler.Compile(invalid, context); } catch (ArgumentException) { rejected = true; }
@@ -126,22 +148,43 @@ internal static class CombatCardExclusionChecks
             [new(1, true, [absentCard with { Precision = PredictionPrecision.Unknown }], b.EvidenceCode)] } : b).ToArray() };
         Check(Match(condition, uncertain, context.Authority.AvailableCardIdentities) == SearchDisposition.Unknown, "unknown identity is not absence");
         Check(Match(allowTarget, uncertain, context.Authority.AvailableCardIdentities) == SearchDisposition.Unknown, "unknown candidate cannot prove whitelist membership");
+        var known = context.Authority.AvailableCardIdentities;
+        var mixed = any with { CardKeys = [absent, missing] };
+        Check(Match(any, clear, known) == SearchDisposition.NoMatch && Match(any with { BattleCount = 5 }, sixthHit, known) == SearchDisposition.NoMatch,
+            "no offered member through the requested window is a proven miss");
+        Check(Match(any, sixthHit, null) == SearchDisposition.Match && Match(mixed, sixthHit, known) == SearchDisposition.Match &&
+            CombatCardExclusionMatcher.Evaluate(any, sixthHit, known).Evidence.Single() is { Ordinal: 6, RelatedKey: { } seen } && seen == absent,
+            "the sixth battle's upgraded extra offer establishes the hit and its ordinal independently of other identities");
+        Check(Match(mixed, clear, known) == SearchDisposition.Unknown && Match(any, clear, null) == SearchDisposition.Unknown &&
+            Match(any, uncertain, known) == SearchDisposition.Unknown && Match(any, clear with { Battles = clear.Battles.Take(5).ToArray() }, known) == SearchDisposition.Unknown,
+            "no visible hit cannot reject incomplete membership, observation or identity authority");
+        Check(Match(any, sixthHit with { Battles = sixthHit.Battles.Skip(2).ToArray() }, known) == SearchDisposition.Match &&
+            Match(any with { CardKeys = [target] }, uncertain, known) == SearchDisposition.Match,
+            "a known offer can establish presence independently of missing or uncertain earlier options");
 
         var positiveAndNegative = Compile(query with { CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [target]) });
         var conflicting = sixthHit with { RouteGroupId = "exclusion.A", EquivalentRoutes = original.EquivalentRoutes.Select(d => d with { RouteId = "exclusion.A" }).ToArray() };
         var noTarget = clear with { RouteGroupId = "exclusion.B", EquivalentRoutes = original.EquivalentRoutes.Select(d => d with { RouteId = "exclusion.B" }).ToArray(),
             Battles = clear.Battles.Select(b => b with { Cards = [], CardRewards =
                 [new(1, true, [targetCard with { CardKey = new("CARD", "ANGER") }], b.EvidenceCode)] }).ToArray() };
-        SearchQueryEvaluation EvaluateRoutes(params NormalCombatRewardRoutePredictionResult[] routes)
+        SearchQueryEvaluation EvaluateRoutes(PreparedSearch prepared, params NormalCombatRewardRoutePredictionResult[] routes)
         {
             var facts = baseline.Facts! with { CombatRewards = sequence with { Routes = routes } };
-            return ProductionQueryValidator.EvaluateRewards(positiveAndNegative.Model, facts,
+            return ProductionQueryValidator.EvaluateRewards(prepared.Model, facts,
                 SearchQueryEvaluation.Match(witnesses: [new(plan.CanonicalStartSeed, "", [], [], "", null, [])]));
         }
-        Check(EvaluateRoutes(conflicting, noTarget).Disposition == SearchDisposition.NoMatch,
+        Check(EvaluateRoutes(positiveAndNegative, conflicting, noTarget).Disposition == SearchDisposition.NoMatch,
             "positive target and negative pass cannot borrow different opening witnesses");
         var joint = clear with { RouteGroupId = "exclusion.C", EquivalentRoutes = original.EquivalentRoutes.Select(d => d with { RouteId = "exclusion.C" }).ToArray() };
-        Check(EvaluateRoutes(conflicting, joint).Disposition == SearchDisposition.Match, "another complete same-route witness may match");
+        Check(EvaluateRoutes(positiveAndNegative, conflicting, joint).Disposition == SearchDisposition.Match, "another complete same-route witness may match");
+        var anyAndFixed = Compile(anyQuery with { CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [target]) });
+        var onlyAny = noTarget with { Battles = [.. noTarget.Battles.Take(5), sixthHit.Battles[5]] };
+        Check(EvaluateRoutes(anyAndFixed, joint, onlyAny).Disposition == SearchDisposition.NoMatch,
+            "a member on one route and a first-battle requirement on another never form a joint hit");
+        Check(EvaluateRoutes(anyAndFixed, conflicting, onlyAny).Disposition == SearchDisposition.Match,
+            "a single opening can fulfill the first-battle requirement and a sixth-battle extra group");
+        Check(EvaluateRoutes(staleWithTarget, noTarget).Disposition == SearchDisposition.NoMatch,
+            "an independently rejected fixed battle still rules out a route with unresolved collection membership");
         checks += CombinationRegressionChecks.CheckCardExclusionParty(context);
         Console.WriteLine($"COMBAT_CARD_EXCLUSION checks={checks};failures=0;sameWitness=preserved;unknowns=preserved");
         return 0;

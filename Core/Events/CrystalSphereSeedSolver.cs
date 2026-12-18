@@ -14,7 +14,7 @@ internal sealed class CrystalSphereSeedSolver(
     PredictorCrystalBoard board, Xoshiro256StarStar rng, int divinations, CrystalSphereSeedTargets targets,
     CancellationToken token, int stateLimit, CrystalSphereSeedCardTargets? cardTargets = null, bool driftwood = false)
 {
-    private readonly record struct Move(UInt128 CenterBit, UInt128 Mask, int[] OrderedCells,
+    private readonly record struct Move(int Id, UInt128 CenterBit, UInt128 Mask, int[] OrderedCells,
         PredictorCrystalStep Step);
 
     // Offsets use plus one so zero means unrevealed. The board has at most
@@ -38,6 +38,9 @@ internal sealed class CrystalSphereSeedSolver(
             int left = Math.Max(0, x - 2), top = Math.Max(0, y - 2);
             return Rectangle(left, top, Math.Min(Side, x + 3) - left, Math.Min(Side, y + 3) - top);
         }).ToArray();
+
+    private readonly record struct RevealCell(UInt128 Bit, UInt128 StillCovered, int Item);
+    private RevealCell[][]? _moveReveals;
 
     private readonly Move[] _path = new Move[divinations];
     private readonly int[] _occupancy = new int[CellCount];
@@ -137,7 +140,7 @@ internal sealed class CrystalSphereSeedSolver(
             if (cardTargets == null)
             {
                 _dead.Clear();
-                FindOrdered(required, InitialFog, 0, default, divinations, Moves);
+                FindOrdered(required, InitialFog, 0, default, divinations, new OrderedMoves(Moves, required));
                 return;
             }
 
@@ -146,10 +149,11 @@ internal sealed class CrystalSphereSeedSolver(
             var prioritized = Moves.OrderByDescending(move =>
                     board.Items.Count(item => item.Cells != 0 && (item.Cells & ~move.Mask) == 0))
                 .ThenByDescending(move => UInt128.PopCount(required & move.Mask)).ToArray();
+            var ranked = new OrderedMoves(prioritized, required);
             for (int maxDepth = 1; maxDepth <= divinations && !_limited; maxDepth++)
             {
                 _dead.Clear();
-                if (FindOrdered(required, InitialFog, 0, default, maxDepth, prioritized)) return;
+                if (FindOrdered(required, InitialFog, 0, default, maxDepth, ranked)) return;
             }
         }
 
@@ -207,7 +211,33 @@ internal sealed class CrystalSphereSeedSolver(
         return false;
     }
 
-    private bool FindOrdered(UInt128 required, UInt128 fog, int depth, RewardProgress progress, int maxDepth, Move[] moves)
+    // For a single 2x2 reward, the remaining target has at most sixteen
+    // masks. Different fog states can share its legal move ranks without
+    // sharing the fog, reward progress, state budget or witness.
+    private sealed class OrderedMoves(Move[] moves, UInt128 required)
+    {
+        internal Move[] All => moves;
+        private readonly Dictionary<(UInt128 Need, int Left), int[]>? _ranks =
+            UInt128.PopCount(required) <= 4 ? new() : null;
+
+        internal int[]? Ranks(UInt128 need, int left)
+        {
+            if (need == 0 || _ranks is null) return null;
+            if (_ranks.TryGetValue((need, left), out var cached)) return cached;
+            Span<int> eligible = stackalloc int[moves.Length];
+            int count = 0;
+            for (int pass = 0; pass < 2; pass++)
+            for (int i = 0; i < moves.Length; i++)
+            {
+                UInt128 mask = moves[i].Mask;
+                if (((need & mask) != 0) == (pass == 0) && MayCover(need & ~mask, left - 1))
+                    eligible[count++] = i;
+            }
+            return _ranks[(need, left)] = eligible[..count].ToArray();
+        }
+    }
+
+    private bool FindOrdered(UInt128 required, UInt128 fog, int depth, RewardProgress progress, int maxDepth, OrderedMoves moves)
     {
         int left = maxDepth - depth;
         UInt128 need = required & fog;
@@ -224,28 +254,45 @@ internal sealed class CrystalSphereSeedSolver(
 
         // Try target coverage first. Optional moves can change the eventual
         // relic roll, including a potion revealed after the relic itself.
-        for (int pass = 0; pass < 2; pass++)
-            foreach (Move move in moves)
+        int[]? ranks = moves.Ranks(need, left);
+        bool checkCoverage = need != 0 && ranks is null;
+        int count = ranks?.Length ?? moves.All.Length;
+        for (int pass = 0; pass < (checkCoverage ? 2 : 1); pass++)
+            for (int i = 0; i < count; i++)
             {
-                if ((fog & move.CenterBit) == 0 || ((need & move.Mask) != 0) != (pass == 0)) continue;
-                if (_canOmitBlankMoves && (fog & move.Mask & _occupied) == 0) continue;
-                if (!MayCover(need & ~move.Mask, left - 1)) continue;
-                UInt128 nextFog = fog;
+                ref readonly Move move = ref moves.All[ranks is null ? i : ranks[i]];
+                if ((fog & move.CenterBit) == 0 || _canOmitBlankMoves && (fog & move.Mask & _occupied) == 0) continue;
+                if (checkCoverage && (((need & move.Mask) != 0) != (pass == 0) || !MayCover(need & ~move.Mask, left - 1))) continue;
+                UInt128 nextFog = fog & ~move.Mask;
                 RewardProgress next = progress;
-                foreach (int cell in move.OrderedCells)
-                {
-                    UInt128 bit = (UInt128)1 << cell;
-                    if ((nextFog & bit) == 0) continue;
-                    nextFog &= ~bit;
-                    int index = _occupancy[cell];
-                    if (index < 0 || (board.Items[index].Cells & nextFog) != 0) continue;
-                    next = AddReward(next, index);
-                }
+                foreach (ref readonly var cell in Reveals(move))
+                    if ((fog & cell.Bit) != 0 && (fog & cell.StillCovered) == 0)
+                        next = AddReward(next, cell.Item);
                 _path[depth] = move;
                 if (FindOrdered(required, nextFog, depth + 1, next, maxDepth, moves)) return true;
                 if (_limited) return false;
             }
         return false;
+    }
+
+    // Native cell order determines which reward completes first. At a cell,
+    // earlier cells of this click are already clear. Only the item's cells
+    // outside that prefix can still be hidden in the incoming fog.
+    private ReadOnlySpan<RevealCell> Reveals(in Move move)
+    {
+        _moveReveals ??= new RevealCell[2 * CellCount][];
+        if (_moveReveals[move.Id] is { } prepared) return prepared;
+        Span<RevealCell> cells = stackalloc RevealCell[move.OrderedCells.Length];
+        int count = 0;
+        UInt128 prefix = 0;
+        foreach (int position in move.OrderedCells)
+        {
+            UInt128 bit = (UInt128)1 << position;
+            prefix |= bit;
+            int item = _occupancy[position];
+            if (item >= 0) cells[count++] = new(bit, board.Items[item].Cells & ~prefix, item);
+        }
+        return _moveReveals[move.Id] = cells[..count].ToArray();
     }
 
     private RewardProgress AddReward(RewardProgress progress, int index)
@@ -468,6 +515,6 @@ internal sealed class CrystalSphereSeedSolver(
         int[] cells = PredictorCrystalSearch.Cells(x, y, tool).Select(cell => Index(cell.X, cell.Y)).ToArray();
         UInt128 mask = 0;
         foreach (int cell in cells) mask |= (UInt128)1 << cell;
-        return new((UInt128)1 << center, mask, cells, new(x, y, tool));
+        return new(2 * center + (tool == PredictorCrystalTool.Small ? 1 : 0), (UInt128)1 << center, mask, cells, new(x, y, tool));
     }
 }

@@ -88,7 +88,8 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                                        sharedAncientsCapture.Exact &&
                                        sharedAncients.Count > 0;
         bool modernStaticFoundationExact = modernStaticAuthority is not null &&
-                                           modernStaticAuthority.ActSelectionAuthorityExact &&
+                                           (modernStaticAuthority.ActSelectionAuthorityExact ||
+                                            modernStaticAuthority.KnownActCount is > 0) &&
                                            modernStaticAuthority.ModeFactsExact &&
                                            modernStaticAuthority.OrderedActs.Count > 0 &&
                                            modernStaticAuthority.UnlockedSharedAncientCatalogExact &&

@@ -23,7 +23,9 @@ internal static partial class CapsuleRelicFamily
         var costs = FamilyAuxiliaryEvidence.Read<CpuCostSnapshot?>(Id, "CpuCostSnapshot", CpuCostCalibration.Capture, null);
         FamilyPhysicalQuote? Raw(FamilyPhysicalQuoteRequest geometry) => RelicWorkEstimate.Capsule(evaluation, route, replay.Pool,
             gpu, geometry, cpu: true, workers: workers, compiledMatcher: plan is not null);
+        Func<ulong, bool> matches = plan is null ? replay.Matches : plan.Matches;
         return new(preparation, revision, profile.ProfileId) {
+            SmallTailCpuMatcher = matches,
             InputIdentity = identity, PlayersCount = players,
             WindowCapacity = 65536, CpuChunkCapacity = CpuFilterExecution.Capacity, CpuWorkers = workers,
             PerformanceProjection = compact => CpuFilterExecution.Describe(Id, revision, workers, 65536, numericalRoots, false, compact),
@@ -36,7 +38,7 @@ internal static partial class CapsuleRelicFamily
                         selected.ResolveConditionPerformance(geometry.CompactInput).PhysicalImplementationRevision, workers, geometry.CompactInput) ?? raw : null)
             },
             CreateExecution = (selected, _) => new CpuFilterExecution(selected, profile,
-                plan is null ? replay.Matches : plan.Matches, numericalRoots) { CalibrationMeanInput = meanInput }
+                matches, numericalRoots) { CalibrationMeanInput = meanInput }
         };
     }
 }

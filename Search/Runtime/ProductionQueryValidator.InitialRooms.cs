@@ -1,6 +1,7 @@
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Effects;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Neow;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Relics;
 using RolltheSpire2.Core.World;
@@ -56,6 +57,30 @@ public static partial class ProductionQueryValidator
     {
         if (route.Choice.RelicKey == BaseGameModelKeys.Relics.NeowsBones && route.BonesRoute is null)
             return SearchQueryEvaluation.Unknown("InitialRooms.BonesAcquisitionsUnavailable");
+        var (keys, complete) = TreasureAcquisitions(route);
+        return EvaluateInitialTreasure(plan, document, rootHash, keys, complete, route);
+    }
+
+    // A displayed opening need not select an optional player choice. Only
+    // guaranteed acquisitions count, and a new draw needs the whole bag.
+    internal static (ModelKey[] Keys, bool Complete) DisplayedTreasureAcquisitions(NeowChoiceResult? choice, string routeId)
+    {
+        if (choice is null || choice.RelicKey == BaseGameModelKeys.Relics.NeowsBones && choice.BonesOutcome is null)
+            return ([], false);
+        HashSet<ModelKey>? common = null;
+        bool complete = true;
+        foreach (var route in DisplayedOpeningRoutes(choice, routeId))
+        {
+            var (keys, exact) = TreasureAcquisitions(route);
+            complete &= exact && (common is null || common.SetEquals(keys));
+            if (common is null) common = new(keys);
+            else common.IntersectWith(keys);
+        }
+        return common is null ? ([], false) : (common.ToArray(), complete);
+    }
+
+    private static (ModelKey[] Keys, bool Complete) TreasureAcquisitions(OpeningRouteContext route)
+    {
         var acquired = new HashSet<ModelKey>(route.AcquisitionOrder) { route.Choice.RelicKey };
         // Optional outcomes belong only to this route/outcome. Do not flatten
         // Bones offers or sibling choice outcomes into fictitious ownership.
@@ -73,7 +98,7 @@ public static partial class ProductionQueryValidator
             (acquired.Contains(BaseGameModelKeys.Relics.LargeCapsule) ? 2 : 0);
         complete &= effects.Count(effect => effect.Relation == PredictedEffectRelation.NestedRelic &&
             effect.Precision == PredictionPrecision.Exact && effect.TargetKey.HasValue) >= expectedNested;
-        return EvaluateInitialTreasure(plan, document, rootHash, acquired.ToArray(), complete, route);
+        return (acquired.ToArray(), complete);
     }
 
     private static SearchQueryEvaluation EvaluateInitialTreasure(SearchModel plan,
@@ -113,22 +138,31 @@ public static partial class ProductionQueryValidator
                 initial, acquired, condition.StartOrdinal + condition.Count - 1);
             if (prediction.Status == SeedDomainEvaluationStatus.Unsupported)
                 return SearchQueryEvaluation.Unsupported("TreasureRelics." + prediction.IssueCode);
-            if (prediction.Status != SeedDomainEvaluationStatus.Evaluated || prediction.Precision != PredictionPrecision.Exact)
+            if (prediction.Status != SeedDomainEvaluationStatus.Evaluated)
                 return SearchQueryEvaluation.Unknown("TreasureRelics.SharedBagNotExact:" + prediction.IssueCode);
+            // A claim uses one observed draw. An unknown draw can keep at most
+            // one missing claim open and cannot undo another fixed-slot mismatch.
+            var exact = prediction.Entries.Where(e => e.Precision == PredictionPrecision.Exact).ToArray();
+            int pending = 0;
+            int unavailable = prediction.Entries.Count(e => e.Precision != PredictionPrecision.Exact &&
+                e.EncounterOrdinal >= condition.StartOrdinal);
             var usedEncounters = new HashSet<int>();
             for (int slot = 0; slot < remaining.Length; slot++)
             {
                 if (remaining[slot] is not { } target) continue;
-                var found = prediction.Entries.FirstOrDefault(entry => entry.RelicKey == target &&
-                    entry.EncounterOrdinal >= condition.StartOrdinal &&
-                    entry.EncounterOrdinal < condition.StartOrdinal + condition.Count &&
-                    (condition.OrderMode == TreasureRelicOrderMode.Unordered || entry.EncounterOrdinal == condition.StartOrdinal + slot) &&
-                    !usedEncounters.Contains(entry.EncounterOrdinal));
-                if (found is null) return SearchQueryEvaluation.NoMatch("TreasureRelics.TargetMismatch.Slot" + (slot + 1));
-                usedEncounters.Add(found.EncounterOrdinal);
+                var found = condition.Claim(exact, slot, usedEncounters);
+                if (found is null)
+                {
+                    pending++;
+                    if (pending > unavailable || condition.OrderMode == TreasureRelicOrderMode.Ordered &&
+                        exact.Any(e => e.EncounterOrdinal == condition.StartOrdinal + slot))
+                        return SearchQueryEvaluation.NoMatch("TreasureRelics.TargetMismatch.Slot" + (slot + 1));
+                    continue;
+                }
                 evidence.Add(Evidence("TreasureRelicAtEncounter", "TreasureRelics.Slot" + (slot + 1), target, found.EncounterOrdinal));
             }
-            return SearchQueryEvaluation.Match(evidence);
+            return pending == 0 ? SearchQueryEvaluation.Match(evidence) :
+                SearchQueryEvaluation.Unknown("TreasureRelics.SharedBagNotExact:" + prediction.IssueCode);
         }
 
         return Treasure();

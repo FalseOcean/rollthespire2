@@ -19,6 +19,28 @@ internal static partial class SmallCandidateExactChecks
     internal static int Run() => RunAsync().GetAwaiter().GetResult();
     private static async Task<int> RunAsync()
     {
+        // Generated Beta111 ordinals can enter Exact without parsing the same
+        // seed twice. Check every radix carry against the general profile path.
+        var visible = Beta111Profile.Instance;
+        ulong space = VisibleSeedCandidateCodec.SpaceSize(visible);
+        for (ulong power = 1; power < space; power *= 34)
+        {
+            foreach (ulong ordinal in new[] { power - 1, power, space - power })
+            {
+                string seed = VisibleSeedCandidateCodec.FormatOrdinal(visible, ordinal);
+                var fast = TrustedRootHashInput.FromCanonicalSeed(visible, seed);
+                Check(seed == VisibleSeedCandidateCodec.FormatOrdinal(Beta110Profile.Instance, ordinal) &&
+                    VisibleSeedCandidateCodec.TryParseOrdinal(visible, seed, out var actual, out _, out _) && actual == ordinal &&
+                    TrustedRootHashInput.TryBindCanonicalSeed(visible, CpuPackedSeed12.FromOrdinal(ordinal).Hash(),
+                        seed, out var bound, out _) && bound == fast && new CpuDenseSeedRoots(ordinal).Hash() == fast.RootHash,
+                    "generated seed, CPU tail and independently bound root at a radix carry");
+            }
+        }
+        bool outsideSpace = false;
+        try { VisibleSeedCandidateCodec.FormatOrdinal(visible, space); }
+        catch (ArgumentOutOfRangeException) { outsideSpace = true; }
+        Check(outsideSpace, "the first invalid ordinal must not wrap to the zero seed");
+
         var context = ProductionSearchReplay.Read<ProductionSearchReplayContext>(
             Path.Combine(Environment.CurrentDirectory, "tools/ProductionSearchHost/Corpus/v1/context.json")).Context;
         PreparedSearch Compile(SearchQuery query, int count, bool skip = false)
@@ -36,6 +58,45 @@ internal static partial class SmallCandidateExactChecks
             !SmallCandidateExactPolicy.SkippedEntireBody(["R.Relic", treasure], ["R.Relic"]) &&
             !SmallCandidateExactPolicy.SkippedEntireBody(["R.Relic", treasure], [treasure]),
             "A single-family tail accepts only its complete skipped coverage, including standalone room obligations");
+        {
+            var lead = new FixtureFamily("dense", 64).Body;
+            var left = new FixtureFamily("left", 64).Body with { SmallTailCpuMatcher = _ => true };
+            var right = new FixtureFamily("right", 64).Body with { SmallTailCpuMatcher = _ => false };
+            IReadOnlyList<string>? observed = null;
+            var policy = new SmallCandidateExactPolicy(coverage => observed = coverage, [left, right]);
+            var chain = SmallCandidateExactPolicy.ForPrivateChain(policy, [lead, left, right], []);
+            const int limit = SmallCandidateExactPolicy.MaximumCpuTail;
+            foreach (int amount in new[] { 0, 8, 9, limit, limit + 1 })
+            {
+                foreach (bool hasMirror in new[] { false, true })
+                {
+                    FilterBodyDescription[] bodies =
+                        [lead with { MirrorsCpuTail = hasMirror }, left with { MirrorsCpuTail = hasMirror }, right];
+                    for (int index = 0; index <= bodies.Length; index++)
+                        Check(SmallCandidateExactPolicy.EstimateCpuTail([left, right], bodies, index, amount) ==
+                            chain.ShouldFilterOnCpu(index, amount, hasMirror), "time estimate follows actual bounded-tail gate");
+                }
+            }
+            Check(!SmallCandidateExactPolicy.EstimateCpuTail([left], [lead, left, right], 1, 9) &&
+                !SmallCandidateExactPolicy.EstimateCpuTail([left, right with { PlayersCount = 2 }], [lead, left, right], 1, 9),
+                "tail rate never credited without complete single-seat matchers");
+            Check(!chain.ShouldFilterOnCpu(0, 9, true) && !chain.ShouldFilterOnCpu(1, 8, true) &&
+                chain.ShouldFilterOnCpu(1, 9, false) && chain.ShouldFilterOnCpu(1, limit, true) &&
+                !chain.ShouldFilterOnCpu(1, limit + 1, true), "bounded CPU filter only handles a compact population above the Exact threshold");
+            Check(!chain.ShouldFilterOnCpu(2, limit, false) && chain.ShouldFilterOnCpu(2, limit, true),
+                "a single remaining dispatch only crosses to CPU with a complete mirror");
+            Check(!SmallCandidateExactPolicy.ForPrivateChain(null, [lead, left, right], []).ShouldFilterOnCpu(1, 9, true) &&
+                !SmallCandidateExactPolicy.ForPrivateChain(policy, [lead, left, right], ["more"]).ShouldFilterOnCpu(1, 9, true) &&
+                !SmallCandidateExactPolicy.ForPrivateChain(new(_ => { }, [right]), [lead, left, right], []).ShouldFilterOnCpu(1, 9, true),
+                "the final private tail needs a production receiver and complete matcher coverage");
+            var combined = left with { Preparation = left.Preparation with { Coverage = ["left", "right"] } };
+            var joint = SmallCandidateExactPolicy.ForPrivateChain(new(_ => { }, [combined]), [lead, left, right], []);
+            Check(joint.ShouldFilterOnCpu(1, 9, true) && !joint.ShouldFilterOnCpu(2, 9, true),
+                "a composite matcher cannot be split across a GPU boundary");
+            chain.ObserveCpuTail(1, 9);
+            Check(observed is ["left", "right"] && chain.GetSummary().Contains("boundedCpuTailCandidates=9") &&
+                chain.GetSummary().Contains("smallCandidateExactCandidates=0"), "bounded handoff records the full tail without changing the Exact count");
+        }
         foreach (int count in new[] { 0, 1, 8, 9 })
         {
             var first = new FixtureFamily("prefix", count);
@@ -104,6 +165,31 @@ internal static partial class SmallCandidateExactChecks
             Check(body.SmallTailCpuMatcher is { } matcher && matcher(matchRoot) && !matcher(rejectRoot),
                 "the selected Neow body retains the trusted positive and rejects a proved mismatch");
 
+        // Simulate the ordered, bounded mirror supplied by a private chain.
+        // An exception at the positive ordinal must still reach the original Exact.
+        var compact = Enumerable.Range(0, 512).Select(i => (ulong)i).Where(i =>
+            !neow.SmallTailCpuMatcher!(visible.ComputeRootSeed(Beta110SeedCodec.FormatOrdinal(i))))
+            .Take(16).Append(match.Value).Order().ToArray();
+        var visited = new List<ulong>();
+        var mirror = new FixtureFamily("mock-mirror", compact.Length, compact, defer: true).Body with
+        {
+            SmallTailCpuMatcher = root =>
+            {
+                lock (visited) visited.Add(root);
+                if (root == matchRoot) throw new InvalidDataException("Injected compact CPU failure");
+                return false;
+            }
+        };
+        await using (var session = Start(actualPlan, FamilyPlanner.InOrder([mirror]) with { AllowSmallCandidateExact = true }, 512))
+        {
+            await session.Completion.WaitAsync(TimeSpan.FromSeconds(20));
+            var kept = Drain(session);
+            Check(compact.Length == 17 && visited.SequenceEqual(compact.Select(i => visible.ComputeRootSeed(Beta110SeedCodec.FormatOrdinal(i)))) &&
+                kept is [var hit] && !hit.IsUnverified && hit.Seed == Beta110SeedCodec.FormatOrdinal(match.Value) &&
+                session.GetSafeNextOrdinal() == 512 && session.CaptureContinuation()!.PendingCandidates.Count == 0,
+                "compact CPU pass preserves ABI1 order, sends failures to Exact and commits the whole window");
+        }
+
         var throwingTail = forbiddenTail.Body with { SmallTailCpuMatcher = root =>
             neow.SmallTailCpuMatcher!(root) ? throw new InvalidDataException("Injected prepared matcher failure") : false };
         var retryPlan = FamilyPlanner.InOrder([prefix, throwingTail]) with { AllowSmallCandidateExact = true };
@@ -169,6 +255,23 @@ internal static partial class SmallCandidateExactChecks
         {
             var source = players == 1 ? context : (SearchContext)typeof(CombinationRegressionChecks).GetMethod("PartyContext", flags)!
                 .Invoke(null, [context, players, null, null])!;
+            if (source.Party is { } party)
+            {
+                // PartyContext reuses the solo corpus. Multiplayer maps have one fewer
+                // room per act, and each seat must carry its own personal slot.
+                var seats = party.Players.Select(seat =>
+                {
+                    var world = seat.WorldAuthority!;
+                    var generation = world.Beta109Generation!;
+                    return seat.WithWorldAuthority(world with { Beta109Generation = generation with
+                    {
+                        OrderedActCatalog = generation.OrderedActCatalog.Select(act =>
+                            act with { TotalNormalRooms = act.TotalNormalRooms - 1 }).ToArray()
+                    } });
+                }).ToArray();
+                source = source with { Authority = seats[0], Party = new RolltheSpire2.Core.Authority.OrderedPartyAuthority(
+                    seats, party.UnlockProvenance, seats[0].WorldAuthority!, party.UnlockSources) };
+            }
             const string knownSeed = "000000000000";
             var knownOffers = RolltheSpire2.Core.Neow.ModernNeowIdentityPredictor.PredictModernCore(knownSeed,
                 source.Authority, Beta111Profile.Instance, true).RelicKeys;
@@ -186,7 +289,7 @@ internal static partial class SmallCandidateExactChecks
                 var request = Request();
                 var positive = ProductionExactSearchEvaluator.Evaluate(request.Model,
                     TrustedRootHashInput.FromCanonicalSeed(Beta111Profile.Instance, knownSeed));
-                Check(positive.IsMatch, $"authored known-positive whole request players={players};map={map}");
+                Check(positive.IsMatch, $"authored known-positive whole request players={players};map={map};failure={positive.FailureCode}");
                 ulong? mismatch = null;
                 for (ulong ordinal = 1; ordinal < 64 && mismatch is null; ordinal++)
                 {
@@ -344,7 +447,7 @@ internal static partial class SmallCandidateExactChecks
         while (session.TryReadCandidate(out var candidate)) result.Add(candidate!);
         return result.ToArray();
     }
-    private sealed class FixtureFamily(string id, int count, ulong[]? selected = null) : IFilterExecution
+    private sealed class FixtureFamily(string id, int count, ulong[]? selected = null, bool defer = false) : IFilterExecution
     {
         internal int Calls;
         public string FamilyId => id;
@@ -364,6 +467,7 @@ internal static partial class SmallCandidateExactChecks
             FamilyCandidateSet input, CancellationToken token)
         {
             token.ThrowIfCancellationRequested(); Calls++;
+            if (defer) context.SmallCandidateExact!.ObserveSkippedCoverage([id]);
             return ValueTask.FromResult(FamilyCandidateSet.FromAbi1(input.Batch,
                 selected ?? input.EnumerateLogicalOrdinals().Take(count).ToArray()));
         }

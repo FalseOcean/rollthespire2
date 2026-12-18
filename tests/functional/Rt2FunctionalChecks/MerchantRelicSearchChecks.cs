@@ -292,8 +292,12 @@ internal static class MerchantRelicSearchChecks
         for (int group = 0; group < groupCount; group++)
         {
             int fork = (int)meta[cursor++], length = (int)meta[cursor++], count = (int)meta[cursor++];
+            uint mask = meta[cursor++];
             var targets = new (int Position, int Deadline)[count];
             for (int i = 0; i < count; i++) targets[i] = ((int)meta[cursor++], (int)meta[cursor++]);
+            uint expectedMask = length <= 32 && targets.All(t => t.Deadline == targets[0].Deadline)
+                ? targets.Aggregate(0u, (bits, t) => bits | (1u << t.Position)) : 0;
+            if (mask != expectedMask) throw new InvalidDataException("ShelfTailPositionMask");
             groups.Add((fork, length, targets));
         }
         if (groupCount != 2 || !groups.Any(g => g.Targets.Length == 2 && g.Targets.All(t => t.Deadline == 6)) ||
@@ -501,6 +505,19 @@ internal static class MerchantRelicSearchChecks
         throw new Exception("Colorless prefix fixture needs each successful prefix of one through four shops");
     }
 
+    private class ExtraRelic : MegaCrit.Sts2.Core.Models.RelicModel
+    {
+        public override MegaCrit.Sts2.Core.Entities.Relics.RelicRarity Rarity => MegaCrit.Sts2.Core.Entities.Relics.RelicRarity.Common;
+        public override bool IsMock => true;
+    }
+
+    private sealed class ConditionalRelic : ExtraRelic
+    {
+        public override bool IsAllowedInShops => throw new InvalidOperationException("External shop getter was invoked");
+        protected override bool IsAllowedInternal(MegaCrit.Sts2.Core.Runs.IRunState runState) =>
+            throw new InvalidOperationException("External drop rule was invoked");
+    }
+
     private static void CheckRelicPoolCapture()
     {
         var method = typeof(RolltheSpire2.Infrastructure.Snapshots.ReflectionNeowEffectSnapshotAdapter)
@@ -518,6 +535,23 @@ internal static class MerchantRelicSearchChecks
         Check(null, false, null);
         Check(new object?[] { null }, false, null);
         Check(new[] { new { Rarity = "Common" } }, false, 1);
+        ExtraRelic Fixture(Type type, string id)
+        {
+            var relic = (ExtraRelic)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
+            typeof(MegaCrit.Sts2.Core.Models.AbstractModel).GetField("<Id>k__BackingField",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                .SetValue(relic, new MegaCrit.Sts2.Core.Models.ModelId("RELIC", id));
+            return relic;
+        }
+        var extra = new[] { Fixture(typeof(ExtraRelic), "ADDED"), Fixture(typeof(ConditionalRelic), "CONDITIONAL") };
+        var observed = method.Invoke(null, [new ObservedPool(extra), new object(), "extra"])!;
+        var rows = (IReadOnlyList<RolltheSpire2.Core.World.Beta109.Beta109RelicSourceEntry>)observed.GetType()
+            .GetProperty("Relics")!.GetValue(observed)!;
+        if (rows.Count != 2 || rows[0] is not { RelicKey.Entry: "ADDED", ShopEligibilityExact: true,
+                IsAllowedInShops: true, UnmodeledRunEligibility: false } ||
+            rows[1] is not { RelicKey.Entry: "CONDITIONAL", ShopEligibilityExact: false, UnmodeledRunEligibility: true })
+            throw new InvalidDataException("Extra relic identities, order, sale flag and run rule need distinct observations");
+        Console.WriteLine("EXTRA_RELIC_CAPTURE_PASS inherited=allowed conditional=unknown callbacks=0");
     }
 
     private static void Check113Bags(RuntimeContextAuthoritySnapshot authority, ulong root)
@@ -564,6 +598,22 @@ internal static class MerchantRelicSearchChecks
             Project(empty with { RelicInitializationExact = false }).Status != SeedDomainEvaluationStatus.Unknown)
             throw new Exception("Known empty vs missing bag source");
         var before = Project(inputs);
+        var left = NormalMerchantRelicProjector.Project(root, authority, before, 1).Merchants.Single().Left.RelicKey!.Value;
+        var conditional = inputs with { PlayerRelicBuckets = inputs.PlayerRelicBuckets.Select(b => b with
+        {
+            OrderedEntries = b.OrderedEntries.Select(e => e.RelicKey == left
+                ? e with { UnmodeledRunEligibility = true } : e).ToArray()
+        }).ToArray() };
+        var conditionalBags = Project(conditional);
+        var uncertainSlots = NormalMerchantRelicProjector.Project(root, authority, conditionalBags, 1).Merchants.Single();
+        if (uncertainSlots.Left.RelicKey != null || uncertainSlots.Middle.RelicKey is not { } middle ||
+            !conditionalBags.Lanes.SelectMany(l => l.FullEntries).Any(e => e.RelicKey == left))
+            throw new InvalidDataException("Conditional first ordinary slot must not remove physical stock or affect a different rarity");
+        var conditionalAuthority = authority.WithWorldAuthority(world with { Beta109Generation = conditional });
+        if (MerchantRelicQueryEvaluator.Evaluate([new(1, 1, middle)], conditionalAuthority, root).Disposition != SearchDisposition.Match ||
+            MerchantRelicQueryEvaluator.Evaluate([new(1, 1, left)], conditionalAuthority, root).Disposition != SearchDisposition.Unknown)
+            throw new InvalidDataException("Independent ordinary merchant observation lost");
+        Console.WriteLine($"CONDITIONAL_MERCHANT_PASS unknown={left} confirmed={middle}");
         var shop = before.Lanes.Single(l => l.Kind == RelicSequenceKind.Shop).FullEntries;
         var partial = inputs with { RelicShopEligibilityAuthorityExact = false,
             PlayerRelicBuckets = inputs.PlayerRelicBuckets.Select(b => b with { OrderedEntries = b.OrderedEntries.Select(e =>
@@ -654,6 +704,16 @@ internal static class MerchantRelicSearchChecks
         {
             var native = new MegaCrit.Sts2.Core.Random.Rng(root, "shops");
             var five = Beta111NormalMerchantColorlessSequenceProjector.Project(root, authority, 5);
+            // The standalone stream exposes every draw. The private projection may
+            // skip trace allocation, but must preserve both price rolls and states.
+            var traced = RolltheSpire2.Core.World.Beta109.Beta109WorldRng.CreateNamed(root, "shops");
+            for (int i = 1; i <= 5; i++)
+            {
+                var sequential = Beta111NormalMerchantShopsContinuation.AdvanceOne(
+                    traced, i, authority.UncommonPool, authority.RarePool, authority.Calls);
+                if (sequential != five.Merchants[i - 1] || traced.Trace.Count != i * authority.Calls.Total)
+                    throw new Exception("Merchant state, price or public draw trace changed");
+            }
             int firstIncomplete = 6;
             for (int ordinal = 1; ordinal <= 5; ordinal++)
             {

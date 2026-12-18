@@ -42,9 +42,12 @@ internal sealed partial class FrondPotionBelt : Node
 
         var forecast = FrondPotionForecast.Capture(run, player, includeDiscards: false);
         int ordinal = 0;
-        for (int i = 0; i < belt.Holders.Count; i++)
+        // The public Holders getter was added after 0.111. Its ordered
+        // backing list belongs to the belt in all supported builds.
+        var holders = PredictorOperationCapture.Read<IReadOnlyList<NPotionHolder>>(belt, "_holders");
+        for (int i = 0; i < holders.Count; i++)
         {
-            var holder = belt.Holders[i];
+            var holder = holders[i];
             if (i >= player.PotionSlots.Count || player.PotionSlots[i] != null || ordinal >= forecast.Bottles.Length)
             {
                 RemoveGhost(holder);

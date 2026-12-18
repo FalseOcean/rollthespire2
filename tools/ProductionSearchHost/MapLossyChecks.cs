@@ -212,7 +212,10 @@ internal static class MapLossyChecks
         int[] first = new int[27];
         for (int act = 1; act <= 3; act++)
         {
-            var map = new BoundedActMap(StandardMapFamily.Context(act, basis.Model.Ascension));
+            // The whole-plan fixture below is compiled with the captured game's
+            // shuffle rules. Generate its nine equality targets on that same stream.
+            var map = new BoundedActMap(StandardMapFamily.Context(act, basis.Model.Ascension,
+                basis.Model.Authority.VersionResolution.SemanticProfileId));
             map.ReplayAssignmentRound1Root(Root(7));
             for (int metric = 0; metric < 9; metric++) first[(act - 1) * 9 + metric] = map.EvaluateAssignmentProperty(metric);
         }
@@ -258,9 +261,14 @@ internal static class MapLossyChecks
                     "several independently valid drawing tables exceed the old single-table capacity");
                 if (name == "wide-then-narrow-drawings") check(plan.Predicates.Select(p => p.Program.StateCount).SequenceEqual(new[] { 432, 2 }),
                     "one invocation evaluates a 14-word drawing followed by a 1-word drawing");
-                foreach (int length in new[] { 33, 1 })
+                // Exercise the dense ordinal carry across a partition and a one-root
+                // final upload on the captured profile as well as sparse ordinals.
+                int[] sizes = name == "property-only-nine-equalities"
+                    ? [33, 1, batch.BatchCandidateCount] : [33, 1];
+                foreach (int length in sizes)
                 {
-                    var slice = FamilyCandidateSet.FromAbi1(batch, input.EnumerateLogicalOrdinals().Take(length).ToArray());
+                    var slice = length == batch.BatchCandidateCount ? FamilyCandidateSet.Dense(batch) :
+                        FamilyCandidateSet.FromAbi1(batch, input.EnumerateLogicalOrdinals().Take(length).ToArray());
                     var expected = slice.EnumerateLogicalOrdinals().Where(i => cpuNumerical.MatchesLossyRoot(Root(i))).ToArray();
                     if (name == "wide-then-narrow-drawings" && length == 33) check(expected.Length > 0,
                         "positive whole-plan witness forces both wide and narrow drawings to execute");

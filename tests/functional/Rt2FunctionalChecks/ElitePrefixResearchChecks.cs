@@ -386,7 +386,8 @@ internal static class ElitePrefixResearchChecks
             var body = StandardMapFamily.Prepare(request.Model, FilterExecutionPreferences.From(request.RunOptions));
             bool research = query.ElitePrefixResearch is not null;
             Check(body.PhysicalRevision.Contains("ElitePrefixResearch", StringComparison.Ordinal) == research &&
-                (research || body.PhysicalRevision == "M.StandardMap.Cpu.Final.EndpointReach.RouteSequence.20261028.v3"),
+                (research || body.PhysicalRevision == "M.StandardMap.Cpu.Final.RoomFrontiers.20261213.v2" +
+                    (query.StandardMapRoutes.Count > 0 ? ".FinalDrawingProgram.20261213" : "")),
                 "only active research gets its new physical implementation identity");
             Check(body.Preparation.EffectiveObligations.Any(o => o.Domain == "ElitePrefixResearch") == research,
                 "M declares research exactly when it participates");

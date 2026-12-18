@@ -25,6 +25,10 @@ internal sealed class SearchSelectivityInput
         CombatRewardRoutePolicy = combatRewardRoutePolicy;
     }
 
+    private ProbabilitySemanticView? _semanticView;
+    internal ProbabilitySemanticView SemanticView => Volatile.Read(ref _semanticView) ??
+        LazyInitializer.EnsureInitialized(ref _semanticView, () => ProbabilitySemanticProjection.Build(this));
+
     public CompiledSearch CompiledSearch { get; }
     public CompiledSearch Semantics => CompiledSearch;
     public NeowSearchFilter Filter { get; }

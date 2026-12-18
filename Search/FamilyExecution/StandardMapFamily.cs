@@ -9,13 +9,29 @@ using RolltheSpire2.Search.Selectivity;
 namespace RolltheSpire2.Search.FamilyExecution;
 
 internal sealed record StandardMapFilterPlan(IReadOnlyList<StandardMapSearchCondition> Conditions,
-    (int Act, MapRouteSequenceQuery Query)[] Routes, int Ascension, int Players, MapLossyPlan Lossy,
+    (int Act, MapDrawingProgram Program)[] Routes, int Ascension, int Players, MapLossyPlan Lossy,
     ElitePrefixResearchCondition? ElitePrefixResearch,
     RngSemanticProfileId RngSemantics = RngSemanticProfileId.Modern110);
 
 internal static class StandardMapFamily
 {
     internal const string Id = "M.StandardMap";
+    internal static int RequiredActs(SearchQuery query)
+    {
+        int mask = query.ElitePrefixResearch is not null ? 1 : 0;
+        foreach (var c in query.StandardMaps) mask |= StandardMapLayout.Scope(c.Scope);
+        foreach (var route in query.StandardMapRoutes) mask |= StandardMapLayout.Scope(route.Act);
+        return mask;
+    }
+
+    internal static bool SupportsRequest(CompiledSearch compiled)
+    {
+        var authority = compiled.Context.Authority;
+        int required = RequiredActs(compiled.NormalizedQuery);
+        int supported = StandardMapLayout.Uniform(authority.WorldAuthority?.Beta109Generation, authority.PlayersCount > 1);
+        return (supported & required) == required;
+    }
+
     internal static FilterBodyDescription Prepare(SearchModel model, FilterExecutionPreferences preferences,
         bool preferGpu = false, bool float64Available = true)
     {
@@ -24,7 +40,11 @@ internal static class StandardMapFamily
         string reason = !preferGpu ? "CpuSelectedOrGpuUnavailable" : !float64Available ? "Float64Unavailable" :
             lossy.Enabled ? "GpuSelected" : lossy.Reason;
         var plan = new StandardMapFilterPlan(model.CompiledSearch.NormalizedQuery.StandardMaps,
-            model.CompiledSearch.NormalizedQuery.StandardMapRoutes.Select(c => (c.Act, c.ToSequenceQuery())).ToArray(),
+            // StandardMapRouteCondition has only positive grouped occurrences.
+            // Even counting every room gives a safe bound before allocating the DFA.
+            model.CompiledSearch.NormalizedQuery.StandardMapRoutes.Select(c => (c.Act,
+                MapDrawingProgram.Compile(c.ToSequenceQuery(), Beta111StandardMapGenerator.GetNumberOfRooms(
+                    Context(c.Act, model.Ascension).Act, model.Authority.PlayersCount > 1)))).ToArray(),
             model.Ascension, model.Authority.PlayersCount, lossy, model.CompiledSearch.NormalizedQuery.ElitePrefixResearch,
             model.Authority.VersionResolution.SemanticProfileId);
         var survival = FamilySurvivalProjection.Unresolved(Id, "M.LossyAssignmentSurvivalUnknown;FinalProbabilityIsNotProposalSurvival");
@@ -55,9 +75,14 @@ internal static class StandardMapFamily
     private static FilterBodyDescription Describe(PreparedFilter prepared, StandardMapFilterPlan plan,
         IRuntimeProfile profile, string identity, int workers, int capacity, bool gpu, MapLossyExecutionDescription description)
     {
-        string cpuRevision = plan.Lossy.Enabled ? "M.StandardMap.Cpu.AssignmentRound1.Property9.Drawing5.Combined.ThenFinal.20261028.v3" :
-            "M.StandardMap.Cpu.Final.EndpointReach.RouteSequence.20261028.v3";
-        string gpuRevision = "M.StandardMap.Gpu.AssignmentRound1.Property9.Drawing5.Combined.Bitmap.Persistent.ThenCpuFinal.20261028.v3";
+        string cpuRevision = plan.Lossy.Enabled ? "M.StandardMap.Cpu.AssignmentRound1.Property9.Drawing5.Combined.ThenFinal.20261028.v3.RoomFrontiers.20261213.v2" :
+            "M.StandardMap.Cpu.Final.RoomFrontiers.20261213.v2";
+        string gpuRevision = "M.StandardMap.Gpu.AssignmentRound1.Property9.Drawing5.Combined.Bitmap.Persistent.ThenCpuFinal.20261028.v3.PackedNodes.TwoRowMetrics.20261213.RoomFrontiers.20261213.v2";
+        if (plan.Routes.Length != 0)
+        {
+            cpuRevision += ".FinalDrawingProgram.20261213";
+            gpuRevision += ".FinalDrawingProgram.20261213";
+        }
         if (plan.RngSemantics == RngSemanticProfileId.Modern113)
         {
             cpuRevision += ".Modern113";
@@ -101,12 +126,19 @@ internal static class StandardMapFamily
         StandardMapMetric.ReachableMaxRest => value.Maximum(2), StandardMapMetric.ReachableMaxUnknown => value.Maximum(4),
         StandardMapMetric.ForcedMonsterPrefix => value.Guarantee(5), _ => throw new ArgumentOutOfRangeException(nameof(metric))
     };
+    internal static int Measure(StandardMapSearchCondition condition, Func<int, MapOutcomeSignature> observe) =>
+        condition.Scope == 0
+            ? Value(observe(1), condition.Metric) + Value(observe(2), condition.Metric) + Value(observe(3), condition.Metric)
+            : Value(observe(condition.Scope), condition.Metric);
+
+    internal static bool Accepts(StandardMapSearchCondition condition, int value) =>
+        condition.Comparison == StandardMapComparison.AtLeast ? value >= condition.Value : value <= condition.Value;
+
     internal static bool Matches(IReadOnlyList<StandardMapSearchCondition> conditions, Func<int,MapOutcomeSignature> observe)
     {
         foreach (var c in conditions)
         {
-            int value = c.Scope == 0 ? Enumerable.Range(1,3).Sum(a => Value(observe(a),c.Metric)) : Value(observe(c.Scope),c.Metric);
-            if (c.Comparison == StandardMapComparison.AtLeast ? value < c.Value : value > c.Value) return false;
+            if (!Accepts(c, Measure(c, observe))) return false;
         }
         return true;
     }
@@ -157,7 +189,7 @@ internal sealed class StandardMapExecution : IFilterExecution, IMapProposalObser
         RngSemanticProfileId semantics)
     {
         string family = body.FamilyId; int workers = body.CpuWorkers;
-        string revision = "M.StandardMap.Cpu.FullFinalAfterProposal" +
+        string revision = "M.StandardMap.Cpu.FullFinalAfterProposal.RoomFrontiers.20261213.v2" +
             (eliteResearch is not null ? ".ElitePrefixResearch.20261105.v1" : "") +
             (eliteResearch?.Mode == ElitePrefixResearchMode.FloorSeven ? ".FloorSeven.v1" : "") +
             (semantics == RngSemanticProfileId.Modern113 ? ".Modern113" : "");
@@ -209,38 +241,41 @@ internal sealed class StandardMapExecution : IFilterExecution, IMapProposalObser
         token.ThrowIfCancellationRequested();
         if (!_work.TryTake(out var maps)) maps=Enumerable.Range(1,3).Select(act=>new BoundedActMap(
             StandardMapFamily.Context(act,_plan.Ascension,_plan.RngSemantics) with { IsMultiplayer = _plan.Players > 1 })).ToArray();
-        var cached = new MapOutcomeSignature?[3];
-        var replayed = new bool[3];
-        (MapNode Start, MapNode Boss)? firstActGraph = null;
+        int replayed = 0;
         void Replay(int act)
         {
-            if (replayed[act-1]) return;
+            if ((replayed & (1 << act)) != 0) return;
             maps[act-1].ReplayRoot(root,token);
-            replayed[act-1] = true;
+            replayed |= 1 << act;
         }
         try
         {
             if (_plan.ElitePrefixResearch is { } research)
             {
                 Replay(1);
-                firstActGraph = maps[0].SnapshotFinalRouteGraph(token);
+                var firstActGraph = maps[0].SnapshotFinalRouteGraph(token);
                 var result = research.Mode == ElitePrefixResearchMode.FloorSeven
-                    ? ElitePrefixResearchEvaluator.EvaluateFloorSeven(firstActGraph.Value.Start, token)
-                    : ElitePrefixResearchEvaluator.Evaluate(firstActGraph.Value.Start, research.ExtraMonsters, research.Unknowns, token);
+                    ? ElitePrefixResearchEvaluator.EvaluateFloorSeven(firstActGraph.Start, token)
+                    : ElitePrefixResearchEvaluator.Evaluate(firstActGraph.Start, research.ExtraMonsters, research.Unknowns, token);
                 if (!result.Matches)
                     return false;
             }
-            if (!StandardMapFamily.Matches(_plan.Conditions, act =>
+            if (_plan.Conditions.Count != 0)
             {
-                if (cached[act-1] is {} value) return value;
-                Replay(act);
-                var result = maps[act-1].EvaluateFinalScalars(); cached[act-1]=result; return result;
-            })) return false;
-            foreach (var (act, query) in _plan.Routes)
+                var cached = new MapOutcomeSignature?[3];
+                if (!StandardMapFamily.Matches(_plan.Conditions, act =>
+                {
+                    if (cached[act - 1] is { } value) return value;
+                    Replay(act);
+                    var result = maps[act - 1].EvaluateFinalScalars();
+                    cached[act - 1] = result;
+                    return result;
+                })) return false;
+            }
+            foreach (var (act, program) in _plan.Routes)
             {
                 Replay(act);
-                var graph = act == 1 && firstActGraph.HasValue ? firstActGraph.Value : maps[act-1].SnapshotFinalRouteGraph(token);
-                if (!MapRouteSequenceEvaluator.Evaluate(graph.Start, graph.Boss, query, token).Matches) return false;
+                if (!maps[act - 1].MatchFinalProgram(program, token)) return false;
             }
             return true;
         }

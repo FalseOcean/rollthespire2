@@ -92,11 +92,27 @@ internal static partial class UiSurfaceChecks
             var conditions = SearchQuery.Empty with { RelicSequenceConstraints = Enumerable.Range(1, 40)
                 .Select(i => new RelicSequenceSearchCondition(RelicSequenceKind.Common, SearchSequenceRangeMode.ExactSlot, i,
                     new([BaseGameModelKeys.Relics.GoldenPearl], [], []))).ToArray() };
+            var darv = new ModelKey("EVENT", "DARV");
+            var preview = conditions with
+            {
+                LegacyNeow = conditions.LegacyNeow with { RequireNeowsBones = true },
+                AncientBranches = [new(2, darv, [], [])]
+            };
+            Check(SeedLibraryCanvas.HistoryCandidates(preview).Select(pair => pair.Key).Take(3)
+                .SequenceEqual([BaseGameModelKeys.Relics.NeowsBones, darv, BaseGameModelKeys.Relics.GoldenPearl]),
+                "history icons follow opening, ancient and relic category order");
             var draft = new WorkbenchSearchDraft(BaseGameModelKeys.Characters.Ironclad, 0,
                 conditions, AncientOptionConditionProfile.BroadDefault);
             var query = new QueryHistoryEntry { Id = "lifecycle-history", QueryKey = "lifecycle-query", Draft = draft,
                 RunCount = 1, LastUsedAtUtc = DateTimeOffset.UtcNow,
                 Results = Enumerable.Range(0, 80).Select(i => new PersistedSearchResult { Seed = "HISTORY" + i.ToString("D3") }).ToList() };
+            var imported = new QueryHistoryEntry { Id = "legacy:sample", Draft = draft,
+                RunCount = 1, LastUsedAtUtc = query.LastUsedAtUtc };
+            Check(SeedLibraryCanvas.HistoryStart(imported) is null, "migration time is not a search start");
+            var earlier = query.LastUsedAtUtc.AddHours(-1);
+            imported.Results.Add(new PersistedSearchResult { SearchStartedAtUtc = earlier });
+            Check(SeedLibraryCanvas.HistoryStart(imported) == earlier &&
+                SeedLibraryCanvas.HistoryStart(query) == query.LastUsedAtUtc, "imported and current search start sources");
             persistence.Workspace.QueryHistory.Add(query);
             library.ShowSection(SeedLibraryCanvas.LibrarySection.History);
             ShowAllLibraryRecords(library);

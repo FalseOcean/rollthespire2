@@ -4,6 +4,19 @@ namespace RolltheSpire2.Ui.Workspace;
 
 internal static class SearchResultBrowse
 {
+    internal static PersistedSearchResult[] InDisplayOrder(IReadOnlyList<PersistedSearchResult> rows)
+    {
+        // Buttons retain the order of the displayed page even if the batch keeps growing.
+        var ordered = new PersistedSearchResult[rows.Count];
+        int next = 0;
+        foreach (var row in rows)
+            if (!row.IsUnverified) ordered[next++] = row;
+        if (next < ordered.Length)
+            foreach (var row in rows)
+                if (row.IsUnverified) ordered[next++] = row;
+        return ordered;
+    }
+
     internal static SearchResultBrowse<T> FromRows<T>(T selected, PersistedSearchResult clicked,
         IEnumerable<PersistedSearchResult> orderedRows)
     {

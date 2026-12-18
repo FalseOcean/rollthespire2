@@ -24,6 +24,7 @@ namespace RolltheSpire2.Ui.Pages.Search.Editors;
 // The hidden Result-only experiment is not part of the Production authoring path.
 internal sealed partial class NeowSearchEditor : Control
 {
+    internal RolltheSpire2.Ui.Workspace.SearchWorkspace? HintPreferences { get; init; }
     private readonly SearchEditorLayout _presentation = new();
     private readonly ModRuntimeSnapshot _runtime;
     private readonly WorkspacePalette _p = WorkspacePalette.MainPanel;
@@ -35,6 +36,7 @@ internal sealed partial class NeowSearchEditor : Control
     private sealed class SeatDraft
     {
         public NeowSearchUiCatalog? Catalog;
+        public IReadOnlyList<ModelKey> Identities = [];
         public string Context = "", Problem = "";
         public bool Ordered;
         public KaleidoscopeGroupOrderMode KaleidoscopeOrder = KaleidoscopeGroupOrderMode.AnyOrder;
@@ -69,8 +71,8 @@ internal sealed partial class NeowSearchEditor : Control
     private Dictionary<string, ModelKey?> _slots => _draft.Slots;
     private List<Target> _targets => _draft.Targets;
     private HashSet<ModelKey> _bans => _draft.Bans;
-    private IReadOnlyList<ModelKey> _identities = [];
-    private int _players = 1, _removed, _activeSeat;
+    private IReadOnlyList<ModelKey> _identities => _draft.Identities;
+    private int _players = 1, _activeSeat;
     private double _noticeSeconds;
     private Label? _notice;
     private sealed class Target(string kind, ModelKey key)
@@ -106,7 +108,8 @@ internal sealed partial class NeowSearchEditor : Control
             .Distinct(ModelKeyComparer.Instance).ToArray();
     }
     internal IReadOnlyList<ModelKey> AncientTransformationCardCandidates(int seat) =>
-        _drafts.TryGetValue(seat, out var draft) && draft.Catalog is { } catalog ? catalog.InitialBasicTransformCards : [];
+        (_players > 1 ? _partyCatalogDrafts : _drafts).TryGetValue(seat, out var draft) && draft.Catalog is { } catalog
+            ? catalog.InitialBasicTransformCards : [];
     // T composes its own request from source-owned captured presentation metadata.
     internal bool TryTransformationPickerMetadata(int seat,
         out IReadOnlyDictionary<ModelKey, CardPickerCandidateMetadata> metadata,
@@ -114,13 +117,16 @@ internal sealed partial class NeowSearchEditor : Control
     {
         metadata = new Dictionary<ModelKey, CardPickerCandidateMetadata>(ModelKeyComparer.Instance);
         multiplayerOnlyCards = new HashSet<ModelKey>(ModelKeyComparer.Instance);
-        if (!_drafts.TryGetValue(seat, out var draft) || draft.Catalog is null) return false;
+        if (!(_players > 1 ? _partyCatalogDrafts : _drafts).TryGetValue(seat, out var draft) || draft.Catalog is null) return false;
         metadata = draft.Catalog.CardPickerMetadata;
         multiplayerOnlyCards = draft.Catalog.MultiplayerOnlyCards;
         return true;
     }
     private bool TManagesTransform() => _players == 1 && TransformationSources(_activeSeat).Any(source =>
         TransformTakenOver?.Invoke(_activeSeat, source.Id) == true);
+    internal bool HasSelectedOpening(int seat) =>
+        (_players > 1 ? _partyCatalogDrafts : _drafts).TryGetValue(seat, out var draft) && draft.Source.HasValue;
+
     internal IReadOnlyList<ModelKey> ExplicitOpeningRelics(int seat)
     {
         if (!(_players > 1 ? _partyCatalogDrafts : _drafts).TryGetValue(seat, out var d) || d.Source is not { } source) return Array.Empty<ModelKey>();
@@ -144,13 +150,11 @@ internal sealed partial class NeowSearchEditor : Control
     public NeowSearchEditor(ModRuntimeSnapshot runtime, ObjectPickerPanel picker)
     { _runtime = runtime; _picker = picker; AddChild(_body); }
 
-    internal void StashPartySeat(int slot, List<Action> restore)
-    {
-        WorkbenchConditionReset.StashSeat(_partyCatalogDrafts, slot, restore);
-        WorkbenchConditionReset.StashSeat(_partyOffers, slot, restore);
-        WorkbenchConditionReset.StashSeat(_partyModes, slot, restore);
-        WorkbenchConditionReset.StashSeat(_partyChoices, slot, restore);
-    }
+    internal void RegisterDrafts(WorkbenchDraftTable table) =>
+        table.Register(table.Party ? _partyCatalogDrafts : _drafts, draft => new
+        {
+            Selection = CaptureEditorState(draft), draft.Targets, draft.Bans
+        });
 
     public void Refresh(string language, ModelKey character, int ascension, int players, int seat,
         MegaCrit.Sts2.Core.Unlocks.SerializableUnlockState? unlocks = null, bool render = true, EditorRefreshContext? sharedContext = null)
@@ -160,21 +164,29 @@ internal sealed partial class NeowSearchEditor : Control
         _players = players;
         _activeSeat = seat;
         var drafts = players > 1 ? _partyCatalogDrafts : _drafts;
-        foreach (int removedSeat in drafts.Keys.Where(s => s >= players).ToArray())
-        { NotifyRemoved(drafts[removedSeat].Count); drafts.Remove(removedSeat); }
         if (!drafts.TryGetValue(seat, out var draft)) drafts[seat] = draft = new SeatDraft();
         _draft = draft;
-        if (_identities.Count == 0) _identities = NeowSearchUiCatalog.AllRuntimeIdentities();
         string unlockKey = sharedContext?.Key ?? (players == 1 ? System.Text.Json.JsonSerializer.Serialize(MegaCrit.Sts2.Core.Saves.SaveManager.Instance.GenerateUnlockStateFromProgress().ToSerializable())
             : unlocks is null ? "unread" : System.Text.Json.JsonSerializer.Serialize(unlocks));
-        string context = $"{character}/{ascension}/{players}/{seat}/{unlockKey}/{sharedContext?.Authority.CatalogFingerprint}";
+        bool ordinary = sharedContext?.OrdinaryData is not null;
+        string context = $"{ordinary}/{character}/{ascension}/{players}/{seat}/{unlockKey}/{sharedContext?.Authority.CatalogFingerprint}";
         bool contextChanged = context != _draft.Context;
         if (contextChanged)
         {
             _draft.Context = context; _problem = "";
+            _draft.Identities = [];
             try
             {
-                if (players > 1 && unlocks is null)
+                _draft.Identities = ordinary
+                    ? NeowSearchUiCatalog.OrdinaryIdentities(sharedContext!.Authority)
+                    : NeowSearchUiCatalog.AllRuntimeIdentities();
+                if (ordinary)
+                {
+                    // Keep even disabled icons in the same universe as the actual search.
+                    // A running game's Neow event and temporary run can both be patched.
+                    _catalog = NeowSearchUiCatalog.FromAuthority(sharedContext!.Authority);
+                }
+                else if (players > 1 && unlocks is null)
                 {
                     _catalog = null;
                     _problem = _text.Get("query.neow.context.read_unlocks_required");
@@ -255,13 +267,11 @@ internal sealed partial class NeowSearchEditor : Control
         };
     }
 
-    private void NotifyRemoved(int count)
-    { if (count <= 0) return; _removed += count; _noticeSeconds = 5; }
     public override void _Process(double delta)
     {
         if (!IsVisibleInTree() || _noticeSeconds <= 0) return;
         _noticeSeconds -= delta;
-        if (_noticeSeconds <= 0) { _removed = 0; _allocationNotice = ""; if (GodotObject.IsInstanceValid(_notice)) _notice!.Hide(); }
+        if (_noticeSeconds <= 0) { _allocationNotice = ""; if (GodotObject.IsInstanceValid(_notice)) _notice!.Hide(); }
     }
     // Click transitions ported verbatim in behavior from NeowRouteSelectionPanel:
     // ToggleBonesMode / OnRelicPressed / SetBonesOrderMode / SwapBonesOrder.
@@ -278,7 +288,6 @@ internal sealed partial class NeowSearchEditor : Control
     private void OnSourceRelicPressed(ModelKey key)
     {
         if (_source != key && !_bones.Contains(key) && !IdentityAllowed(key)) return;
-        if (_players > 1) _partyChoices[_activeSeat] = [];
         if (_source == BaseGameModelKeys.Relics.NeowsBones)
         {
             int index = _bones.FindIndex(existing => existing == key);

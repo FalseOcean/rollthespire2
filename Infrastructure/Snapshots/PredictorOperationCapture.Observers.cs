@@ -7,6 +7,8 @@ using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
+using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
+using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Entities.RestSite;
@@ -27,7 +29,10 @@ internal static partial class PredictorOperationCapture
         internal RemovalObservation? Removal;
     }
     private sealed record PurchaseObservation(MerchantEntry Entry, int BeforeGold, bool IgnoreCost)
-    { internal Task? Task; }
+    {
+        internal Task? Task;
+        internal WeakReference<NDeckTransformSelectScreen>? TransformPicker;
+    }
     private sealed record ObtainObservation(RelicModel Relic, ObtainObservation? Parent, Reward? Reward)
     { internal Task? Task; internal int ChildrenStarted; internal int Ordinal; }
     private sealed record RestObservation(RestSiteOption Option, ImmutableArray<RestSiteOption> Options, int Index)
@@ -97,7 +102,34 @@ internal static partial class PredictorOperationCapture
         catch (Exception ex) { RuntimeLog.WarnException("operationPurchaseObservationFailed=true", ex); }
     }
     private static void AfterPurchase(Task<bool> __result, PurchaseObservation? __state)
-    { if (__state != null) __state.Task = __result; }
+    {
+        if (__state == null) return;
+        __state.Task = __result;
+        // The vanilla purchase opens the local picker synchronously, then
+        // yields in CardsSelected. Do not infer an origin from the room alone.
+        if (__state.Entry.GetType() != MerchantRuntimeBinding.BlitzCardTransform || __result.IsCompleted) return;
+        try
+        {
+            RuntimeSnapshotThreadGuard.RequireMainThread();
+            if (NOverlayStack.Instance?.Peek() is NDeckTransformSelectScreen selector &&
+                SelectionIsPending(selector) && Read<CardSelectorPrefs>(selector, "_prefs") is
+                    { MinSelect: 1, MaxSelect: 1, Cancelable: true })
+                __state.TransformPicker = new(selector);
+        }
+        catch (Exception ex) { RuntimeLog.WarnException("operationMerchantTransformObservationFailed=true", ex); }
+    }
+
+    internal static NDeckTransformSelectScreen? ActiveBlitzTransform(Player player)
+    {
+        if (!Observed.TryGetValue(player, out var observed) || player.RunState.CurrentRoom is not MerchantRoom ||
+            player.RunState.GameMode.ToString() != "Blitz" ||
+            NOverlayStack.Instance?.Peek() is not NDeckTransformSelectScreen current) return null;
+        foreach (var purchase in observed.Purchases)
+            if (purchase.Task is { IsCompleted: false } && purchase.TransformPicker is { } link &&
+                link.TryGetTarget(out var selector) && ReferenceEquals(current, selector) && SelectionIsPending(selector))
+                return selector;
+        return null;
+    }
 
     private static void BeforeObtain(RelicModel relic, Player player, out ObtainObservation? __state)
     {
@@ -203,6 +235,7 @@ internal static partial class PredictorOperationCapture
     }
     private static void BeforeRewardsSet(RewardsSet set)
     {
+        NextRoomCombat.ObserveOffer(set);
         var rewards = NativeRewardLeaves(set.Rewards).Distinct<Reward>(ReferenceEqualityComparer.Instance).ToArray();
         RestRewardSources.Remove(set);
         RewardSetSources.Remove(set);

@@ -11,6 +11,7 @@ using MegaCrit.Sts2.Core.Models.Modifiers;
 using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Unlocks;
+using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.PredictorRuntime;
@@ -26,10 +27,21 @@ internal static class PredictorMapChecks
 
     internal static void Run(PredictorRun baseline)
     {
-        var context = baseline.Context;
-        var state = baseline.Working with { Relics = baseline.Working.Relics.Add(
-            new(baseline.Working.NextInstanceId, new("RELIC", "GOLDEN_COMPASS"), 1)
-            { GoldenPathAct = 0 }), NextInstanceId = baseline.Working.NextInstanceId + 1 };
+        // The surrounding route corpus keeps its historical version. Map
+        // oracles in this check come from the loaded native game build.
+        string version = NativeGameFixture.GameVersionOr(baseline.Context.GameVersion);
+        var context = baseline.Context with { GameVersion = version };
+        var semantics = context.VersionResolution.SemanticProfileId;
+        var working = baseline.Working;
+        if (context.UsesNonCombatGeneration != baseline.Context.UsesNonCombatGeneration)
+        {
+            var initial = PredictorSeedState.Create(context, [], [], 0, 0, working.Odds);
+            working = working with { Streams = initial.Streams.Select(stream =>
+                working.Streams.FirstOrDefault(existing => existing.Stream == stream.Stream) ?? stream).ToImmutableArray() };
+        }
+        var state = working with { Relics = working.Relics.Add(
+            new(working.NextInstanceId, new("RELIC", "GOLDEN_COMPASS"), 1)
+            { GoldenPathAct = 0 }), NextInstanceId = working.NextInstanceId + 1 };
         var golden = new PredictorRun(context, state);
         var map = golden.GenerateActualMap(1);
         var previewRun = new PredictorRun(context with { NumberOfRuns = 1 }, state);
@@ -89,7 +101,7 @@ internal static class PredictorMapChecks
             ascensionProperty.SetValue(RunManager.Instance, oldAscension);
         }
         var spoilsPrediction = Beta111StandardMapGenerator.GenerateSpoilsMap(context.Seed,
-            state.Acts[1].Key, context.Ascension, semantics: context.VersionResolution.SemanticProfileId);
+            state.Acts[1].Key, context.Ascension, semantics: semantics);
         var nativeRng = (MegaCrit.Sts2.Core.Random.Rng)typeof(SpoilsActMap)
             .GetField("_rng", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
             .GetValue(nativeSpoils)!;
@@ -97,7 +109,7 @@ internal static class PredictorMapChecks
         var sourcePoints = nativeSpoils.GetAllMapPoints().Append(nativeSpoils.StartingMapPoint)
             .Append(nativeSpoils.BossMapPoint).ToDictionary(p => new MapPosition(p.coord.col, p.coord.row));
         if (sourcePoints.Count != spoilsPrediction.Points.Count)
-            throw new InvalidOperationException($"MAP_RUNTIME Spoils point count native={sourcePoints.Count} predicted={spoilsPrediction.Points.Count}");
+            throw new InvalidOperationException($"MAP_RUNTIME Spoils {version}/{semantics} point count native={sourcePoints.Count} predicted={spoilsPrediction.Points.Count}");
         foreach (var p in spoilsPrediction.Points)
         {
             if (!sourcePoints.TryGetValue(p.Position, out var sourcePoint))
@@ -116,13 +128,13 @@ internal static class PredictorMapChecks
                     $"{p.Position}:{sourcePoints[p.Position].PointType}/{p.Type}")) +
                 $" rngCalls {nativeRngCalls}/{spoilsPrediction.RngCalls}");
         Check(nativeRngCalls == spoilsPrediction.RngCalls, "native Spoils map RNG calls");
-        var lanternState = PredictorObtainSources.AddCard(context, baseline.Working,
+        var lanternState = PredictorObtainSources.AddCard(context, working,
             new ModelKey("CARD", "LANTERN_KEY"));
         var lantern = new PredictorRun(context, lanternState);
         Check(lantern.UnknownRoomMustBeEvent(3) && lantern.LanternKeyReplacesEvent(3) &&
             !lantern.UnknownRoomMustBeEvent(2) && !lantern.LanternKeyReplacesEvent(2),
             "LanternKey Act 3 only unknown/event override");
-        var spoilState = PredictorObtainSources.AddCard(context, baseline.Working,
+        var spoilState = PredictorObtainSources.AddCard(context, working,
             new ModelKey("CARD", "SPOILS_MAP"));
         long spoilId = spoilState.Deck[^1];
         var spoilPosition = new MapPosition(3, 9);
@@ -213,11 +225,11 @@ internal static class PredictorMapChecks
         var flightContext = context with { Modifiers = [new(new ModelKey("MODIFIER", "FLIGHT"))] };
         var flight = new PredictorRun(flightContext, exhausted);
         Check(flight.CanTravel(travelMap, a, d), "Flight permits travel when Boots exhausted");
-        CheckSharedProjectionNativeParity(baseline);
-        Console.WriteLine("RUNTIME_MAP GoldenPath fixed geometry; WingedBoots travel/spend; Flight override PASS");
+        CheckSharedProjectionNativeParity(baseline, semantics);
+        Console.WriteLine($"RUNTIME_MAP GoldenPath fixed geometry; WingedBoots travel/spend; Flight override PASS; version={version}; semantics={semantics}");
     }
 
-    private static void CheckSharedProjectionNativeParity(PredictorRun baseline)
+    private static void CheckSharedProjectionNativeParity(PredictorRun baseline, RngSemanticProfileId semantics)
     {
         const BindingFlags fields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         var manager = RunManager.Instance;
@@ -285,7 +297,6 @@ internal static class PredictorMapChecks
                 // its provider counter describes the original Standard generation.
                 int nativeCalls = MapRngCalls(variant.Golden ? standard : oracle);
                 var key = new ModelKey(native.Act.Id.Category, native.Act.Id.Entry);
-                var semantics = baseline.Context.VersionResolution.SemanticProfileId;
                 var projection = PredictorMapProjection.Generate(seed, key, 1, ascension, playersCount,
                     native.Act.HasSecondBoss, variant.Golden, variant.Spoils, variant.BigGame, CancellationToken.None, semantics);
                 Check(PredictedGeometry(projection) == graph, "shared provider native full graph " + label);

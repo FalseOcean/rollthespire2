@@ -41,7 +41,7 @@ internal static class FamilyShaderBinaryCache
         return new(RenderingServer.GetCurrentRenderingDriverName(), device.GetDeviceName(), uuid, sourceHash);
     }
 
-    internal static bool TryGet(Key key, bool persistent, out byte[] binary, out string origin)
+    internal static bool TryGet(Key key, out byte[] binary, out string origin)
     {
         lock (Gate)
         {
@@ -56,7 +56,6 @@ internal static class FamilyShaderBinaryCache
         }
         origin = "DiskDriverBinary";
         binary = [];
-        if (!persistent) return false;
         try
         {
             string path = DiskPath(key);
@@ -81,11 +80,10 @@ internal static class FamilyShaderBinaryCache
         }
     }
 
-    internal static void Add(Key key, byte[] binary, bool persistent)
+    internal static void Add(Key key, byte[] binary)
     {
         if (binary.Length == 0 || binary.LongLength > MaximumBytes) return;
         Remember(key, binary);
-        if (!persistent) return;
         string? temporary = null;
         try
         {
@@ -135,10 +133,9 @@ internal static class FamilyShaderBinaryCache
         return hash.GetHashAndReset();
     }
 
-    internal static void Remove(Key key, bool persistent)
+    internal static void Remove(Key key)
     {
         lock (Gate) RemoveCore(key);
-        if (!persistent) return;
         try { File.Delete(DiskPath(key)); } catch (Exception ex) { Warn("remove", ex); }
     }
 

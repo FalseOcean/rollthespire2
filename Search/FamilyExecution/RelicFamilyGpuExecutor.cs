@@ -75,12 +75,13 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
     private PrivateOrdinalBuffer? _privateInput, _privateOutput;
     internal const string SmallHeaderRevision = ".QueuedPrivateSmallHeader8.20261120.v1";
     private int _populationCapacity = Capacity, _outputCapacity = OutputCapacity;
-    private bool _smallHeader;
+    internal const string CpuTailHeaderRevision = ".QueuedPrivateSmallHeader1024.20261213.v1";
+    private int _mirrorCount;
     private bool _bonesKBoundary;
     internal GpuNumericalVariant NumericalVariant { get; }
     internal uint LastEarlyPass { get; private set; }
     internal uint LastLatePass { get; private set; }
-    private int ActiveHeaderUIntCount => _smallHeader ? HeaderUIntCount + SmallCandidateExactPolicy.MaximumCandidates : _bonesKBoundary ? 12 : HeaderUIntCount;
+    private int ActiveHeaderUIntCount => _bonesKBoundary ? 12 : HeaderUIntCount + _mirrorCount;
 
     private RelicFamilyGpuExecutor(
         RenderingDevice rd,
@@ -132,9 +133,10 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
     public static RelicFamilyGpuExecutor Create(RenderingDevice rd, string inputIdentity, RelicFamilyPlan plan)
         => Create(rd, inputIdentity, plan, privateInput: null, privateOutput: null);
     internal static RelicFamilyGpuExecutor Create(RenderingDevice rd, string inputIdentity, RelicFamilyPlan plan,
-        PrivateOrdinalBuffer? privateInput, PrivateOrdinalBuffer? privateOutput, bool shopFirstTail = false)
+        PrivateOrdinalBuffer? privateInput, PrivateOrdinalBuffer? privateOutput, bool shopFirstTail = false,
+        bool mirrorCpuTail = false)
         => Create(rd, inputIdentity, plan, fullPlan: null, privateInput: privateInput, privateOutput: privateOutput,
-            shopFirstTail: shopFirstTail);
+            shopFirstTail: shopFirstTail, mirrorCpuTail: mirrorCpuTail);
 
     internal static RelicFamilyGpuExecutor Create(
         RenderingDevice rd,
@@ -158,7 +160,7 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
         RelicFamilyPlan plan,
         RelicFullGpuPlan? fullPlan, PrivateOrdinalBuffer? privateInput = null, bool bonesKRouteMask = false,
         PrivateOrdinalBuffer? privateOutput = null, ModernCapsuleGpuPlan? modernCapsule = null,
-        bool shopFirstTail = false)
+        bool shopFirstTail = false, bool mirrorCpuTail = false)
     {
         var numerical = modernCapsule?.NumericalVariant ?? fullPlan?.NumericalVariant ?? GpuNumericalVariant.NativeFloat64;
         if ((fullPlan is not null || modernCapsule is not null) && numerical == GpuNumericalVariant.IntegerRne &&
@@ -174,12 +176,15 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
         try
         {
             Rid Add(Rid rid) { owned.Add(rid); return rid; }
-            // Exact can take a small survivor set directly from this dispatch's count readback.
-            bool smallHeader = modernCapsule is not null && privateOutput is not null;
+            // Reserve counters 8-11 exclusively for the Bones boundary.
+            int mirrorCount = privateOutput is null || fullPlan is not null ? 0 :
+                modernCapsule is not null ? SmallCandidateExactPolicy.MaximumCandidates :
+                mirrorCpuTail ? SmallCandidateExactPolicy.MaximumCpuTail : 0;
+            string mirrorRevision = mirrorCount == 0 ? "" : modernCapsule is not null ? SmallHeaderRevision : CpuTailHeaderRevision;
             uint planTag = StableTag(
                 inputIdentity + "|" +
                 (modernCapsule?.Revision(false) ?? fullPlan?.ActualAlgorithmRevision ?? FamilyPhysicalImplementationRevisions.Relic) +
-                (shopFirstTail ? ShopFirstTailRevision : "") + (smallHeader ? SmallHeaderRevision : ""));
+                (shopFirstTail ? ShopFirstTailRevision : "") + mirrorRevision);
             int portCapacity = Math.Max(privateInput?.ElementCapacity ?? 0, privateOutput?.ElementCapacity ?? 0);
             if (privateInput is null && privateOutput is null) portCapacity = GpuRootStorageBudget.Current?.RootCapacity ?? 0;
             int populationCapacity = Math.Max(Capacity, portCapacity);
@@ -187,9 +192,13 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
             bool ordinary = fullPlan is null && modernCapsule is null;
             uint prefixMask = ordinary ? plan.RequiredPrefixMask() : 0;
             int[]? shopDraws = ordinary ? plan.CompileOrderedShopDraws() : null;
+            var shopPosition = ordinary && shopDraws is null ? RelicShopPosition.Prepare(plan) : null;
             uint[] planMeta = PackPlanMeta(plan);
             if (prefixMask != 0) planMeta = [.. planMeta, prefixMask];
             if (shopDraws is not null) planMeta = [.. planMeta, (uint)shopDraws.Length, .. shopDraws.Select(i => (uint)i)];
+            if (shopPosition is not null) planMeta = [.. planMeta, (uint)shopPosition.Bucket, (uint)shopPosition.Length,
+                (uint)shopPosition.InitialPosition, shopPosition.AllowedSlots];
+            if (shopPosition?.Prefix is { } prefix) planMeta = [.. planMeta, (uint)prefix.Bucket, prefix.Mask];
             planMeta[5] = (uint)outputCapacity;
             uint[] bucketMeta = PackBuckets(plan.Pool);
             uint[] predicates = PackPredicates(plan.Predicates);
@@ -217,7 +226,7 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
             Rid trackedInitialPositions = Add(FamilyGpuComputeUtility.CreateStorageBuffer(rd,
                 FamilyGpuComputeUtility.ToBytesNonEmpty(plan.TrackedInitialPositions.Select(value => (uint)value).ToArray())));
             Rid outputHeader = Add(FamilyGpuComputeUtility.CreateStorageBuffer(rd,
-                FamilyGpuComputeUtility.ToBytes(CreateHeader(planTag, fullPlan?.UsesBonesKBoundary == true, smallHeader))));
+                FamilyGpuComputeUtility.ToBytes(CreateHeader(planTag, fullPlan?.UsesBonesKBoundary == true, mirrorCount))));
             Rid outputOrdinals = privateOutput?.Buffer ?? Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd, checked((int)outputBytes)));
             Rid shopPredicateBuffer = Add(FamilyGpuComputeUtility.CreateStorageBuffer(rd,
                 FamilyGpuComputeUtility.ToBytesNonEmpty(shopPredicates)));
@@ -241,6 +250,10 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
             {
                 if (shopDraws is not null)
                     source = source.Replace("#version 450", "#version 450\n#define RT2_R_ORDERED_SHOP_DRAWS", StringComparison.Ordinal);
+                if (shopPosition is not null)
+                    source = source.Replace("#version 450", "#version 450\n#define RT2_R_SHOP_POSITION", StringComparison.Ordinal);
+                if (shopPosition?.Prefix is not null)
+                    source = source.Replace("#version 450", "#version 450\n#define RT2_R_SHOP_AND_PREFIX", StringComparison.Ordinal);
                 if (prefixMask != 0)
                     source = source.Replace("#version 450", "#version 450\n#define RT2_R_REQUIRED_PREFIX", StringComparison.Ordinal);
                 bool ranks = plan.Predicates.Any(p => p.Lane != 3);
@@ -249,8 +262,9 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
                     ? "#version 450\n#define RT2_R_ONLY_RANKS" : "#version 450\n#define RT2_R_ONLY_SHOP", StringComparison.Ordinal);
             }
             if (populationCapacity > Capacity) source = GpuRootWindow.Shader2D(source);
-            if (smallHeader)
-                source = source.Replace("#version 450", $"#version 450\n#define RT2_R_SMALL_HEADER_CAPACITY {SmallCandidateExactPolicy.MaximumCandidates}u\n#define RT2_R_SMALL_HEADER_OFFSET {HeaderUIntCount}u", StringComparison.Ordinal);
+            if (mirrorCount > 0)
+                source = GpuIntegerNumerics.ReplaceUnique(source, "#version 450",
+                    FormattableString.Invariant($"#version 450\n#define RT2_R_SMALL_HEADER_CAPACITY {mirrorCount}u\n#define RT2_R_SMALL_HEADER_OFFSET {HeaderUIntCount}u"), "R");
             if (fullPlan?.GenericReplay == true)
                 source = source.Replace("#version 450", "#version 450\n#define RT2_R_GENERIC_BAG_CAPACITY " +
                     fullPlan.ConfiguredGenericBagCapacity.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal);
@@ -278,7 +292,7 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
                 numerical);
             result._privateInput = privateInput; result._privateOutput = privateOutput;
             result._populationCapacity = populationCapacity; result._outputCapacity = outputCapacity;
-            result._smallHeader = smallHeader;
+            result._mirrorCount = mirrorCount;
             result._bonesKBoundary = fullPlan?.UsesBonesKBoundary == true;
             result._owned.AddRange(owned);
             owned.Clear();
@@ -297,10 +311,7 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
         GpuNumericalVariant numericalVariant = GpuNumericalVariant.NativeFloat64, bool openingPrefix = false,
         bool childShuffle = false, bool shopFirstTail = false)
     {
-        string source = FamilyGpuComputeUtility.LoadFamilyShaderWithVisibleSeedRootHash(ShaderSuffix);
-        if (childShuffle) source = source.Replace("#version 450", "#version 450\n#define RT2_R_CHILD_SHUFFLE 1", StringComparison.Ordinal);
-        if (shopFirstTail) source = source.Replace("#version 450", "#version 450\n#define RT2_R_SHOP_FIRST_TAIL 1", StringComparison.Ordinal);
-        source = source.Replace("const int MAX_LOCAL_STATE = 64;", $"const int MAX_LOCAL_STATE = {localStateCapacity};", StringComparison.Ordinal);
+        string source = ShaderTemplate(localStateCapacity, childShuffle, shopFirstTail);
         if (bonesKRouteMask) source = source.Replace(
             "uint logical = batch_meta.values[4u] == 0u ? invocation : input_ordinals.values[invocation];",
             "uint packed=input_ordinals.values[invocation]; nr_route_mask=packed>>24u; uint logical=packed&0xffffffu; if(nr_route_mask==0u || nr_route_mask>3u || logical>=batch_meta.values[2u]) { atomicExchange(output_header.values[3u],1u); return; }", StringComparison.Ordinal);
@@ -314,16 +325,36 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
             "return rfull_prepare_rewards(root) && rfull_capsule_after_rewards(root);",
             FamilyGpuComputeUtility.LoadEmbeddedShader("RelicFullBonesKBoundary.glsl"), StringComparison.Ordinal);
         string filter = rfull ? "if (!rfull_capsule_matches(root)) return;" : string.Empty;
-        source = source.Replace(RfullBindingMarker, binding, StringComparison.Ordinal)
-            .Replace(RfullFunctionsMarker, functions, StringComparison.Ordinal)
-            .Replace("/*__RT2_RFULL_SEQUENCE_BEGIN__*/", rfull
-                ? "if (plan_meta.values[3u] != 0u || plan_meta.values[4u] != 0u) {" : string.Empty, StringComparison.Ordinal)
-            .Replace("/*__RT2_RFULL_SEQUENCE_END__*/", rfull ? "}" : string.Empty, StringComparison.Ordinal)
-            .Replace(RfullFilterMarker, filter, StringComparison.Ordinal);
+        source = BindCapsule(source, binding, functions, filter);
         if (numericalVariant == GpuNumericalVariant.NativeFloat64) return source;
         if (numericalVariant != GpuNumericalVariant.IntegerRne || !rfull)
             throw new InvalidOperationException("Rfull.UnknownGpuNumericalVariant");
         return RelicFullGpuNumericalSource.IntegerRne(source, genericReplay);
+    }
+
+    internal static string ShaderTemplate(int localStateCapacity, bool childShuffle, bool shopFirstTail = false)
+    {
+        string source = FamilyGpuComputeUtility.LoadFamilyShaderWithVisibleSeedRootHash(ShaderSuffix);
+        if (childShuffle) source = source.Replace("#version 450", "#version 450\n#define RT2_R_CHILD_SHUFFLE 1", StringComparison.Ordinal);
+        if (shopFirstTail) source = source.Replace("#version 450", "#version 450\n#define RT2_R_SHOP_FIRST_TAIL 1", StringComparison.Ordinal);
+        source = source.Replace("const int MAX_LOCAL_STATE = 64;", $"const int MAX_LOCAL_STATE = {localStateCapacity};", StringComparison.Ordinal);
+        return source;
+    }
+
+    // Both capsule implementations wrap the ordinary sequence at the declared
+    // boundaries. Shop rank checks can initialize the UpFront stream more than once.
+    internal static string BindCapsule(string source, string binding, string functions, string filter,
+        bool capsuleOnly = false)
+    {
+        bool conditional = !capsuleOnly && filter.Length > 0;
+        string begin = capsuleOnly ? "#if 0" : conditional
+            ? "if (plan_meta.values[3u] != 0u || plan_meta.values[4u] != 0u) {" : "";
+        string end = capsuleOnly ? "#endif" : conditional ? "}" : "";
+        source = GpuIntegerNumerics.ReplaceUnique(source, RfullBindingMarker, binding, "R");
+        source = GpuIntegerNumerics.ReplaceUnique(source, RfullFunctionsMarker, functions, "R");
+        source = GpuIntegerNumerics.ReplaceUnique(source, "/*__RT2_RFULL_SEQUENCE_BEGIN__*/", begin, "R");
+        source = GpuIntegerNumerics.ReplaceUnique(source, "/*__RT2_RFULL_SEQUENCE_END__*/", end, "R");
+        return GpuIntegerNumerics.ReplaceUnique(source, RfullFilterMarker, filter, "R");
     }
 
     internal static uint[][] PackRfullFixtureBuffers(RelicFullGpuPlan fullPlan)
@@ -396,7 +427,7 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
         meta[2] = checked((uint)input.Batch.BatchCandidateCount); meta[3] = checked((uint)inputCount);
         meta[4] = input.IsDense && _privateInput is null ? 0u : 1u; meta[5] = (uint)_outputCapacity;
         FamilyGpuComputeUtility.UpdateBytes(_rd, _batchMeta, _metadataBytes, "RFamilyBatchMeta");
-        _headerResetBytes ??= FamilyGpuComputeUtility.ToBytes(CreateHeader(_planTag, _bonesKBoundary, _smallHeader));
+        _headerResetBytes ??= FamilyGpuComputeUtility.ToBytes(CreateHeader(_planTag, _bonesKBoundary, _mirrorCount));
         FamilyGpuComputeUtility.UpdateBytes(_rd, _outputHeader, _headerResetBytes, "RFamilyOutputHeader");
         timer.Stop();
         double metadataUploadMs = timer.Elapsed.TotalMilliseconds;
@@ -435,14 +466,14 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
         }
         finally { _rd.ComputeListEnd(); }
         uint headerBytes = checked((uint)ActiveHeaderUIntCount * sizeof(uint));
-        var pendingHeader = _smallHeader ? FamilyGpuReadback.Queue(_rd, _outputHeader, 0u, headerBytes, "R.PrivateSmallHeader") : null;
+        var pendingHeader = FamilyGpuReadback.Queue(_rd, _outputHeader, 0u, headerBytes, "R.Header");
         timer.Stop();
         double commandMs = timer.Elapsed.TotalMilliseconds;
         (double submitMs, double syncMs) = FamilyGpuComputeUtility.SubmitAndSync(_rd, "R.Relic");
         cancellationToken.ThrowIfCancellationRequested();
 
         timer.Restart();
-        byte[] rawHeader = pendingHeader?.GetData() ?? _rd.BufferGetData(_outputHeader, 0u, headerBytes);
+        byte[] rawHeader = pendingHeader.GetData();
         ReadOnlySpan<uint> header = FamilyGpuComputeUtility.UInt32Span(rawHeader);
         int processedCount = ValidateHeader(header, inputCount);
         LastEarlyHeavy = header[6]; LastLateHeavy = header[7];
@@ -465,7 +496,7 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
             result = FamilyCandidateSet.FromSortedAbi1(input.Batch, survivors);
         }
         FamilyCandidateSet? smallOutput = null;
-        if (_smallHeader && SmallCandidateExactPolicy.ShouldHandoff(survivorCount))
+        if (survivorCount > 0 && survivorCount <= _mirrorCount)
             smallOutput = PrivateOrdinalBuffer.FromGpuOrdinals(input.Batch, header.Slice(HeaderUIntCount, survivorCount));
         canonicalTimer.Stop();
         metrics = new RelicFamilyGpuBatchMetrics(
@@ -511,10 +542,16 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
         return processed;
     }
 
-    private static uint[] CreateHeader(uint planTag, bool bonesKBoundary = false, bool smallHeader = false) => smallHeader
-        ? [HeaderMagic, HeaderAbi, 0u, 0u, 0u, planTag, 0u, 0u, .. new uint[SmallCandidateExactPolicy.MaximumCandidates]]
-        : bonesKBoundary ? [HeaderMagic, HeaderAbi, 0u, 0u, 0u, planTag, 0u, 0u, 0u, 0u, 0u, 0u]
-        : [HeaderMagic, HeaderAbi, 0u, 0u, 0u, planTag, 0u, 0u];
+    private static uint[] CreateHeader(uint planTag, bool bonesKBoundary, int mirrorCount)
+    {
+        var header = new uint[bonesKBoundary ? 12 : HeaderUIntCount + mirrorCount];
+        header[0] = HeaderMagic;
+        header[1] = HeaderAbi;
+        header[5] = planTag;
+        // A missing single write must not look like a real hit at ordinal zero.
+        if (mirrorCount > 0) header.AsSpan(HeaderUIntCount).Fill(uint.MaxValue);
+        return header;
+    }
 
     private static uint[] PackPlanMeta(RelicFamilyPlan plan) =>
     [

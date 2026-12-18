@@ -121,7 +121,7 @@ internal sealed partial class SeedLibraryCanvas
             }
             ShowLoadNotice(_historyStore.QueryHistoryIssue.Length == 0 ? "" :
                 _historyStore.CanSaveQueryHistory
-                    ? T("部分历史无法读取。原始数据已保留，可以继续保存新进度。", "Some search history could not be read. The original data is preserved, and new progress can be saved.")
+                    ? _labels.Get("library.history.partial_read")
                     : IssueText("issues.history_write_protected"));
             _detailHeader.Show(); _detailScroll.Show();
             var conditions = RenderQueryHistory(out bool showOriginal);
@@ -186,15 +186,17 @@ internal sealed partial class SeedLibraryCanvas
         ShowLoadNotice(issues.Count > 0 ? IssueText("issues.library_load_failed") : "", issues);
         foreach (var group in entries.GroupBy(item => item.Group).OrderBy(g => g.Key))
         {
-            _entries.AddChild(Text(!current && group.Key == FavoriteGroup.Manual ? T("我的收藏", "My favorites") : GroupTitle(group.Key), 16, true));
+            _entries.AddChild(Text(!current && group.Key == FavoriteGroup.Manual ? _labels.Get("library.my_favorites") : GroupTitle(group.Key), 16, true));
             yield return true;
             foreach (var (entry, _) in group)
             {
                 string title = entry.TitleFor(_language);
                 string version = FavoriteVersion(entry);
-                string subtitle = title == entry.Seed ? version : entry.Seed + " · " + version;
+                string subtitle = title == entry.Seed
+                    ? string.IsNullOrWhiteSpace(entry.Note) ? version : entry.Note
+                    : entry.Seed;
                 AddListItem(entry.Id, title, subtitle, _selectedSeed == entry.Id,
-                    () => { _selectedSeed = entry.Id; SelectDetail(); }, entry.DeveloperDetails?.Icons);
+                    () => { _selectedSeed = entry.Id; SelectDetail(); }, entry.DeveloperDetails?.Icons, favorite: entry.Source == SeedLibrarySource.User ? entry.Context : null);
                 yield return true;
             }
         }
@@ -211,7 +213,7 @@ internal sealed partial class SeedLibraryCanvas
         if (_sharePreview is { } preview && Matches(preview.SearchText + " " + PresetContext(preview)))
         {
             presets.Insert(0, preview);
-            _entries.AddChild(Text(T("分享预览", "Shared preset preview"), 16, true));
+            _entries.AddChild(Text(_labels.Get("library.shared_preset_preview"), 16, true));
             AddListItem(preview.Id, preview.Title, PresetContext(preview), _selectedPreset == preview.Id,
                 () => { _selectedPreset = preview.Id; SelectDetail(); }, preview.VisualIcons);
             yield return true;
@@ -227,7 +229,7 @@ internal sealed partial class SeedLibraryCanvas
                 if (preset.Source != source) continue;
                 if (!heading)
                 {
-                    _entries.AddChild(Text(source == SearchPresetSource.User ? T("我的预设", "My presets") : T("开发者预设", "Developer presets"), 16, true));
+                    _entries.AddChild(Text(source == SearchPresetSource.User ? _labels.Get("library.my_presets") : _labels.Get("library.developer_presets"), 16, true));
                     heading = true;
                     yield return true;
                 }
@@ -243,12 +245,12 @@ internal sealed partial class SeedLibraryCanvas
     private IEnumerable<bool> CollectHistories()
     {
         var store = _historyStore!;
-        var records = HistoriesInScope().Where(q => (q.RunCount > 0 || q.Results.Count > 0) && HistoryInRange(q))
+        var records = HistoriesInScope().Where(q => (q.RunCount > 0 || q.Results.Count > 0))
             .OrderByDescending(q => q.LastUsedAtUtc).ToArray();
         var queries = new List<QueryHistoryEntry>();
         foreach (var query in records)
         {
-            if (string.IsNullOrWhiteSpace(_filter.Text) || Matches(QueryTitle(query) + " " + QueryContext(query) + " " +
+            if (string.IsNullOrWhiteSpace(_filter.Text) || Matches(HistoryTime(query) + " " + QueryTitle(query) + " " + QueryContext(query) + " " +
                 string.Join(" ", store.PresetsForQuery(query.QueryKey).Select(p => p.SearchText))) ||
                 query.Results.Any(r => Matches(r.Seed)) ||
                 SearchWorkspace.PendingForHistory(query).Any(candidate => Matches(candidate.Seed))) queries.Add(query);
@@ -259,7 +261,6 @@ internal sealed partial class SeedLibraryCanvas
             foreach (var preset in store.Presets.GetAll())
             {
                 if (preset.Source == SearchPresetSource.Temporary &&
-                    store.InDisplayRange(DisplayRange, null, preset.Provenance.GameVersion) &&
                     (string.IsNullOrWhiteSpace(_filter.Text) || Matches(LegacyTitle(preset) + " " + PresetContext(preset)))) legacy.Add(preset);
                 yield return false;
             }
@@ -272,14 +273,13 @@ internal sealed partial class SeedLibraryCanvas
     {
         foreach (var query in _visibleQueries)
         {
-            AddListItem(query.Id, QueryTitle(query), QueryContext(query) +
-                T($" · {query.Results.Count} 个结果", $" · {query.Results.Count} results"), _selectedHistory == query.Id,
-                () => { SelectHistory(query.Id); SelectDetail(); });
+            AddListItem(query.Id, HistoryTime(query), "", _selectedHistory == query.Id,
+                () => { SelectHistory(query.Id); SelectDetail(); }, history: query.Draft);
             yield return true;
         }
         if (_visibleLegacyQueries.Length > 0)
         {
-            _entries.AddChild(Text(T("旧版记录", "Legacy records"), 16, true));
+            _entries.AddChild(Text(_labels.Get("library.legacy_records"), 16, true));
             yield return true;
             foreach (var preset in _visibleLegacyQueries)
             {
@@ -322,7 +322,7 @@ internal sealed partial class SeedLibraryCanvas
         CardCollectionReturnRequested = null;
         _note = null; _confirmation = null;
         OpenRequested = null; OpenRecheckedFavoriteRequested = null; ModalChanged = null; ReceiptShown = null;
-        PresetUseRequested = null; PresetHistoryRequested = null; PresetEditRequested = null; PresetEnvironmentRequested = null;
+        PresetUseRequested = null; PresetHistoryRequested = null; PresetEditRequested = null;
         QueryLoadRequested = null; HistoryResultsOpenRequested = null;
     }
 }

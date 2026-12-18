@@ -26,6 +26,10 @@ internal sealed record PredictorRewardPlan(PredictorRewardKind Kind, int MinGold
 {
     // Native CardReward.AfterGenerated runs after every population, including rerolls.
     public bool UpgradeAfterGeneration { get; init; }
+    // Present only on a captured Blitz reroll, whose pool is already expanded
+    // and run-filtered. Zero still distinguishes it from a standard recipe.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? BlitzUpgradeCount { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public PredictorRerollCursor? RerollCursor { get; init; }
 }
@@ -34,7 +38,7 @@ internal sealed record PredictorGeneratedRewards(PredictorState State, Immutable
 
 internal static class PredictorRewardGeneration
 {
-    internal static bool DropsPotion(float roll, float chance, bool elite) => roll < chance + (elite ? .125f : 0f);
+    internal static bool DropsPotion(float roll, float chance, bool elite) => PotionDropRules.Drops(roll, chance, elite);
 
     internal static void AddEncounterDrops(ref PredictorState state, List<PredictorRewardPlan> plans, PredictorCombatKind kind)
     {
@@ -44,7 +48,7 @@ internal static class PredictorRewardGeneration
             var rng = state.Streams.Single(s => s.Stream == PredictorStream.Rewards).Restore();
             potion = DropsPotion(rng.NextFloat(), state.Odds.PotionDropChance, kind == PredictorCombatKind.Elite);
             state = state.WithRng(PredictorStream.Rewards, rng) with { Odds = state.Odds with
-                { PotionDropChance = state.Odds.PotionDropChance + (potion ? -.1f : .1f) } };
+                { PotionDropChance = PotionDropRules.Advance(state.Odds.PotionDropChance, potion) } };
         }
         if (potion) plans.Add(new(PredictorRewardKind.Potion));
         plans.Add(new(PredictorRewardKind.Card, Odds: kind switch { PredictorCombatKind.Elite => PredictorCardOdds.Elite,
@@ -54,7 +58,8 @@ internal static class PredictorRewardGeneration
 
     internal static PredictorGeneratedRewards Generate(PredictorContext context, PredictorState entry,
         IEnumerable<PredictorRewardPlan> originals, PredictorCombatKind? room = null, CancellationToken cancellationToken = default,
-        Xoshiro256StarStar? eventRng = null, Action<PredictorReward>? observeOriginal = null)
+        Xoshiro256StarStar? eventRng = null, Action<PredictorReward>? observeOriginal = null,
+        bool unknownMonsterPotionOptions = false)
     {
         var state = entry;
         var rewards = new List<PredictorReward>();
@@ -65,6 +70,16 @@ internal static class PredictorRewardGeneration
         foreach (var plan in originals)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (unknownMonsterPotionOptions && room == PredictorCombatKind.Monster &&
+                plan is { Kind: PredictorRewardKind.Potion, PrefilledPotionKey: null, UseEventRng: false })
+            {
+                // Custom search carries the gate separately and skips the
+                // reward. No settlement or acquisition receives a fake key.
+                var rng = state.Streams.Single(s => s.Stream == PredictorStream.Rewards).Restore();
+                PotionRarityRules.RollWithUnknownOptions(rng, out _);
+                state = state.WithRng(PredictorStream.Rewards, rng);
+                continue;
+            }
             var populated = Populate(context, ref state, plan, original: true, rngOverride: plan.UseEventRng
                 ? eventRng ?? throw new InvalidOperationException("PredictorEventRewardRngMissing") : null);
             rewards.Add(populated);
@@ -303,12 +318,23 @@ internal static class PredictorRewardGeneration
         if (context.Crystal is { } crystal) return crystal.EligibleRelics.Contains(key);
         if (context.Operation?.IgnoresBehavior(key) == true) return true;
         if (context.Operation?.EligibleRelics is { } eligible) return eligible.Contains(key);
-        if (key.Entry == "MASSIVE_SCROLL") return context.PlayerCount > 1;
+        if (context.NextRoom is { } party) return RelicAllowedAtFloor(key, party, state.Position.Floor);
         if (key.Entry == "LASTING_CANDY" && context.Character.Entry == "IRONCLAD" && context.NumberOfRuns == 0) return false;
+        return AllowedByModeAndFloor(key, context.PlayerCount, state.Position.Floor, null);
+    }
+
+    // The roster is fixed, but the next roll can cross the late-floor boundary.
+    internal static bool RelicAllowedAtFloor(ModelKey key, NextRoomParty party, int floor) =>
+        !party.ExcludedRelics.Contains(key) && AllowedByModeAndFloor(key, party.Count, floor, party.BlitzLateFloor);
+
+    private static bool AllowedByModeAndFloor(ModelKey key, int players, int floor, int? blitzLateFloor)
+    {
+        if (key.Entry == "POTION_BELT" && blitzLateFloor is { } late && floor >= late) return false;
+        if (key.Entry == "MASSIVE_SCROLL") return players > 1;
         return key.Entry is not ("AMETHYST_AUBERGINE" or "BOOK_OF_FIVE_RINGS" or "BOWLER_HAT" or "DRAGON_FRUIT" or
             "FROZEN_EGG" or "GIRYA" or "JUZU_BRACELET" or "LASTING_CANDY" or "LUCKY_FYSH" or "MEAL_TICKET" or
             "MOLTEN_EGG" or "OLD_COIN" or "PLANISPHERE" or "SHOVEL" or "TOXIC_EGG" or "WHITE_BEAST_STATUE" or "WHITE_STAR") ||
-            state.Position.Floor < (context.PlayerCount > 1 ? 38 : 41);
+            floor < (blitzLateFloor ?? (players > 1 ? 38 : 41));
     }
 
     internal static ImmutableArray<NeowEffectCardSnapshot> ResolveCardPool(PredictorContext context,
@@ -321,6 +347,7 @@ internal static class PredictorRewardGeneration
             var cardsByKey = catalog.AllCharacterCards.Concat(catalog.CharacterCards).Concat(catalog.ColorlessCards)
                 .DistinctBy(c => c.CardKey).ToDictionary(c => c.CardKey);
             pool = plan.CardPoolOverride.Select(k => cardsByKey[k]).ToImmutableArray();
+            if (plan.BlitzUpgradeCount != null) return pool;
         }
         if (isCardReward && !plan.NoCardPoolModifications)
             foreach (var relic in state.Relics.Where(r => !r.Melted))
@@ -365,8 +392,14 @@ internal static class PredictorRewardGeneration
     {
         var pool = ResolveCardPool(context, state, ref plan, isCardReward);
         var cards = new List<PredictorCard>();
-        for (int i = 0; i < plan.CardCount; i++)
-            cards.Add(GenerateCard(context, ref state, plan, pool.Where(c => cards.All(t => t.Key != c.CardKey)).ToArray(), rngOverride));
+        // Things narrows the requested count before drawing. Truncating a
+        // three-card result afterwards shifts the next fight's reward stream.
+        int lenses = isCardReward && HasViewfinder(context)
+            ? state.Relics.Count(r => !r.Melted && r.Key == NarrowViewfinder) : 0;
+        int count = lenses > 0 && plan.CardCount > 1 ? Math.Max(1, plan.CardCount - lenses) : plan.CardCount;
+        bool doubleRare = lenses > 0 && !plan.NoRarityModification && plan.Odds is PredictorCardOdds.Regular or PredictorCardOdds.Elite;
+        for (int i = 0; i < count; i++)
+            cards.Add(GenerateCard(context, ref state, plan, pool.Where(c => cards.All(t => t.Key != c.CardKey)).ToArray(), rngOverride, doubleRare));
         {
             foreach (var relic in state.Relics.Where(r => !r.Melted))
                 if (relic.Key.Entry == "LASTING_CANDY")
@@ -378,7 +411,7 @@ internal static class PredictorRewardGeneration
                     {
                         var power = pool.Where(c => c.CardType == EffectCardType.Power && cards.All(t => t.Key != c.CardKey)).ToArray();
                         if (power.Length == 0) power = pool.Where(c => c.CardType == EffectCardType.Power).ToArray();
-                        if (power.Length > 0) cards.Add(GenerateCard(context, ref state, plan with { EncounterSource = false }, power, rngOverride));
+                        if (power.Length > 0) cards.Add(GenerateCard(context, ref state, plan with { EncounterSource = false }, power, rngOverride, doubleRare));
                     }
                 }
         }
@@ -394,10 +427,49 @@ internal static class PredictorRewardGeneration
             return cards.ToImmutableArray();
         }
         var modified = ModifyManualCardRewardOptions(context, ref state, cards, isCardReward, out nicheScope);
+        if (plan.BlitzUpgradeCount is 1 or 2)
+            modified = ApplyBlitzUpgrades(context, ref state, modified, plan.BlitzUpgradeCount.Value, ref nicheScope);
         return plan.UpgradeAfterGeneration
             ? modified.Select(c => c.UpgradeLevel < c.MaxUpgradeLevel
                 ? PredictorCardLevelEffects.Reconcile(context, c with { UpgradeLevel = c.UpgradeLevel + 1 }) : c).ToImmutableArray()
             : modified;
+    }
+
+    // Run models listen after relics. Act 3 shuffles the displayed list in
+    // place, so the cards and any per-option metadata move together.
+    private static ImmutableArray<PredictorCard> ApplyBlitzUpgrades(PredictorContext context, ref PredictorState state,
+        ImmutableArray<PredictorCard> cards, int count, ref PredictorCardRewardNicheScope? scope)
+    {
+        var rng = state.Streams.Single(s => s.Stream == PredictorStream.Rewards).Restore();
+        int first = 0;
+        if (count == 1) first = rng.NextInt(cards.Length);
+        else
+        {
+            var order = Enumerable.Range(0, cards.Length).ToArray();
+            rng.UnstableShuffle(order, context.VersionResolution.SemanticProfileId);
+            cards = order.Select(i => cards[i]).ToImmutableArray();
+            if (scope is { } prior)
+            {
+                ImmutableArray<int> Moved(ImmutableArray<int> indices) => Enumerable.Range(0, order.Length)
+                    .Where(i => indices.Contains(order[i])).ToImmutableArray();
+                scope = prior with
+                {
+                    EligibleIndices = Moved(prior.EligibleIndices),
+                    DependentEnchantmentIndices = Moved(prior.DependentEnchantmentIndices),
+                    UnresolvedCardInstanceIndices = Moved(prior.UnresolvedCardInstanceIndices),
+                    EnchantmentAlternatives = prior.EnchantmentAlternatives.IsEmpty ? [] :
+                        order.Select(i => prior.EnchantmentAlternatives[i]).ToImmutableArray()
+                };
+            }
+        }
+        state = state.WithRng(PredictorStream.Rewards, rng);
+        for (int i = first; i < Math.Min(first + count, cards.Length); i++)
+        {
+            var card = cards[i];
+            if (card.UpgradeLevel < card.MaxUpgradeLevel)
+                cards = cards.SetItem(i, PredictorCardLevelEffects.Reconcile(context, card with { UpgradeLevel = card.UpgradeLevel + 1 }));
+        }
+        return cards;
     }
 
     internal static ImmutableArray<PredictorCard> ModifyManualCardRewardOptions(PredictorContext context,
@@ -415,6 +487,9 @@ internal static class PredictorRewardGeneration
             foreach (var relic in state.Relics.Where(r => !r.Melted))
             {
                 cards = cards.Select(c => UpgradeWithEgg(c, relic.Key.Entry)).ToList();
+                if (isCardReward && relic.Key == NarrowViewfinder && HasViewfinder(context))
+                    cards = cards.Select(c => c.UpgradeLevel < c.MaxUpgradeLevel
+                        ? c with { UpgradeLevel = c.UpgradeLevel + 1 } : c).ToList();
                 if (relic.Key.Entry == "WING_CHARM")
                     enchantmentAlternatives ??= PredictorCardRewardNicheScope.BeginAlternatives(cards);
                 if (enchantmentAlternatives != null)
@@ -427,7 +502,7 @@ internal static class PredictorRewardGeneration
                 }
                 if (relic.Key.Entry == "SILKEN_TRESS" && CardRewardRelicRules.SilkenTressApplies(isCardReward, relic.SilkenUsed))
                 {
-                    cards = cards.Select(c => c.Enchantment == null && c.Type is EffectCardType.Attack or EffectCardType.Skill or EffectCardType.Power
+                    cards = cards.Select(c => CardRewardRelicRules.CanGlamOption(c.Type, c.Enchantment != null)
                         ? c with { Enchantment = new ModelKey("ENCHANTMENT", "GLAM"), EnchantmentAmount = 1 } : c).ToList();
                     after.Add(relic.Id);
                 }
@@ -445,8 +520,14 @@ internal static class PredictorRewardGeneration
         return cards.Select(c => PredictorCardLevelEffects.Reconcile(context, c)).ToImmutableArray();
     }
 
+    private static readonly ModelKey NarrowViewfinder = new("RELIC", "THINGS_NARROW_VIEWFINDER");
+    private static bool HasViewfinder(PredictorContext context) =>
+        context.NextRoom?.ExternalInventory.Contains(NarrowViewfinder) == true ||
+        context.Operation?.IgnoresBehavior(NarrowViewfinder) == true;
+
     internal static PredictorCard GenerateCard(PredictorContext context, ref PredictorState state,
-        PredictorRewardPlan plan, IReadOnlyList<NeowEffectCardSnapshot> pool, Xoshiro256StarStar? rngOverride = null)
+        PredictorRewardPlan plan, IReadOnlyList<NeowEffectCardSnapshot> pool, Xoshiro256StarStar? rngOverride = null,
+        bool doubleRare = false)
     {
         var rng = state.Streams.Single(s => s.Stream == PredictorStream.Rewards).Restore();
         NeowEffectCardSnapshot[] choices;
@@ -458,6 +539,11 @@ internal static class PredictorRewardGeneration
                 PredictorCardOdds.Elite => CardBaseOddsType.Elite, _ => CardBaseOddsType.Regular };
             bool changesFutureOdds = plan.EncounterSource || plan.ForceRarityOddsChange;
             float offset = changesFutureOdds && plan.Odds != PredictorCardOdds.Boss ? state.Odds.CardRarityOffset : 0;
+            if (doubleRare)
+            {
+                float rare = CardBaseOddsPolicyEvaluator.GetBaseOdds(oddsType, context.Ascension).Rare;
+                offset = Math.Clamp(Math.Max(0f, rare + offset) * 2f, 0f, 1f) - rare;
+            }
             var rarityRng = context.UsesNonCombatGeneration ? rngOverride ?? rng : rng;
             float roll = rarityRng.NextFloat();
             // This consumer has always used cumulative thresholds, including
@@ -471,7 +557,7 @@ internal static class PredictorRewardGeneration
             {
                 choices = pool.Where(c => c.Rarity == rarity).ToArray();
                 if (choices.Length > 0) break;
-                rarity = rarity switch { EffectCardRarity.Common => EffectCardRarity.Uncommon, EffectCardRarity.Uncommon => EffectCardRarity.Rare, _ => EffectCardRarity.Common };
+                rarity = CardRarityRules.NextEncounterRarity(rarity);
             } while (rarity != rolled);
         }
         if (choices.Length == 0) throw new InvalidOperationException("PredictorCardPoolDepleted");
@@ -481,9 +567,9 @@ internal static class PredictorRewardGeneration
             PredictorCardChanges.Definition(context, selected.CardKey).Prototype;
         if (!plan.NoUpgradeRoll)
         {
-            decimal upgrade = (decimal)identityRng.NextFloat();
-            decimal chance = selected.Rarity == EffectCardRarity.Rare ? 0m : Math.Max(0, state.Position.Act - 1) * (context.Ascension >= 7 ? .125m : .25m);
-            if (selected.CanUpgrade && upgrade <= chance && card.UpgradeLevel < card.MaxUpgradeLevel)
+            float upgrade = identityRng.NextFloat();
+            decimal chance = CardUpgradeRules.Odds(selected.Rarity, state.Position.Act, context.Ascension);
+            if (selected.CanUpgrade && CardUpgradeRules.Passes(upgrade, chance) && card.UpgradeLevel < card.MaxUpgradeLevel)
                 card = card with { UpgradeLevel = card.UpgradeLevel + 1 };
         }
         state = state.WithRng(PredictorStream.Rewards, rng);

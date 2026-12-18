@@ -9,10 +9,36 @@ using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.InRunMap;
+using RolltheSpire2.Ui.InRunOperations;
 using NativePointType = MegaCrit.Sts2.Core.Map.MapPointType;
 
 internal static partial class UiSurfaceChecks
 {
+    private static async Task SettleFrozenMapNode(Node root, InRunMapNodeDetails view)
+    {
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.NonPublic;
+        var summary = (Control)DiagnosticField(view, "_optionPreview");
+        var optionCards = (NeowOperationOverlay)DiagnosticField(view, "_optionCardPreview");
+        var rewardFaces = (Queue<NeowOperationOverlay>)DiagnosticField(view, "_pendingRewardFaces");
+        bool FacesPending() => summary.Visible ? optionCards.HasPendingCardFaces : rewardFaces.Count != 0;
+        var advance = typeof(InRunMapNodeDetails).GetMethod("AdvanceVisibleCardFaces", members)!;
+        var layout = typeof(InRunMapNodeDetails).GetMethod("LayoutHover", members)!;
+        var tree = root.GetTree();
+        await DiagnosticFrame(root);
+        // These fixtures freeze OS pointer polling. Drive the active native
+        // card queue one real frame at a time, as the interactive view does.
+        const int maximumFrames = 120;
+        for (int frame = 0; frame < maximumFrames && FacesPending(); frame++)
+        {
+            advance.Invoke(view, null);
+            await root.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+        }
+        if (FacesPending())
+            throw new InvalidOperationException($"Map card faces still pending after {maximumFrames} frames for {view.HoverNodeId}.");
+        layout.Invoke(view, null);
+        await DiagnosticFrame(root);
+    }
+
     private static async Task RunInRunMapInformationFlow(Node root, string output, NMapScreen screen,
         InRunMapPredictionPanel panel, RunState run, IReadOnlyDictionary<MapPosition, NMapPoint> nativePoints,
         Func<string> signature, Action<bool, string> check)
@@ -30,17 +56,6 @@ internal static partial class UiSurfaceChecks
             await Frame();
             using var image = root.GetViewport().GetTexture().GetImage();
             image.SavePng(Path.Combine(output, name));
-        }
-        async Task SettleFrozenCardView(InRunMapNodeDetails view, Control target)
-        {
-            // These photographs freeze OS pointer polling. Advance the normal
-            // frame-based face and layout work just as the interactive view does.
-            for (int frame = 0; frame < 120 && !target.IsVisibleInTree(); frame++)
-            {
-                await Frame(1);
-                Call(view, "AdvanceVisibleCardFaces");
-                Call(view, "LayoutHover");
-            }
         }
         Button ChoiceButton(InRunMapNodeDetails view, string id) => Descendants(view).OfType<Button>()
             .Single(button => button.IsVisibleInTree() && button.HasMeta("choice_id") && button.GetMeta("choice_id").AsString() == id);
@@ -122,11 +137,7 @@ internal static partial class UiSurfaceChecks
             await Frame();
             actualEventView.UpdateAnchor(new Rect2(new(120, 230), new(56, 56)), screen.GetGlobalRect());
             await Frame();
-            if (sample.Name == "colorful")
-            {
-                var dock = (Control)actualEventView.FindChild("MapRewardCardDock", true, false)!;
-                await SettleFrozenCardView(actualEventView, dock);
-            }
+            await SettleFrozenMapNode(root, actualEventView);
             if (sample.Name == "rest-unresolved")
             {
                 ((Button)actualEventView.FindChild("PremisesExpansion", true, false)!).EmitSignal(Button.SignalName.Pressed);
@@ -196,9 +207,9 @@ internal static partial class UiSurfaceChecks
                 choice.Object?.Kind == GameContentKind.Card && choice.PreviewFactory != null);
             long beforeOptionHover = session.Revision;
             ChoiceButton(details, hoveredOption.Id).EmitSignal(Control.SignalName.MouseEntered); await Frame();
-            var optionOverlay = (RolltheSpire2.Ui.InRunOperations.NeowOperationOverlay)details.FindChild("MapEventOptionCards", true, false)!;
+            var optionOverlay = (NeowOperationOverlay)details.FindChild("MapEventOptionCards", true, false)!;
             var previewViewport = (Control)details.FindChild("NodeOptionCardsViewport", true, false)!;
-            await SettleFrozenCardView(details, previewViewport);
+            await SettleFrozenMapNode(root, details);
             check(optionOverlay.Visible && optionOverlay.VisibleRegions.Count > 0 &&
                 details.ContainsPointer(previewViewport.GetGlobalRect().GetCenter()) && session.Revision == beforeOptionHover,
                 "reward-operation hover reuses detached native display without authoring a route plan");

@@ -34,7 +34,8 @@ internal sealed partial class AnalysisPage
         {
             var map = await Task.Run(() => MapRouteWitnessProjection.CreateMap(seed, act, request.Ascension,
                 request.PlayersCount, request.Authority.VersionResolution.SemanticProfileId, cancel.Token,
-                bigGameHunter), cancel.Token);
+                bigGameHunter).WithStartingRoom(request.Authority.WorldAuthority?.Beta109Generation?.StartedWithNeow ?? true),
+                cancel.Token);
             if (CanPublish()) _mapWorkspace.ShowMap(map);
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }

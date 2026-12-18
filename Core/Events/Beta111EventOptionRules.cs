@@ -92,31 +92,39 @@ public static class Beta111EventOptionRules
         _ => throw new ArgumentOutOfRangeException(nameof(option))
     };
 
-    public static ZenWeaverChoice ZenWeaver(string option) => option switch
+    public static ZenWeaverChoice ZenWeaver(string option) => ZenWeaver(option, modern: false);
+
+    public static ZenWeaverChoice ZenWeaver(string option, bool modern) => option switch
     {
-        // Native offers Breathing Techniques without an affordability lock.
-        "BREATHING_TECHNIQUES" => new(new(50, false), new ModelKey("CARD", "ENLIGHTENMENT"), 2, 0),
+        // 0.113 changed both the price and the number of cards. Neither
+        // version locks Breathing Techniques once the event has opened.
+        "BREATHING_TECHNIQUES" => new(new(modern ? 25 : 50, false), new ModelKey("CARD", "ENLIGHTENMENT"), modern ? 1 : 2, 0),
         "EMOTIONAL_AWARENESS" => new(new(125), null, 0, 1),
         "ARACHNID_ACUPUNCTURE" => new(new(250), null, 0, 2),
         _ => throw new ArgumentOutOfRangeException(nameof(option))
     };
 
-    public static ScriptoriumEnchantmentChoice Scriptorium(string option) => option switch
+    public static ScriptoriumEnchantmentChoice Scriptorium(string option) => Scriptorium(option, modern: false);
+
+    public static ScriptoriumEnchantmentChoice Scriptorium(string option, bool modern) => option switch
     {
         "TENTACLE_QUILL" => new(new(55), 1, new("ENCHANTMENT", "STEADY"), 1),
-        "PRICKLY_SPONGE" => new(new(99), 2, new("ENCHANTMENT", "STEADY"), 1),
+        "PRICKLY_SPONGE" => new(new(modern ? 120 : 99), 2, new("ENCHANTMENT", "STEADY"), 1),
         _ => throw new ArgumentOutOfRangeException(nameof(option))
     };
 
-    public static bool TryGoldCost(string entry, string option, out EventGoldCost cost)
+    public static bool TryGoldCost(string entry, string option, out EventGoldCost cost) =>
+        TryGoldCost(entry, option, out cost, modern: false);
+
+    public static bool TryGoldCost(string entry, string option, out EventGoldCost cost, bool modern)
     {
         EventGoldCost? value = (entry, option) switch
         {
             ("WATERFALL_OF_OBVIOUS_SECRETS", "NEGOTIATE") => new(70),
             ("THERMAE_NONUPEIPE", "THERMAL_BATHS") => new(88, RequiresSufficientGold: false),
             ("TEA_MASTER", "BONE_TEA" or "EMBER_TEA" or "TEA_OF_DISCOURTESY") => TeaMaster(option).Cost,
-            ("ZEN_WEAVER", "BREATHING_TECHNIQUES" or "EMOTIONAL_AWARENESS" or "ARACHNID_ACUPUNCTURE") => ZenWeaver(option).Cost,
-            ("WATERLOGGED_SCRIPTORIUM", "TENTACLE_QUILL" or "PRICKLY_SPONGE") => Scriptorium(option).Cost,
+            ("ZEN_WEAVER", "BREATHING_TECHNIQUES" or "EMOTIONAL_AWARENESS" or "ARACHNID_ACUPUNCTURE") => ZenWeaver(option, modern).Cost,
+            ("WATERLOGGED_SCRIPTORIUM", "TENTACLE_QUILL" or "PRICKLY_SPONGE") => Scriptorium(option, modern).Cost,
             _ => null
         };
         cost = value.GetValueOrDefault();

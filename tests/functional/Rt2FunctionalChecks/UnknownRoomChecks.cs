@@ -9,6 +9,9 @@ using MegaCrit.Sts2.Core.Runs.History;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Compatibility;
+using RolltheSpire2.Core.Events;
+using RolltheSpire2.Core.PredictorRuntime;
+using RolltheSpire2.Core.Rng;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.World;
@@ -27,6 +30,7 @@ internal static class UnknownRoomChecks
     internal static int Run()
     {
         CheckProbability();
+        CheckTopBar();
         // UnlockState.all eagerly enumerates every encounter. This isolated fixture only
         // needs NumberOfRuns, so bootstrap that unused cache empty instead of booting Godot.
         typeof(ModelDb).GetField("_allEncounters",BindingFlags.NonPublic|BindingFlags.Static)!.SetValue(null,Array.Empty<EncounterModel>());
@@ -126,6 +130,76 @@ internal static class UnknownRoomChecks
         Console.WriteLine($"UnknownRoom PASS: {_rolls} actual DLL rolls/float odds/counters, including 768 Deadly Events draws; conditional prefix/Joint/presentation/ETA probability; Act 1 filter/Juzu; natural route divergence; previous/all-child Shop guards; Act reset/cursor. {directory}");
         return 0;
     }
+    private static void CheckTopBar()
+    {
+        const string seed = "P7QQ83J42QLZ";
+        var names = new[] { "SKIP", "VISITED", "DOLL_ROOM", "DOLL_ROOM", "WELLSPRING", "UNREST_SITE", "TRASH_HEAP" };
+        var act = new PredictorActState(1, default, default, [], [new("ENCOUNTER", "A"), new("ENCOUNTER", "B")],
+            [new("ENCOUNTER", "E")], [.. names.Select(n => new ModelKey("EVENT", n))], NormalCursor: 1);
+        UnknownRoomStep[] Run(UnknownOddsSnapshot odds, int tutorial = 0, bool compass = false,
+            bool key = false, int dowsing = 0, bool blocked = false) =>
+            NextUnknownRooms.Project(seed, new(0, Odds: odds, TutorialRemaining: tutorial), act,
+                [new("EVENT", "VISITED")], (k, _) => k.Entry != "SKIP", RngSemanticProfileId.Modern113,
+                blocked, false, compass, key, dowsing);
+        var events = Run(default, compass: true);
+        var mixed = NextUnknownRooms.Project(seed, new(0, Odds: default), act,
+            [new("EVENT", "VISITED")], (k, _) => k.Entry == "SKIP" ? null : true,
+            RngSemanticProfileId.Modern113, false, false, true, false, 0);
+        Require(mixed.All(s => s.AssumesEligibility) && mixed.Select(s => s.Content?.Entry)
+            .SequenceEqual(["SKIP", "DOLL_ROOM", "WELLSPRING", "UNREST_SITE", "TRASH_HEAP"]),
+            "A foreign condition keeps the candidate and later events in order");
+        var substituted = NextUnknownRooms.Project(seed, new(0, Odds: new(1,-1,-1,-1)), act, [],
+            (_, _) => null, RngSemanticProfileId.Modern113, false, false, false, true, 0);
+        Require(substituted[0].Content?.Entry == "WAR_HISTORIAN_REPY" && substituted[1].Content?.Entry == "B" &&
+            !substituted[0].AssumesEligibility && !substituted[1].AssumesEligibility, "Known replacement and encounter");
+        Require(events.Select(x => x.Content?.Entry).SequenceEqual(
+            ["DOLL_ROOM", "WELLSPRING", "UNREST_SITE", "TRASH_HEAP", "SKIP"]), "Eligible queue / wrap");
+        var tutorial = Run(new(1,-1,-1,-1), tutorial: 3, compass: true);
+        Require(tutorial[2].Content?.Entry == "B" && tutorial[3].Content?.Entry == "UNREST_SITE", "Tutorial / forced rooms");
+        var key = Run(new(1,-1,-1,-1), key: true);
+        Require(key[0].Content?.Entry == "WAR_HISTORIAN_REPY" && key[1].Content?.Entry == "B", "Key consumed once");
+        var mask = Run(new(1,-1,-1,-1), dowsing: 1);
+        Require(mask[0].Room == UnknownRoomCategory.Event && mask[1].Content?.Entry == "B", "Dowsing expires");
+        var shops = Run(new(-1,-1,-1,1));
+        Require(shops[0].Room == UnknownRoomCategory.Shop && shops[1].Room == UnknownRoomCategory.Event &&
+            Run(new(-1,-1,-1,1), blocked:true)[1].Room == UnknownRoomCategory.Shop, "Shop exclusion on next roll");
+
+        var bag = PredictorRelicBag.Empty(false) with { Buckets = [.. new[] { "Common", "Uncommon", "Rare" }
+            .Select(r => new PredictorBagBucket(r, [new("RELIC", "SKIP"), new("RELIC", r)]))] };
+        PredictorPotionOption[] pool = [new(new("POTION", "A"), PredictorPotionRarity.Common),
+            new(new("POTION", "B"), PredictorPotionRarity.Uncommon), new(new("POTION", "C"), PredictorPotionRarity.Rare)];
+        ulong root = new RunRngSet(seed).Seed;
+        for (int seat = 0; seat < 3; seat++)
+        {
+            UnknownEventOffer? Offer(string entry, bool available = true) =>
+                NextUnknownRooms.Offer(entry, root, seat, () => available ? bag : null,
+                    k => k.Entry != "SKIP", () => pool, () => available ? new Xoshiro256StarStar((ulong)seat) : null);
+            MegaCrit.Sts2.Core.Random.Rng Native(string entry) => new(unchecked(root + (ulong)seat +
+                MegaCrit.Sts2.Core.Helpers.StringHelper.GetDeterministicHashCode(entry)));
+            foreach (var (entry, items) in new[] { ("DOLL_ROOM", EventOpportunityCatalog.Dolls),
+                ("THERMAE_NONUPEIPE", EventOpportunityCatalog.ThermaeRelics),
+                ("MUSEUM_OF_TORTURE", EventOpportunityCatalog.MuseumRelics),
+                ("TRASH_HEAP", Beta111EventResultCatalog.TrashHeapDiveRelics) })
+                Require(Offer(entry, false)?.Item == items[Native(entry).NextInt(items.Count)], "Local offer " + entry);
+            foreach (string entry in new[]{"LUMINOUS_CHOIR","ROUND_TEA_PARTY","UNREST_SITE","THIS_OR_THAT"})
+            {
+                var rng = Native(entry);
+                if (entry == "LUMINOUS_CHOIR") rng.NextInt(0,50);
+                if (entry == "THIS_OR_THAT") rng.NextInt(41,69);
+                float roll = rng.NextFloat();
+                var offer = Offer(entry);
+                Require(offer?.Item?.Entry == (roll < .5f ? "Common" : roll < .83f ? "Uncommon" : "Rare") &&
+                    Offer(entry, false)?.Item == null, "Bag offer " + entry);
+            }
+            foreach (string entry in new[]{"WELLSPRING","WUPPY_IN_TROUBLE","THE_LEGENDS_WERE_TRUE","POTION_COURIER"})
+            {
+                int index = entry == "POTION_COURIER" ? 1 : new MegaCrit.Sts2.Core.Random.Rng((ulong)seat).NextInt(3);
+                Require(Offer(entry)?.Item == pool[index].Key && Offer(entry, false)?.Item == null, "Potion offer " + entry);
+            }
+            Require(Offer("STONE_OF_ALL_TIME") == null && Offer("RELIC_TRADER") == null, "No cost / arbitrary offer badges");
+        }
+    }
+
     private static void CheckProbability()
     {
         var context = ProductionSearchReplay.Read<ProductionSearchReplayContext>("tools/ProductionSearchHost/Corpus/v1/context.json").Context;
@@ -208,6 +282,47 @@ internal static class UnknownRoomChecks
             }
         }
         Require(foundElite, "Deadly Events exercises its real elite branch");
+        // A checkpoint carries the current odds, but the next unrolled
+        // treasure and the next Act's elite base still need the modifier.
+        const string continued = "000000000020";
+        var nativeRng = new RunRngSet(continued).UnknownMapPoint;
+        var nativeOdds = new UnknownMapPointOdds(nativeRng) { EliteOdds = .1f };
+        nativeOdds.SetBaseOdds(RoomType.Elite, .1f);
+        var marked = new HashSet<int> { 4, 9 };
+        var early = OrdinaryUnknownRoomPredictor.Preview(continued, new(0, DeadlyEvents: true), 0, 2, null, JuzuRoomRule.None);
+        Require(early.Steps[1].Room == UnknownRoomCategory.Elite, "Deadly Events turns the ordinary second shop into an elite");
+        foreach (var step in early.Steps) Compare(step, nativeOdds, nativeRng, [], run);
+        var saved = nativeRng.ToSerializable();
+        var cursor = new UnknownRoomCursor(0, new(saved.state0, saved.state1, saved.state2, saved.state3, saved.counter),
+            Snapshot(nativeOdds), DeadlyEvents: true);
+        var later = OrdinaryUnknownRoomPredictor.Preview(continued, cursor, 2, 12, marked, JuzuRoomRule.None);
+        foreach (var step in later.Steps) Compare(step, nativeOdds, nativeRng, step.ShopBlacklisted ? [RoomType.Shop] : [], run);
+        nativeOdds.ResetToBase();
+        var next = OrdinaryUnknownRoomPredictor.Preview(continued, cursor with { PriorVisits = 12, Odds = null },
+            0, 8, null, JuzuRoomRule.None);
+        foreach (var step in next.Steps) Compare(step, nativeOdds, nativeRng, [], run);
+
+        // The scripted visits cross an Act boundary without spending rolls.
+        proxy.Tutorial = true;
+        proxy.History[0].Clear();
+        var firstRng = new RunRngSet(continued).UnknownMapPoint;
+        var firstOdds = new UnknownMapPointOdds(firstRng) { EliteOdds = .1f };
+        firstOdds.SetBaseOdds(RoomType.Elite, .1f);
+        var first = new UnknownRoomCursor(0, DeadlyEvents: true, TutorialRemaining: 3);
+        foreach (int prior in new[] { 0, 2, 5 })
+        {
+            firstOdds.ResetToBase();
+            var preview = OrdinaryUnknownRoomPredictor.Preview(continued, first with { PriorVisits = prior },
+                0, prior == 0 ? 2 : 3, null, JuzuRoomRule.None);
+            foreach (var step in preview.Steps)
+            {
+                Require((step.Roll is null) == (prior + step.Ordinal <= 3), "only scripted visits skip the roll");
+                Compare(step, firstOdds, firstRng, [], run);
+                proxy.History[0].Add(new() { MapPointType = GameMap.MapPointType.Unknown });
+            }
+        }
+        proxy.History[0].Clear();
+        proxy.Tutorial = false;
         proxy.HookListeners = [];
     }
 
@@ -326,7 +441,7 @@ internal static class UnknownRoomChecks
         foreach (var step in future.Steps)
             Compare(step, odds, rng, marked.Contains(step.Ordinal) ? [RoomType.Shop] : [], run);
         odds.ResetToBase();
-        var nextAct = OrdinaryUnknownRoomPredictor.Preview(seed, cursor with { Draws = 12, Odds = null }, 0, 12, null, rule);
+        var nextAct = OrdinaryUnknownRoomPredictor.Preview(seed, cursor with { PriorVisits = 12, Odds = null }, 0, 12, null, rule);
         foreach (var step in nextAct.Steps) Compare(step, odds, rng, [], run);
         var map = Beta111MapPredictor.Predict(seed, RuntimeProfileId.Beta111, new("ACT", "OVERGROWTH"), 0, 1, 1, false, default);
         var route = new MapRouteCommitment(map, new MapRouteSet(map, MapPointType.Unknown).At(0));
@@ -362,15 +477,11 @@ internal static class UnknownRoomChecks
 // Never constructs, replaces or mutates a live RunManager/RunState.
 public class OrdinaryUnknownRunProxy : DispatchProxy
 {
-    private readonly UnlockState _unlock = NewUnlock();
-    private readonly UnlockState _tutorialUnlock = new(Array.Empty<string>(),Array.Empty<ModelId>(),0);
+    private readonly UnlockState _unlock = UnlockState.FromSerializable(new() { NumberOfRuns = 1 });
+    private readonly UnlockState _tutorialUnlock = UnlockState.FromSerializable(new() { NumberOfRuns = 0 });
     public bool Tutorial { get; set; }
     public IReadOnlyList<AbstractModel> HookListeners { get; set; } = Array.Empty<AbstractModel>();
     public List<List<MapPointHistoryEntry>> History { get; } = new(){new()};
-    private static UnlockState NewUnlock()
-    {
-        return new UnlockState(Array.Empty<string>(),Array.Empty<ModelId>(),1);
-    }
     protected override object? Invoke(MethodInfo? targetMethod,object?[]? args)=>targetMethod?.Name switch
     {
         "get_UnlockState"=>Tutorial ? _tutorialUnlock : _unlock,

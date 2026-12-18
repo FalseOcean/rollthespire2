@@ -71,13 +71,19 @@ internal static partial class MorphicFilterChecks
                 var query=SearchQuery.Empty with {EventResultConditions=cases[ci]};
                 var request=Request(query); var plan=new EventResultFamilyPlan(request.Model);
                 check(plan.GpuSupported,"Whitelist GPU closure");
-                bool singleUnprefixedTransform = cases[ci] is [var transform] && transform.Kind is
-                    EventResultConditionKind.SymbioteInitialBasicTransform or EventResultConditionKind.AromaOfChaosInitialBasicTransform;
-                check(plan.UsesTransformIntervals == singleUnprefixedTransform, "Exact rank intervals respect event entry draws");
+                bool singleTransform = cases[ci] is [var transform] && kinds.Contains(transform.Kind);
+                uint prefix = singleTransform ? cases[ci][0].Kind switch
+                {
+                    EventResultConditionKind.WhisperingHollowInitialBasicTransform => 1u,
+                    EventResultConditionKind.TrialNondescriptInitialBasicsContains => 2u,
+                    _ => 0u
+                } : 0u;
+                check(plan.UsesTransformIntervals == singleTransform && plan.TransformIntervalPrefix == prefix,
+                    "Exact rank intervals respect event entry draws");
                 var price = EventResultWorkEstimate.Gpu(plan, new(false, false, 65536))!;
-                check(price.Shape.EndsWith("E.TransformIntervals", StringComparison.Ordinal) == singleUnprefixedTransform,
+                check(price.Shape.EndsWith("E.TransformIntervals", StringComparison.Ordinal) == singleTransform,
                     "only the compiled interval shader uses the standalone transform price");
-                if (singleUnprefixedTransform)
+                if (singleTransform && prefix != 2)
                     check(plan.TransformIntervalSecondDrawReach == 0, "one-draw event has no second interval work");
                 var firstDraw = EventResultGpuPacking.CompileFirstDraw(plan);
                 string? expectedGroup = plan.Conditions is [var only] ? only.Kind switch {

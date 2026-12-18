@@ -6,8 +6,6 @@ namespace RolltheSpire2.Presentation.Localization;
 public sealed class JsonUiTextProvider : IUiTextProvider
 {
     private static readonly object CacheLock = new();
-    // Factory-controlled groups and normalized locales bound these to six providers
-    // and two merged catalogs, even when loose development resources change.
     private static readonly Dictionary<(string Group, string Language), JsonUiTextProvider> Providers = new();
     private static readonly Dictionary<string, MergedCatalog> PredictorCatalogs = new(StringComparer.Ordinal);
 
@@ -59,7 +57,7 @@ public sealed class JsonUiTextProvider : IUiTextProvider
 
     public string Format(string key, params object?[] args) =>
         string.Format(
-            string.Equals(LanguageCode, "zh", StringComparison.Ordinal) ? CultureInfo.GetCultureInfo("zh-CN") : CultureInfo.InvariantCulture,
+            UiLanguages.Culture(LanguageCode),
             Get(key),
             args);
 
@@ -73,8 +71,7 @@ public sealed class JsonUiTextProvider : IUiTextProvider
     // their keyed vocabulary; new shell keys and overrides belong to v1.3.
     public static IUiTextProvider CreatePredictorUi13(string languageCode)
     {
-        // Preserve the Predictor factory's existing exact language-code behavior.
-        string language = languageCode == "zh" ? "zh" : "en";
+        string language = UiLanguages.Normalize(languageCode);
         lock (CacheLock)
         {
             var english = PredictorCatalog("en");
@@ -85,7 +82,7 @@ public sealed class JsonUiTextProvider : IUiTextProvider
 
     private static IUiTextProvider Create(string languageCode, string group)
     {
-        string normalized = string.Equals(languageCode, "zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
+        string normalized = UiLanguages.Normalize(languageCode);
         IReadOnlyDictionary<string, string> english = JsonLocalizationCatalog.Load(group, "en");
         IReadOnlyDictionary<string, string> localized = normalized == "en"
             ? english

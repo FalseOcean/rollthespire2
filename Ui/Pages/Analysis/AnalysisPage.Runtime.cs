@@ -14,6 +14,7 @@ using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Ui.Components;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Shell;
+using RolltheSpire2.Ui.Tooltips;
 
 namespace RolltheSpire2.Ui.Pages.Analysis;
 
@@ -39,13 +40,14 @@ internal sealed partial class AnalysisPage
     private string RCard(PredictorCard card) => RName(card.Key) + (card.UpgradeLevel > 0 ? " +" + card.UpgradeLevel : "") +
         (card.Key.Entry == "MAD_SCIENCE" ? " · " + RText("option." + card.TinkerTimeType.ToString().ToUpperInvariant()) +
             " · " + RText("option." + card.TinkerTimeRider.ToString().ToUpperInvariant()) : "") + (card.Id > 0 ? " · #" + card.Id : "");
-    private Button RButton(Node parent, string text, Action click, bool enabled = true)
+    private Button RButton(Node parent, string text, Action click, bool enabled = true, bool hint = true)
     {
         var renderedRun = _routeRuntime;
         string renderedContext = _routeAnalysisKey;
         long? renderedRevision = renderedRun?.Revision;
         var b = _palette.Button(text); b.Disabled = !enabled;
-        b.ClipText = true; b.TooltipText = text;
+        b.ClipText = true;
+        if (hint) UiTooltip.Set(b, text);
         b.CustomMinimumSize = new(128, 40);
         b.SizeFlagsHorizontal = SizeFlags.Fill;
         b.Pressed += () => Callable.From(() =>
@@ -257,6 +259,10 @@ internal sealed partial class AnalysisPage
         var scroll = WScroll(); scroll.CustomMinimumSize = new(540, 300);
         dialog.AddChild(scroll);
         var body = WColumn(); scroll.AddChild(body);
+        // AcceptDialog has its own viewport, outside the workspace canvas.
+        var tooltip = _tooltipHost.ForChildWindow();
+        dialog.AddChild(tooltip);
+        UiTooltip.AttachScope(body, tooltip, scroll);
         populate(body, dialog);
         dialog.Confirmed += () => dialog.QueueFree();
         dialog.Canceled += () => dialog.QueueFree();
@@ -267,7 +273,7 @@ internal sealed partial class AnalysisPage
         var icon = new TextureRect { Texture = _icons.Resolve(key, kind, IconVariant.Small).Texture,
             CustomMinimumSize = new(size, size), ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
             StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered };
-        BindWorkbenchTooltip(icon, key, kind, RName(key));
+        UiTooltip.BindItem(icon, key, kind, RName(key));
         return icon;
     }
     private void RenderRouteInventory(PredictorRuntimeView view)
@@ -275,7 +281,7 @@ internal sealed partial class AnalysisPage
         var row = RFlow(_wbCenter); row.Name = "RouteResourceBar";
         row.AddThemeConstantOverride("h_separation", 16);
         var health = _palette.Label(RText("health_untracked"), 18);
-        health.TooltipText = RText("health_untracked_hint"); row.AddChild(health);
+        UiTooltip.Set(health, RText("health_untracked_hint")); row.AddChild(health);
         var gold = RButton(row, RText("gold") + "  " + view.Inventory.GoldBudget, () =>
         {
             if (view.Request is not { } request) return;
@@ -287,7 +293,7 @@ internal sealed partial class AnalysisPage
                 RButton(body, RText("correct_gold"), () => { popup.QueueFree(); RouteSubmit(request, new CorrectGoldBalance((int)amount.Value)); });
             });
         }, view.Request != null);
-        gold.TooltipText = RText("correct_gold");
+        UiTooltip.Set(gold, RText("correct_gold"));
         foreach (var potion in view.Potions)
         {
             var button = RButton(row, potion.Potion is null ? "—" : "", () =>
@@ -310,7 +316,10 @@ internal sealed partial class AnalysisPage
             button.CustomMinimumSize = new(40, 40);
             if (potion.Potion is { } held) button.Icon = _icons.Resolve(held.Key, GameContentKind.Potion, IconVariant.Small).Texture;
             button.ExpandIcon = true; button.AddThemeConstantOverride("icon_max_width", 30);
-            button.TooltipText = (potion.Slot + 1) + " · " + (potion.Potion is { } p ? RName(p.Key) : RText("empty_slot"));
+            string slot = (potion.Slot + 1) + " · " + (potion.Potion is { } p ? RName(p.Key) : RText("empty_slot"));
+            button.AccessibilityName = slot;
+            if (potion.Potion is { } current) UiTooltip.BindItem(button, current.Key, GameContentKind.Potion, slot);
+            else UiTooltip.Set(button, slot);
         }
         RButton(row, string.Format(RText("deck"), view.Inventory.Deck.Length), () =>
             RoutePopup(string.Format(RText("deck"), view.Inventory.Deck.Length), (body, _) =>
@@ -340,7 +349,8 @@ internal sealed partial class AnalysisPage
             var button = RButton(row, label, () => RouteAction(() => { _routeRuntime!.Rewind(entry); _routeEdits.Clear(); }));
             button.CustomMinimumSize = new(60, 48);
             button.ExpandIcon = true; button.AddThemeConstantOverride("icon_max_width", 28);
-            button.TooltipText = RText("rewind");
+            button.AccessibilityName = RText("rewind");
+            UiTooltip.Set(button, button.AccessibilityName);
             if (visit != null)
             {
                 if (visit.Room is PredictorRoomKind.Opening or PredictorRoomKind.Ancient)
@@ -373,13 +383,16 @@ internal sealed partial class AnalysisPage
         rail.AddChild(panel);
         var display = new VerticalMapView { Name = "RuntimeRouteMap" };
         display.SetBackgroundColor(actModel.MapBgColor); panel.AddChild(display);
-        display.Bind(map, state.Bosses.Select(k => _icons.Resolve(k, GameContentKind.Encounter, IconVariant.WorldCompendiumBossIcon).Texture).ToArray(),
-            _icons.Resolve(state.Ancient, GameContentKind.Ancient, IconVariant.WorldCompendiumAncientIcon).Texture, _uiText!);
-        display.SetRoute(path, !_routeEdits.ContainsKey(act));
-        display.SetCurrentPosition(view.Visits.LastOrDefault(v => v.Act == act)?.Point);
         var rooms = _routeRuntime.PreviewRouteRoomsUnderCurrentInventory(act, path);
-        display.SetRouteRooms(rooms.Select(r => (r.Point,
-            Enum.Parse<MegaCrit.Sts2.Core.Rooms.RoomType>(r.Room.ToString()), r.Preview)));
+        using (display.BeginUpdate())
+        {
+            display.Bind(map, state.Bosses.Select(k => _icons.Resolve(k, GameContentKind.Encounter, IconVariant.WorldCompendiumBossIcon).Texture).ToArray(),
+                _icons.Resolve(state.Ancient, GameContentKind.Ancient, IconVariant.WorldCompendiumAncientIcon).Texture, _uiText!);
+            display.SetRoute(path, !_routeEdits.ContainsKey(act));
+            display.SetCurrentPosition(view.Visits.LastOrDefault(v => v.Act == act)?.Point);
+            display.SetRouteRooms(rooms.Select(r => (r.Point,
+                Enum.Parse<MegaCrit.Sts2.Core.Rooms.RoomType>(r.Room.ToString()), r.Preview)));
+        }
         if (rooms.Any(r => r.Preview)) rail.AddChild(WLabel(RText("unknown_preview")));
         display.StrokeFinished += stroke => { _routeEdits[act] = new MapRouteSet(map).Match(stroke).ToImmutableArray(); RenderWorkbench(); };
         if (!path.IsEmpty)

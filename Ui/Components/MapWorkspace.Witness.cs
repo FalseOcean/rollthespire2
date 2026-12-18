@@ -11,6 +11,8 @@ internal sealed partial class MapWorkspace
     private MapPrediction? _routeMap;
     private bool _witnessFailed;
     private string _witnessSourceIssue = "";
+    private string? _adoptionStatus;
+    private bool _adoptingRoute;
     internal IReadOnlyList<MapPosition>? PreviewRoute { get; private set; }
     internal bool IsWitnessPreview => PreviewRoute is not null;
 
@@ -20,6 +22,8 @@ internal sealed partial class MapWorkspace
         PreviewRoute = null;
         _witnessFailed = false;
         _witnessSourceIssue = "";
+        _adoptionStatus = null;
+        _adoptingRoute = false;
         _map.Clear();
         RefreshWitnessStatus();
     }
@@ -27,10 +31,19 @@ internal sealed partial class MapWorkspace
     private void RefreshWitnessStatus()
     {
         if (_text is null) return;
+        _adoptRoute.Visible = IsWitnessPreview;
+        _adoptRoute.Disabled = _adoptingRoute;
         _routeState.Text = _routeMap is null ? "" :
-            IsWitnessPreview ? _text.Get("ui1.map.witness.preview") :
+            IsWitnessPreview ? _text.Get(_adoptionStatus ?? "ui1.map.witness.preview") :
             _witnessFailed ? _text.Get("ui1.map.witness.failed") :
             _text.Get(_witnessSourceIssue.Length > 0 ? "ui1.map.witness." + _witnessSourceIssue : "ui1.map.witness.missing");
+    }
+
+    internal void SetAdoptionStatus(string key, bool pending = false)
+    {
+        _adoptionStatus = key;
+        _adoptingRoute = pending;
+        RefreshWitnessStatus();
     }
 
     private void ApplyResultWitness()

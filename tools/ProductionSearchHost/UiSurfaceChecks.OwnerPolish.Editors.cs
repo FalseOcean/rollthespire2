@@ -132,6 +132,14 @@ internal static partial class UiSurfaceChecks
             await EditBelowFold("neow", neow, "RenderEditor", () => Nodes(Find<Control>(neow, "NeowSources")).OfType<Button>()
                 .First(b => b.AccessibilityName.Length > 0 && !b.Disabled), "NeowSources");
 
+            var sources = Nodes(Find<Control>(neow, "NeowSources")).OfType<Button>()
+                .Where(button => button.Size.X == 48).ToArray();
+            Check(sources.Length > 0 && sources.All(button => button.GetChildren().OfType<TextureRect>()
+                .Any(icon => icon.Texture is not null && icon.Size == new Vector2(40, 40) &&
+                    new Rect2(Vector2.Zero, button.Size).Encloses(icon.GetRect()))),
+                "Neow source artwork fits inside each 48px button " + locale);
+            await Capture("neow-sources-" + locale);
+
             var events = Field<EventSearchEditor>(frame, "_eventEditor");
             var aroma = new ModelKey("EVENT", "AROMA_OF_CHAOS");
             var unrest = new ModelKey("EVENT", "UNREST_SITE");
@@ -188,8 +196,7 @@ internal static partial class UiSurfaceChecks
         try
         {
             shell.Open(); await AwaitPageReady(root, shell); await Frames(8);
-            if (shell.FindChild("ConfirmSearchEnvironment", true, false) is Button confirm && confirm.IsVisibleInTree())
-                confirm.EmitSignal(BaseButton.SignalName.Pressed);
+            ((Button)shell.FindChild("FilterPro", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
             await Frames();
             root.GetViewport().NotifyMouseEntered();
             foreach (string locale in new[] { "zh", "en" })
@@ -249,26 +256,39 @@ internal static partial class UiSurfaceChecks
 
                 frame.RestoreDraft(empty with { Query = SearchQuery.Empty with { TreasureRelics = new(1, 2, TreasureRelicOrderMode.Ordered, [first, second]) } }, render: false);
                 frame.Refresh(locale, text); Call(frame, "SelectDomain", "relics"); await Frames();
+                var chestNote = Find<Label>(relics, "TreasurePremise");
+                Check(chestNote.IsVisibleInTree() && chestNote.GetVisibleLineCount() == chestNote.GetLineCount() &&
+                    (locale != "en" || chestNote.GetLineCount() >= 2) &&
+                    chestNote.GetGlobalRect().End.X <= relics.GetGlobalRect().End.X,
+                    "complete chest premise stays within the editor " + locale);
                 await Capture("treasure-" + locale);
-                await Press(relics, "TreasureWindowFirst");
+                frame.RestoreDraft(empty with { Query = SearchQuery.Empty with
+                { TreasureRelics = new(1, 1, TreasureRelicOrderMode.Ordered, [first, second]) } }, render: false);
+                frame.Refresh(locale, text); Call(frame, "SelectDomain", "relics"); await Frames();
                 Check(relics.FindChild("TreasureRetainedTargets", true, false) is null && relics.FindChild("TreasureTargetSlot2", true, false) is null,
                     "out-of-range draft text and tile are hidden " + locale);
                 var dormant = frame.CaptureDraft(); store.SaveWorkbench(dormant); store.FlushAll();
                 var loaded = new SearchWorkspace(stateRoot, false).LoadWorkbench()!;
                 Check(loaded.Query.TreasureRelics!.Slots.SequenceEqual(new ModelKey?[] { first, second }) && loaded.Query.TreasureRelics.Count == 1,
                     "hidden target survives actual save/reload " + locale);
+                var names = RuntimeGameContentNameResolver.Create(locale);
+                string firstName = names.Resolve(first, GameContentKind.Relic), secondName = names.Resolve(second, GameContentKind.Relic);
+                Call(frame, "UpdateDraftStatus");
+                for (int i = 0; i < 300 && Field<bool>(frame, "_probabilityPending"); i++) await Frames(1);
+                var target = Find<Button>(frame, "ChangeCondition_Treasure");
+                Check(target.IsVisibleInTree() && target.Text == text.Format("query.treasure.encounter", 1) + " · " + firstName &&
+                    Find<Label>(target.GetParent(), "FamilyRarity").Text.StartsWith(text.Format("workflow.approx", "")),
+                    "the chest estimate labels the active target only " + locale);
                 await Capture("treasure-hidden-" + locale);
                 await Press(relics, "TreasureClearTarget1"); await Press(relics, "TreasureChooseTarget1");
                 var picker = Field<ObjectPickerPanel>(relics, "_picker");
-                var names = RuntimeGameContentNameResolver.Create(locale);
-                string firstName = names.Resolve(first, GameContentKind.Relic), secondName = names.Resolve(second, GameContentKind.Relic);
                 Button? Candidate(string name) => Nodes(picker).OfType<Button>().FirstOrDefault(button => button.GetChildren().OfType<Label>().Any(label => label.Text == name));
-                Check(picker.Visible && Candidate(secondName) is null && Candidate(firstName) is not null,
-                    "picker excludes the other hidden slot's relic " + locale);
+                Check(picker.Visible && Candidate(secondName) is not null && Candidate(firstName) is not null,
+                    "inactive legacy relic is available " + locale);
                 Candidate(firstName)!.EmitSignal(BaseButton.SignalName.Pressed); await Frames();
                 Check(frame.CaptureDraft().Query.TreasureRelics!.Slots.SequenceEqual(new ModelKey?[] { first, second }),
                     "explicit new choice preserves the independent hidden target " + locale);
-                await Press(relics, "TreasureWindowBoth"); await Press(relics, "TreasureOrderMode");
+                await Press(relics, "TreasureRestore"); await Press(relics, "TreasureOrderMode");
                 var active = frame.CaptureDraft().Query.TreasureRelics!;
                 Check(active.Count == 2 && active.OrderMode == TreasureRelicOrderMode.Unordered && active.Slots[1] == second,
                     "range restore and independent Ordered toggle preserve targets " + locale);

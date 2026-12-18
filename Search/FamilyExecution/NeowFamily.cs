@@ -186,6 +186,8 @@ internal sealed partial class NeowFamily
             revision += NeowFamilyGpuPlan.PairMaskRevision;
         if (!compactAbi1Input && UsesDenseFirstDraw)
             revision += NeowFamilyGpuPlan.DirectFirstDrawRevision;
+        if (!compactAbi1Input && _composite is null && _transformations is null && _gpuPlan.DenseRareCapsule)
+            revision += ".DenseRareCapsule.LocalRoots.20261212.v1";
         if (!compactAbi1Input && (UsesDenseFirstDraw || _gpuPlan.UsePartyDensePrefix ||
             _composite is null && _transformations is null && _gpuPlan.DensePrefixRequested && _gpuPlan.CanShareTrackedPositive))
             revision += NeowFamilyGpuPlan.DenseDirectPrefixRevision;
@@ -300,8 +302,13 @@ internal sealed partial class NeowFamily
             BindPrivateShared = _gpuPlan is not null && !UsesCompatibilityGpu && _composite is null && _transformations is null
                 ? SharedPrivateFactory(_gpuPlan,_gpuOptimizations,_sparseRefinement is not null) : null,
             SupportsStandaloneLargeWindow = _gpuPlan is not null,
-            DenseGpuCheckpointBytesAtBaseWindow = _gpuPlan is { UsesSingleBonesCheckpoint: true } singleBones
-                ? NeowFamilyGpuExecutor.SingleBonesCheckpointBytesAtBaseWindow(singleBones) : 0,
+            NeowFirstDrawSource = _gpuPlan is { IsMultiplayer: false } ordinary && !UsesCompatibilityGpu &&
+                _composite is null && _transformations is null && _plan.AuditedModern113IdentityReplay && _plan.FilterRemainders.Length == 0
+                ? new(ordinary, _gpuOptimizations) : null,
+            DenseGpuCheckpointBytesAtBaseWindow = _gpuPlan is { UsesStagedDense: true } staged
+                ? NeowFamilyGpuExecutor.DenseCheckpointBytesAtBaseWindow(staged) : 0,
+            DensePrivateWordsAtBaseWindow = _gpuPlan is { UsesStagedDense: true, IsMultiplayer: false } solo
+                ? NeowFamilyGpuExecutor.DensePrivateWordsAtBaseWindow(solo, OptimizationsFor(false)) : PrivateOrdinalBuffer.Capacity,
             LargeWindowRole = _gpuPlan is null ? GpuLargeWindowRole.None :
                 !UsesCompatibilityGpu && _composite is null && _transformations is null ? GpuLargeWindowRole.Dense | GpuLargeWindowRole.Compact : GpuLargeWindowRole.Dense,
             UsesSmallPrivateOutput = UsesSmallPrivateOutput,
@@ -355,8 +362,7 @@ internal sealed partial class NeowFamily
         string continuationIssue = plan.StructuredConditions.Length == 0 && !plan.HasFinalCurseFastProjection ? "" : plan.ContinuationIssue();
         if (continuationIssue.Length > 0)
         {
-            if (RuntimeLog.SessionId.Length > 0) Infrastructure.Diagnostics.RuntimeIssueLedger.Current.RecordDegradation("NeowFilterUnavailable", nameof(NeowFamily),
-                "Filter.Construction", "issues.filter_incomplete", $"cause={continuationIssue};predicatesRetained=true;finalValidationSkipped={preferences.SkipExactValidation};matchClaimed=false");
+            FilterConstructionWarning.Report("NeowFilterUnavailable", nameof(NeowFamily), continuationIssue, preferences.SkipExactValidation);
             return false;
         }
         var domain = new NeowFamily(request,plan,preferGpu,gpuPlanFactory:gpuPlanFactory, useCompatibleSeedHash:preferences.UseCompatibleSeedHash);

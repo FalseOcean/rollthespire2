@@ -60,7 +60,7 @@ internal sealed partial class PredictorRun
             _requestId++;
             return;
         }
-        EventOptions = EventOptions.Select(o => Beta111EventOptionRules.TryGoldCost(_eventKey.Value.Entry, o.Key, out var cost)
+        EventOptions = EventOptions.Select(o => Beta111EventOptionRules.TryGoldCost(_eventKey.Value.Entry, o.Key, out var cost, Context.UsesNonCombatGeneration)
             ? o with { Enabled = cost.CanChoose(Working.GoldBudget) }
             : o.Key is "OFFER_TRIBUTE" or "BARGAIN_BIN" or "FEATURED_ITEM" or "MYSTERY_BOX" ||
                 o.Key.StartsWith("BUY_", StringComparison.Ordinal)
@@ -346,7 +346,7 @@ internal sealed partial class PredictorRun
 
     private EventGoldCost PendingZenWeaverCost()
     {
-        var cost = Beta111EventOptionRules.ZenWeaver(_eventBranch!).Cost;
+        var cost = ZenWeaverRule(_eventBranch!).Cost;
         // An already-open native picker owns its observed payment amount. New
         // choices store the shared rule amount when they open this transaction.
         return Context.Operation != null ? cost with { Amount = _eventGoldAmount } : cost;

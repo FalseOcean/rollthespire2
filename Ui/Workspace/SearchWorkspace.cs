@@ -72,7 +72,7 @@ internal sealed partial class SearchWorkspace
         _presets = new SearchPresetCatalog(_directory);
         _preferences = Load<UserPreferencesDocument>("user_preferences.json") ?? new UserPreferencesDocument();
         _workspace = Load(WorkspaceFileName, ReadWorkspaceDocument) ?? new SearchWorkspaceDocument();
-        _predictorContext = Load<PredictorContextDocument>("predictor_context.json") ?? new PredictorContextDocument();
+        _predictorContext = Load<PredictorContextsDocument>("predictor_context.json") ?? new PredictorContextsDocument();
         _cursor = Load<SearchCursorDocument>(CursorMirrorFileName) ?? new SearchCursorDocument();
         _environment = Load<SearchEnvironmentSignature>("search_environment.json") ?? new SearchEnvironmentSignature();
         RestoreSearchCheckpoint();
@@ -109,15 +109,15 @@ internal sealed partial class SearchWorkspace
 
     internal PreparedSearchResultWorkspace PrepareResultWorkspace(string queryFingerprint,
         WorkbenchSearchDraft? draft = null, SeedLibraryContext? context = null, bool skipExactValidation = false) =>
-        PrepareResultRecord(queryFingerprint, draft, context, skipExactValidation, newOrigin: false);
+        PrepareResultRecord(queryFingerprint, draft is null ? null : FreezeDraft(draft), context, skipExactValidation, newOrigin: false);
 
     private PreparedSearchResultWorkspace PrepareResultRecord(string queryFingerprint,
-        WorkbenchSearchDraft? draft, SeedLibraryContext? context, bool skipExactValidation, bool newOrigin)
+        WorkbenchSearchDraft? savedDraft, SeedLibraryContext? context, bool skipExactValidation, bool newOrigin,
+        QueryHistoryKeys? preparedKeys = null)
     {
         // Establish frozen request identity and all receiving storage before a
         // session exists. A structural/identity error cannot leave half a new run
         // installed or silently continue with an editor-owned mutable draft.
-        var savedDraft = draft is null ? null : FreezeDraft(draft);
         SeedLibraryContext? savedContext = null;
         if (context is not null)
         {
@@ -130,15 +130,14 @@ internal sealed partial class SearchWorkspace
         QueryHistoryEntry? history = null;
         if (savedDraft is not null)
         {
-            string key = QueryHistoryIdentity.Key(savedDraft);
-            bool known = SearchEnvironmentIdentity.IsComparable(_environment);
-            string environment = known
-                ? QueryHistoryIdentity.EnvironmentKey(savedDraft, _environment) : "unknown:" + batchId;
-            history = newOrigin ? null : SearchQueryProjection.Find(histories, key, environment, _environment, known, PreferredHistoryId);
+            var keys = preparedKeys ?? QueryHistoryKeys.For(savedDraft, _environment);
+            if (!newOrigin)
+                history = SearchQueryProjection.Find(histories, keys.QueryKey, keys.EnvironmentFor(batchId),
+                    _environment, keys.KnownEnvironment is not null, PreferredHistoryId);
             if (history is null)
             {
                 // A pruned search can still be referenced by a favorite or an open results panel.
-                history = SearchQueryProjection.Create(savedDraft, savedContext, _environment, batchId, histories, recordId: batchId);
+                history = SearchQueryProjection.Create(savedDraft, savedContext, _environment, batchId, histories, recordId: batchId, keys);
                 histories.Add(history);
             }
         }
@@ -168,14 +167,13 @@ internal sealed partial class SearchWorkspace
         _coverageStart = _scannedThrough = null;
         InstallBatch(prepared.Batch);
         start ??= prepared.Batch.Start?.Resolution;
-        if (start is { CursorEntrance: { } entrance } && (_cursor.GameVersionIdentity != start.CursorGameVersion ||
+        if (start is { CursorGameVersion.Length: > 0 } && (_cursor.GameVersionIdentity != start.CursorGameVersion ||
             SearchEnvironmentIdentity.RngRulesDiffer(_cursor.RngRuleIdentity, start.CursorRngRuleIdentity)))
         {
             if (GameVersionIdentity.From(_cursor.GameVersionIdentity).IsExact)
                 _cursor.WrapCount = 0;
             _cursor.GameVersionIdentity = start.CursorGameVersion;
             _cursor.RngRuleIdentity = start.CursorRngRuleIdentity;
-            _cursor.NextCursor = entrance;
             MarkCursorDirty();
         }
         if (start is { InitialContinuation: { } initial } &&
@@ -227,6 +225,7 @@ internal sealed partial class SearchWorkspace
         var result = SearchResultProjection.FromCandidate(candidate, queryFingerprint ?? string.Empty,
             targetBatch is not null ? targetBatch.Context : _workspace.ResultContext,
             exception => RecordPresentationFailure(exception, "ResultContext", candidate.Seed));
+        result.SearchStartedAtUtc = (targetBatch ?? _resultBatch)?.Start?.StartedAtUtc ?? _workspace.ResultsStartedAtUtc;
         RecordHistoryResult(result, targetHistory, targetBatch);
         RecordLiveResult(candidate, targetBatch);
     }
@@ -365,7 +364,7 @@ internal sealed partial class SearchWorkspace
 
     private void EnsureCursorInitialized()
     {
-        if (_cursor.Initialized && _cursor.PersistentOrigin < Beta110SeedCodec.SpaceSize && _cursor.NextCursor < Beta110SeedCodec.SpaceSize)
+        if (_cursor.Initialized && _cursor.NextCursor < Beta110SeedCodec.SpaceSize)
             return;
         ulong ordinal = RandomVisibleOrdinal();
         _cursor = new SearchCursorDocument

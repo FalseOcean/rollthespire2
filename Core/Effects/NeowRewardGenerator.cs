@@ -10,85 +10,23 @@ internal sealed record GeneratedCard(NeowEffectCardSnapshot Card, bool Upgraded)
 
 internal static class NeowRewardGenerator
 {
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<
+        Core.Authority.RuntimeContextAuthoritySnapshot, NeowRelicBagSource> SearchBagSources = new();
+
+    // This key is the complete copied authority, including the actual party
+    // seat, source order and rules. Every root still gets its own permutation.
+    internal static IReadOnlyList<NeowEffectRelicSnapshot> BuildSearchRelicBag(
+        IRuntimeProfile profile, ulong rootHash, Core.Authority.RuntimeContextAuthoritySnapshot owner) =>
+        SearchBagSources.GetValue(owner, NeowRelicBagSource.Capture).Shuffle(profile, rootHash);
+
     internal static IReadOnlyList<NeowEffectRelicSnapshot> BuildOrderedRelicBag(
-        IRuntimeProfile profile, ulong rootHash, Core.Authority.RuntimeContextAuthoritySnapshot owner)
-    {
-        var effects = owner.EffectAuthority ?? throw new InvalidOperationException("RelicBag.EffectAuthorityMissing");
-        var semanticProfile = owner.VersionResolution.SemanticProfileId;
-        if (owner.PlayersCount == 1)
-            return BuildOrderedRelicBag(profile, rootHash, effects.SharedRelicPoolSource!, effects.CharacterRelicPoolSource!, semanticProfile);
-        var party = owner.WorldAuthority?.Beta109Generation;
-        if (party is not { HasExactPartyRelicBags: true } || party.PersonalPlayerSlot != owner.PlayerSlotIndex)
-            throw new InvalidOperationException("RelicBag.OrderedPartyAuthorityMissing");
-        var catalog = effects.SharedRelicPoolSource!.Concat(effects.CharacterRelicPoolSource!)
-            .DistinctBy(r => r.RelicKey).ToDictionary(r => r.RelicKey);
-        var rng = new Xoshiro256StarStar(profile.DeriveNamedStreamSeed(rootHash, "up_front"));
-        foreach (var bucket in party.SharedRelicBuckets)
-        {
-            var shared = bucket.OrderedRelics.ToList();
-            rng.UnstableShuffle(shared, semanticProfile);
-        }
-        var result = new List<NeowEffectRelicSnapshot>();
-        for (int slot = 0; slot <= owner.PlayerSlotIndex; slot++)
-            foreach (var bucket in party.PartyRelicBuckets[slot])
-            {
-                var keys = bucket.OrderedRelics.ToList();
-                rng.UnstableShuffle(keys, semanticProfile);
-                if (slot == owner.PlayerSlotIndex)
-                    foreach (var key in keys) result.Add(catalog[key] with { BagOrder = result.Count });
-            }
-        return result;
-    }
+        IRuntimeProfile profile, ulong rootHash, Core.Authority.RuntimeContextAuthoritySnapshot owner) =>
+        NeowRelicBagSource.Capture(owner).Shuffle(profile, rootHash);
 
-    // Root-specific RelicGrabBag replay belongs to prediction, not Search admission.
     internal static IReadOnlyList<NeowEffectRelicSnapshot> BuildOrderedRelicBag(
-        IRuntimeProfile profile,
-        ulong rootHash,
-        IReadOnlyList<NeowEffectRelicSnapshot> shared,
-        IReadOnlyList<NeowEffectRelicSnapshot> character,
-        RngSemanticProfileId semanticProfile = RngSemanticProfileId.Modern110)
-    {
-        var rng = new Xoshiro256StarStar(profile.DeriveNamedStreamSeed(rootHash, "up_front"));
-
-        foreach (IGrouping<string, NeowEffectRelicSnapshot> bucket in GroupInSourceRarityOrder(shared))
-        {
-            List<NeowEffectRelicSnapshot> consumed = bucket.ToList();
-            rng.UnstableShuffle(consumed, semanticProfile);
-        }
-
-        var seen = new HashSet<ModelKey>(ModelKeyComparer.Instance);
-        var playerRelics = new List<NeowEffectRelicSnapshot>();
-        foreach (NeowEffectRelicSnapshot relic in shared.Concat(character))
-        {
-            if (relic.Rarity is not (EffectRelicRarity.Common or EffectRelicRarity.Uncommon or EffectRelicRarity.Rare or EffectRelicRarity.Shop))
-            {
-                continue;
-            }
-            if (semanticProfile == RngSemanticProfileId.Modern113 || seen.Add(relic.RelicKey))
-            {
-                playerRelics.Add(relic);
-            }
-        }
-
-        var output = new List<NeowEffectRelicSnapshot>(playerRelics.Count);
-        foreach (IGrouping<string, NeowEffectRelicSnapshot> bucket in GroupInSourceRarityOrder(playerRelics))
-        {
-            List<NeowEffectRelicSnapshot> shuffled = bucket.ToList();
-            rng.UnstableShuffle(shuffled, semanticProfile);
-            foreach (NeowEffectRelicSnapshot relic in shuffled)
-            {
-                output.Add(relic with { BagOrder = output.Count });
-            }
-        }
-        return output;
-    }
-
-    private static IEnumerable<IGrouping<string, NeowEffectRelicSnapshot>> GroupInSourceRarityOrder(
-        IEnumerable<NeowEffectRelicSnapshot> source) => source.GroupBy(
-            relic => string.IsNullOrWhiteSpace(relic.RarityCode)
-                ? relic.Rarity.ToString()
-                : relic.RarityCode,
-            StringComparer.Ordinal);
+        IRuntimeProfile profile, ulong rootHash, IReadOnlyList<NeowEffectRelicSnapshot> shared,
+        IReadOnlyList<NeowEffectRelicSnapshot> character, RngSemanticProfileId semanticProfile = RngSemanticProfileId.Modern110) =>
+        NeowRelicBagSource.CaptureSolo(shared, character, semanticProfile).Shuffle(profile, rootHash);
 
     public static GeneratedCard? CreateCard(
         Xoshiro256StarStar rng,
@@ -150,11 +88,11 @@ internal static class NeowRewardGenerator
     public static NeowEffectPotionSnapshot? CreatePotion(
         Xoshiro256StarStar rng,
         IReadOnlyList<NeowEffectPotionSnapshot> source,
-        HashSet<ModelKey> excluded)
+        HashSet<int> removedPositions)
     {
         EffectPotionRarity rarity = PotionRarityRules.Evaluate(rng.NextFloat());
         List<NeowEffectPotionSnapshot> candidates = source
-            .Where(potion => potion.Rarity == rarity && !excluded.Contains(potion.PotionKey))
+            .Where(potion => potion.Rarity == rarity && !removedPositions.Contains(potion.PoolOrder))
             .OrderBy(potion => potion.PoolOrder)
             .ToList();
         if (candidates.Count == 0)
@@ -163,7 +101,9 @@ internal static class NeowRewardGenerator
         }
 
         NeowEffectPotionSnapshot selected = candidates[rng.NextInt(candidates.Count)];
-        excluded.Add(selected.PotionKey);
+        // PotionFactory calls List.Remove on the canonical model, which
+        // removes its first remaining occurrence even if drawn from the last.
+        removedPositions.Add(candidates.First(p => p.PotionKey == selected.PotionKey).PoolOrder);
         return selected;
     }
 

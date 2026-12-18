@@ -61,7 +61,9 @@ internal sealed record WorkbenchProbabilityPreview(
                 bool? gpu = cpuOnly ? false : null;
                 var numerics = cpuOnly ? null : FamilyGpuNumerics.Preview();
                 bool float64 = numerics?.Float64 ?? false, int64 = numerics?.Int64 ?? true;
-                var selected = run?.Eta.Plan ?? FamilyExecutionCoordinator.Plan(request, gpu, float64, int64);
+                IReadOnlyList<FilterBodyDescription>? registered = null;
+                var selected = run?.Eta.Plan ?? FamilyExecutionCoordinator.PlanWithRegisteredFamilies(
+                    request, gpu, float64, int64, out registered);
                 var transform = compiled.Context.Party is null ? selected.ExecutionOrderUnits.FirstOrDefault(unit =>
                     unit.FamilyId == TransformationAggregateFamily.Id) : null;
                 transformUsesGpu = transform?.UsesGpu;
@@ -85,7 +87,12 @@ internal sealed record WorkbenchProbabilityPreview(
                         issues.Add("workbenchAutomaticOrderUnavailable=" + error.Message);
                     }
                 }
-                eta = run?.Eta ?? FamilySearchEtaProjectorV1.Project(SearchEstimationPreparation.ForRun(request, selected), selected);
+                // The prepared model uses Exact fidelity. A partial or failed preview
+                // keeps the ETA's independent opportunity to price the query.
+                var etaProbability = input.ProjectionFidelity == ProjectionFidelity.Exact && joint.JointlyPriced
+                    ? joint : null;
+                eta = run?.Eta ?? FamilySearchEtaProjectorV1.Project(
+                    SearchEstimationPreparation.ForRun(request, selected, etaProbability), selected);
                 var variant = FamilySearchEtaProjectorV1.EstimationStages(eta.Plan)
                     .FirstOrDefault(stage => stage.Family.FamilyId == VariantOpeningFamily.Id)?.Family.Preparation;
                 if (variant is not null)
@@ -102,7 +109,8 @@ internal sealed record WorkbenchProbabilityPreview(
                 }
                 var calibration = GpuCostCalibration.Capture();
                 var geometry = new FamilyPhysicalQuoteRequest(false, false, 1 << 20);
-                foreach (var family in FamilyExecutionCoordinator.CreateRegisteredFamilies(request, gpu, float64, int64))
+                registered ??= FamilyExecutionCoordinator.CreateRegisteredFamilies(request, gpu, float64, int64);
+                foreach (var family in registered)
                 {
                     costs[family.FamilyId] = FamilyAuxiliaryEvidence.Read<(double? Cpu, double? Gpu)>(
                         nameof(WorkbenchProbabilityPreview), "FamilyCost:" + family.FamilyId, () =>
@@ -216,6 +224,8 @@ internal sealed class WorkbenchProbabilityPreviewQueue
         _latest = request;
         if (_running is null) Start(request);
     }
+
+    internal bool HasCompletion => _running is { IsCompleted: true };
 
     internal void Invalidate() => _latest = null;
 

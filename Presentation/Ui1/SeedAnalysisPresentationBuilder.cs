@@ -534,7 +534,7 @@ public static class SeedAnalysisPresentationBuilder
             routes);
     }
 
-    private static NormalCombatRewardBattleViewModel BuildNormalCombatRewardBattleViewModel(
+    internal static NormalCombatRewardBattleViewModel BuildNormalCombatRewardBattleViewModel(
         NormalCombatRewardBattleResult item,
         IUiTextProvider uiText,
         IGameContentNameResolver contentNames,
@@ -542,7 +542,12 @@ public static class SeedAnalysisPresentationBuilder
     {
         NormalCombatRewardCardViewModel BuildCard(NormalCombatRewardCardResult card)
         {
-            string upgradeSuffix = card.UpgradeState == NormalCombatCardUpgradeState.Upgraded ? "+" : string.Empty;
+            string upgradeSuffix = card.UpgradeState switch
+            {
+                NormalCombatCardUpgradeState.Upgraded => "+",
+                NormalCombatCardUpgradeState.Unknown => "+?",
+                _ => string.Empty
+            };
             string enchantmentSuffix = card.Enchantments.Contains(NormalCombatCardEnchantment.Glam)
                 ? uiText.Get(Ui1TextKey.NormalCombatRewardCardGlamSuffix)
                 : string.Empty;

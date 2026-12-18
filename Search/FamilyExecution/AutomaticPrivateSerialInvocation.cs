@@ -40,7 +40,8 @@ internal static partial class AutomaticPrivateSerialInvocation
     internal static FilterBodyDescription Prepare(SearchModel model, FilterExecutionPreferences preferences,
         IReadOnlyList<FilterBodyDescription> orderedFamilies, bool verify = false, bool enableSmallCandidateExact = false,
         IReadOnlyList<FamilyExecutionPlanStage>? estimationStages = null, IReadOnlyList<string>? followingCoverage = null,
-        NeowEventFirstDrawGate.OrderedFusion? preparedSharedRoot = null, bool useQuotedEntry = false)
+        NeowEventFirstDrawGate.OrderedFusion? preparedSharedRoot = null, bool useQuotedEntry = false,
+        bool longTransformSearch = false)
     {
         var families = orderedFamilies.ToArray();
         if (families.Length is < 2 or > 8 || families.Select(f => f.FamilyId).Distinct().Count() != families.Length ||
@@ -70,6 +71,40 @@ internal static partial class AutomaticPrivateSerialInvocation
             string role = neowIndex == 0 ? "denseBody" : "compactBody";
             RuntimeLog.TryBackgroundInfo($"sharedRootNeow{fusion.EventGroup}=true;logicalOrder={order};{role}={sharedRoot.PhysicalRevision};coverage={string.Join(',', sharedRoot.Coverage)};independentEventStream=true");
         }
+        int transformIndex = Array.FindIndex(dispatches, family => family.TransformPrefixSource is not null);
+        if (transformIndex > 0 && transformIndex + 1 < dispatches.Length &&
+            FamilyAuxiliaryEvidence.Read<FilterBodyDescription?>(nameof(AutomaticPrivateSerialInvocation),
+                "CompactTransformEvent", () => TransformationAggregateFamily.TryCombineEvent(
+                    dispatches[transformIndex], dispatches[transformIndex + 1]), null, model.SnapshotFingerprint) is { } together)
+        {
+            dispatches = [.. dispatches[..transformIndex], together, .. dispatches[(transformIndex + 2)..]];
+            revision += "." + together.PhysicalRevision;
+            if (estimates.Length != 0)
+                estimates = FamilyAuxiliaryEvidence.Read<FamilyExecutionPlanStage[]>(nameof(AutomaticPrivateSerialInvocation),
+                    "SharedTransformEstimation", () => FamilyPlanner.InOrder(dispatches).Stages.ToArray(),
+                    [], model.SnapshotFingerprint);
+            RuntimeLog.TryBackgroundInfo($"sharedRootTransformationEvent=true;logicalOrder={order};revision={together.PhysicalRevision}");
+        }
+        if (transformIndex == 1 &&
+            FamilyAuxiliaryEvidence.Read<FilterBodyDescription?>(nameof(AutomaticPrivateSerialInvocation),
+                "EventTransformPrefix", () => EventResultFamily.TryPrecheckTransform(dispatches[0], dispatches[1]),
+                null, model.SnapshotFingerprint) is { } precheck)
+        {
+            // Keep logical order and the complete E/T estimates. The prefix
+            // can reduce actual T work, but never covers T on its own.
+            dispatches = [precheck, .. dispatches[1..]];
+            revision += "." + precheck.PhysicalRevision;
+            RuntimeLog.TryBackgroundInfo($"sharedEventTransformPrefix=true;logicalOrder={order};revision={precheck.PhysicalRevision}");
+        }
+        if (transformIndex == 1 && (verify || longTransformSearch) &&
+            FamilyAuxiliaryEvidence.Read<FilterBodyDescription?>(nameof(AutomaticPrivateSerialInvocation),
+                "NeowTransformPrefix", () => NeowTransformPrefix.Prepare(dispatches[0], dispatches[1]),
+                null, model.SnapshotFingerprint) is { } pooled)
+        {
+            dispatches = [pooled, .. dispatches[1..]];
+            revision += "." + pooled.PhysicalRevision;
+            RuntimeLog.TryBackgroundInfo($"sharedNeowTransformPrefix=true;logicalOrder={order};draws={pooled.PrecheckedDraws!.Draws};revision={pooled.PhysicalRevision}");
+        }
         int maximumWindow = verify ? PrivateOrdinalBuffer.Capacity : GpuRootWindow.MaximumFor(dispatches);
         int requestedWindow = preferences.GpuRootBatchSize > PrivateOrdinalBuffer.Capacity
             ? Math.Min(preferences.GpuRootBatchSize, maximumWindow) : PrivateOrdinalBuffer.Capacity;
@@ -87,6 +122,10 @@ internal static partial class AutomaticPrivateSerialInvocation
             DenseGpuCheckpointBytesAtBaseWindow = dispatches[0].DenseGpuCheckpointBytesAtBaseWindow,
             NumericRequirements = families.Aggregate(GpuNumericRequirements.None, (requirements, family) => requirements | family.NumericRequirements),
             PhysicalBodies = families, IsPrivateTransport = true, EstimationStages = estimates,
+            AllowsBoundedCpuTail = smallExact && following.Length == 0 && model.Authority.PlayersCount == 1,
+            // For a pooled N/T gate, retain the standalone T work in the
+            // estimate. The draws moved to N still cost real arithmetic.
+            PrecheckedDraws = dispatches[0].FamilyId == NeowTransformPrefix.Id ? null : dispatches[0].PrecheckedDraws,
             RequiresBonesCapsuleDiagnostics = families.Any(f => f.RequiresBonesCapsuleDiagnostics),
             PerformanceProjection = _ => new(id, revision, "AutomaticPrivateSerial.Neutral", 1, "WholeFamilyOrdinalComposition", true),
             CreateExecution = (body, services) => new Runtime(body, dispatches, verify, smallExact, following, services)
@@ -113,7 +152,7 @@ internal static partial class AutomaticPrivateSerialInvocation
             bool smallExact, string[] followingCoverage, FilterRuntimeServices services)
         {
             Body = body; _families = families; _verify = verify; FollowingCoverage = followingCoverage;
-            _smallCandidateExact = smallExact ? new SmallCandidateExactPolicy(coverage => services.SmallCandidateExact?.ObserveSkippedCoverage(coverage)) : null;
+            _smallCandidateExact = smallExact ? SmallCandidateExactPolicy.ForPrivateChain(services.SmallCandidateExact, families, followingCoverage) : null;
             if (verify) _references = body.PhysicalBodies.Select(f =>
                 (f.CreateExecution ?? throw new InvalidOperationException("AutomaticPrivateSerial.ReferenceFactoryMissing"))(f, services)).ToArray();
         }
@@ -126,7 +165,11 @@ internal static partial class AutomaticPrivateSerialInvocation
                     int capacity = PrivateOrdinalBuffer.Capacity;
                     if (input.Count > capacity && input.Count <= Body.WindowCapacity)
                         capacity = (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)input.Count);
-                    if (_gpu is not null && _gpu.RootCapacity != capacity)
+                    // A partial last batch fits the live buffers. Rebuilding the chain
+                    // here can compile a second shader set for only a few ordinals.
+                    // Still release the larger workspace when entering play.
+                    if (_gpu is not null && (_gpu.RootCapacity < capacity ||
+                        services.PlayingBudget && _gpu.RootCapacity > capacity))
                     {
                         _gpu.Dispose();
                         _gpu = null;
@@ -151,7 +194,19 @@ internal static partial class AutomaticPrivateSerialInvocation
                         while (nextReference < _references!.Length &&
                             Body.PhysicalBodies[nextReference].Coverage.All(_families[i].Coverage.Contains))
                             expected = await _references![nextReference++].FilterAsync(services, expected, token).ConfigureAwait(false);
-                        if (!expected.EnumerateLogicalOrdinals().SequenceEqual(run.Snapshots[i].EnumerateLogicalOrdinals()))
+                        var stageOutput = expected.EnumerateLogicalOrdinals();
+                        if (_families[i].PrecheckedDraws is { } prefix)
+                        {
+                            // Only the intermediate comparison uses this gate.
+                            // Keep expected untouched for the independent full T.
+                            ulong start = expected.Batch.BatchBase;
+                            stageOutput = stageOutput.Where(ordinal =>
+                            {
+                                token.ThrowIfCancellationRequested();
+                                return prefix.MayMatch(new CpuDenseSeedRoots(checked(start + ordinal)).Hash());
+                            });
+                        }
+                        if (!stageOutput.SequenceEqual(run.Snapshots[i].EnumerateLogicalOrdinals()))
                             throw new InvalidDataException("AutomaticPrivateSerial.FullPopulationMismatch:" + _families[i].FamilyId);
                     }
                     if (nextReference != _references!.Length)
@@ -230,6 +285,13 @@ internal static partial class AutomaticPrivateSerialInvocation
             {
                 token.ThrowIfCancellationRequested();
                 int before = count;
+                if (smallCandidateExact?.ShouldFilterOnCpu(i, count, smallOutput is not null) == true)
+                {
+                    final = smallOutput ?? _buffers[(i - 1) % 2]!.ReadAbi1ForCpuTail(input.Batch, count);
+                    token.ThrowIfCancellationRequested();
+                    smallCandidateExact.ObserveCpuTail(i, count);
+                    break;
+                }
                 if (count == 0 || smallCandidateExact is not null && SmallCandidateExactPolicy.ShouldHandoff(count))
                 {
                     final = count == 0 ? FamilyCandidateSet.FromSortedAbi1(input.Batch, []) :
@@ -261,6 +323,9 @@ internal static partial class AutomaticPrivateSerialInvocation
                 {
                     timer.Stop();
                     snapshots[i] = final ?? _buffers[i % 2]!.ReadForVerification(input.Batch, count);
+                    if (smallOutput is not null && !smallOutput.EnumerateLogicalOrdinals()
+                        .SequenceEqual(snapshots[i].EnumerateLogicalOrdinals()))
+                        throw new InvalidDataException("AutomaticPrivateSerial.SmallOutputMismatch:" + _families[i].FamilyId);
                     timer.Start();
                 }
             }
@@ -283,7 +348,7 @@ internal static partial class AutomaticPrivateSerialInvocation
                 PrivateOrdinalBuffer? incoming = index == 0 ? null : (_buffers[(index - 1) % 2]
                     ?? throw new InvalidDataException("AutomaticPrivateSerial.InputBufferMissing"));
                 PrivateOrdinalBuffer? outgoing = index == _families.Length - 1 ? null :
-                    (_buffers[index % 2] ??= new PrivateOrdinalBuffer(_rd, _rootCapacity));
+                    (_buffers[index % 2] ??= AllocatePort(index));
                 var executor = index == 0 && _denseScratchDonor is not null
                     ? (_families[index].BindPrivateShared ?? throw new InvalidOperationException("AutomaticPrivateSerial.SharedScratchBindingUnavailable"))(_rd, incoming, outgoing, _denseScratchDonor)
                     : _families[index].BindPrivate!(_rd, incoming, outgoing);
@@ -292,6 +357,17 @@ internal static partial class AutomaticPrivateSerialInvocation
                 return executor;
             }
             finally { SetupMs += Stopwatch.GetElapsedTime(started).TotalMilliseconds; }
+        }
+        private PrivateOrdinalBuffer AllocatePort(int index)
+        {
+            // All subsequent producers using the same slot filter subsets of
+            // the first output. Their ordinals still address the original root batch.
+            int capacity = index == 0
+                ? _families[0].DensePrivateWordsAtBaseWindow * Math.Max(1, _rootCapacity / PrivateOrdinalBuffer.Capacity)
+                : _rootCapacity;
+            if (capacity < _rootCapacity)
+                RuntimeLog.TryBackgroundInfo($"privateOrdinalAllocation=true;producer={_families[0].FamilyId};roots={_rootCapacity};capacity={capacity}");
+            return new(_rd, Math.Min(capacity, _rootCapacity));
         }
         private void EnsureSecondBuffer(int inputCount)
         {

@@ -2,6 +2,7 @@ using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Effects;
 using RolltheSpire2.Core.Prediction;
+using RolltheSpire2.Core.Rng;
 using RolltheSpire2.Core.Seed;
 using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Core.Effects.Snapshots;
@@ -103,10 +104,30 @@ internal static class NeowCapsuleNonCombatChecks
                 !limited.EffectGroups.SelectMany(g => g.OrderedItems).Any(item => item.Kind == PredictedEffectKind.UpgradeCard),
                 "actual modern upgrade consumes exactly one player child seed with or without declared deck effects");
         }
+        foreach (var rules in Enum.GetValues<RngSemanticProfileId>())
+        {
+            var reference = new Xoshiro256StarStar(19);
+            var discarded = reference.Clone();
+            foreach (int length in new[] { 0, 1, 8, 3, 70 })
+            {
+                reference.UnstableShuffle(Enumerable.Range(0, length).ToArray(), rules);
+                discarded.ConsumeUnstableShuffle(length, rules);
+                Check(reference.State == discarded.State && reference.CallCount == discarded.CallCount,
+                    $"discarded relic bucket preserves parent RNG for {rules} and {length} entries");
+            }
+        }
         var common = modRelic with { Rarity = EffectRelicRarity.Common };
         List<NeowEffectRelicSnapshot> Duplicates(NeowEffectRelicSnapshot relic) =>
             NeowRewardGenerator.BuildOrderedRelicBag(Beta111Profile.Instance, 19, [relic], [relic],
                 RngSemanticProfileId.Modern113).ToList();
+        var branch = new RolltheSpire2.Core.Effects.Shadow.NeowEffectWorkingState(effects, null,
+            Duplicates(common with { ModStackable = true }), NeowEffectRngContext.CreateFromRootHash(Beta111Profile.Instance, 19, 0));
+        string before = branch.RelicBagDescriptor;
+        var sibling = branch.Clone();
+        Check(branch.PullRelic(EffectRelicRarity.Common, _ => true) is not null && branch.RelicBagDescriptor != before &&
+            sibling.RelicBagDescriptor == before && sibling.PullRelic(EffectRelicRarity.Common, _ => true) is not null &&
+            sibling.RelicBagDescriptor == branch.RelicBagDescriptor,
+            "forks preserve their private bag removals and their observable bag fingerprints");
         foreach (bool? stackable in new bool?[] { false, true, null })
         {
             var repeated = Duplicates(common with { ModStackable = stackable });

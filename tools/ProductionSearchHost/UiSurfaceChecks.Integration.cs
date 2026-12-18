@@ -1,4 +1,5 @@
 using RolltheSpire2.Ui.Pages.Search;
+using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Workspace;
 using System.Reflection;
 using Godot;
@@ -48,10 +49,12 @@ internal static partial class UiSurfaceChecks
             "published result must reach its batch and persistence exactly once");
         Set(workbench, "_receiptRemaining", 2d);
         var progress = (SearchProgressSnapshot)Field(workbench, "_lastProgress");
+        var status = (Label)Field(workbench, "_status");
+        string failureNotice = ((IUiTextProvider)Field(workbench, "_text")).Get("issues.search_failed");
         Require(progress.State == SearchRunState.Faulted && progress.FailureCode == "FixtureCleanupFault" &&
-            ((Label)Field(workbench, "_status")).Text.Contains("FixtureCleanupFault"), "final cleanup fault must remain visible");
+            !string.IsNullOrWhiteSpace(failureNotice) && status.Text.Contains(failureNotice), "final cleanup fault must remain visible");
         Call(workbench, "PollProduction", 6d);
-        Require(((Label)Field(workbench, "_status")).Text.Contains("FixtureCleanupFault"),
+        Require(status.Text.Contains(failureNotice),
             "a previous success notice timer must not clear the new fault");
 
         // Set the same mode state left by a previous party information page,
@@ -62,7 +65,7 @@ internal static partial class UiSurfaceChecks
             SearchQuery.Empty, request.AncientOptionConditions));
         Set(controller, "_sourcePartyDraftKey", "previous-party-fixture");
         page.ConfigureParty(2);
-        Call(shell, "ShowSingleResult", persistence.ResultAction(persistence.DisplayResults.Single(result => result.Seed == candidate.Seed)));
+        Call(shell, "OpenSearchResult", persistence.ResultAction(persistence.DisplayResults.Single(result => result.Seed == candidate.Seed)));
         Require(Field(controller, "_partyDraft") is null && page.CurrentDraft.PlayersCount == 1 && page.CurrentDraft.PlayerSlotIndex == 0,
             "single result navigation must clear the controller's party mode");
         Require(page.LastRequest is { PlayersCount: 1, PlayerSlotIndex: 0 } && page.LastFacts?.Party is null,

@@ -133,13 +133,16 @@ internal sealed class SearchFeedbackAttempt
     private static object Sample<T, TProjection>(IReadOnlyList<T> items, Func<T, TProjection> project) =>
         new { items.Count, Items = items.Take(EvidenceLimit).Select(project).ToArray() };
 
-    internal static object? SearchContext(Persistence.SeedLibraryContext? context) => context is null ? null : new
+    internal static object? SearchContext(Persistence.SeedLibraryContext? context, bool includeEncounters = false) => context is null ? null : new
     {
         context.GameVersion, context.Profile, context.Mode, context.Ascension, context.SelectedSlot,
         Players = context.Players.Select(player => new
         {
             player.Slot, player.Character, player.UnlockSource, player.AncientPremises,
-            player.OpeningPremise, player.Selection, player.Unlocks.NumberOfRuns, player.Unlocks.UnlockedEpochs
+            player.OpeningPremise, player.Selection, player.Unlocks.NumberOfRuns, player.Unlocks.UnlockedEpochs,
+            EncountersSeen = includeEncounters
+                ? player.Unlocks.EncountersSeen?.Select(id => new ModelKey(id.Category, id.Entry)).ToArray()
+                : null
         }).ToArray()
     };
 
@@ -176,6 +179,55 @@ internal sealed class SearchFeedbackAttempt
 
 internal sealed partial class SearchWorkspace
 {
+    // A check has no batch or cursor. Freeze only the last verdict accepted by a
+    // manual UI entry point, before the draft, lobby or current selection changes.
+    private string? _seedCheckJson;
+    private string? _seedCheckCaptureIssue;
+
+    internal void RecordSeedCheck(string source, WorkbenchSearchDraft draft, Persistence.PersistedSearchResult result)
+    {
+        _seedCheckJson = null;
+        _seedCheckCaptureIssue = null;
+        try
+        {
+            var context = result.Context;
+            _seedCheckJson = JsonSerializer.Serialize(new
+            {
+                SchemaVersion = 1, Source = source, PublishedUtc = DateTimeOffset.UtcNow, result.Seed,
+                SearchEnvironment = context?.SearchEnvironment ?? SearchEnvironment,
+                EnvironmentFingerprint = CurrentEnvironmentFingerprint,
+                Request = new
+                {
+                    draft.Character, draft.Ascension, draft.Mode, draft.ObservationVersion,
+                    draft.AncientPremises, draft.UseFullUnlocks, draft.WithoutCapturedAuthority().Query,
+                    Players = draft.Players.Select(player => new { player.Slot, player.Character, player.UnlockSource })
+                },
+                result.QueryFingerprint, ContextAvailable = context is not null,
+                Context = SearchFeedbackAttempt.SearchContext(context, includeEncounters: true),
+                result.ValidationDisposition, ValidationIssue = SearchFeedbackAttempt.LimitText(result.ValidationIssue),
+                result.WitnessOpeningRouteId, result.RewardOpenings, result.RewardHits, result.CustomOpening,
+                ReplayEstimate = result.ReplayEstimate is { } estimate ? new
+                {
+                    estimate.Disposition, Assumptions = SearchFeedbackAttempt.LimitText(estimate.Assumptions),
+                    Issue = SearchFeedbackAttempt.LimitText(estimate.Issue)
+                } : null
+            }, SearchFeedbackAttempt.Json);
+        }
+        catch (Exception ex)
+        {
+            _seedCheckCaptureIssue = "SeedCheckEvidence: " + ex.GetType().Name;
+            RuntimeIssueLedger.Current.Record(ex, "FeedbackMetadataCaptureFailed", nameof(SearchWorkspace),
+                "SeedCheckEvidence", "runtime.issue.feedback_metadata_failed", RuntimeIssueSeverity.Warning,
+                correlationId: source + "/" + result.Seed);
+        }
+    }
+
+    internal string? CaptureSeedCheckFeedbackJson(List<string> warnings)
+    {
+        if (_seedCheckCaptureIssue is not null) warnings.Add(_seedCheckCaptureIssue);
+        return _seedCheckJson;
+    }
+
     internal FeedbackInputFile SearchInputs { get; }
     internal FeedbackInputFile AnalysisInputs { get; }
     internal FeedbackInputAttachment SearchInputsForExport() => SearchInputs.ForExport(_workspace.LatestSearchFeedback?.BatchId);

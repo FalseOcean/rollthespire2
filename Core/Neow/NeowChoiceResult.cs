@@ -24,4 +24,7 @@ public sealed record NeowChoiceResult(
     OpeningRewardContinuationAnalysis? OpeningRewardContinuations = null)
 {
     internal Transformation.OpeningTransformationContinuation? TransformationContinuation { get; init; }
+    // A party transaction narrows effects to one acquisition. Offer filters
+    // still inspect the complete, pre-selection menu of this seat.
+    internal IReadOnlyList<ModelKey>? PartyMenu { get; init; }
 }

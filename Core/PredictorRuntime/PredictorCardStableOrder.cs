@@ -54,8 +54,8 @@ internal static class PredictorCardStableOrder
     {
         var observed = card.ObservedSort;
         bool invariantLevel = PredictorCardLevelEffects.HasInvariantLevelMetadata(card.Key);
-        var definition = context.Catalog?.CardDefinitions.FirstOrDefault(candidate => candidate.Prototype.Key == card.Key);
-        var level = definition?.Levels.FirstOrDefault(metadata => metadata.UpgradeLevel == (invariantLevel ? 0 : card.UpgradeLevel));
+        var definition = context.Catalog?.FindCard(card.Key);
+        var level = definition?.CapturedLevel(card.UpgradeLevel);
         bool sameLevel = observed?.UpgradeLevel == card.UpgradeLevel;
         var values = (sameLevel || invariantLevel) && observed is not null ? observed.Values : level?.SortValues ?? observed?.Values;
         var variables = values?.Variables ?? ImmutableSortedDictionary.Create<string, decimal>(StringComparer.Ordinal);

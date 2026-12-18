@@ -92,6 +92,28 @@ internal sealed record WorkspacePalette(string Canvas, string Surface, string Ho
         return box;
     }
 
+    public PanelContainer InformationPanel(int horizontal = 16, int vertical = 12)
+    {
+        var panel = new PanelContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        var style = ContentBox();
+        style.ContentMarginLeft = style.ContentMarginRight = horizontal;
+        style.ContentMarginTop = style.ContentMarginBottom = vertical;
+        panel.AddThemeStyleboxOverride("panel", style);
+        return panel;
+    }
+
+    // Leave room beside the thumb without reducing a short page's usable width.
+    public static void AddScrollContent(ScrollContainer scroll, Control content)
+    {
+        var inset = new MarginContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
+        var bar = scroll.GetVScrollBar();
+        void UpdateInset() => inset.AddThemeConstantOverride("margin_right", bar.Visible ? 12 : 0);
+        bar.VisibilityChanged += UpdateInset;
+        UpdateInset();
+        inset.AddChild(content);
+        scroll.AddChild(inset);
+    }
+
     public StyleBoxFlat EmptySlotBox()
     {
         var box = Box(Surface);
@@ -116,13 +138,13 @@ internal sealed record WorkspacePalette(string Canvas, string Surface, string Ho
         }
     }
 
-    public Button Button(string text, bool primary = false, bool selected = false)
+    public Button Button(string text, bool primary = false, bool selected = false, bool inset = false)
     {
         var button = new Button { Text = text, CustomMinimumSize = new Vector2(0, 48) };
         button.AddThemeFontSizeOverride("font_size", 20);
         if (IsMainPanel)
         {
-            ApplyButton(button, primary, selected);
+            ApplyButton(button, primary, selected, inset);
             return button;
         }
         button.AddThemeColorOverride("font_color", Color(primary ? Canvas : Text));
@@ -171,27 +193,30 @@ internal sealed record WorkspacePalette(string Canvas, string Surface, string Ho
 
     // Actual query members are selected explicitly by the caller. Primary actions
     // and editor modes keep blue decoration and never imply an exported condition.
-    public void ApplyButton(Button button, bool primary = false, bool selected = false)
+    public void ApplyButton(Button button, bool primary = false, bool selected = false, bool inset = false)
     {
         if (!IsMainPanel) throw new InvalidOperationException("ApplyButton belongs to the main panel palette.");
         MainPanelTheme.ApplyFont(button, heading: true);
         foreach (string name in new[] { "font_color", "font_hover_color", "font_pressed_color", "font_focus_color" })
             MainPanelTheme.SetColor(button, name, selected ? Selected : Text);
         MainPanelTheme.SetColor(button, "font_disabled_color", Disabled);
-        foreach (var (state, fill) in new[] { ("normal", selected ? SelectedSurface : OptionSurface),
+        foreach (var (state, fill) in new[] { ("normal", selected ? SelectedSurface : RestingSurface(inset)),
             ("hover", Hover), ("pressed", SelectedSurface), ("hover_pressed", SelectedSurface), ("disabled", Surface) })
             button.AddThemeStyleboxOverride(state, Box(fill, selected && state != "disabled" ? Selected : Line,
                 selected && state != "disabled" ? 2 : state == "hover" || primary ? 1 : 0));
         button.AddThemeStyleboxOverride("focus", FocusRing());
     }
 
-    public void SetModeActive(Button button, bool active, int horizontalPadding = 8)
+    // A field on a condition panel needs a different fill than a button on the canvas.
+    private string RestingSurface(bool inset) => inset && IsMainPanel ? Surface : OptionSurface;
+
+    public void SetModeActive(Button button, bool active, int horizontalPadding = 8, bool inset = false)
     {
         foreach (string state in new[] { "normal", "hover", "pressed", "hover_pressed", "disabled" })
         {
             StyleBoxFlat box = button.GetThemeStylebox(state) is StyleBoxFlat existing
                 ? (StyleBoxFlat)existing.Duplicate() : Box(OptionSurface);
-            string fill = state == "disabled" ? Surface : active ? SelectedSurface : state == "hover" ? Hover : OptionSurface;
+            string fill = state == "disabled" ? Surface : active ? SelectedSurface : state == "hover" ? Hover : RestingSurface(inset);
             box.BgColor = Color(fill); box.BorderColor = Color(Line);
             box.BorderWidthLeft = box.BorderWidthTop = box.BorderWidthRight = box.BorderWidthBottom = active ? 1 : 0;
             box.ContentMarginLeft = box.ContentMarginRight = horizontalPadding;
@@ -205,19 +230,22 @@ internal sealed record WorkspacePalette(string Canvas, string Surface, string Ho
 
     // Fixed-size authoring controls must include theme padding in their height,
     // otherwise a small requested cell can grow into its neighbour.
-    public Button CompactButton(string text, float height = 36, int fontSize = 16, bool selected = false)
+    public Button CompactButton(string text, float height = 36, int fontSize = 16, bool selected = false, bool inset = false)
     {
-        var button = Button(text, selected: selected);
+        var button = Button(text, selected: selected, inset: inset);
         button.CustomMinimumSize = new Vector2(0, height);
         button.AddThemeFontSizeOverride("font_size", fontSize);
         button.ClipText = true;
         button.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
         foreach (string state in new[] { "normal", "hover", "pressed", "hover_pressed", "disabled" })
         {
-            var style = (StyleBox)button.GetThemeStylebox(state).Duplicate();
+            // ApplyButton creates all five boxes for this specific button. Other
+            // palettes can inherit a state (notably hover_pressed) from the theme.
+            var style = button.GetThemeStylebox(state);
+            if (!IsMainPanel) style = (StyleBox)style.Duplicate();
             style.ContentMarginLeft = style.ContentMarginRight = 8;
             style.ContentMarginTop = style.ContentMarginBottom = 2;
-            button.AddThemeStyleboxOverride(state, style);
+            if (!IsMainPanel) button.AddThemeStyleboxOverride(state, style);
         }
         return button;
     }

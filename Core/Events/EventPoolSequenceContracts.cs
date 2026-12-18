@@ -48,6 +48,7 @@ public sealed record EventImmutableEligibilityContext(
     int CharacterCardPoolCount,
     bool CharacterCardPoolCountExact)
 {
+    internal bool ThingsRules { get; init; }
     internal RngSemanticProfileId RngSemantics { get; init; } = RngSemanticProfileId.Modern110;
     public static EventImmutableEligibilityContext Unknown { get; } = new(
         WorldGameMode.Unknown, false, 0, false, 0, false);
@@ -60,7 +61,7 @@ public sealed record EventImmutableEligibilityContext(
             snapshot.ModeFactsExact && snapshot.IsMultiplayerExact,
             modern ? authority.NonFoolCharacterCardPoolCount : authority.CharacterCardPoolCount,
             modern ? authority.NonFoolCharacterCardPoolCountExact : authority.CharacterCardPoolCountExact)
-        { RngSemantics = snapshot.RngSemantics };
+        { RngSemantics = snapshot.RngSemantics, ThingsRules = authority.ThingsRemovedEvents != null };
     }
 
     public bool IsSinglePlayerExact =>

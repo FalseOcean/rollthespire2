@@ -11,24 +11,41 @@ public sealed class Beta109WorldRng
     private readonly Xoshiro256StarStar _rng;
     private readonly string _streamDomain;
     private readonly RngSemanticProfileId _semantics;
-    private readonly List<WorldRngTraceEntry> _trace = new();
+    private readonly List<WorldRngTraceEntry>? _trace;
 
-    private Beta109WorldRng(Xoshiro256StarStar rng, string streamDomain, RngSemanticProfileId semantics = RngSemanticProfileId.Modern110)
+    private Beta109WorldRng(Xoshiro256StarStar rng, string streamDomain,
+        RngSemanticProfileId semantics = RngSemanticProfileId.Modern110, bool trace = true)
     {
+        _trace = trace ? new() : null;
         _rng = rng;
         _streamDomain = streamDomain;
         _semantics = semantics;
     }
 
     public int CallCount => _rng.CallCount;
-    public IReadOnlyList<WorldRngTraceEntry> Trace => _trace;
+    public IReadOnlyList<WorldRngTraceEntry> Trace => _trace ?? (IReadOnlyList<WorldRngTraceEntry>)Array.Empty<WorldRngTraceEntry>();
+
+    // A projection that returns only observed values and state owns this stream
+    // locally. Public world RNG instances always keep every diagnostic draw.
+    internal static Beta109WorldRng CreateUntracedProjection(ulong root, string name, Beta109RngStateSnapshot? checkpoint) =>
+        new(checkpoint is null ? Named(root, name) : Restore(checkpoint), name, trace: false);
+
+    internal bool TrySkipUnobservedDoubles(int count)
+    {
+        if (_trace is not null) return false;
+        // One NextDouble consumes one word, including at the ends of the unit interval.
+        _rng.Advance(count);
+        return true;
+    }
+
+    private static Xoshiro256StarStar Named(ulong root, string name) =>
+        new(unchecked(root + XxHash64.HashUtf8(name, 0UL)));
 
     public static Beta109WorldRng CreateNamed(ulong runSeedRoot, string streamName,
         RngSemanticProfileId semantics = RngSemanticProfileId.Modern110)
     {
         string normalizedStreamName = streamName ?? string.Empty;
-        ulong seed = unchecked(runSeedRoot + XxHash64.HashUtf8(normalizedStreamName, 0UL));
-        return new Beta109WorldRng(new Xoshiro256StarStar(seed), normalizedStreamName, semantics);
+        return new Beta109WorldRng(Named(runSeedRoot, normalizedStreamName), normalizedStreamName, semantics);
     }
 
     /// <summary>
@@ -56,13 +73,10 @@ public sealed class Beta109WorldRng
     public static Beta109WorldRng FromCheckpoint(
         Beta109RngStateSnapshot checkpoint,
         string streamDomain = "up_front", RngSemanticProfileId semantics = RngSemanticProfileId.Modern110) => new(
-        Xoshiro256StarStar.FromState(
-            checkpoint.S0,
-            checkpoint.S1,
-            checkpoint.S2,
-            checkpoint.S3,
-            checkpoint.CallCount),
-        streamDomain, semantics);
+        Restore(checkpoint), streamDomain, semantics);
+
+    private static Xoshiro256StarStar Restore(Beta109RngStateSnapshot checkpoint) =>
+        Xoshiro256StarStar.FromState(checkpoint.S0, checkpoint.S1, checkpoint.S2, checkpoint.S3, checkpoint.CallCount);
 
     public static ulong DeriveEventLocalSeed(
         ulong runSeedRoot,
@@ -84,7 +98,7 @@ public sealed class Beta109WorldRng
         WorldRngConsumptionShape consumptionShape = WorldRngConsumptionShape.Fixed)
     {
         int result = _rng.NextInt(maxExclusive);
-        _trace.Add(new WorldRngTraceEntry(
+        _trace?.Add(new WorldRngTraceEntry(
             _trace.Count,
             _streamDomain,
             sourceStage,
@@ -103,7 +117,7 @@ public sealed class Beta109WorldRng
         WorldRngConsumptionShape consumptionShape = WorldRngConsumptionShape.Fixed)
     {
         double result = _rng.NextDouble();
-        _trace.Add(new WorldRngTraceEntry(
+        _trace?.Add(new WorldRngTraceEntry(
             _trace.Count,
             _streamDomain,
             sourceStage,
@@ -117,7 +131,7 @@ public sealed class Beta109WorldRng
     public float NextFloat(string sourceStage)
     {
         float result = _rng.NextFloat();
-        _trace.Add(new WorldRngTraceEntry(
+        _trace?.Add(new WorldRngTraceEntry(
             _trace.Count,
             _streamDomain,
             sourceStage,
@@ -141,6 +155,7 @@ public sealed class Beta109WorldRng
         if (source.Count == 0) throw new InvalidOperationException("Beta109WorldCandidatePoolEmpty:" + sourceStage);
         int index = NextInt(source.Count, sourceStage);
         ModelKey selected = source[index];
+        if (_trace is null) return selected;
         WorldRngTraceEntry previous = _trace[^1];
         _trace[^1] = previous with { SelectedKey = selected };
         return selected;
@@ -152,7 +167,7 @@ public sealed class Beta109WorldRng
         if (RuntimeProfilePolicies.UsesChildStreamShuffle(_semantics))
         {
             _rng.UnstableShuffle(values, _semantics);
-            _trace.Add(new WorldRngTraceEntry(_trace.Count, _streamDomain, sourceStage, "NextUnsignedLong",
+            _trace?.Add(new WorldRngTraceEntry(_trace.Count, _streamDomain, sourceStage, "NextUnsignedLong",
                 _rng.CallCount, WorldRngConsumptionShape.Shuffle));
             return;
         }
@@ -169,7 +184,7 @@ public sealed class Beta109WorldRng
 
     public void AnnotateLastSelection(ModelKey selectedKey)
     {
-        if (_trace.Count == 0)
+        if (_trace is null || _trace.Count == 0)
         {
             return;
         }

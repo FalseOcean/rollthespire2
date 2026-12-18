@@ -37,6 +37,19 @@ using RolltheSpire2.Ui.Settings;
 
 internal static class PredictorOperationCaptureChecks
 {
+    private static class PreviousEnemyPool
+    {
+        internal static int[] GetConfiguredRarityPool(int tier, IReadOnlySet<string> disabled) => [tier];
+        internal static int[] GetConfiguredRarityPool(int tier, IReadOnlySet<string> disabled, bool network) =>
+            throw new InvalidOperationException("network override is not a run");
+    }
+
+    private static class CurrentEnemyPool
+    {
+        internal static int[] GetConfiguredRarityPool(int tier, IReadOnlySet<string> disabled, IRunState run) =>
+            [tier, run.Players.Count, disabled.Count];
+    }
+
     private static void Check(bool condition, string why)
     { if (!condition) throw new InvalidOperationException("OPERATION_CAPTURE " + why); }
     private static string Native(RunState run) => JsonSerializer.Serialize(new
@@ -64,7 +77,7 @@ internal static class PredictorOperationCaptureChecks
         {
             var player = Player.CreateForNewRun<Ironclad>(UnlockState.all, 1);
             var partner = Player.CreateForNewRun<Silent>(UnlockState.all, 2);
-            var native = RunState.CreateForTest([player, partner], baseline.Working.Acts
+            var native = NativeGameFixture.CreateRun([player, partner], acts: baseline.Working.Acts
                 .Select(a => ModelDb.GetById<ActModel>(new(a.Key.Category, a.Key.Entry))).ToArray(),
                 seed: baseline.Context.Seed, ascensionLevel: baseline.Context.Ascension);
             stateProperty.SetValue(manager, native);
@@ -73,6 +86,10 @@ internal static class PredictorOperationCaptureChecks
             selectorStack?.SetValue(manager, Activator.CreateInstance(selectorStack.PropertyType, native));
             ascensionProperty.SetValue(manager, NativeGameFixture.StandardAscension(native.AscensionLevel));
             LocalContext.NetId = player.NetId;
+            int[] EnemyPool(Type roller) => RolltheSpire2.Compatibility.ModPrediction.Hextech.HextechRuneRerollCapture
+                .ReadEnemyPool(roller, 3, new HashSet<string> { "disabled" }, native).Cast<int>().ToArray();
+            Check(EnemyPool(typeof(PreviousEnemyPool)) is [3] && EnemyPool(typeof(CurrentEnemyPool)) is [3, 2, 1],
+                "enemy rerolls bind the current run when supported and avoid the older network override");
             native.SharedRelicGrabBag.Populate(ModelDb.RelicPool<SharedRelicPool>().GetUnlockedRelics(player.UnlockState), native.Rng.UpFront);
             foreach (var owner in native.Players) owner.PopulateRelicGrabBagIfNecessary(native.Rng.UpFront);
             manager.GenerateRooms();
@@ -119,14 +136,35 @@ internal static class PredictorOperationCaptureChecks
                 Native(native) == before, "Bones uses native Neow candidate order/mode eligibility without authority setup or RNG mutation");
             PredictorOperationRelicSmokeChecks.Run(captured);
             Check(PredictorOperationCapture.IsCurrent(captured, native, "0.111.0"), "same native scene remains current");
+            Check(RolltheSpire2.Presentation.OperationPreviewEligibility.OnlyCombatPreview("BATTLEWORN_DUMMY", "SETTING_2") &&
+                RolltheSpire2.Presentation.OperationPreviewEligibility.OnlyCombatPreview("PUNCH_OFF", "I_CAN_TAKE_THEM") &&
+                !RolltheSpire2.Presentation.OperationPreviewEligibility.OnlyCombatPreview("DENSE_VEGETATION", "REST") &&
+                !RolltheSpire2.Presentation.OperationPreviewEligibility.OnlyCombatPreview("PUNCH_OFF", "NAB"),
+                "combat disabled skips battle-only choices but keeps independent rest and obtain results");
+            var firstHover = PredictorOperationCapture.Capture(native, "0.111.0", null, out var firstStamp, new(),
+                shop.Entries[0].Id);
+            var repeated = new PredictorOperationCapture.CaptureTiming();
+            var nextHover = PredictorOperationCapture.Capture(native, "0.111.0", null, out _, repeated);
+            Check(firstHover.Scene is PredictorOperationShopScene { HoveredEntryId: not null } &&
+                nextHover.Scene is PredictorOperationShopScene { HoveredEntryId: null },
+                "reusing checked catalog values never reuses a previous shop target");
+            Check(repeated.SelectionCatalogDigestReuses == 1 &&
+                (repeated.CatalogLevelReuses > 0 || repeated.SelectionCatalogReuses > 0),
+                $"expected unchanged catalog digest reuse, got {repeated.SelectionCatalogDigestReuses}, levels {repeated.CatalogLevelReuses}, cards {repeated.SelectionCatalogReuses}");
+            Check(PredictorOperationCapture.IsCurrent(firstHover, native, "0.111.0", null, new()) &&
+                Native(native) == before, "publication checks its own entry and does not change live inputs");
             native.Rng.Niche.NextInt(19);
+            Check(!PredictorOperationCapture.IsCurrent(firstHover, native, "0.111.0", null, new()) &&
+                PredictorOperationCapture.ObservationStamp(native, firstHover.Context.Catalog!, null,
+                    firstHover.Context.VersionResolution.SemanticProfileId, shop.Entries[0].Id) != firstStamp,
+                "a shared RNG advance invalidates publication and the held hover even with identical definitions");
             Check(!PredictorOperationCapture.IsCurrent(captured, native, "0.111.0"), "teammate/shared RNG change invalidates operation");
             var next = PredictorOperationCapture.Capture(native, "0.111.0");
             player.Gold++;
             Check(!PredictorOperationCapture.IsCurrent(next, native, "0.111.0"), "economy change invalidates operation");
             HeldModernInventory(native);
 
-            var reward = new CardReward([first, second], CardCreationSource.Other, player,
+            var reward = NativeGameFixture.Reward<CardReward>(new[] { first, second }, CardCreationSource.Other, player,
                 CardCreationOptions.ForNonCombatWithDefaultOdds([player.Character.CardPool]));
             before = Native(native);
             var copied = PredictorOperationCapture.CaptureReward(reward, captured.Context.Catalog!);
@@ -171,7 +209,7 @@ internal static class PredictorOperationCaptureChecks
                 .GetUninitializedObject(typeof(MegaCrit.Sts2.Core.Multiplayer.Game.EventSynchronizer));
             typeof(MegaCrit.Sts2.Core.Multiplayer.Game.EventSynchronizer).GetField("_playerCollection", members)!.SetValue(fakeSync, native);
             typeof(MegaCrit.Sts2.Core.Multiplayer.Game.EventSynchronizer).GetField("_localPlayerId", members)!.SetValue(fakeSync, player.NetId);
-            typeof(MegaCrit.Sts2.Core.Multiplayer.Game.EventSynchronizer).GetField("_events", members)!.SetValue(fakeSync, new List<EventModel> { fake });
+            NativeGameFixture.SetEvents(fakeSync, fake);
             native.PushRoom(new EventRoom(ModelDb.Event<MegaCrit.Sts2.Core.Models.Events.FakeMerchant>()));
             try
             {
@@ -619,7 +657,7 @@ internal static class PredictorOperationCaptureChecks
             host.AddChild(screen);
             Check(screen.IsInsideTree(), "fresh callback fixture picker attached");
             _fixtureParent = (NeowsBones)ModelDb.Relic<NeowsBones>().ToMutable();
-            var reward = new RelicReward(ModelDb.Relic<EmptyCage>().ToMutable(), player);
+            var reward = NativeGameFixture.Reward<RelicReward>(ModelDb.Relic<EmptyCage>().ToMutable(), player);
             _fixtureParentRewards = new RewardsSet(player).WithCustomRewards([reward]);
             _fixtureParentWait = new();
             _fixtureParentSync = (RewardsSetSynchronizer)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(RewardsSetSynchronizer));

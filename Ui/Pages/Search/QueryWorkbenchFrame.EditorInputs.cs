@@ -10,6 +10,7 @@ using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Infrastructure.Snapshots.RuntimeAuthority;
 using RolltheSpire2.Ui.Pages.Search.Editors;
+using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Workspace;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Search.Semantics;
@@ -111,6 +112,7 @@ internal sealed partial class QueryWorkbenchFrame
         internal EditorRefreshContext Solo(ModRuntimeSnapshot runtime, ModelKey character, int ascension, bool fullUnlocks,
             SerializableUnlockState? soloLobbyUnlocks = null)
         {
+            RequireEnvironment();
             string key = $"{_freshness}/{character}/{ascension}/1/0" + (soloLobbyUnlocks is not null
                 ? "/lobby/" + JsonSerializer.Serialize(soloLobbyUnlocks) : fullUnlocks ? "/full" : "");
             if (_solo is null || key != _soloKey)
@@ -135,6 +137,7 @@ internal sealed partial class QueryWorkbenchFrame
         internal OrderedPartyAuthority Party(ModRuntimeSnapshot runtime, IReadOnlyList<ModelKey> characters,
             IReadOnlyList<SerializableUnlockState> unlocks, int ascension, IReadOnlyList<string> sources)
         {
+            RequireEnvironment();
             string key = JsonSerializer.Serialize(new { Freshness = _freshness, characters, unlocks, ascension, sources });
             if (_party is null || key != _partyKey)
             {
@@ -144,6 +147,12 @@ internal sealed partial class QueryWorkbenchFrame
                 _partyKey = key; AuthorityCaptures += characters.Count;
             }
             return _party;
+        }
+
+        private void RequireEnvironment()
+        {
+            if (_ordinary is null && store.SearchEnvironment == SeedSearchEnvironment.Ordinary)
+                throw new InvalidOperationException("query.environment.ordinary_data_unavailable");
         }
 
         internal CompiledSearch Compile(WorkbenchSearchDraft draft, ModRuntimeSnapshot runtime)
@@ -168,9 +177,9 @@ internal sealed partial class QueryWorkbenchFrame
 
     private EditorRefreshContext? EditorContextForSeat(int seat)
     {
-        if (!_multiplayer) return _editorInputs.Solo(_runtime, _soloCharacter, _soloAscension, _useFullUnlocks, _soloLobbyUnlocks);
+        if (!_multiplayer) return _editorInputs.Solo(_runtime, _soloCharacter, _soloAscension, SoloFullUnlocks, _soloLobbyUnlocks);
         var party = EditorParty();
-        return party is null ? null : new EditorRefreshContext(party.Fingerprint + "/" + seat,
+        return party is null ? null : new EditorRefreshContext(_persistence.SearchEnvironment + "/" + party.Fingerprint + "/" + seat,
             _lobbyUnlocks[seat]!, party.Players[seat])
             { OrdinaryData = SeedSearchEnvironmentInputs.Ordinary(_persistence.SearchEnvironment, _runtime) };
     }
@@ -184,14 +193,18 @@ internal sealed partial class QueryWorkbenchFrame
     // Called after the main-menu content observation, including hot opens.
     internal void RefreshEnvironmentInputs()
     {
+        if (OrdinarySearchUnavailable) return;
         using var observation = _editorInputs.Observe(_runtime);
         // An outer Open observation may already have advanced Freshness. Compare
         // against the editors' last successful binding, not that observation.
         if (_boundEditorFreshness != _editorInputs.Freshness)
         {
-            if (_multiplayer && _readLobby is null && _partyUnlockSources[0] == "CapturedLocalProfile")
+            int seat = ActiveProfileSeat;
+            if (CompatibleSearch && _multiplayer && _readLobby is null && seat >= 0)
             {
-                (_lobbyUnlocks[0], _partyUnlockSources[0]) = ManualSeatUnlocks(0);
+                if (LobbyUnlockReadout.ReadLocalProfile(nameof(QueryWorkbenchFrame), seat) is { } progress)
+                    _lobbyUnlocks[seat] = progress;
+                else ReceiptText(_text.Get("query.context.local_read_failed"));
                 UpdateSeatReadLabels();
             }
             InvalidateEnvironmentProbabilityPreview();

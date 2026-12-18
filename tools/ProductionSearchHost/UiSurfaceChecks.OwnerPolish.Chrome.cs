@@ -176,14 +176,14 @@ internal static partial class UiSurfaceChecks
             await Shot("feedback-" + language);
 
             await Navigate("_settings");
-            var category = shell.FindChild("SettingsCategory0", true, false) as Button;
+            var category = shell.FindChild("SettingsOperationOff", true, false) as Button;
             category!.EmitSignal(Button.SignalName.Pressed); await Ready();
             StableMargins(category);
             Rect2 before = category.GetGlobalRect();
             await Hover(category);
             Check(category.ButtonPressed && category.GetGlobalRect() == before, "settings selected hover geometry stable");
             await Shot("settings-selected-hover-" + language);
-            var general = (Button)shell.FindChild("SettingsCategory1", true, false);
+            var general = (Button)shell.FindChild("SettingsOperationFair", true, false);
             general.EmitSignal(Button.SignalName.Pressed); await Ready();
             await Hover(category);
             Check(!category.ButtonPressed && category.GetGlobalRect() == before, "settings deselected geometry stable");

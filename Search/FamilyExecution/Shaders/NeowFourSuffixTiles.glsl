@@ -1,4 +1,22 @@
+#ifdef N_TRANSFORM_COUNT_PREFIX
+// Compact the four tiles' sparse successes within the group before starting
+// a second stream. Excess successes and partial tiles take the scalar test.
+shared uint64_t transform_roots[256];
+shared uint transform_ordinals[256];
+shared uint transform_size;
+#endif
+
 void record_suffix_candidate(uint ordinal, uint64_t root) {
+#ifdef N_TRANSFORM_COUNT_PREFIX
+    if (batch.values[4u] != 2u) {
+        uint pos = atomicAdd(transform_size, 1u);
+        if (pos < 256u) {
+            transform_roots[pos] = root;
+            transform_ordinals[pos] = ordinal;
+            return;
+        }
+    }
+#endif
 __RT2_SUFFIX_WRITE__
 }
 
@@ -8,8 +26,8 @@ void check_suffix_pair(uint64_t prefix, u64vec2 products, uint64_t shiftedLow, u
     u64vec2 root = u64vec2(prefix) ^ (products + shiftedLow);
     root = u64vec2(rotl64(root.x, 23u), rotl64(root.y, 23u)) * prime2() + prime3();
 __RT2_SUFFIX_AVALANCHE__
-    bool first = rt2_interval_leafy(root.x);
-    bool second = rt2_interval_leafy(root.y);
+    bool first = __RT2_SUFFIX_PREDICATE__(root.x);
+    bool second = __RT2_SUFFIX_PREDICATE__(root.y);
     if (first || batch.values[4u] == 2u) record_suffix_candidate(ordinal, root.x);
     if (second || batch.values[4u] == 2u) record_suffix_candidate(ordinal + 1156u, root.y);
 }
@@ -31,6 +49,11 @@ bool check_four_suffix_tiles(uint group, uint offset, uint count, uint firstLow,
     if ((firstTile == 0u && firstLow != 0u) || base + 4u * tileSize > count + firstLow ||
         high > tileSize - 4u) return false;
 
+#ifdef N_TRANSFORM_COUNT_PREFIX
+    // The guard above depends only on uniform batch and group data.
+    if (gl_LocalInvocationID.x == 0u) transform_size = 0u;
+    barrier();
+#endif
     u64vec2 first = u64vec2(suffix_product(high), suffix_product(high + 1u));
     u64vec2 second = u64vec2(suffix_product(high + 2u), suffix_product(high + 3u));
     uint part = group & 3u;
@@ -40,5 +63,11 @@ bool check_four_suffix_tiles(uint group, uint offset, uint count, uint firstLow,
     // The four remaining columns belong to the next group in the round robin.
     if (part == (fullLanes / 64u) % 4u && lane < tileSize - fullLanes)
         check_suffix_column(prefix, first, second, fullLanes + lane, base - firstLow);
+#ifdef N_TRANSFORM_COUNT_PREFIX
+    barrier();
+    uint limit = min(256u, transform_size);
+    for (uint j = lane; j < limit; j += 64u)
+        if (may_supply_prefix(transform_roots[j])) append_ordinal(transform_ordinals[j]);
+#endif
     return true;
 }

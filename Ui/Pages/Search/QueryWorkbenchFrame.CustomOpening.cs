@@ -1,6 +1,5 @@
 using Godot;
 using MegaCrit.Sts2.Core.Unlocks;
-using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Infrastructure.Snapshots;
@@ -13,12 +12,11 @@ namespace RolltheSpire2.Ui.Pages.Search;
 
 internal sealed partial class QueryWorkbenchFrame
 {
-    private readonly Dictionary<int, CustomOpeningCardGoal[]> _openingGoals = [];
     private ScrollContainer? _customOpeningPanel;
     private readonly HashSet<string> _expandedOffers = [];
     private string? _openingViewStamp;
     private int GoalSeat => _multiplayer ? _seat : -1;
-    private CustomOpeningCardGoal[] Goals(int seat) => _openingGoals.GetValueOrDefault(seat) ?? [];
+    private CustomOpeningCardGoal[] Goals(int seat) => OpeningFor(seat).Goals;
     private CustomOpeningCardGoal[]? ExportGoals(int seat) => Goals(seat) is { Length: > 0 } goals ? goals : null;
     private bool UsesCustomOpening => ActiveCustomRun is { Modifiers.Length: > 0 };
 
@@ -29,6 +27,12 @@ internal sealed partial class QueryWorkbenchFrame
             tab.Text = _text.Get(custom ? "query.custom.opening_title" : "query.domain.neow");
         bool opening = !_showResults && _selectedDomain == "neow";
         _neowEditor.Visible = opening && !custom;
+        // Changing modifiers can switch editors without selecting the category again.
+        if (opening && !_multiplayer && _currentDomain is not null)
+        {
+            string title = custom ? _text.Get("query.custom.opening_title") : "";
+            if (_currentDomain.Text != title) _currentDomain.Text = title;
+        }
         if (_customOpeningPanel != null && (!GodotObject.IsInstanceValid(_customOpeningPanel) || _customOpeningPanel.GetParent() != this))
             _customOpeningPanel = null;
         if (!opening || !custom)
@@ -39,7 +43,7 @@ internal sealed partial class QueryWorkbenchFrame
         if (_customOpeningPanel == null)
         {
             _customOpeningPanel = new() { Name = "CustomOpeningGoals", HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
-            PositionDomainEditor(_customOpeningPanel, research: false);
+            PositionDomainEditor(_customOpeningPanel, research: false, ownHeader: true);
             AddChild(_customOpeningPanel);
             MoveChild(_customOpeningPanel, _neowEditor.GetIndex() + 1);
             _openingViewStamp = null;
@@ -55,7 +59,7 @@ internal sealed partial class QueryWorkbenchFrame
         var body = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         body.AddThemeConstantOverride("separation", 12);
         _customOpeningPanel.AddChild(body);
-        body.AddChild(_p.Label(_text.Get("query.custom.opening_title"), 26, heading: true));
+        if (_multiplayer) body.AddChild(_p.Label(_text.Get("query.custom.opening_title"), 26, heading: true));
         var sources = config.Modifiers.Select(m => m.Id).Where(CustomRunPredicates.GivesCards)
             .OrderBy(id => id is "SPECIALIZED" or "ALL_STAR" ? 1 : 0).ToArray();
         if (sources.Length == 0)
@@ -194,10 +198,10 @@ internal sealed partial class QueryWorkbenchFrame
         return section;
     }
 
-    private string SourceName(string id) => (_language == "zh", id) switch
+    private string SourceName(string id) => id switch
     {
-        (true, "DRAFT") => "选牌", (true, "SEALED_DECK") => "现开套牌", (true, "INSANITY") => "精神错乱",
-        (true, "ALL_STAR") => "全明星", (true, "SPECIALIZED") => "专精",
+        "DRAFT" => _text.Get("workbench.draft"), "SEALED_DECK" => _text.Get("workbench.sealed_deck"), "INSANITY" => _text.Get("workbench.insanity"),
+        "ALL_STAR" => _text.Get("workbench.all_star"), "SPECIALIZED" => _text.Get("workbench.specialized"),
         _ => System.Globalization.CultureInfo.InvariantCulture.TextInfo.ToTitleCase(id.Replace('_', ' ').ToLowerInvariant())
     };
 
@@ -216,7 +220,7 @@ internal sealed partial class QueryWorkbenchFrame
         var row = new HBoxContainer(); parent.AddChild(row);
         row.AddChild(_p.Label(label, 16, true));
         AddGoalQuantity(row, minimum, write);
-        GoalButton(row, _language == "zh" ? "移除" : "Remove", () => write(0));
+        GoalButton(row, _text.Get("workbench.remove"), () => write(0));
     }
 
     private void AddGoalQuantity(Control row, int minimum, Action<int> write)
@@ -231,21 +235,17 @@ internal sealed partial class QueryWorkbenchFrame
     {
         using var observation = _editorInputs.Observe(_runtime);
         if (ActiveEditorContext() is not { } seat || CurrentCustomRun is not { } config) return;
-        var effects = CustomCharacterCardPoolCapture.Bind(seat.Authority, config, () => UnlockState.FromSerializable(seat.Unlocks)).EffectAuthority;
+        var rewards = source is "DRAFT" or "SEALED_DECK" ? config : null;
+        var effects = CustomCharacterCardPoolCapture.Bind(seat.Authority, rewards,
+            () => UnlockState.FromSerializable(seat.Unlocks)).EffectAuthority;
         if (effects == null) return;
-        var cards = new List<NeowEffectCardSnapshot>((source == "ALL_STAR" ? effects.ColorlessRewardPool : effects.CharacterRewardPool) ?? []);
-        if (source is "DRAFT" or "SEALED_DECK")
-            foreach (var pool in (effects.OtherCharacterPools ?? []).Concat(effects.CustomCharacterCardPools ?? []))
-                if (config.Modifiers.Any(m => m.Id == "CHARACTER_CARDS" && m.Character == pool.CharacterKey.Entry)) cards.AddRange(pool.Cards);
         int players = seat.Authority.PlayersCount;
-        var available = cards.Where(c => c.IsUnlockedInCapturedPool && c.EligibleForPostCombatRewardByPoolMembership &&
-            (players > 1 || !c.IsMultiplayerOnly) && c.Rarity is EffectCardRarity.Common or EffectCardRarity.Uncommon or EffectCardRarity.Rare)
-            .DistinctBy(c => c.CardKey).ToArray();
-        var keys = available.Select(c => c.CardKey).ToArray();
-        var metadata = CardPickerMetadataCapture.FromAuthority(effects, seat.Authority.Character.CharacterKey);
-        var cardContext = new CardPickerContext(keys, metadata, true, "custom-opening");
+        var cards = CardPickerMetadataCapture.Rewards(effects, seat.Authority.Character.CharacterKey,
+            players > 1, rewards, colorless: source == "ALL_STAR");
+        var keys = cards.Metadata.Keys.ToArray();
+        var cardContext = new CardPickerContext(keys, cards.Metadata, true, "custom-opening");
         _objectPicker.Open(new(keys, selected, RuntimeGameContentNameResolver.Create(_language), _text, _icons,
-            _ => "Other", cardContext, available.Where(c => c.IsMultiplayerOnly).Select(c => c.CardKey).ToHashSet(ModelKeyComparer.Instance), players));
+            _ => "Other", cardContext, cards.MultiplayerOnly, players));
     }
 
     private void ReplaceGoal(CustomOpeningCardGoal? old, CustomOpeningCardGoal current)
@@ -255,7 +255,7 @@ internal sealed partial class QueryWorkbenchFrame
         if (index >= 0 && current.Cards.Length == 0 && current.MinimumRare == 0) rows.RemoveAt(index);
         else if (index >= 0) rows[index] = current;
         else rows.Add(current);
-        _openingGoals[GoalSeat] = rows.ToArray();
+        OpeningFor(GoalSeat).Goals = rows.ToArray();
         GoalEdited();
     }
 

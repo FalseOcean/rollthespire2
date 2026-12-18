@@ -19,9 +19,11 @@ internal sealed partial class EncyclopediaCanvas
         "relics" => RelicChildren, _ => []
     };
 
-    private static readonly string[] TopLevelIds = [ReadingGuideId, DefaultEnvironmentId, "multiplayer", "mods", FaqId];
+    private static readonly string[] LegacyRoots = [ReadingGuideId, DefaultEnvironmentId, "multiplayer", "mods", FaqId];
 
-    private static string[] NavigationChildren(string id) => id switch
+    private string[] NavigationChildren(string id) => Read115
+        ? Articles.Where(a => a.ParentId == id).Select(a => a.Id).ToArray()
+        : id switch
     {
         DefaultEnvironmentId => FilterTopics.Select(t => t.Id).ToArray(),
         "neow" => [NeowOfferId, NeowKaleidoscopeId, NeowTransformId, NeowBonesCurseId],
@@ -35,32 +37,44 @@ internal sealed partial class EncyclopediaCanvas
         { _expandedTopics.Add(parent); id = parent; }
     }
 
+    private void PrepareArticle()
+    {
+        if (_articleId is not { } id) return;
+        if (!Articles.Any(a => a.Id == id)) { _articleId = null; return; }
+        ExpandArticlePath(id);
+    }
+
     private void Render()
     {
         foreach (Node child in GetChildren().Where(child => child != _rail && child != _main && child != _tooltip).ToArray())
         { RemoveChild(child); child.QueueFree(); }
-        if (_articleId is { } id) ExpandArticlePath(id);
+        PrepareArticle();
 
-        Label(this, T("百科", "Encyclopedia"), 28, 8, 5);
-        Label(this, T("游戏版本", "Game version"), 17, 666, 17, true);
+        Label(this, _labels.Get("encyclopedia.encyclopedia"), 28, 8, 5);
+        Label(this, _labels.Get("encyclopedia.game_version"), 17, 666, 17, true);
         var edition = new OptionButton { Name = "EncyclopediaEdition", Position = new(788, 4),
             Size = new(230, 46), FitToLongestItem = false };
         MainPanelTheme.ApplyOptionButton(edition);
-        edition.AddItem(_detectedEdition.HasValue ? T("自动", "Auto") + " · " + _detectedVersion
-            : T("自动 · 无对应版本", "Auto · No matching edition"), (int)Edition.Auto);
+        edition.AddItem(_detectedEdition.HasValue ? _labels.Get("encyclopedia.auto") + " · " + _detectedVersion
+            : _labels.Get("encyclopedia.auto_no_matching_edition"), (int)Edition.Auto);
         edition.AddItem("0.111", (int)Edition.Beta111);
         edition.AddItem("0.113", (int)Edition.Beta113);
+        edition.AddItem("0.115", (int)Edition.Beta115);
         edition.Select(edition.GetItemIndex((int)_edition));
         edition.ItemSelected += index =>
         {
             _edition = (Edition)edition.GetItemId((int)index);
+            if (_search is not null) _search.PlaceholderText = SearchHint();
+            PrepareArticle();
+            _revealArticle = _articleId is not null;
+            RenderRail();
             RenderMain();
         };
         AddChild(edition);
         _search = new LineEdit
         {
             Position = new Vector2(1036, 4), Size = new Vector2(500, 46),
-            PlaceholderText = T("搜索约定、筛种页或种子问题…", "Search conventions, search pages or seed questions…"),
+            PlaceholderText = SearchHint(),
             Text = _query, ClearButtonEnabled = true
         };
         MainPanelTheme.ApplyLineEdit(_search);
@@ -69,6 +83,11 @@ internal sealed partial class EncyclopediaCanvas
         _search.TextChanged += query => { _query = query; _articleId = null; RenderRail(); RenderMain(); };
         _search.TextSubmitted += _ =>
         {
+            if (Read115)
+            {
+                if (Matches115().FirstOrDefault() is { } match) ShowArticle(match.Id);
+                return;
+            }
             if (GuideTopics.FirstOrDefault(AdditionalMatches) is { } guide) { ShowArticle(guide.Id); return; }
             if (IntroductionMatches()) { ShowArticle(IntroductionId); return; }
             if (FilterTopics.FirstOrDefault(Matches) is { } topic) ShowArticle(topic.Id);
@@ -81,6 +100,8 @@ internal sealed partial class EncyclopediaCanvas
         RenderMain();
     }
 
+    private string SearchHint() => _labels.Get(Read115 ? "encyclopedia.v115.search" : "encyclopedia.search_hint");
+
     private void RenderRail()
     {
         int position = GodotObject.IsInstanceValid(_railScroll) ? _railScroll!.ScrollVertical : 0;
@@ -92,7 +113,7 @@ internal sealed partial class EncyclopediaCanvas
         scroll.AddChild(content);
         Control? selected = null;
         float y = 0;
-        var home = RailItem(content, T("百科首页", "Encyclopedia home"), y, _articleId is null, 18, 18,
+        var home = RailItem(content, _labels.Get("encyclopedia.encyclopedia_home"), y, _articleId is null, 18, 18,
             () => { _articleId = null; _query = string.Empty; Render(); });
         if (_articleId is null) selected = home;
         y += 52;
@@ -107,7 +128,7 @@ internal sealed partial class EncyclopediaCanvas
             Texture2D?[] icons = topic is not null ? [_icons.Resolve(topic.Icon).Texture]
                 : authored is not null ? ChildIcons(authored) : [];
             float indent = depth * 12;
-            string title = topic is not null ? NameOf(topic) : authored is not null ? ChildName(authored) : ArticleName(definition);
+            string title = Read115 ? ArticleName(definition) : topic is not null ? NameOf(topic) : authored is not null ? ChildName(authored) : ArticleName(definition);
             var item = RailItem(content, title, y,
                 _articleId == id, depth == 0 ? 18 : 16, icons.Length == 0 ? 16 : 54, () => ShowArticle(id), indent);
             if (children.Length == 0)
@@ -124,8 +145,8 @@ internal sealed partial class EncyclopediaCanvas
                 toggle.AddThemeStyleboxOverride("hover", _palette.Box(_palette.Hover));
                 toggle.AddThemeStyleboxOverride("pressed", _palette.Box(_palette.SelectedSurface));
                 toggle.AddThemeStyleboxOverride("focus", _palette.FocusRing());
-                toggle.AccessibilityName = T(expanded ? "收起目录" : "展开目录", expanded ? "Collapse topics" : "Expand topics");
-                if (topic is not null) SearchTooltip.Set(toggle, toggle.AccessibilityName);
+                toggle.AccessibilityName = expanded ? _labels.Get("encyclopedia.collapse_topics") : _labels.Get("encyclopedia.expand_topics");
+                if (topic is not null) UiTooltip.Set(toggle, toggle.AccessibilityName);
                 toggle.Draw += () => toggle.DrawPolyline(expanded
                     ? [new Vector2(8, 11), new Vector2(14, 17), new Vector2(20, 11)]
                     : [new Vector2(11, 8), new Vector2(17, 14), new Vector2(11, 20)],
@@ -159,7 +180,7 @@ internal sealed partial class EncyclopediaCanvas
                 fontSize: textControl.GetThemeFontSize("font_size")).X;
             float available = label is not null ? label.Size.X
                 : button.Size.X - button.GetThemeStylebox("normal").GetMinimumSize().X;
-            SearchTooltip.Set(button, width > available ? text : string.Empty);
+            UiTooltip.Set(button, width > available ? text : string.Empty);
         }
         textControl.Resized += Refresh;
         textControl.ThemeChanged += Refresh;
@@ -243,26 +264,27 @@ internal sealed partial class EncyclopediaCanvas
         else RenderIndex();
     }
 
-    private string TopicDescription(string id) => id switch
+    private string TopicDescription(string id) =>
+        Read115 && _labels.TryGet("encyclopedia.v115.hint." + id, out var hint) ? hint : id switch
     {
-        ReadingGuideId => T("从界面约定读懂 RT2 的设计选择", "Read the design choices behind the interface"),
-        DefaultEnvironmentId => T("原版、单人、全 Epoch 解锁", "Vanilla, single-player, all Epochs unlocked"),
-        SeedHistoryId => T("种子、Hash、筛选与预测，以及版本历史", "Seeds, hashes, filtering, prediction and version history"),
-        FaqId => T("按具体种子问题快速查找", "Quick answers to specific seed questions"),
-        IntroductionId => T("Seed、随机状态与玩家选择", "Seeds, random states and choices"),
-        "neow" => T("开局选项、骨骰与遗物的随机结果", "Opening offers, Bones and relic outcomes"),
-        "ancient" => T("先古身份、候选池与可选遗物", "Ancient identities, pools and offered relics"),
-        "shop" => T("商品如何产生，哪些结果能够预测", "How shop inventories are generated"),
-        "combat" => T("卡牌、药水与开局对奖励的影响", "Cards, potions and opening reward effects"),
-        "events" => T("遇到什么事件，选项会带来什么", "Event appearance and conditional outcomes"),
-        "boss" => T("幕变体、Boss 与世界的共同事实", "Act variants, bosses and the shared world"),
-        "map" => T("路线的最好、最坏与地图生成", "Route bounds and map generation"),
-        "relics" => T("遗物袋、宝箱与商店的取用顺序", "Relic bags, chests and shop consumption"),
-        "transform" => T("多个来源，一起寻找想要的变牌", "Combine transformation sources and targets"),
-        "multiplayer" => T("个人条件、共享事实与领取顺序", "Personal conditions and shared facts"),
-        MultiplayerSharedId => T("共同世界、个人事件与变形灵林谷特例", "Shared worlds, personal events and Morphic Grove"),
-        "mods" => T("模组环境下的候选池与适用范围", "Content pools and compatibility with mods"),
-        _ => T("了解规则、前提与具体例子", "Rules, premises and practical examples")
+        ReadingGuideId => _labels.Get("encyclopedia.description.guide"),
+        DefaultEnvironmentId => _labels.Get("encyclopedia.description.environment"),
+        SeedHistoryId => _labels.Get("encyclopedia.description.seed_history"),
+        FaqId => _labels.Get("encyclopedia.description.faq"),
+        IntroductionId => _labels.Get("encyclopedia.seeds_random_states_and_choices"),
+        "neow" => _labels.Get("encyclopedia.description.neow"),
+        "ancient" => _labels.Get("encyclopedia.description.ancient"),
+        "shop" => _labels.Get("encyclopedia.how_shop_inventories_are_generated"),
+        "combat" => _labels.Get("encyclopedia.description.combat"),
+        "events" => _labels.Get("encyclopedia.event_appearance_and_conditional_outcomes"),
+        "boss" => _labels.Get("encyclopedia.description.world"),
+        "map" => _labels.Get("encyclopedia.route_bounds_and_map_generation"),
+        "relics" => _labels.Get("encyclopedia.description.relics"),
+        "transform" => _labels.Get("encyclopedia.combine_transformation_sources_and_targets"),
+        "multiplayer" => _labels.Get("encyclopedia.personal_conditions_and_shared_facts"),
+        MultiplayerSharedId => _labels.Get("encyclopedia.description.multiplayer"),
+        "mods" => _labels.Get("encyclopedia.description.mods"),
+        _ => _labels.Get("encyclopedia.rules_premises_and_practical_examples")
     };
 
     private void RenderIndex()
@@ -271,9 +293,9 @@ internal sealed partial class EncyclopediaCanvas
         var content = new Control { CustomMinimumSize = new Vector2(1216, 0) };
         scroll.AddChild(content);
         bool searching = !string.IsNullOrWhiteSpace(_query);
-        Label(content, searching ? T("寻找一个解释", "Find an explanation") : T("从使用的环境开始", "Start with your environment"), 30, 12, 2);
-        Label(content, searching ? T($"与「{_query.Trim()}」相关的条目", $"Topics matching “{_query.Trim()}”") :
-            T("按筛种页理解约定、承诺和判断背后的理由。", "Understand the reasons behind each convention, promise and decision."), 18, 12, 49, true);
+        Label(content, searching ? _labels.Get("encyclopedia.find_an_explanation") : _labels.Get(Read115 ? "encyclopedia.v115.home" : "encyclopedia.start_with_your_environment"), 30, 12, 2);
+        Label(content, searching ? _labels.Format("encyclopedia.topics_matching", _query.Trim()) :
+            _labels.Get(Read115 ? "encyclopedia.v115.intro" : "encyclopedia.home_intro"), 18, 12, 49, true);
         float y = 94;
         if (!searching)
         {
@@ -281,7 +303,7 @@ internal sealed partial class EncyclopediaCanvas
             {
                 ArticleDefinition entry = Articles.Single(a => a.Id == TopLevelIds[i]);
                 var card = Button(content, string.Empty, 12 + i % 2 * 604, y + i / 2 * 120, 586, 104, () => ShowArticle(entry.Id));
-                StyleQuietButton(card, false, 22);
+                _palette.ApplyCandidateSurface(card);
                 var title = Label(card, ArticleName(entry), 23, 22, 19);
                 title.Size = new Vector2(528, 32);
                 title.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
@@ -292,24 +314,38 @@ internal sealed partial class EncyclopediaCanvas
             content.CustomMinimumSize = new Vector2(1216, y + (TopLevelIds.Length + 1) / 2 * 120 + 16);
             return;
         }
-        Label(content, T("匹配条目", "MATCHING TOPICS"), 16, 12, y, true);
+        Label(content, _labels.Get("encyclopedia.matching_topics"), 16, 12, y, true);
         y += 36;
         var cards = new List<(string Id, string Name, string Description, Texture2D?[] Icons)>();
-        foreach (AdditionalTopic topic in GuideTopics.Where(AdditionalMatches))
-            cards.Add((topic.Id, T(topic.ZhName, topic.EnName), TopicDescription(topic.Id), []));
-        if (IntroductionMatches())
-            cards.Add((IntroductionId, T(IntroductionTitle, "Why can the future be predicted?"), TopicDescription(IntroductionId), []));
-        foreach (Topic topic in FilterTopics.Where(Matches))
-            cards.Add((topic.Id, NameOf(topic), TopicDescription(topic.Id), [_icons.Resolve(topic.Icon).Texture]));
-        foreach (ArticleChild child in FilterTopics.SelectMany(t => ChildrenFor(t.Id)).Where(ChildMatches))
-            cards.Add((child.Id, ChildName(child), T(child.Title, child.EnLabel), ChildIcons(child)));
-        foreach (AdditionalTopic topic in AdditionalTopics.Where(AdditionalMatches))
-            cards.Add((topic.Id, T(topic.ZhName, topic.EnName), TopicDescription(topic.Id), []));
+        if (Read115)
+        {
+            foreach (var article in Matches115())
+            {
+                var topic = FilterTopics.FirstOrDefault(t => t.Id == article.Id);
+                var child = FilterTopics.SelectMany(t => ChildrenFor(t.Id)).FirstOrDefault(c => c.Id == article.Id);
+                var description = child is null ? TopicDescription(article.Id) : _labels.Get(child.TitleKey);
+                cards.Add((article.Id, ArticleName(article), description, topic is not null
+                    ? [_icons.Resolve(topic.Icon).Texture] : child is not null ? ChildIcons(child) : []));
+            }
+        }
+        else
+        {
+            foreach (AdditionalTopic topic in GuideTopics.Where(AdditionalMatches))
+                cards.Add((topic.Id, _labels.Get(topic.NameKey), TopicDescription(topic.Id), []));
+            if (IntroductionMatches())
+                cards.Add((IntroductionId, _labels.Get("encyclopedia.article.why_future_can_be_predicted"), TopicDescription(IntroductionId), []));
+            foreach (Topic topic in FilterTopics.Where(Matches))
+                cards.Add((topic.Id, NameOf(topic), TopicDescription(topic.Id), [_icons.Resolve(topic.Icon).Texture]));
+            foreach (ArticleChild child in FilterTopics.SelectMany(t => ChildrenFor(t.Id)).Where(ChildMatches))
+                cards.Add((child.Id, ChildName(child), _labels.Get(child.TitleKey), ChildIcons(child)));
+            foreach (AdditionalTopic topic in AdditionalTopics.Where(AdditionalMatches))
+                cards.Add((topic.Id, _labels.Get(topic.NameKey), TopicDescription(topic.Id), []));
+        }
         for (int i = 0; i < cards.Count; i++)
         {
             var item = cards[i];
             var card = Button(content, string.Empty, 12 + i % 3 * 402, y + i / 3 * 132, 386, 116, () => ShowArticle(item.Id));
-            StyleQuietButton(card, false, 22);
+            _palette.ApplyCandidateSurface(card);
             for (int j = 0; j < item.Icons.Length; j++) AddIcon(card, item.Icons[j], 22 + j * 32, 23, 28);
             if (item.Icons.Length == 0) Label(card, "＋", 27, 24, 17, true);
             float titleX = Math.Max(66, 34 + item.Icons.Length * 32);
@@ -323,8 +359,8 @@ internal sealed partial class EncyclopediaCanvas
         }
         if (cards.Count == 0)
         {
-            Label(content, T("暂时没有找到这个条目", "No matching topic yet"), 23, 20, y + 38);
-            Label(content, T("可以试试「骨骰」「地图」或遗物的名称。", "Try “Bones”, “map” or a relic name."), 18, 20, y + 82, true);
+            Label(content, _labels.Get("encyclopedia.no_matching_topic_yet"), 23, 20, y + 38);
+            Label(content, _labels.Get("encyclopedia.search_example"), 18, 20, y + 82, true);
         }
         content.CustomMinimumSize = new Vector2(1216, y + Math.Max(1, (cards.Count + 2) / 3) * 132 + 16);
     }

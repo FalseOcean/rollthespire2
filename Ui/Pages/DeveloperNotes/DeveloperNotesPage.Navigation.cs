@@ -1,5 +1,8 @@
+using RolltheSpire2.Presentation.Localization;
 using Godot;
 using RolltheSpire2.Ui.Theme;
+
+using RolltheSpire2.Ui.Tooltips;
 
 namespace RolltheSpire2.Ui.Pages.DeveloperNotes;
 
@@ -16,7 +19,7 @@ internal sealed partial class DeveloperNotesPage
     private bool _restoringPosition;
 
     private string ReadingKey => _resolvedLocale + "/" + _selectedChapterId;
-    private string Local(string zh, string en) => _resolvedLocale.StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? zh : en;
+    private IUiTextProvider _labels => JsonUiTextProvider.CreateUi13(_uiText?.LanguageCode ?? _resolvedLocale);
 
     private void BuildReadingNavigation(VBoxContainer rail)
     {
@@ -52,8 +55,8 @@ internal sealed partial class DeveloperNotesPage
         ClearNavigation(_chapterFooter);
         _sectionButtons.Clear();
         _highlightedSection = -2;
-        _contentsTitle.Text = Local("本篇目录", "ON THIS PAGE");
-        _backToTop.Text = Local("回到开篇 ↑", "Back to top ↑");
+        _contentsTitle.Text = _labels.Get("notes.reader.on_this_page");
+        _backToTop.Text = _labels.Get("notes.reader.back_to_top");
         _contentsTitle.Visible = _renderer.Sections.Count > 0;
         foreach (var section in _renderer.Sections)
             AppendReadingSection(section);
@@ -66,11 +69,12 @@ internal sealed partial class DeveloperNotesPage
             var target = _document.Chapters[targetIndex];
             var button = new Button
             {
-                Text = (step < 0 ? Local("← 上一篇", "← Previous") : Local("下一篇 →", "Next →")) + "\n" + target.Title,
-                TooltipText = target.Title, CustomMinimumSize = new Vector2(0, 76),
+                Text = (step < 0 ? _labels.Get("notes.reader.previous") : _labels.Get("notes.reader.next")) + "\n" + target.Title,
+                CustomMinimumSize = new Vector2(0, 76),
                 SizeFlagsHorizontal = SizeFlags.ExpandFill,
                 TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis
             };
+            UiTooltip.Set(button, target.Title);
             StyleReadingLink(button, false);
             button.Pressed += () => SelectChapter(target.Id);
             _chapterFooter.AddChild(button);
@@ -81,7 +85,7 @@ internal sealed partial class DeveloperNotesPage
     {
         var button = new Button
         {
-            Text = section.Title, TooltipText = section.Title,
+            Text = section.Title,
             Alignment = HorizontalAlignment.Left,
             AutowrapMode = TextServer.AutowrapMode.WordSmart,
             SizeFlagsHorizontal = SizeFlags.ExpandFill,
@@ -89,6 +93,7 @@ internal sealed partial class DeveloperNotesPage
         };
         try
         {
+            UiTooltip.Set(button, section.Title);
             StyleReadingLink(button, false);
             button.Pressed += () => { _readerMoved = true; _articleScroll.ScrollVertical = AnchorPosition(section.Anchor); };
             _contents.AddChild(button);
@@ -128,7 +133,7 @@ internal sealed partial class DeveloperNotesPage
         var bar = _articleScroll.GetVScrollBar();
         double maximum = Math.Max(0, bar.MaxValue - bar.Page);
         int percent = maximum > 0 ? (int)Math.Clamp(bar.Value / maximum * 100, 0, 100) : 100;
-        _progress.Text = Local($"阅读进度  {percent}%", $"Reading progress  {percent}%");
+        _progress.Text = _labels.Format("notes.reader.reading_progress", percent);
         int selected = -1;
         for (int i = 0; i < _renderer.Sections.Count; i++)
             if (AnchorPosition(_renderer.Sections[i].Anchor) <= _articleScroll.ScrollVertical + 24) selected = i;

@@ -21,8 +21,55 @@ using RolltheSpire2.Core.PredictorRuntime;
 
 namespace RolltheSpire2.Infrastructure.Snapshots;
 
+internal sealed record CrystalSphereOrigin(long Run, long Event, long Player);
+internal sealed record CrystalEntryTerms(int Price, int Paid, int DebtCards, int DebtGold, int DebtMaxHp, bool CanPay, bool CanBorrow)
+{
+    internal bool Available(string mode) => mode switch { "Three" => CanPay, "Six" => CanBorrow, _ => true };
+}
 internal sealed record CrystalSphereLiveSnapshot(string Fingerprint, string Seed,
-    ImmutableArray<(string Mode, PredictorCrystalSnapshot Snapshot)> Branches);
+    ImmutableArray<(string Mode, PredictorCrystalSnapshot Snapshot)> Branches)
+{
+    internal CrystalSphereOrigin? Origin { get; init; }
+    internal long? BoardId { get; init; }
+    internal int? OpeningCount { get; init; }
+    internal CrystalEntryTerms? Entry { get; init; }
+
+    internal bool SameSeatAndEvent(int branch, CrystalSphereLiveSnapshot current)
+    {
+        if (Origin == null || Origin != current.Origin || Seed != current.Seed || current.BoardId == null ||
+            current.Branches.Length != 1 || current.Branches[0].Mode != "Remaining") return false;
+        var previous = Branches[branch].Snapshot;
+        var next = current.Branches[0].Snapshot;
+        return previous.Context.Character == next.Context.Character && previous.State.Position == next.State.Position &&
+            previous.Context.Crystal is { } a && next.Context.Crystal is { } b &&
+            a.PlayerNetId == b.PlayerNetId && a.PlayerSlot == b.PlayerSlot;
+    }
+
+    internal bool CanContinueBoard(int branch, CrystalSphereLiveSnapshot current)
+    {
+        if (!SameSeatAndEvent(branch, current)) return false;
+        var (mode, previous) = Branches[branch];
+        var next = current.Branches[0].Snapshot;
+        if (next.Remaining <= 0 || next.Remaining > previous.Remaining) return false;
+        // A preview can be closed through payment and several reveals. The
+        // two payment options can generate the same layout, even when fewer
+        // than three moves remain. Never infer a branch from layout alone.
+        if (mode == "Remaining")
+        {
+            if (BoardId != current.BoardId) return false;
+        }
+        else if (mode is not ("Three" or "Six") || previous.Remaining != current.OpeningCount ||
+            next.Remaining == previous.Remaining) return false;
+        if (previous.PlacedAllItems != next.PlacedAllItems || previous.Items.Length != next.Items.Length ||
+            !previous.Occupancy.SequenceEqual(next.Occupancy) || previous.Hidden.Length != next.Hidden.Length ||
+            !next.Revealed.AsSpan().StartsWith(previous.Revealed.AsSpan())) return false;
+        for (int i = 0; i < previous.Items.Length; i++)
+            if (previous.Items[i] with { Revealed = next.Items[i].Revealed } != next.Items[i]) return false;
+        for (int i = 0; i < previous.Hidden.Length; i++)
+            if (!previous.Hidden[i] && next.Hidden[i]) return false;
+        return true;
+    }
+}
 
 // Capture only; no native reward generation, mutable copies of RunState,
 // vanilla constructors for minigames, or calls that advance a native RNG.
@@ -30,14 +77,28 @@ internal static class CrystalSphereLiveCapture
 {
     private static readonly JsonSerializerOptions FingerprintJson = new() { IncludeFields = true };
     private const BindingFlags Fields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-    private sealed class Pending { internal readonly List<Task> Tasks = []; }
+    // Snapshots outlive the native controls. Keep only detached instance IDs:
+    // a reload can recreate the same seed, player ID, floor and exact board.
+    private sealed class InstanceId
+    {
+        private static long _next;
+        internal readonly long Value = Interlocked.Increment(ref _next);
+    }
+    private static readonly ConditionalWeakTable<object, InstanceId> Instances = new();
+    private static long Id(object value) => Instances.GetOrCreateValue(value).Value;
+    private sealed class Pending(int openingCount)
+    {
+        internal readonly int OpeningCount = openingCount;
+        internal readonly List<Task> Tasks = [];
+    }
     private static readonly ConditionalWeakTable<CrystalSphereMinigame, Pending> PendingClicks = new();
     internal static void Install(StartupPatchInstallation group) => group.Patch(
         StartupPatchInstallation.RequiredMethod(typeof(CrystalSphereMinigame), nameof(CrystalSphereMinigame.CellClicked)),
         postfix: new HarmonyMethod(typeof(CrystalSphereLiveCapture), nameof(ObserveClick)));
     private static void ObserveClick(CrystalSphereMinigame __instance, Task __result)
     {
-        var pending = PendingClicks.GetOrCreateValue(__instance);
+        // CellClicked consumes one divination synchronously before its first await.
+        var pending = PendingClicks.GetValue(__instance, static game => new(game.DivinationCount + 1));
         pending.Tasks.RemoveAll(t => t.IsCompleted); pending.Tasks.Add(__result);
     }
     internal static bool IsClickPending(CrystalSphereMinigame game) =>
@@ -53,7 +114,9 @@ internal static class CrystalSphereLiveCapture
     }
     internal static CrystalSphereMinigame? FindGame(Node root)
     {
-        if (root is NCrystalSphereScreen screen && screen.IsInsideTree()) return Read<CrystalSphereMinigame>(screen, "_entity");
+        if (root is NCrystalSphereScreen screen && screen.IsInsideTree())
+            return typeof(NCrystalSphereScreen).GetField("_entity", Fields)?.GetValue(screen) as CrystalSphereMinigame
+                ?? throw new InvalidOperationException("CrystalCaptureField:_entity");
         foreach (Node child in root.GetChildren()) if (FindGame(child) is { } game) return game;
         return null;
     }
@@ -77,6 +140,17 @@ internal static class CrystalSphereLiveCapture
     }
     internal static Player CurrentPlayer(IRunState run) => LocalContext.GetMe(run)
         ?? throw new InvalidOperationException("CrystalLocalPlayerMissing");
+    // The event's appearance gate (100 gold for every player) is not a
+    // payment lock. Inspect the live choices without calling their handlers.
+    private static (int Price, bool CanPay, bool CanBorrow) EntryOptions(EventModel ev)
+    {
+        var options = typeof(EventModel).GetField("_currentOptions", Fields)?.GetValue(ev)
+            as List<MegaCrit.Sts2.Core.Events.EventOption>;
+        bool Offered(string key) => options?.Count(o => o.TextKey == key && !o.IsLocked && !o.IsProceed && !o.WasChosen) == 1;
+        return (ev.DynamicVars["UncoverFutureCost"].IntValue,
+            Offered("CRYSTAL_SPHERE.pages.INITIAL.options.UNCOVER_FUTURE"),
+            Offered("CRYSTAL_SPHERE.pages.INITIAL.options.PAYMENT_PLAN"));
+    }
     internal static string Fingerprint(IRunState run, Node root)
     {
         var (player, ev, game) = Scene(run, root);
@@ -86,12 +160,14 @@ internal static class CrystalSphereLiveCapture
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
         var parts = new StringBuilder();
-        parts.Append(run.Rng.StringSeed).Append('/').Append(run.TotalFloor).Append('/').Append(RuntimeHelpers.GetHashCode(ev));
+        parts.Append(run.Rng.StringSeed).Append('/').Append(run.TotalFloor).Append('/').Append(Id(run))
+            .Append('/').Append(Id(ev)).Append('/').Append(Id(player)).Append('/').Append(game == null ? 0 : Id(game));
         parts.Append(JsonSerializer.Serialize(player.ToSerializable(), FingerprintJson));
         // Current-player snapshot policy: partner Niche/shared-bag changes are
         // not a reason to discard this player's board/identity/upgrade plan.
-        parts.Append('/').Append(player.NetId).Append('/').Append(run.Players.Count);
+        parts.Append('/').Append(player.NetId).Append('/').Append(run.GetPlayerSlotIndex(player)).Append('/').Append(run.Players.Count);
         parts.Append(JsonSerializer.Serialize(ev.Rng.ToSerializable(), FingerprintJson));
+        if (game == null) parts.Append('/').Append(EntryOptions(ev));
         parts.Append(JsonSerializer.Serialize(Bag(player.RelicGrabBag), FingerprintJson));
         foreach (var modifier in run.Modifiers)
         {
@@ -141,7 +217,7 @@ internal static class CrystalSphereLiveCapture
             unlock.EncountersSeen.Select(k => new ModelKey(k.Category, k.Entry)).ToImmutableArray(), discovered, unlock.NumberOfRuns)
         {
             Catalog = catalog,
-            Crystal = new(run.Players.Count, run.Players.ToList().IndexOf(player), player.NetId, eligible) { UnmodeledSources = unmodeled }
+            Crystal = new(run.Players.Count, run.GetPlayerSlotIndex(player), player.NetId, eligible) { UnmodeledSources = unmodeled }
         };
         if (!unmodeled.IsEmpty) RolltheSpire2.Bootstrap.RuntimeLog.Info("crystalUnmodeledSources=" + string.Join(',', unmodeled.Select(k => k.Serialized)) + ";policy=base-properties-only;no-custom-hooks");
         context = context with { Modifiers = run.Modifiers.Select(m => new PredictorRunModifier(Key(m),
@@ -184,15 +260,32 @@ internal static class CrystalSphereLiveCapture
         state.Validate();
         var rng = RngState(PredictorStream.Rewards, ev.Rng);
         var branches = ImmutableArray.CreateBuilder<(string, PredictorCrystalSnapshot)>();
+        CrystalEntryTerms? entry = null;
         if (game != null) branches.Add(("Remaining", CaptureBoard(context, state, game)));
         else
         {
-            int price = ev.DynamicVars["UncoverFutureCost"].IntValue;
-            branches.Add(("Three", PredictorRun.CreateCrystalBranch(context, state, rng, false, price)));
-            branches.Add(("Six", PredictorRun.CreateCrystalBranch(context, state, rng, true, price)));
+            var (price, canPay, canBorrow) = EntryOptions(ev);
+            var paid = PredictorRun.CreateCrystalBranch(context, state, rng, false, price);
+            var debt = PredictorRun.CreateCrystalBranch(context, state, rng, true, price);
+            branches.Add(("Three", paid));
+            branches.Add(("Six", debt));
+            // Count new copies, not all Debt cards in the existing deck.
+            static int Debts(PredictorState s) => s.Deck.Count(id => s.Card(id).Key == new ModelKey("CARD", "DEBT"));
+            entry = new(price, state.GoldBudget - paid.State.GoldBudget, Debts(debt.State) - Debts(state),
+                debt.State.GoldBudget - state.GoldBudget,
+                debt.State.CurrentHealthEffects.Sum(effect => effect.MaxHpDelta) - state.CurrentHealthEffects.Sum(effect => effect.MaxHpDelta),
+                canPay, canBorrow);
         }
         if (SceneFingerprint(run, player, ev, game) != before) throw new InvalidOperationException("CrystalSnapshotChanged");
-        return new(before, run.Rng.StringSeed, branches.ToImmutable());
+        return new(before, run.Rng.StringSeed, branches.ToImmutable())
+        {
+            Entry = entry,
+            // Both native choices pass this event's RNG directly to the board.
+            // An overlapping screen with the right owner alone cannot bind it.
+            Origin = game == null || ReferenceEquals(game.Rng, ev.Rng) ? new(Id(run), Id(ev), Id(player)) : null,
+            BoardId = game == null ? null : Id(game),
+            OpeningCount = game != null && PendingClicks.TryGetValue(game, out var clicks) ? clicks.OpeningCount : null
+        };
     }
     internal static PredictorCrystalSnapshot CaptureBoard(PredictorContext context, PredictorState state, CrystalSphereMinigame game)
     {

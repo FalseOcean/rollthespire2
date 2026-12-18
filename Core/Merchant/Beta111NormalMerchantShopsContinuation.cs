@@ -20,7 +20,7 @@ public sealed record Beta111NormalMerchantProjection(
 }
 
 /// <summary>
-/// Versioned Shops continuation for the first five successful initial normal
+/// Versioned Shops continuation for consecutive successful initial normal
 /// merchant inventories, including each colorless identity and its initial price roll.
 /// </summary>
 public static class Beta111NormalMerchantShopsContinuation
@@ -31,13 +31,19 @@ public static class Beta111NormalMerchantShopsContinuation
 
     // 0.113 constructs relics/potions first (14), then five character
     // cards (rarity, identity, upgrade, price each), U/R and the sale.
-    internal readonly record struct Calls(int Total, int Uncommon, int Rare, int UpgradeCallsOnShops)
+    internal readonly record struct Calls(int Total, int Uncommon, int Rare, int UpgradeCallsOnShops, int FirstPotion, int Sale)
     {
         internal int At(int ordinal, bool uncommon) => (ordinal - 1) * Total + (uncommon ? Uncommon : Rare);
+
+        internal MerchantSaleSlot DrawSale(Xoshiro256StarStar shops, int start)
+        {
+            shops.Advance(Sale - 1 - (shops.CallCount - start));
+            return (MerchantSaleSlot)shops.NextInt(5);
+        }
     }
 
-    internal static Calls For(bool modern) => modern ? new(42, 35, 38, 1) :
-        new(CallsPerMerchant, UncommonCallWithinMerchant, RareCallWithinMerchant, 0);
+    internal static Calls For(bool modern) => modern ? new(42, 35, 38, 1, FirstPotion: 6, Sale: 41) :
+        new(CallsPerMerchant, UncommonCallWithinMerchant, RareCallWithinMerchant, 0, FirstPotion: 20, Sale: 1);
 
     internal static bool HasUnconditionalPotionStock(IReadOnlyList<NeowEffectPotionSnapshot>? stock) =>
         stock != null && new[] { EffectPotionRarity.Common, EffectPotionRarity.Uncommon, EffectPotionRarity.Rare }
@@ -50,19 +56,8 @@ public static class Beta111NormalMerchantShopsContinuation
     {
         if (stock == null) return $"MerchantInventoryShapeUnobserved:{ordinal}";
         var rng = shopStart.Clone();
-        rng.Advance(5);
-        var remaining = stock.ToList();
-        for (int slot = 1; slot <= 3; slot++)
-        {
-            float roll = rng.NextFloat();
-            var rarity = roll <= .1f ? EffectPotionRarity.Rare : roll <= .35f ? EffectPotionRarity.Uncommon : EffectPotionRarity.Common;
-            var candidates = remaining.Where(p => p.Rarity == rarity).ToArray();
-            if (candidates.Length == 0) return $"MerchantPotionStockExhausted:{ordinal}:{slot}:{rarity}";
-            var selected = candidates[rng.NextInt(candidates.Length)];
-            if (!selected.MerchantCloneRuleExact) return $"MerchantPotionCloneRuleUnobserved:{ordinal}:{slot}:{selected.PotionKey}";
-            remaining.RemoveAt(remaining.FindIndex(p => p.PotionKey == selected.PotionKey));
-        }
-        return null;
+        rng.Advance(For(true).FirstPotion - 1);
+        return NormalMerchantPotionProjector.Draw(stock, rng, ordinal, new NormalMerchantPotionSlot[3]);
     }
 
     public static Beta111NormalMerchantProjection AdvanceOne(
@@ -78,7 +73,7 @@ public static class Beta111NormalMerchantShopsContinuation
         ArgumentNullException.ThrowIfNull(shops);
         ArgumentNullException.ThrowIfNull(uncommonPool);
         ArgumentNullException.ThrowIfNull(rarePool);
-        if (merchantOrdinal is < 1 or > 5) throw new ArgumentOutOfRangeException(nameof(merchantOrdinal));
+        if (merchantOrdinal is < 1 or > Beta111NormalMerchantColorlessSequenceProjector.PreviewMerchantCount) throw new ArgumentOutOfRangeException(nameof(merchantOrdinal));
         if (uncommonPool.Count == 0) throw new InvalidOperationException("MerchantColorlessUncommonPoolEmpty");
         if (rarePool.Count == 0) throw new InvalidOperationException("MerchantColorlessRarePoolEmpty");
 
@@ -110,6 +105,7 @@ public static class Beta111NormalMerchantShopsContinuation
 
     private static void Burn(Beta109WorldRng shops, int count, int ordinal, string stage)
     {
+        if (shops.TrySkipUnobservedDoubles(count)) return;
         for (int index = 0; index < count; index++)
             _ = shops.NextDouble($"merchant-{ordinal}:{stage}:{index + 1}");
     }

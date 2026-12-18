@@ -36,13 +36,19 @@ internal static class EventResultWorkEstimate
         if (plan.NumericalVariant == GpuNumericalVariant.NativeFloat64 &&
             plan.TransformIntervalSecondDrawReach is double secondDraw)
         {
-            // Rounded standalone interval dispatch slopes from 2^19 to 2^23
-            // inputs. Keep lane divergence on the conditional second mantissa.
+            // Dense draws share the suffix table at both the base and larger
+            // windows. Compact inputs retain their ordinal lookup. A second
+            // draw can be needed for any active lane in a group of 32.
             double active = Math.Min(1, 32 * secondDraw);
             double emission = plan.Survival.SurvivalProbability ?? 1;
-            double ns = (g.CompactInput ? .14 : .12) + .03 * active + .22 * emission;
+            bool denseTiles = !g.CompactInput;
+            double first = denseTiles ? .024 : .14;
+            double second = denseTiles ? .016 : .03;
+            double prelude = plan.TransformIntervalPrefix == 0 ? 0 : second;
+            double ns = first + prelude + second * active + .22 * emission;
             return FamilyCoarsePricing.Gpu("E.EventResult", "E.TransformIntervals", ns, plan.Capacity, g,
-                $"E.PrefixIntervalDenseCompact.20261207;SecondDrawReach={secondDraw:G17};" +
+                (denseTiles ? "E.DenseDrawTiles.20261213" : "E.PrefixIntervalDenseCompact.20261207") +
+                $";FirstNs={first};PreludeNs={prelude};SecondNs={second};SecondDrawReach={secondDraw:G17};" +
                 $"Active32UpperBound={active:G17};ExpectedEmission={emission:G17};T.FixedPoolOutputAnchor", 100);
         }
         var work = Work(plan, plan.Conditions);

@@ -2,7 +2,6 @@ using System.Collections.Immutable;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using MegaCrit.Sts2.Core.Context;
 using MegaCrit.Sts2.Core.Entities.Cards;
@@ -53,7 +52,6 @@ internal static partial class PredictorLiveRunCapture
     private static readonly JsonSerializerOptions Json = new() { IncludeFields = true };
     private sealed record InstanceIdentity(long Id);
     private static readonly ConditionalWeakTable<object, InstanceIdentity> InstanceIds = new();
-    private static readonly ConditionalWeakTable<PredictorCatalog, Dictionary<ModelKey, PredictorCardDefinition>> CardDefinitionsByKey = new();
     private static long _lastInstanceId;
     internal static long Id(object model) => InstanceIds.GetValue(model,
         _ => new(Interlocked.Increment(ref _lastInstanceId))).Id;
@@ -98,7 +96,8 @@ internal static partial class PredictorLiveRunCapture
     private static T Property<T>(object owner, string name) => (T)(owner.GetType().GetProperty(name, Members)?.GetValue(owner)
         ?? throw new InvalidOperationException("PredictorLivePropertyMissing:" + owner.GetType().Name + "." + name));
     internal static MapPosition Position(MegaCrit.Sts2.Core.Map.MapCoord coord) => new(coord.col, coord.row);
-    private static string Hash(object value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value, Json))));
+    private static string Hash(object value) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value, Json)));
 
     // canLeaveCurrentNode is the observed native map travel flag (and false
     // while travel is running), not a guess based on AbstractRoom.IsPreFinished.
@@ -122,12 +121,23 @@ internal static partial class PredictorLiveRunCapture
         var discovered = MegaCrit.Sts2.Core.Saves.SaveManager.Instance.Progress.DiscoveredActs.Select(Key).ToImmutableArray();
         var versionResolution = RuntimeVersionCompatibility.Resolve(version);
         var profile = RuntimeProfileRegistry.Select(versionResolution);
-        var authority = RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(
-            profile, run.Rng.StringSeed,
-            CharacterIdentity.FromKey(Key(player.Character)), run.AscensionLevel, version,
+        bool openingCompleted = !run.ExtraFields.StartedWithNeow || run.TotalFloor > 0;
+        var character = CharacterIdentity.FromKey(Key(player.Character));
+        // Only a pending opening needs a simulation of the initial deck,
+        // effects and offers. Later Ancient conditions come from Working.Deck
+        // and Working.Relics. Keep the current world's event rules, unlocks,
+        // ancient catalog and local RNG, including the old relic-pool fallback.
+        RuntimeContextAuthoritySnapshot OpeningAuthority() => RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(
+            profile, run.Rng.StringSeed, character, run.AscensionLevel, version,
             predictionGameMode: WorldGameMode.Singleplayer,
             predictionGameModeAuthority: PredictionGameModeAuthority.ExplicitRequest,
             explicitUnlockState: player.UnlockState, explicitDiscoveredActs: discovered);
+        var world = openingCompleted ? ReflectionNeowEffectSnapshotAdapter.CaptureWorld(
+            profile, run.Rng.StringSeed, character, run.AscensionLevel, 1, 0, noRunModifiers: true, effects: null,
+            predictionGameMode: WorldGameMode.Singleplayer,
+            predictionGameModeAuthority: PredictionGameModeAuthority.ExplicitRequest,
+            gameVersion: version, explicitUnlockState: player.UnlockState, explicitDiscoveredActs: discovered) : null;
+        var authority = world?.AncientOptionRelicCatalog is { Count: > 0 } ? null : OpeningAuthority();
         // Only immutable native canonical upgrade metadata may outlive a
         // capture. Every pool, authority and live value is read at this entry.
         var levels = new CatalogLevels(previous?.Context, timing);
@@ -139,8 +149,9 @@ internal static partial class PredictorLiveRunCapture
             unlocks.EncountersSeen.Select(Key).ToImmutableArray(), discovered, unlocks.NumberOfRuns)
         {
             Catalog = catalog,
-            AncientAuthority = authority.WorldAuthority?.Beta109Generation,
-            OpeningEligibleRelics = authority.EffectAuthority?.BonesEligibleRelics?.ToImmutableArray() ?? [],
+            AncientAuthority = (authority?.WorldAuthority ?? world)?.Beta109Generation,
+            OpeningEligibleRelics = authority == null ? PredictorOperationCapture.ObserveBonesPool(run, player, pools)
+                : authority.EffectAuthority?.BonesEligibleRelics?.ToImmutableArray() ?? [],
             AccountWongoPoints = WongoPointCapture.FromPlayer(player.UnlockState),
             Modifiers = run.Modifiers.Select(m => new PredictorRunModifier(Key(m),
                 m is MegaCrit.Sts2.Core.Models.Modifiers.CharacterCards cc ? Key(cc.CharacterModel) : null)).ToImmutableArray(),
@@ -224,7 +235,7 @@ internal static partial class PredictorLiveRunCapture
             Acts = run.Acts.Select((a, i) => Act(a, i + 1)).ToImmutableArray(),
             Maps = [new(act, map, visited)], Visits = visits,
             StartedWithNeow = run.ExtraFields.StartedWithNeow,
-            OpeningCompleted = !run.ExtraFields.StartedWithNeow || run.TotalFloor > 0,
+            OpeningCompleted = openingCompleted,
             VisitedEvents = run.VisitedEventIds.Select(Key).OrderBy(k => k.Serialized, StringComparer.Ordinal).ToImmutableArray(),
             UnknownOdds = new(unknown.UnknownMapPointMonsterOddsValue, unknown.UnknownMapPointEliteOddsValue,
                 unknown.UnknownMapPointTreasureOddsValue, unknown.UnknownMapPointShopOddsValue),
@@ -240,7 +251,7 @@ internal static partial class PredictorLiveRunCapture
             // The native first-entry prefix precedes Neow option generation.
             // Reuse the seed predictor's pure source algorithm and copied
             // eligibility; never generate offers on the real native event.
-            if (!authority.HasExactModernNeowIdentityInputs)
+            if (authority?.HasExactModernNeowIdentityInputs != true)
                 throw new InvalidOperationException("PredictorOpeningCatalogMissing");
             var opening = RolltheSpire2.Core.Neow.ModernNeowIdentityPredictor.PredictModernCore(
                 context.Seed, authority, context.RuntimeProfile, true);
@@ -302,15 +313,7 @@ internal static partial class PredictorLiveRunCapture
         var keywords = card.GetKeywordsWithSources(KeywordSources.Local);
         int localBase = Field<int>(card.EnergyCost, "_base");
         var key = Key(card);
-        int metadataLevel = PredictorCardLevelEffects.HasInvariantLevelMetadata(key) ? 0 : card.CurrentUpgradeLevel;
-        var definitions = CardDefinitionsByKey.GetValue(catalog, static value =>
-        {
-            var index = new Dictionary<ModelKey, PredictorCardDefinition>(value.CardDefinitions.Length);
-            foreach (var definition in value.CardDefinitions) index.TryAdd(definition.Prototype.Key, definition);
-            return index;
-        });
-        int? normalCost = definitions.GetValueOrDefault(key)?.Levels
-            .FirstOrDefault(l => l.UpgradeLevel == metadataLevel)?.LocalCost;
+        int? normalCost = catalog.FindCard(key)?.CapturedLevel(card.CurrentUpgradeLevel)?.LocalCost;
         int? costOverride = normalCost == localBase ? null : localBase;
         int increasedBlock = card is GeneticAlgorithm ga ? ga.IncreasedBlock : 0;
         int increasedDamage = card is TheScythe scythe ? scythe.IncreasedDamage : 0;
@@ -378,7 +381,7 @@ internal static partial class PredictorLiveRunCapture
     private static PredictorCard StoredCard(SerializableCard card, PredictorCatalog catalog)
     {
         var key = Key(card.Id ?? throw new InvalidOperationException("PredictorLiveStoredCardIdentityMissing"));
-        var definition = catalog.CardDefinitions.Single(d => d.Prototype.Key == key);
+        var definition = catalog.RequireCard(key);
         var level = PredictorCardLevelEffects.ResolveLevel(definition, card.CurrentUpgradeLevel);
         int SavedInt(string name) => card.Props?.ints?.FirstOrDefault(p => p.name == name).value ?? 0;
         var tinkerType = key.Entry == "MAD_SCIENCE"
@@ -519,7 +522,8 @@ internal static partial class PredictorLiveRunCapture
                     CanStealCards = e.AllPossibleMonsters.Any(m => m.Id.Entry == "THIEVING_HOPPER") };
             }).ToImmutableArray(),
             TransformationPools = definitions.Select(d => d.TransformationPool).Distinct().Select(k => new PredictorCardPool(k,
-                Pool(ModelDb.GetById<CardPoolModel>(new(k.Category, k.Entry))).Select(Key).ToImmutableArray())).ToImmutableArray(),
+                CardFactoryPools.ForRun(run, Pool(ModelDb.GetById<CardPoolModel>(new(k.Category, k.Entry))))
+                    .Select(Key).ToImmutableArray())).ToImmutableArray(),
             UnlockedCurseCards = curses.OrderBy(k => k.Entry, StringComparer.Ordinal).ToImmutableArray(), ModifierCurseCards = curses,
             ShopRelics = ModelDb.AllRelics.Select(r => new PredictorShopRelicOption(Key(r), r.Rarity.ToString(), r.MerchantCost, r.IsAllowedInShops)).ToImmutableArray(),
             CharacterStrikeKey = catalog.CharacterCards.FirstOrDefault(c => c.IsStrike && c.IsBasic)?.CardKey,

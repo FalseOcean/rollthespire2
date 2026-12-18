@@ -9,6 +9,15 @@ internal static class NeowWorkEstimate
 {
     internal const double DirectGpuDrawNanoseconds = .10;
     internal const double DenseDirectDrawNanoseconds = .04;
+    internal const double CompactRecheckNanoseconds = .20;
+    internal static double? FirstDrawReach(NeowFamilyGpuPlan gpu, NeowGpuOptimizations options)
+    {
+        var intervals = options.LeafyStrikeCheckpoint
+            ? NeowFamilyGpuExecutor.CompileTransformFirstDraw(gpu)?.Intervals
+            : NeowFamilyGpuExecutor.CompileOfferInterval(gpu)?.Intervals;
+        return intervals?.Sum(range => (double)(range.UpperExclusive - range.LowerInclusive)) /
+            NeowStaticDrawGateCompiler.MantissaSpace;
+    }
     internal readonly record struct Work(double Draws, double PoolVisits, double Comparisons, int Routes);
 
     internal static Work Describe(NeowReplayPlan p)
@@ -81,11 +90,14 @@ internal static class NeowWorkEstimate
         if (family.Coverage.Count != 1 || family.GpuPlan is not { } gpu) return null;
         if (!g.CompactInput && gpu.NumericalVariant == NeowGpuNumericalVariant.NativeFloat64 && family.UsesDenseFirstDraw)
         {
-            // With 10%, 30% and 50% acceptance the same dense terminal draw
-            // measured .034–.040 ns/root across three single-dispatch sizes.
-            return FamilyCoarsePricing.Gpu(family.FamilyId, "N.DenseDirectFirstDraw", DenseDirectDrawNanoseconds,
+            var shape = family.WorkEstimateOptimizations(false);
+            bool tiled = shape.FourSuffixTiles && !shape.CompatibleSeedHash;
+            // The measured terminal draw reuses four adjacent suffix tiles.
+            // Preserve the original estimate for other arithmetic and fused draws.
+            return FamilyCoarsePricing.Gpu(family.FamilyId, "N.DenseDirectFirstDraw", tiled ? .030 : DenseDirectDrawNanoseconds,
                 NeowFamilyGpuExecutor.Capacity, g,
-                "N.DenseDirectFirstDraw.DispatchSlope.20261125;AcceptanceAnchors=0.1,0.3,0.5;InputAnchor=4194304..16777216;NoHostTransport",
+                tiled ? "N.DenseDirectFirstDraw.FourSuffixTiles.20261212;AcceptanceAnchor=0.1;NoHostTransport" :
+                    "N.DenseDirectFirstDraw.DispatchSlope.20261125;AcceptanceAnchors=0.1,0.3,0.5;InputAnchor=4194304..16777216;NoHostTransport",
                 setupMilliseconds: 2400, publicTransportClass: "LargeResidentAppend32");
         }
         var p = family.Replay;
@@ -100,18 +112,15 @@ internal static class NeowWorkEstimate
         bool singleCheckpoint = !g.CompactInput && gpu.UsesSingleBonesCheckpoint;
         double compactPoolReplay = 1.6 + .02 * Math.Max(0, bones - 1);
         var options = family.WorkEstimateOptimizations(g.CompactInput);
-        double? narrowDrawReach = null;
-        if (options.FourSuffixTiles && !family.UsesCompatibilityGpu &&
-            NeowFamilyGpuExecutor.CompileTransformFirstDraw(gpu) is { } transformDraw)
+        // Stage zero now uses the same four tiles for either first draw.
+        // Only the accepted interval mass pays for the compact recheck.
+        // Leafy padding can slightly increase the number of reached roots.
+        double? firstDrawReach = options.FourSuffixTiles && !family.UsesCompatibilityGpu && gpu.UsesStagedDense
+            ? FirstDrawReach(gpu, options) : null;
+        if (firstDrawReach is not null)
         {
-            // Only the roots passing the first draw enter the compact recheck.
-            // The December 9 dense-only measurements separate per-root cost from
-            // the compact recheck. Use the sum of exact interval widths as its rough
-            // reach; the high-word gate also admits a narrow margin at each edge.
-            narrowDrawReach = transformDraw.Intervals.Sum(range => (double)(range.UpperExclusive - range.LowerInclusive)) /
-                NeowStaticDrawGateCompiler.MantissaSpace;
-            kind = "DenseTransformFirstDraw";
-            ns = .020 + .20 * narrowDrawReach.Value;
+            kind = options.LeafyStrikeCheckpoint ? "DenseTransformFirstDraw" : "DenseOfferFirstDraw";
+            ns = .020 + CompactRecheckNanoseconds * firstDrawReach.Value;
         }
         else if (singleCheckpoint)
         {
@@ -184,7 +193,7 @@ internal static class NeowWorkEstimate
             ns += localReach * work.Routes * (.10 * work.Draws + .002 * work.PoolVisits + .015 * work.Comparisons);
         }
         if (options.LeafyLocalPrefix) ns = Math.Max(.12, ns - .04); // amortized shared prefix hash; estimated operation saving
-        if (options.CurseFirst && !g.CompactInput && narrowDrawReach is null) ns *= .9; // bounded first-gate saving, not a measured variant ratio
+        if (options.CurseFirst && !g.CompactInput && firstDrawReach is null) ns *= .9; // bounded first-gate saving, not a measured variant ratio
         double integerFactor = family.UsesCompatibilityGpu ? 1.5 : 1;
         ns *= integerFactor; // estimated arithmetic work, not FP64 measurement identity reuse
         // A party child runs the packed seat's predicate. The party wrapper
@@ -192,9 +201,9 @@ internal static class NeowWorkEstimate
         return FamilyCoarsePricing.Gpu(family.FamilyId, "N." + kind, ns, NeowFamilyGpuExecutor.Capacity, g,
             $"N.WorkEstimate.20261028.v1;Anchors=N.WorkShape.20260910.v2;OwnCoverageOnly;Draws={work.Draws:R};PoolVisits={work.PoolVisits:R};Comparisons={work.Comparisons:R};Routes={work.Routes};" +
             $"NumericalVariant={gpu.NumericalVariant};OptimizationReference={options.Revision};IntegerArithmeticFactorEstimated={integerFactor};" +
-            (narrowDrawReach is double reach ? FormattableString.Invariant($"DenseFirstDrawReference=.020ns;CompactRecheckReference=.20ns;FirstDrawIntervalMassSum={reach:R};") : "") +
+            (firstDrawReach is double reach ? FormattableString.Invariant($"DenseFirstDrawReference=.020ns;CompactRecheckReference=.20ns;FirstDrawIntervalMassSum={reach:R};") : "") +
             (gpu.IsMultiplayer ? "OnePackedSeatPerGpuStage;" : "") +
-            (narrowDrawReach.HasValue ? "NoJointPrice;DenseDrawReference.20261209" : "NoJointPrice;NoNewMeasurement"),
+            (firstDrawReach.HasValue ? "NoJointPrice;DenseDrawReference.20261212" : "NoJointPrice;NoNewMeasurement"),
             setupMilliseconds: gpu.UsesStagedDense ? 4200 : 2400, publicTransportClass: "LargeResidentAppend32");
     }
 

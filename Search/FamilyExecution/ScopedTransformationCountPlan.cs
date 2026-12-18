@@ -61,7 +61,7 @@ internal sealed class ScopedTransformationCountPlan
     private static ScopedTransformationCountPlan? TryCreate(SearchModel model, TransformationResultRequirement? row)
     {
         var authority = model.Authority;
-        if (model.Evaluation.TransformationAggregate is not { } condition ||
+        if (model.Evaluation.TransformationAggregate is not { } condition || TransformationAggregateCondition.UsesRewardOpening(model) ||
             !ScopedTransformationPools.Supports(model, condition)) return null;
 
         var sources = condition.SourceCounts().Keys.ToArray();
@@ -385,15 +385,23 @@ internal sealed class ScopedTransformationCountPlan
 
     internal TransformationCountPrefix? CompileRequiredDrawPrefix()
     {
-        if (RequiresRareRemainder) return null;
         int counted = _streams.Sum(s => s.Blocks.Where(b => b.Contributes).Sum(b => b.Count));
         foreach (var stream in _streams)
         {
-            if (stream.PrefixRange == 0 && stream.Blocks is [{ Contributes: true } first, ..] &&
-                TransformationCountPrefix.TryCompile(stream.SeedOffset, first.Count, counted,
-                    _requirement.TargetMultiset.Count, first.Slots.Length, i => first.Slots[i] == TargetSlot,
-                    maxIntervals: 1) is { } prefix)
-                return prefix;
+            int skip = stream.PrefixRange == 0 ? 0 : 1;
+            foreach (var block in stream.Blocks)
+            {
+                if (block.Contributes)
+                {
+                    var prefix = TransformationCountPrefix.TryCompile(stream.SeedOffset, block.Count, counted,
+                        _requirement.TargetMultiset.Count, block.Slots.Length, i => block.Slots[i] == TargetSlot, skip);
+                    if (RequiresRareRemainder)
+                        prefix ??= TransformationCountPrefix.TryCompile(stream.SeedOffset, block.Count, counted,
+                            counted, block.Slots.Length, i => block.Slots[i] != ForbiddenSlot, skip);
+                    if (prefix is not null) return prefix;
+                }
+                skip += block.Count;
+            }
         }
         return null;
     }

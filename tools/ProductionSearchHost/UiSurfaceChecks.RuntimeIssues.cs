@@ -55,8 +55,7 @@ internal static partial class UiSurfaceChecks
         string state = Path.Combine(output, "runtime-issues-state", Guid.NewGuid().ToString("N"));
         shell.InitializeWithPersistence(runtime, state);
         host.AddChild(shell); shell.Open();
-        ((CheckButton)shell.FindChild("FirstSearchEnvironmentCompatible", true, false)).ButtonPressed = true;
-        shell.FindChild("ConfirmSearchEnvironment", true, false).EmitSignal(Button.SignalName.Pressed);
+        Field<SearchWorkspace>(shell, "_persistence").SetSearchEnvironment(SeedSearchEnvironment.Compatible);
         var ledger = RuntimeIssueLedger.Current;
         try
         {
@@ -193,9 +192,7 @@ internal static partial class UiSurfaceChecks
             await Frames();
             Check(!entry.Visible, "normal completion has no global notice");
             terminalProgress.SetValue(workspace.Runtime, null);
-            Call(shell, "OpenSettings");
-            await AwaitPageReady(root, shell);
-            typeof(WorkspaceShell).GetMethod("SelectSettingsCategory", flags)!.Invoke(shell, [3]);
+            ((Button)typeof(WorkspaceShell).GetField("_status", flags)!.GetValue(shell)!).EmitSignal(Button.SignalName.Pressed);
             await AwaitPageReady(root, shell);
             shell.FindChild("SettingsRuntimeRecords", true, false).EmitSignal(Button.SignalName.Pressed);
             await Frames();
@@ -450,9 +447,11 @@ internal static partial class UiSurfaceChecks
             File.WriteAllText(feedbackDirectory, "test path blocking directory creation");
             async Task WaitForExport()
             {
-                for (int i = 0; i < 600 && Field<Task<FeedbackBundleResult>?>(shell, "_feedbackTask") is not null; i++)
+                bool Working() => Field<Task<FeedbackBundleResult>?>(shell, "_feedbackTask") is not null ||
+                    Field<object?>(shell, "_feedbackAttachmentAction") is not null;
+                for (int i = 0; i < 600 && Working(); i++)
                     await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
-                Check(Field<Task<FeedbackBundleResult>?>(shell, "_feedbackTask") is null, "local ZIP worker finished");
+                Check(!Working(), "local ZIP worker finished");
             }
             try
             {

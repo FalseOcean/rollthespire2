@@ -5,8 +5,8 @@ namespace RolltheSpire2.Search.FamilyExecution;
 
 public static partial class FamilyExecutionCoordinator
 {
-    private static FamilyExecutionPlan PlanSimpleSingleplayer(PreparedSearch request,
-        IReadOnlyList<FilterBodyDescription> registered, bool gpuAvailable, bool allowFloat64Units)
+    internal static FamilyExecutionPlan PlanSimpleSingleplayer(PreparedSearch request,
+        IReadOnlyList<FilterBodyDescription> registered, NeowReplayPlan? replay, bool gpuAvailable, bool allowFloat64Units)
     {
         var model = request.Model;
         var preferences = FilterExecutionPreferences.From(request.RunOptions);
@@ -20,8 +20,8 @@ public static partial class FamilyExecutionCoordinator
             // Its local choice never prices the independent Search suffix.
             denseEntry = FamilyAuxiliaryEvidence.Read<FilterBodyDescription?>(nameof(FamilyExecutionCoordinator),
                 "DenseEntryUnit", () =>
-                    BonesCapsuleAllocation.TryCreateDefaultUnit(model, preferences, bodies, out var bones) ? bones :
-                    DirectCapsuleAllocation.TryCreateDefaultUnit(model, preferences, bodies, out var direct) ? direct : null,
+                    BonesCapsuleAllocation.TryCreateDefaultUnit(model, preferences, bodies, out var bones, replay) ? bones :
+                    DirectCapsuleAllocation.TryCreateDefaultUnit(model, preferences, bodies, out var direct, replay) ? direct : null,
                 null, request.SnapshotFingerprint);
         }
         // Reuse the existing whole numerical bodies. Their complete logical
@@ -30,8 +30,6 @@ public static partial class FamilyExecutionCoordinator
         if (denseEntry is null && gpuAvailable && bodies.Any(body => body.FamilyId == "N.Neow" && body.UsesGpu) &&
             bodies.Any(body => body.FamilyId is TransformationAggregateFamily.Id or RelicFamily.Id))
         {
-            var replay = FamilyAuxiliaryEvidence.Read<NeowReplayPlan?>(nameof(FamilyExecutionCoordinator),
-                "SimpleNeowReplayPreparation", () => NeowReplayPlan.Compile(model, false), null, request.SnapshotFingerprint);
             void AddUnit(string stage, Func<FilterBodyDescription?> create)
             {
                 if (FamilyAuxiliaryEvidence.Read<FilterBodyDescription?>(nameof(FamilyExecutionCoordinator), stage,
@@ -116,6 +114,7 @@ public static partial class FamilyExecutionCoordinator
                 enableSmallCandidateExact: !request.RunOptions.SkipExactValidation,
                 estimationStages: selected.Stages.Take(privatePrefixCount).ToArray(),
                 preparedSharedRoot: sharedPrefix, useQuotedEntry: useQuotedEntry,
+                longTransformSearch: request.ScanCount >= NeowTransformPrefix.MinimumSearch,
                 followingCoverage: order.Skip(privatePrefixCount).SelectMany(family => family.Coverage).ToArray());
             var wrapped = FamilyPlanner.InOrder([invocation]);
             selected = selected with

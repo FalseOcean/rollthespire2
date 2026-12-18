@@ -4,7 +4,9 @@ using Godot;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Bootstrap;
+using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Merchant;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Core.Relics;
 using RolltheSpire2.Infrastructure.ContentNames;
@@ -21,10 +23,11 @@ using RolltheSpire2.Ui.Theme;
 namespace RolltheSpire2.Ui.Pages.Search.Editors;
 
 /// <summary>
-/// Session-local authoring for shop visits, relics and colorless cards.
+/// Session-local authoring for shop visits, relics, colorless cards and potions.
 /// </summary>
 internal sealed partial class ShopSearchEditor : Control
 {
+    internal RolltheSpire2.Ui.Workspace.SearchWorkspace? HintPreferences { get; init; }
     private readonly SearchEditorLayout _presentation = new();
     private const int MinimumShopRange = 1, MaximumShopRange = 5, DefaultShopRange = 3;
     private readonly ModRuntimeSnapshot _runtime;
@@ -37,7 +40,7 @@ internal sealed partial class ShopSearchEditor : Control
     private SeatDraft _draft = new();
     private IUiTextProvider _text = JsonUiTextProvider.CreateUi13("zh");
     private IGameContentNameResolver _names = RuntimeGameContentNameResolver.Create("zh");
-    private bool _english;
+    private bool _wideText;
     private int _players = 1;
     private bool _guideExpanded;
 
@@ -51,16 +54,23 @@ internal sealed partial class ShopSearchEditor : Control
         public ModelKey?[] Slots { get; } = new ModelKey?[MaximumShopRange];
     }
 
-    private sealed class SeatDraft
+    private sealed class SeatDraft : Inputs
     {
         public string Context = string.Empty;
         public string Problem = string.Empty;
         public ShopColorlessSearchUiCatalog? Cards;
         public RelicSequenceSearchUiCatalog? Relics;
+        public Dictionary<ModelKey, EffectPotionRarity>? PotionCatalog;
+    }
+
+    private class Inputs
+    {
         public int OrdinaryShopCount = DefaultShopRange;
         public List<ModelKey> OrdinaryShelf { get; } = [];
         public List<MerchantRelicCondition> OtherShopWindows { get; } = [];
         public int OrdinaryTargetCount => OrdinaryShelf.Count + OtherShopWindows.Count;
+        public List<MerchantPotionCondition> SavedPotions { get; } = [];
+        public int PotionTargetCount => SavedPotions.Count;
         public RowDraft Relic { get; } = new();
         public RowDraft Uncommon { get; } = new();
         public RowDraft Rare { get; } = new();
@@ -75,18 +85,17 @@ internal sealed partial class ShopSearchEditor : Control
 
     public event Action? GuideRequested;
 
-    internal void StashPartySeat(int slot, List<Action> restore) =>
-        WorkbenchConditionReset.StashSeat(_partyDrafts, slot, restore);
+    internal void RegisterDrafts(WorkbenchDraftTable table) =>
+        table.Register(table.Party ? _partyDrafts : _drafts, draft => (Inputs)draft);
 
     public void Refresh(string language, IUiTextProvider text, ModelKey character, int ascension,
         int players, int seat, SerializableUnlockState? unlocks = null, bool render = true, EditorRefreshContext? sharedContext = null)
     {
         _text = text;
         _names = RuntimeGameContentNameResolver.Create(language);
-        _english = language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
+        _wideText = !UiLanguages.Compact(language);
         _players = players;
         var drafts = players > 1 ? _partyDrafts : _drafts;
-        foreach (int removedSeat in drafts.Keys.Where(index => index >= players).ToArray()) drafts.Remove(removedSeat);
         if (!drafts.TryGetValue(seat, out var draft)) drafts[seat] = draft = new SeatDraft();
         _draft = draft;
 
@@ -99,6 +108,7 @@ internal sealed partial class ShopSearchEditor : Control
             _draft.Context = context;
             _draft.Cards = null;
             _draft.Relics = null;
+            _draft.PotionCatalog = null;
             _draft.Problem = string.Empty;
             try
             {
@@ -111,6 +121,7 @@ internal sealed partial class ShopSearchEditor : Control
                         : UnlockState.FromSerializable(unlocks!);
                     if (sharedContext is not null)
                     {
+                        CapturePotions(NormalMerchantPotionProjector.Stock(sharedContext.Authority));
                         _draft.Cards = ShopColorlessSearchUiCatalog.FromAuthority(_runtime.Profile.ProfileId, sharedContext.Authority.EffectAuthority);
                         _draft.Relics = RelicSequenceSearchUiCatalog.FromAuthority(_runtime.Profile.ProfileId, sharedContext.Authority.WorldAuthority);
                     }
@@ -137,12 +148,17 @@ internal sealed partial class ShopSearchEditor : Control
         var captured = ReflectionNeowEffectSnapshotAdapter.Capture(_runtime.Profile, seed,
             CharacterIdentity.FromKey(character), ascension, players, seat, _runtime.Profile.ProfileId,
             _runtime.Detection.DisplayVersion, RolltheSpire2.Compatibility.RuntimeProfilePolicies.EffectCatalogRules(_runtime.Profile.ProfileId), unlocks);
+        CapturePotions(captured.EffectAuthority?.MerchantPotionStock ?? captured.EffectAuthority?.ObservedMerchantPotionStock);
         var world = ReflectionNeowEffectSnapshotAdapter.CaptureWorld(_runtime.Profile, seed,
             CharacterIdentity.FromKey(character), ascension, players, seat, noRunModifiers: true,
-            captured.EffectAuthority, gameVersion: _runtime.Detection.DisplayVersion);
+            captured.EffectAuthority, gameVersion: _runtime.Detection.DisplayVersion, explicitUnlockState: unlocks);
         _draft.Cards = ShopColorlessSearchUiCatalog.FromAuthority(_runtime.Profile.ProfileId, captured.EffectAuthority);
         _draft.Relics = RelicSequenceSearchUiCatalog.FromAuthority(_runtime.Profile.ProfileId, world);
     }
+
+    private void CapturePotions(IReadOnlyList<NeowEffectPotionSnapshot>? stock) =>
+        _draft.PotionCatalog = stock?.Where(p => p.Rarity is EffectPotionRarity.Common or EffectPotionRarity.Uncommon or EffectPotionRarity.Rare)
+            .DistinctBy(p => p.PotionKey).ToDictionary(p => p.PotionKey, p => p.Rarity);
 
     private void Render()
     {
@@ -155,9 +171,9 @@ internal sealed partial class ShopSearchEditor : Control
         _presentation.Finish();
     }
 
-    private VBoxContainer FamilyGuide(Control host, float width) => SearchEditorGuide.Build(
+    private VBoxContainer FamilyGuide(Control host, float width) => SearchEditorGuide.Build(_text, HintPreferences,
         host, _p, width, _text.Get("query.shop.guide.title"),
-        _text.Get(SupportsOrdinaryRelics ? "query.shop.guide.summary_113" : "query.shop.guide.summary"),
+        SupportsOrdinaryRelics ? "hint.search.shop_order" : "hint.search.shop",
         [_text.Get(SupportsOrdinaryRelics ? "query.shop.guide.usage_113" : "query.shop.guide.usage")], _guideExpanded,
         () => { _guideExpanded = !_guideExpanded; Render(); }, () => GuideRequested?.Invoke());
 
@@ -173,11 +189,17 @@ internal sealed partial class ShopSearchEditor : Control
         if (SupportsOrdinaryRelics || _draft.OrdinaryTargetCount > 0)
         {
             float start = rowTop;
-            rowTop = RenderOrdinaryRelics(content, rowTop, width);
+            rowTop = RenderOrdinaryShelf(content, rowTop, width);
             _presentation.Section(content, start, rowTop);
         }
         AddRow(RowKind.ColorlessUncommon, _draft.Uncommon);
         AddRow(RowKind.ColorlessRare, _draft.Rare);
+        if (_draft.SavedPotions.Count > 0)
+        {
+            float start = rowTop;
+            rowTop = RenderSavedPotions(content, start, width);
+            _presentation.Section(content, start, rowTop);
+        }
         content.CustomMinimumSize = new(width, rowTop);
 
         void AddRow(RowKind kind, RowDraft row)
@@ -197,10 +219,11 @@ internal sealed partial class ShopSearchEditor : Control
             _ => "query.shop.row.colorless_rare"
         };
         const float inset = 16, gap = 12;
-        Text(content, _text.Get(rowKey), inset, y + 4, 196, _english ? 18 : 20);
+        Text(content, _text.Get(rowKey), inset, y + 4, 196, _wideText ? 18 : 20);
         Text(content, _text.Get("query.shop.range"), 212, y + 4, 110, 17, true);
         var decrease = Button(content, "−", 326, y, 38,
             () => SetShopRange(row, row.ShopRange - 1), false, 36);
+        decrease.Name = "ShopDecrease" + kind;
         decrease.AccessibilityName = _text.Get("query.shop.range.decrease");
         decrease.Disabled = row.ShopRange <= MinimumShopRange;
         var range = Text(content, row.ShopRange.ToString(), 372, y + 4, 34, 20);
@@ -213,10 +236,10 @@ internal sealed partial class ShopSearchEditor : Control
         bool ordered = row.OrderMode == CombatRewardSequenceOrderMode.Ordered;
         var mode = ModeButton(content, (ordered ? "✓  " : "○  ") + _text.Get("query.shop.order.specific_shop"),
             476, y, 180, () => ToggleMode(row), ordered, 36);
+        mode.Name = "ShopOrder" + kind;
         mode.AddThemeFontSizeOverride("font_size", 16);
         mode.ToggleMode = true;
         mode.ButtonPressed = ordered;
-        SearchTooltip.Set(mode, _text.Get(ordered ? "query.shop.order.specific_hint" : "query.shop.order.any_hint"));
 
         float labelTop = y + 52;
         if (row.RangeProblem.Length > 0)
@@ -257,7 +280,7 @@ internal sealed partial class ShopSearchEditor : Control
     {
         if (!row.Slots[index].HasValue)
         {
-            var add = Button(parent, _english ? "+ Add target" : "+ 添加目标", x, y, WorkspaceResultTile.TileWidth,
+            var add = Button(parent, _text.Get("editor.add_target"), x, y, WorkspaceResultTile.TileWidth,
                 () => OpenPicker(kind, row, index), false, WorkspaceResultTile.CompactHeight);
             add.AddThemeFontSizeOverride("font_size", 15);
             add.AccessibilityName = _text.Get("picker.any_choose_result");
@@ -307,6 +330,7 @@ internal sealed partial class ShopSearchEditor : Control
 
     private void ToggleMode(RowDraft row)
     {
+        row.RangeProblem = string.Empty;
         row.OrderMode = row.OrderMode == CombatRewardSequenceOrderMode.Ordered
             ? CombatRewardSequenceOrderMode.Unordered
             : CombatRewardSequenceOrderMode.Ordered;
@@ -317,12 +341,23 @@ internal sealed partial class ShopSearchEditor : Control
     {
         int next = Math.Clamp(value, MinimumShopRange, MaximumShopRange);
         if (next == row.ShopRange) return;
-        int required = Array.FindLastIndex(row.Slots, key => key.HasValue) + 1;
+        int last = Array.FindLastIndex(row.Slots, key => key.HasValue) + 1;
+        bool unordered = row.OrderMode == CombatRewardSequenceOrderMode.Unordered;
+        int required = unordered ? row.Slots.Count(key => key.HasValue) : last;
         if (next < required)
         {
             row.RangeProblem = _text.Format("query.shop.range.targets_preserved", required);
             Render();
             return;
+        }
+        // A sparse legacy row can have one target at shop three. Only an
+        // explicit shrink may relocate targets, never a display or order toggle.
+        if (unordered && next < last)
+        {
+            int write = 0;
+            foreach (var key in row.Slots)
+                if (key.HasValue) row.Slots[write++] = key;
+            Array.Clear(row.Slots, write, row.Slots.Length - write);
         }
         row.ShopRange = next;
         row.RangeProblem = string.Empty;
@@ -348,14 +383,14 @@ internal sealed partial class ShopSearchEditor : Control
     private Button ModeButton(Control parent, string title, float x, float y, float width, Action action, bool active, float height = 40)
     {
         var button = Button(parent, title, x, y, width, action, false, height);
-        _p.SetModeActive(button, active);
+        _p.SetModeActive(button, active, inset: true);
         return button;
     }
 
     private Button Button(Control parent, string title, float x, float y, float width, Action action,
         bool selected, float height = 40)
     {
-        var button = _p.CompactButton(title, height, height < 32 ? 16 : 18, selected);
+        var button = _p.CompactButton(title, height, height < 32 ? 16 : 18, selected, inset: title.Length != 0);
         button.Position = new(x, y);
         button.CustomMinimumSize = new(0, height);
         button.Size = new(width, height);

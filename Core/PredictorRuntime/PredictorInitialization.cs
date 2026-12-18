@@ -13,7 +13,10 @@ namespace RolltheSpire2.Core.PredictorRuntime;
 internal sealed record PredictorActState(int Act, ModelKey Key, ModelKey Ancient,
     ImmutableArray<ModelKey> Bosses, ImmutableArray<ModelKey> NormalEncounters,
     ImmutableArray<ModelKey> EliteEncounters, ImmutableArray<ModelKey> RawEvents,
-    int NormalCursor = 0, int EliteCursor = 0, int EventCursor = 0, int BossCursor = 0);
+    int NormalCursor = 0, int EliteCursor = 0, int EventCursor = 0, int BossCursor = 0)
+{
+    internal bool MapRuleUnavailable { get; init; }
+}
 
 internal static class PredictorInitialization
 {

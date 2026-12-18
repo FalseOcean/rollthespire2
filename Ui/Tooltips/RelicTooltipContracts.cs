@@ -7,7 +7,10 @@ internal sealed record RelicTooltipSnapshot(
     string Title,
     string Description,
     bool HasOfficialDescription,
-    string EvidenceCode);
+    string EvidenceCode)
+{
+    internal ItemIcon[] Icons { get; init; } = [];
+}
 
 internal interface IRelicTooltipResolver
 {

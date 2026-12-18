@@ -12,23 +12,33 @@ internal sealed partial class InRunMapNodeDetails
         return GetGlobalTransform().AffineInverse() * _viewportGlobal.Intersection(visible);
     }
 
-    private Vector2? _hoverOffset;
     private bool _cardsBelow, _informationAbove;
     private const float SideChangeGain = 48;
+    private const float MinimumBranchChoiceWidth = 120;
+    private const float MainPanelHorizontalChrome = 40;
 
-    private Vector2 StableMainOrigin(Rect2 viewport, Rect2 anchor, float width, float height)
+    private (float X, float Width) PlaceMainHorizontally(Rect2 viewport, Rect2 anchor, float naturalWidth)
     {
-        float left = anchor.Position.X - viewport.Position.X - Margin - Gap;
-        float right = viewport.End.X - Margin - anchor.End.X - Gap;
+        float horizontalMargin = Math.Min(Margin, Math.Max(0, (viewport.Size.X - 1) * .5f));
+        float left = anchor.Position.X - viewport.Position.X - horizontalMargin - Gap;
+        float right = viewport.End.X - horizontalMargin - anchor.End.X - Gap;
+        float desired = Math.Min(naturalWidth, Math.Max(1, viewport.Size.X - horizontalMargin * 2));
+        float usable = Math.Min(desired, MinimumBranchChoiceWidth + MainPanelHorizontalChrome);
         _hoverLeft ??= left > right;
-        _hoverOffset ??= new Vector2(_hoverLeft == true ? -Gap - width : anchor.Size.X + Gap, 0);
-        // Keep the source-relative horizontal side. At vertical screen edges,
-        // slide continuously into the visible reading area rather than change
-        // anchors or keep the title/actions below the screen.
-        var origin = anchor.Position + _hoverOffset.Value;
-        origin.Y = Math.Clamp(origin.Y, viewport.Position.Y + Margin,
-            Math.Max(viewport.Position.Y + Margin, viewport.End.Y - Margin - height));
-        return origin;
+        bool onLeft = _hoverLeft.Value;
+        float available = onLeft ? left : right, other = onLeft ? right : left;
+        if (available < usable && other >= usable)
+        {
+            _hoverLeft = onLeft = !onLeft;
+            available = other;
+        }
+        // Keep the edge facing the node at the same offset as the width changes.
+        // The scroll containers own content that cannot fit on this side.
+        float width = Math.Min(desired, Math.Max(available, usable));
+        float origin = onLeft ? anchor.Position.X - Gap - width : anchor.End.X + Gap;
+        float minimumX = viewport.Position.X + horizontalMargin;
+        float maximumX = Math.Max(minimumX, viewport.End.X - horizontalMargin - width);
+        return (Math.Clamp(origin, minimumX, maximumX), width);
     }
 
     private static bool KeepOrChangeSide(bool current, float required, float first, float second)

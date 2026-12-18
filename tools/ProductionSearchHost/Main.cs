@@ -159,9 +159,14 @@ public partial class Main : Node
             if (cancelAfterMs < 0) throw new ArgumentException("Invalid cancellation delay");
             if (warmup < 0 || repeat < 1) throw new ArgumentException("Invalid repeat/warmup");
             if (!args.Contains("--cpu-only") && RenderingServer.GetRenderingDevice() is not null)
-            using (var device = RenderingServer.CreateLocalRenderingDevice()
-                ?? throw new InvalidOperationException("GPU device unavailable: use a rendering-enabled Godot host, not --headless."))
-                Console.WriteLine($"standaloneProduction=true;gpu={device.GetDeviceName()};provenance={context.Provenance};gameProcessRequired=false");
+            {
+                using var device = RenderingServer.CreateLocalRenderingDevice()
+                    ?? throw new InvalidOperationException("GPU device unavailable: use a rendering-enabled Godot host, not --headless.");
+                // The standalone identity probe owns this native device independently
+                // of the search. Dispose alone releases only its managed wrapper.
+                try { Console.WriteLine($"standaloneProduction=true;gpu={device.GetDeviceName()};provenance={context.Provenance};gameProcessRequired=false"); }
+                finally { device.Free(); }
+            }
             ProductionSearchReplay.Write(System.IO.Path.Combine(output, "context.json"), context);
             ProductionSearchReplay.Write(System.IO.Path.Combine(output, "workload.json"), workload);
             if (args.Contains("--combat-recall-search-checks"))
@@ -312,6 +317,15 @@ public partial class Main : Node
                 var observationWatch = System.Diagnostics.Stopwatch.StartNew();
                 double? firstCandidateMs = null, cancellationRequestedMs = null;
                 var completedScanSamples = new List<object> { new { scanned = 0L, elapsedMs = 0d, afterCompletion = false } };
+                // Rejections can be counted before earlier ordinals finish Exact.
+                // Keep that progress series and observe the contiguous cursor independently.
+                var profile = RolltheSpire2.Compatibility.RuntimeProfileRegistry.Select(result.Plan.Model.Detection);
+                if (!VisibleSeedCandidateCodec.TryParseOrdinal(profile, result.Plan.CanonicalStartSeed,
+                        out ulong scanStart, out _, out _))
+                    throw new InvalidDataException("Host.InvalidCanonicalStartSeed");
+                var safeCursorSamples = new List<object>
+                    { new { scanned = 0L, nextOrdinal = scanStart, elapsedMs = 0d, afterCompletion = false } };
+                ulong lastCursor = scanStart;
                 long lastSampledScanned = 0;
                 double nextScanObservationMs = 0;
                 bool logProgress = args.Contains("--progress-log");
@@ -371,7 +385,7 @@ public partial class Main : Node
                         cancellationCompletionMs = cancellationRequestedMs.HasValue ? observationWatch.Elapsed.TotalMilliseconds - cancellationRequestedMs.Value : (double?)null,
                         managedAllocatedBytes = GC.GetTotalAllocatedBytes(precise: false) - allocatedBefore,
                         processPeakWorkingSetBytes = System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64,
-                        completedScanSamples, scanObservationCadenceMs = 25,
+                        completedScanSamples, safeCursorSamples, scanObservationCadenceMs = 25,
                         boundary = "SessionConstructionToDrain;ProcessPeakIncludesEarlierHostWork;AllocationIncludesAllManagedThreads" }
                 }, ProductionSearchReplay.JsonOptions));
                 Console.WriteLine($"standaloneCompleted={label};state={progress.State};scanned={progress.ScannedCount};matches={progress.MatchCount};cps={progress.SeedsPerSecond}");
@@ -382,6 +396,12 @@ public partial class Main : Node
                 _session = null;
                 void ObserveCompletedScan(bool afterCompletion)
                 {
+                    if (session.TryGetSafeNextOrdinal(out ulong cursor) && cursor > lastCursor)
+                    {
+                        safeCursorSamples.Add(new { scanned = checked((long)(cursor - scanStart)), nextOrdinal = cursor,
+                            elapsedMs = observationWatch.Elapsed.TotalMilliseconds, afterCompletion });
+                        lastCursor = cursor;
+                    }
                     long scanned = session.GetProgress().ScannedCount;
                     if (scanned <= lastSampledScanned) return;
                     completedScanSamples.Add(new { scanned, elapsedMs = observationWatch.Elapsed.TotalMilliseconds, afterCompletion });

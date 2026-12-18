@@ -5,6 +5,13 @@ using RolltheSpire2.Core.Identity;
 
 namespace RolltheSpire2.Core.Effects.Snapshots;
 
+public enum PotionGenerationGap
+{
+    None,
+    Options,
+    Generator
+}
+
 public enum EffectCardRarity
 {
     Basic,
@@ -216,13 +223,23 @@ public sealed record NeowEffectAuthoritySnapshot(
     public IReadOnlyList<CharacterCardPoolSnapshot>? EffectiveKaleidoscopePools =>
         KaleidoscopePoolIssue is null ? KaleidoscopePools ?? OtherCharacterPools : null;
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool HasExactKaleidoscopePools => HasExactOtherCharacterPools && KaleidoscopePoolIssue is null;
+    public bool HasExactKaleidoscopePools => !RewardCardOptionsUnobserved && HasExactOtherCharacterPools && KaleidoscopePoolIssue is null;
 
     public bool ColorlessRewardIdentityPoolExact { get; init; }
     public bool OtherCharacterIdentityPoolsExact { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<ModelKey>? ColorfulCandidateColors { get; init; }
     public Core.Events.EventResultCatalogParts EventCatalogParts { get; init; }
+    // The reward factory may alter the candidates after the character pool
+    // was read. Other consumers of the same raw cards (e.g. Scroll Boxes)
+    // do not go through this step.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RewardCardOptionsUnobserved { get; init; }
+    // A registered potion can be missing from PotionFactory.GetPotionOptions.
+    // Even a best-effort interpretation of the catalog cannot resolve that difference.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public PotionGenerationGap PotionGap { get; init; }
+    internal bool PotionOptionsUnobserved => PotionGap != PotionGenerationGap.None;
     // Present only when the non-potion inventory stages have their audited shape.
     // PotionFactory concatenates both pools in order, retaining repeated entries.
     public IReadOnlyList<NeowEffectPotionSnapshot>? MerchantPotionStock { get; init; }
@@ -260,11 +277,13 @@ public sealed record NeowEffectAuthoritySnapshot(
     public bool HasExactCharacterRewardIdentityPool =>
         HasCapturedIdentityFoundation && CharacterRewardIdentityPoolExact && CharacterRewardPool is not null;
 
-    public bool HasExactCharacterRewardPool =>
+    public bool HasExactCharacterRewardPool => !RewardCardOptionsUnobserved && HasCharacterPoolForBundles;
+
+    internal bool HasCharacterPoolForBundles =>
         HasExactFoundation && (CharacterRewardPoolExact && CharacterRewardHooksNoOpExact || UsesBestEffortModel) && CharacterRewardPool is not null;
 
     public bool HasExactColorlessRewardPool =>
-        HasExactFoundation && (ColorlessRewardPoolExact && ColorlessRewardHooksNoOpExact || UsesBestEffortModel) && ColorlessRewardPool is not null;
+        !RewardCardOptionsUnobserved && HasExactFoundation && (ColorlessRewardPoolExact && ColorlessRewardHooksNoOpExact || UsesBestEffortModel) && ColorlessRewardPool is not null;
 
     public bool HasExactOtherCharacterPools =>
         HasExactFoundation && (OtherCharacterPoolsExact && OtherCharacterRewardHooksNoOpExact || UsesBestEffortModel) && OtherCharacterPools is not null;
@@ -272,7 +291,7 @@ public sealed record NeowEffectAuthoritySnapshot(
     public bool HasExactCardPools =>
         HasExactCharacterRewardPool && HasExactColorlessRewardPool && HasExactOtherCharacterPools;
     public bool HasExactTransformPool => HasExactFoundation && (TransformPoolsExact || UsesBestEffortModel) && TransformPool is not null;
-    public bool HasExactPotions => HasExactFoundation && (PotionPoolExact || UsesBestEffortModel) && PotionPool is not null;
+    public bool HasExactPotions => !PotionOptionsUnobserved && HasExactFoundation && (PotionPoolExact || UsesBestEffortModel) && PotionPool is not null;
     // Relic identity/order can remain exact with opaque Mod relic behavior: unknown
     // nested hooks stay route-local and are not promoted to exact semantics.
     public bool HasExactRelicBag => HasCapturedIdentityFoundation && RelicBagExact && OrderedRelicBag is not null;

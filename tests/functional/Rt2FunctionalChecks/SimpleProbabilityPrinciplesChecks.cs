@@ -208,6 +208,23 @@ internal static class SimpleProbabilityPrinciplesChecks
         Near(CombatRewardProbabilityEstimator.Estimate(Input(White(1, cards.Skip(1).ToArray()) with {
             CombatCardRewards = new(2, CombatRewardSequenceOrderMode.Ordered, [null, cards[0]]) }, cardContext)).Probability, .1875,
             "collection window does not constrain later target battles");
+        SearchQuery AnyOffered(int horizon, params ModelKey[] members) => SearchQuery.Empty with {
+            CombatCardExclusion = new(horizon, members) { Mode = CombatCardCollectionMode.AnyOffered } };
+        Near(CombatRewardProbabilityEstimator.Estimate(Input(AnyOffered(1, cards[0]), cardContext)).Probability, .75,
+            "one member among four appears in three distinct options three quarters of the time");
+        Near(CombatRewardProbabilityEstimator.Estimate(Input(AnyOffered(2, cards[0]), cardContext)).Probability, .9375,
+            "one appearance over both battles suffices");
+        Near(CombatRewardProbabilityEstimator.Estimate(Input(AnyOffered(6, cards), cardContext)).Probability, 1,
+            "full-pool collection is guaranteed to appear");
+        Near(CombatRewardProbabilityEstimator.Estimate(Input(AnyOffered(1, cards[0]) with {
+            CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [cards[0]]) }, cardContext)).Probability, .75,
+            "one offer can satisfy both the collection and an ordered target");
+        Near(CombatRewardProbabilityEstimator.Estimate(Input(AnyOffered(1, cards[0]) with {
+            CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [cards[1]]) }, cardContext)).Probability, .5,
+            "different targets share the same three offers, without independent multiplication");
+        Near(CombatRewardProbabilityEstimator.Estimate(Input(AnyOffered(1, cards[0]) with {
+            CombatCardRewards = new(2, CombatRewardSequenceOrderMode.Ordered, [null, cards[0]]) }, cardContext)).Probability, .5625,
+            "a second-battle fixed target cannot satisfy a one-battle collection");
         Near(CombatRewardProbabilityEstimator.EstimateOptimizedConditions(Input(Ban(1, cards[0]), cardContext)).Probability, 1,
             "exclusion-only request has no optimized C condition");
         var unknownCards = cardContext with { Authority = cardContext.Authority.WithEffectAuthority(effects with { CharacterRewardPool = null }) };
@@ -218,11 +235,17 @@ internal static class SimpleProbabilityPrinciplesChecks
             var missingIdentity = cardContext with { Authority = cardContext.Authority.WithAvailableCardIdentities(identities) };
             Check(CombatRewardProbabilityEstimator.Estimate(Input(Ban(1, cards[0]), missingIdentity)).Probability is null,
                 "null, empty or incomplete registered identity authority retains Exact's Unknown boundary");
+            Check(CombatRewardProbabilityEstimator.Estimate(Input(AnyOffered(2, cards[0], cards[1]), missingIdentity)).Probability is null,
+                "a partially missing saved collection cannot be priced as a smaller set");
         }
         ModelKey ineligible = new("CARD", "SIMPLE_PROBABILITY_REGISTERED_OUTSIDE_POOL");
         var registeredOutsidePool = cardContext with { Authority = cardContext.Authority.WithAvailableCardIdentities([..cards, ineligible]) };
         Near(CombatRewardProbabilityEstimator.Estimate(Input(Ban(1, ineligible), registeredOutsidePool)).Probability, 1,
             "known registered identity absent from the captured reward pool has known absence probability");
+        Near(CombatRewardProbabilityEstimator.Estimate(Input(AnyOffered(6, ineligible), registeredOutsidePool)).Probability, 0,
+            "a registered outside-pool card never appears in the modeled offers");
+        Near(CombatRewardProbabilityEstimator.Estimate(Input(AnyOffered(1, cards[0], ineligible), registeredOutsidePool)).Probability, .75,
+            "an outside-pool identity leaves a member's offer probability intact");
 
         var aggregate = new TransformationAggregateCondition(TransformationOpening.LeafyPoultice,
             TransformationPickupOrder.Any, false, false, false, TransformationAggregatePredicate.RareCountAtLeast, 1, []);

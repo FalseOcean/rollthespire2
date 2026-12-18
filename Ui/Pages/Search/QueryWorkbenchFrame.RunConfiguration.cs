@@ -4,6 +4,7 @@ using MegaCrit.Sts2.Core.Models.Modifiers;
 using MegaCrit.Sts2.Core.Runs;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Shell;
+using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Ui.Pages.Search;
 
@@ -19,8 +20,20 @@ internal sealed partial class QueryWorkbenchFrame
     private void RefreshRunConfiguration()
     {
         var current = ActiveCustomRun;
+        bool dread = DreadSearchRules.IsDread(current);
+        if (GetNodeOrNull<OptionButton>("SearchAscension") is { } ascension)
+        {
+            // An imported draft keeps its recorded level until the player
+            // explicitly resolves a mismatch. New Dread games start at A10.
+            int level = _multiplayer ? _partyAscension : _soloAscension;
+            ascension.Select(ascension.GetItemIndex(level));
+            ascension.Disabled = _runBlocked.ContainsKey(ascension) || dread && level == DreadSearchRules.Ascension;
+            for (int index = 0; index < ascension.ItemCount; index++)
+                ascension.SetItemDisabled(index, dread && ascension.GetItemId(index) != DreadSearchRules.Ascension);
+        }
         if (_runConfigurationStatus is not null && GodotObject.IsInstanceValid(_runConfigurationStatus))
             _runConfigurationStatus.Text = _followLobby && _lobbyReadIssue is not null ? _text.Get("query.context.manual_inputs") :
+                dread ? _text.Get("query.context.base_mode.Dread") :
                 current is { ChangesRules: true } ? _text.Format("query.context.custom_active", current.Modifiers.Length) : "";
         int scroll = 0;
         if (_runConfigurationPanel is not null && GodotObject.IsInstanceValid(_runConfigurationPanel))
@@ -93,6 +106,15 @@ internal sealed partial class QueryWorkbenchFrame
         if (mode.Selected == -1) mode.Text = _text.Get("query.context.base_mode.Blitz");
         mode.ItemSelected += index => ChangeSearchConfiguration(current with { BaseMode = modes[(int)index] });
         body.AddChild(mode);
+        if (dread)
+        {
+            var progress = DreadSearchText.Progress(_text, _multiplayer ? _partyUnlockSources.Take(_playerCount).ToArray()
+                : SoloFullUnlocks && _soloLobbyUnlocks == null ? ["AssumedFullyUnlocked"] : []);
+            var scope = _p.Label(_text.Get("query.dread.scope") + progress, 14, secondary: true);
+            scope.Name = "DreadSearchScope";
+            scope.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            body.AddChild(scope);
+        }
 
         var modifierList = new ScrollContainer
         {
@@ -133,6 +155,11 @@ internal sealed partial class QueryWorkbenchFrame
     private void ChangeSearchConfiguration(CustomRunSearchConfig? config)
     {
         if (!CompatibleSearch || _persistence.Runtime.Receiving) return;
+        if (DreadSearchRules.IsDread(config) && !DreadSearchRules.IsDread(ActiveCustomRun))
+        {
+            if (_multiplayer) _partyAscension = DreadSearchRules.Ascension;
+            else _soloAscension = DreadSearchRules.Ascension;
+        }
         MarkSearchContextManual();
         StoreCustomRun(config, _multiplayer);
         RefreshRunConfiguration();

@@ -22,26 +22,45 @@ internal sealed partial class BoundedActMap
     private readonly byte[] _children = new byte[Slots * 7];
     private readonly UInt128[] _parents = new UInt128[Slots];
     private readonly int[] _grid = new int[Slots], _candidates = new int[Slots];
-    private readonly byte[] _queue = new byte[64];
-    private readonly int[] _targets = new int[9], _endpointRank = new int[Slots * Slots];
+    private readonly int[] _targets = new int[9];
     // Most per-start discoveries are small; retain grown storage across roots,
     // while keeping the same explicit upper memory bounds as the eager replay.
-    private Group[] _groups = new Group[256];
-    private Member[] _members = new Member[512];
-    private int[] _duplicates = new int[256];
-    private readonly Dictionary<GroupKey, int> _groupIndex = new(256);
-    private readonly IComparer<int> _groupComparer;
-    private readonly int[] _discoveryStartOrder;
+    private Group[] _groups = new Group[16];
+    private UInt128[] _members = new UInt128[32];
+    private static readonly int[] EndpointRank = new int[Slots];
+    private static readonly int[] DiscoveryStartOrder;
     private readonly ulong[] _suffix = new ulong[Slots], _prefix = new ulong[Slots];
     private UInt128 _active, _modifiable;
     private BoundedMapRng _rng;
     private CancellationToken _token;
-    private int _groupCount, _memberCount, _duplicateCount, _queueHead, _queueCount;
-    private bool _complete;
+    private int _groupCount, _memberCount;
+    private enum Checkpoint { None, Assignment, Final, Placed }
+    private Checkpoint _checkpoint;
+    private bool Complete => _checkpoint is Checkpoint.Final or Checkpoint.Placed;
 
-    private readonly record struct GroupKey(int Endpoint, UInt128 Word);
-    private struct Group { internal GroupKey Key; internal int First, Last, Count; }
-    private struct Member { internal UInt128 Sequence, Interior; internal int Next; }
+    private readonly record struct Group(int Endpoint, UInt128 Word, int First, int Count) : IComparable<Group>
+    {
+        public int CompareTo(Group other)
+        {
+            int order = Endpoint.CompareTo(other.Endpoint);
+            return order != 0 ? order : Word.CompareTo(other.Word);
+        }
+    }
+
+    // Neither raw coordinates nor ordering depends on the seed, map length or worker.
+    static BoundedActMap()
+    {
+        // Source keys compare the start first, then the end, then the room word.
+        // Each coordinate includes its delimiter, so even rows 1, 10 and 11
+        // are prefix-free. Only Start uses the special row-zero notation, and
+        // it is never an endpoint. All groups compared below share one start.
+        DiscoveryStartOrder = Enumerable.Range(0, Slots)
+            .Where(slot => slot >= 7 || slot == Start)
+            .OrderBy(slot => slot == Start ? "0-" : $"{slot % 7},{slot / 7}-", StringComparer.Ordinal)
+            .ToArray();
+        for (int i = 0; i < DiscoveryStartOrder.Length; i++)
+            EndpointRank[DiscoveryStartOrder[i]] = i;
+    }
 
     internal BoundedActMap(ActContext context)
     {
@@ -53,24 +72,6 @@ internal sealed partial class BoundedActMap
         _height = Beta111StandardMapGenerator.GetNumberOfRooms(context.Act, context.IsMultiplayer);
         _boss = (_height + 1) * 7 + 3;
         _streamOffset = Beta111Profile.Instance.DeriveNamedStreamSeed(0, $"act_{index + 1}_map");
-        // Source group key = endpoint prefix then CSV of single-digit PointTypes.
-        // Prefix strings are constructed/sorted once, never during a root replay.
-        var endpoints = new List<(string Key, int Index)>();
-        for (int a = 0; a < Slots; a++)
-        for (int b = 0; b < Slots; b++)
-            if (b / 7 >= a / 7 + 2)
-                endpoints.Add((a / 7 == 0 ? $"0-{b % 7},{b / 7}-" : $"{a % 7},{a / 7}-{b % 7},{b / 7}-", a * Slots + b));
-        endpoints.Sort((a, b) => StringComparer.Ordinal.Compare(a.Key, b.Key));
-        for (int i = 0; i < endpoints.Count; i++) _endpointRank[endpoints[i].Index] = i;
-        // Source keys for one start are contiguous (their start prefixes are
-        // prefix-free). Row zero has only the real Start, not seven identities.
-        _discoveryStartOrder = endpoints.Select(e => e.Index / Slots)
-            .Where(s => s >= 7 || s == Start).Distinct().ToArray();
-        _groupComparer = Comparer<int>.Create((a, b) =>
-        {
-            int c = _groups[a].Key.Endpoint.CompareTo(_groups[b].Key.Endpoint);
-            return c != 0 ? c : _groups[a].Key.Word.CompareTo(_groups[b].Key.Word);
-        });
     }
 
     public int RngCalls => _rng.Calls;
@@ -90,17 +91,15 @@ internal sealed partial class BoundedActMap
     public int BreakAttempts { get; private set; }
     public int SuccessfulBreaks { get; private set; }
     public int BrokenEdges { get; private set; }
+    // Per-worker payload. The two immutable ordering tables are shared.
     public long FixedArrayPayloadBytes => 3L * Slots + Slots * 7L + Slots * 16L + 2L * Slots * sizeof(int)
-        + 64 + 9L * sizeof(int) + Slots * Slots * sizeof(int)
+        + 9L * sizeof(int)
         + _groups.Length * (long)System.Runtime.CompilerServices.Unsafe.SizeOf<Group>()
-        + _members.Length * (long)System.Runtime.CompilerServices.Unsafe.SizeOf<Member>()
-        + _duplicates.Length * sizeof(int) + 2L * Slots * sizeof(ulong)
-        + Slots * sizeof(ulong) + _discoveryStartOrder.Length * sizeof(int)
-        + 16L * ((_endpointPairs?.Length ?? 0) + (_endpointStarts?.Length ?? 0) + (_endpointReach?.Length ?? 0));
+        + _members.Length * 16L + 3L * Slots * sizeof(ulong) + (_programScratch.Length + _assignmentPropertyScratch.Length) * sizeof(uint);
 
     internal void ReplayRoot(ulong rootHash, CancellationToken cancellationToken = default, bool measureWork = false)
     {
-        _complete = false;
+        _checkpoint = Checkpoint.None;
         _token = cancellationToken; _token.ThrowIfCancellationRequested();
         _rng = new BoundedMapRng(unchecked(rootHash + _streamOffset));
         Array.Clear(_type); Array.Clear(_degree); Array.Clear(_parents); Array.Fill(_grid, -1);
@@ -121,7 +120,6 @@ internal sealed partial class BoundedActMap
         for (int pass = 0; pass < 3; pass++)
         {
             long stamp = measureWork ? Stopwatch.GetTimestamp() : 0;
-            BuildEndpointCertificate();
             int mutations = 0;
             while (DiscoverAndPrune(measureWork))
             {
@@ -131,7 +129,7 @@ internal sealed partial class BoundedActMap
             bool repaired = Repair(2) | Repair(6) | Repair(4) | Repair(1);
             if (!repaired) break;
         }
-        PostProcess(); _token.ThrowIfCancellationRequested(); _complete = true;
+        _token.ThrowIfCancellationRequested(); _checkpoint = Checkpoint.Final;
 
     }
 
@@ -187,19 +185,16 @@ internal sealed partial class BoundedActMap
     }
     private int NextColumn(int node)
     {
-        Span<int> direction = stackalloc int[3] { -1, 0, 1 };
-        _rng.Shuffle(direction, _context.UsesChildShuffle);
-        int col = node % 7, row = node / 7;
-        foreach (int delta in direction)
-        {
-            int target = Math.Clamp(col + delta, 0, 6), actual = target - col;
-            int other = Cell(target, row); bool bad = false;
-            if (actual != 0 && other >= 0)
-                for (int i = 0; i < _degree[other]; i++)
-                    if (_children[other * 7 + i] % 7 - target == -actual) { bad = true; break; }
-            if (!bad) return target;
-        }
-        throw new InvalidOperationException("Cannot find next node");
+        var (first, second) = _rng.Directions(_context.UsesChildShuffle);
+        int col = node % 7;
+        // A diagonal is blocked precisely by the opposite edge into the
+        // next room in our column. The vertical move is always legal, even
+        // when an outward edge is clamped to it. Thus at most two checks.
+        UInt128 incoming = _parents[node + 7];
+        if ((uint)(col + first) >= 7 || first == 0) return col;
+        if ((incoming & Bit(node + first)) == 0) return col + first;
+        if ((uint)(col + second) >= 7 || second == 0) return col;
+        return (incoming & Bit(node + second)) == 0 ? col + second : col;
     }
     private void Assignment(bool stopAfterFirstRound = false)
     {
@@ -207,43 +202,41 @@ internal sealed partial class BoundedActMap
         {
             Fix(col, _height, 4); Fix(col, _height - 6, _context.ReplaceTreasureWithElites ? 6 : 3); Fix(col, 1, 5);
         }
-        _queueHead = _queueCount = 0;
-        ReadOnlySpan<int> assignmentOrder = [4, 2, 6, 1];
-        foreach (int type in assignmentOrder)
-            for (int i = 0; i < _targets[type]; i++) Enqueue((byte)type);
-        int rounds = 0;
-        for (int pass = 0; pass < 3 && _queueCount > 0; pass++)
+        // Each room type occupies one contiguous run. On a given node
+        // validity is identical for every copy, so a rejected run can be
+        // skipped as a whole. Legacy rotates rejected runs to the tail.
+        // Modern keeps the original priorities after every successful pick.
+        ReadOnlySpan<int> order = [4, 2, 6, 1];
+        Span<int> remaining = stackalloc int[4];
+        int first = 0, total = 0;
+        for (int i = 0; i < order.Length; i++)
         {
-            int count = Candidates(0, false); ShuffleCandidates(count);
-            for (int i = 0; i < count && _queueCount > 0; i++)
+            remaining[i] = _targets[order[i]];
+            total += remaining[i];
+        }
+        for (int pass = 0; pass < 3 && total > 0; pass++)
+        {
+            int count = Candidates(0, false);
+            ShuffleCandidates(count);
+            for (int i = 0; i < count && total > 0; i++)
             {
-                int node = _candidates[i], attempts = _queueCount;
-                if (_context.UsesChildShuffle)
+                int node = _candidates[i];
+                for (int j = 0; j < order.Length; j++)
                 {
-                    for (int j = 0; j < attempts; j++)
-                    {
-                        byte type = _queue[j];
-                        if (!Valid(node, type)) continue;
-                        _type[node] = type;
-                        _queue.AsSpan(j + 1, --_queueCount - j).CopyTo(_queue.AsSpan(j));
-                        break;
-                    }
-                    continue;
-                }
-                for (int j = 0; j < attempts; j++)
-                {
-                    byte type = _queue[_queueHead]; _queueHead = (_queueHead + 1) & 63; _queueCount--;
-                    if (Valid(node, type)) { _type[node] = type; break; }
-                    Enqueue(type);
+                    int run = (first + j) & 3;
+                    if (remaining[run] == 0 || !Valid(node, order[run])) continue;
+                    _type[node] = (byte)order[run];
+                    remaining[run]--;
+                    total--;
+                    if (!_context.UsesChildShuffle) first = run;
+                    break;
                 }
             }
-            rounds = pass + 1;
             if (stopAfterFirstRound) return;
         }
         for (int node = 7; node < _boss; node++) if (Active(node) && _type[node] == 0) _type[node] = 5;
         _type[Start] = 8; _type[_boss] = 7;
     }
-    private void Enqueue(byte type) { _queue[(_queueHead + _queueCount) & 63] = type; _queueCount++; }
     private void Fix(int col, int row, int type)
     {
         int n = Cell(col, row); if (n < 0) return;
@@ -319,17 +312,15 @@ internal sealed partial class BoundedActMap
         // preserving its DFS member order, then visit them in source key order.
         // On mutation, later starts were never needed by the eager Prune loop.
         // A failed Prune can consume RNG; do not skip it or reorder its groups.
-        foreach (int start in _discoveryStartOrder)
+        foreach (int start in DiscoveryStartOrder)
         {
-            if (!Active(start) || (_degree[start] <= 1 && start != Start)) continue;
+            if (_degree[start] < 2 || !Active(start)) continue;
             _token.ThrowIfCancellationRequested();
-            _groupIndex.Clear(); _groupCount = _memberCount = _duplicateCount = 0;
-            UInt128 ends = _endpointStarts![start];
-            if (ends != 0)
-                DiscoverSuffixEndpointReach(start, start, 1, (UInt128)(uint)start, _type[start], 0, measure, ends);
-            if (measure) { RetainedSegments += _memberCount; GroupVisits += _groupCount; }
+            _groupCount = _memberCount = 0;
+            DiscoverEndpoints(start, (start / 7 + 1) * 7, 1u << (start % 7), 0, _type[start], measure);
+            if (_groupCount == 0) continue;
             PeakGroups = Math.Max(PeakGroups, _groupCount); PeakMembers = Math.Max(PeakMembers, _memberCount);
-            Array.Sort(_duplicates, 0, _duplicateCount, _groupComparer);
+            if (_groupCount > 1) Array.Sort(_groups, 0, _groupCount);
             if (Prune()) return true;
         }
         return false;
@@ -347,12 +338,12 @@ internal sealed partial class BoundedActMap
     }
     private bool Prune()
     {
-        Span<UInt128> matches = stackalloc UInt128[7];
-        for (int i = 0; i < _duplicateCount; i++)
+        for (int i = 0; i < _groupCount; i++)
         {
-            var g = _groups[_duplicates[i]]; int count = 0;
-            for (int m = g.First; m >= 0; m = _members[m].Next) matches[count++] = _members[m].Sequence;
-            _rng.Shuffle(matches[..count], _context.UsesChildShuffle);
+            var g = _groups[i];
+            int count = g.Count;
+            Span<UInt128> matches = _members.AsSpan(g.First, count);
+            _rng.Shuffle(matches, _context.UsesChildShuffle);
             int removed = 0;
             for (int j = 0; j < count && removed < count - 1; j++) if (PruneSegment(matches[j])) removed++;
             if (removed != 0) return true;

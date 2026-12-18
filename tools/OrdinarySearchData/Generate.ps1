@@ -42,7 +42,7 @@ $start.CreateNoWindow = $true
 $start.WorkingDirectory = $repo
 $start.Environment['APPDATA'] = Join-Path $Cache 'appdata'
 $start.Environment['LOCALAPPDATA'] = Join-Path $Cache 'localappdata'
-foreach ($arg in @('--headless','--path',$hostDir,'--','--pck',$GamePck,'--game-dll',(Join-Path $bin 'sts2.dll'),'--output',$Output)) {
+foreach ($arg in @('--headless','--force-steam=off','--path',$hostDir,'--','--pck',$GamePck,'--game-dll',(Join-Path $bin 'sts2.dll'),'--output',$Output,'--ordered-cards',(Join-Path $Cache 'ordered-cards.json'))) {
     $start.ArgumentList.Add($arg)
 }
 if ($VerifyOnly) { $start.ArgumentList.Add('--verify-only') }

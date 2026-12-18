@@ -19,7 +19,9 @@ internal static class TreasureRelicProbability
         if (condition is null || condition.IsEmpty) return Result(1);
         if (!condition.IsValid) return Unknown("InvalidCondition");
         if (input.ProfileId != RuntimeProfileId.Beta111) return Unknown("ProfileUnsupported");
-        if (input.CompiledSearch.Context.Party is not null || input.Authority.PlayersCount != 1)
+        if (input.CompiledSearch.Context.Party is not null)
+            return EstimateParty(input, condition);
+        if (input.Authority.PlayersCount != 1)
             return Unknown("PartyAllocationUnmodeled");
         var acquired = ExplicitOpeningRelicFacts.EnumerateGuaranteed(input.CompiledSearch.NormalizedQuery).ToHashSet();
         var required = condition.RemainingAfterOpening(acquired);
@@ -31,6 +33,7 @@ internal static class TreasureRelicProbability
         var generation = input.Authority.WorldAuthority?.Beta109Generation;
         if (generation is null || generation.SharedRelicBuckets.Count == 0 ||
             generation.SharedRelicBuckets.Any(bucket => !bucket.OrderExact)) return Unknown("SharedBagAuthorityMissing");
+        acquired.UnionWith(generation.RemovedOpeningBagRelics ?? []);
         string[] rarities = ["Common", "Uncommon", "Rare"];
         var bags = new ModelKey[3][];
         var seen = new HashSet<ModelKey>();
@@ -41,11 +44,13 @@ internal static class TreasureRelicProbability
             var candidates = generation.SharedRelicBuckets.Where(bucket =>
                 bucket.BucketId.Split(':').Last().Equals(rarities[lane], StringComparison.OrdinalIgnoreCase)).ToArray();
             if (candidates.Length != 1) return Unknown("SharedLaneMissingOrAmbiguous:" + rarities[lane]);
+            if (candidates[0].OrderedEntries.Any(e => e.UnmodeledRunEligibility && !acquired.Contains(e.RelicKey)))
+                return Unknown("SharedDropEligibilityUnknown");
             var candy = StandardOpeningRelicEligibility.LastingCandy;
             if (allowsCandy is null && candidates[0].OrderedRelics.Contains(candy) && !acquired.Contains(candy))
                 return Unknown("LastingCandyEligibilityUnavailable");
-            bags[lane] = candidates[0].OrderedRelics.Where(key => !acquired.Contains(key) && key.Entry != "MASSIVE_SCROLL" &&
-                (allowsCandy != false || key != candy)).ToArray();
+            bags[lane] = candidates[0].OrderedRelics.Where(key => !acquired.Contains(key) &&
+                StandardOpeningRelicEligibility.AllowsEarly(key, 1, allowsCandy) == true).ToArray();
             if (bags[lane].Any(key => !key.IsValid || !seen.Add(key))) return Unknown("SharedIdentityInvalidOrDuplicated");
         }
         ModelKey[] targets = required.Where(key => key.HasValue).Select(key => key!.Value).Distinct().ToArray();
@@ -95,6 +100,63 @@ internal static class TreasureRelicProbability
         return Result(Visit(0, 0));
     }
 
+    private static SearchSelectivityEstimate EstimateParty(SearchSelectivityInput input, TreasureRelicSearchCondition condition)
+    {
+        var compiled = input.CompiledSearch;
+        var party = compiled.Context.Party!;
+        SearchSelectivityEstimate Unknown(string reason) => SearchSelectivityEstimate.Unpriced(
+            "Probability.Treasure.Party." + reason, "The first shared row cannot be priced from the initial bag alone.");
+        if (!condition.IsPartyFirstChest ||
+            PartyFirstChest.Source(party) is not { } source || compiled.Context.AppliedCustomRun is { ChangesRules: true })
+            return Unknown("SharedBagUnavailable");
+        var removed = new HashSet<ModelKey>(source.RemovedOpeningBagRelics ?? []);
+        foreach (var seat in compiled.NormalizedQuery.Players)
+        {
+            if (seat.Conditions.TreasureRelics is { IsEmpty: false }) return Unknown("PersonalAward");
+            if (seat.Conditions.OpeningRoute is { } opening)
+            {
+                var key = opening.RouteRelicKey;
+                if (key == BaseGameModelKeys.Relics.NeowsBones || key == BaseGameModelKeys.Relics.SmallCapsule ||
+                    key == BaseGameModelKeys.Relics.LargeCapsule || key == BaseGameModelKeys.Relics.SilverCrucible)
+                    return Unknown("OpeningDependent");
+                removed.Add(key);
+            }
+            else if (seat.Conditions.HasCombatRewardConstraints && compiled.PlayerSearches[seat.Slot]
+                         .ResolvedRouteSemantics.CombatReward.Kind == ResolvedCombatRewardRouteKind.AnyRealOpeningRoute)
+                return Unknown("OpeningDependent");
+        }
+        var seen = new HashSet<ModelKey>();
+        bool? candy = PartyFirstChest.AllowsCandy(party);
+        double[] mass = [.50, .33, .17];
+        // Assign distinct targets to distinct rolls. Each occupied roll pays its
+        // rarity mass and uses one fewer remaining identity of that rarity.
+        double probability = 1;
+        int assigned = 0;
+        for (int lane = 0; lane < 3; lane++)
+        {
+            var buckets = source.SharedRelicBuckets.Where(b => PartyFirstChest.Lane(b) == lane).ToArray();
+            if (buckets.Length != 1) return Unknown("MissingRarity");
+            if (buckets[0].OrderedEntries.Any(e => e.UnmodeledRunEligibility && !removed.Contains(e.RelicKey)))
+                return Unknown("SharedDropEligibilityUnknown");
+            var keys = buckets[0].OrderedRelics.Where(k => !removed.Contains(k) && PartyFirstChest.Allowed(k, candy)).ToArray();
+            if (keys.Any(k => !k.IsValid || k.Category != "RELIC" || !seen.Add(k))) return Unknown("AmbiguousIdentity");
+            bool uncertain = candy is null && keys.Contains(StandardOpeningRelicEligibility.LastingCandy);
+            // Even if all rolls use this rarity, no refresh or spillover may
+            // affect any slot. The target then has only one possible position.
+            if (keys.Length - (uncertain ? 1 : 0) < source.PlayerCount) return Unknown("MayRefresh");
+            int needed = condition.Slots.Take(condition.Count).Count(k => keys.Contains(k!.Value));
+            if (needed == 0) continue;
+            if (uncertain) return Unknown("FirstRunUnknown");
+            for (int i = 0; i < needed; i++)
+                probability *= (source.PlayerCount - assigned++) * mass[lane] / (keys.Length - i);
+        }
+        if (assigned != condition.Count) return Unknown("TargetUnavailable");
+        return SearchSelectivityEstimate.Exact(probability, SearchSelectivityMethod.WithoutReplacement,
+            SearchSelectivityCoverage.ExactRequestedConjunction, SearchSelectivityDependencyClass.AssumedIndependent,
+            "Probability.Treasure.PartyFirstRow", "All requested identities in one shared row, with distinct rolls and no replacement per rarity.",
+            ["FirstOrdinaryChestBeforeVote=true", "NoInterveningSharedBagDraws=true", "NoRefreshOrFallback=true"]);
+    }
+
     private static SearchSelectivityEstimate Result(double p) => SearchSelectivityEstimate.Exact(p,
         SearchSelectivityMethod.WithoutReplacement, SearchSelectivityCoverage.ExactRequestedConjunction,
         SearchSelectivityDependencyClass.AssumedIndependent, "Probability.Treasure.InitialSharedBag",
@@ -117,9 +179,22 @@ internal static class TreasureRelicProbability
         {
             var rest = query with { TreasureRelics = null, Players = query.Players.Select(player => player with
                 { Conditions = player.Conditions with { TreasureRelics = null } }).ToArray() };
-            const string evidence = "Probability.Treasure.PartyAllocationUnmodeled";
-            return JointSelectivityEstimator.WithUnpricedBlock(other(SearchSelectivityInput.From(SearchCompiler.Compile(rest, input.CompiledSearch.Context))),
-                evidence, "Party treasure allocation is outside the current supported authoring surface.", evidence, []);
+            var baseline = other(SearchSelectivityInput.From(SearchCompiler.Compile(rest, input.CompiledSearch.Context)));
+            if (query.TreasureRelics is not { IsEmpty: false })
+            {
+                const string evidence = "Probability.Treasure.PartyAllocationUnmodeled";
+                return JointSelectivityEstimator.WithUnpricedBlock(baseline, evidence,
+                    "Only offers before voting are modeled.", evidence, []);
+            }
+            var row = EstimateComponent(input);
+            if (!baseline.ExactlyImpossible && row.Probability.HasValue && query.Players.Any(p =>
+                    p.Conditions.RelicSequenceConstraints.Count > 0 || p.Conditions.RelicShopSequenceConditions.Count > 0))
+                return JointSelectivityResult.Partial("Probability.Treasure.PartyJointUnknown",
+                    "Personal bag constraints also depend on the initial shuffle stream.",
+                    "Retain the chest marginal only.", [..baseline.KnownComponents, row],
+                    [..baseline.UnknownComponents, "Party.InitialBagJoint"], baseline.DependencyGraph, baseline.Branches,
+                    [..baseline.Assumptions, ..row.Assumptions]);
+            return FirstActUnknownEventProbability.Combine(baseline, row, "PartyFirstChest");
         }
         var remainder = SearchCompiler.Compile(query with { TreasureRelics = null }, input.CompiledSearch.Context);
         return FirstActUnknownEventProbability.Combine(other(SearchSelectivityInput.From(remainder)), EstimateComponent(input), "Treasure");

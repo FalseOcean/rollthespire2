@@ -45,28 +45,14 @@ internal sealed partial class QueryWorkbenchFrame
     }
     internal void EditLibraryPreset(SearchPresetDefinition? preset, bool metadata)
     {
-        if (HasActiveSearch) throw new InvalidOperationException(_language == "zh" ? "请先停止当前搜索。" : "Stop the current search first.");
+        if (HasActiveSearch) throw new InvalidOperationException(_text.Get("workbench.stop_the_current_search_first"));
         _historyPreset = preset;
         OpenPresetSave(preset is null ? SearchPresetSaveIntentKind.CreateCurrentQuery : metadata
             ? SearchPresetSaveIntentKind.EditMetadata : SearchPresetSaveIntentKind.CreateFromExistingSnapshot, preset?.Id ?? "");
     }
-    internal void RefreshPresetEnvironment(SearchPresetDefinition preset)
-    {
-        if (HasActiveSearch) throw new InvalidOperationException("Stop the current search first.");
-        _persistence.EnsureEnvironment(SearchEnvironmentSignatureBuilder.Capture(_runtime, _persistence.SearchEnvironment));
-        if (!SearchEnvironmentIdentity.IsComparable(_persistence.Environment) &&
-            !RecordDisplayEnvironment.HasAllDomains(_persistence.Environment))
-            throw new InvalidOperationException(_language == "zh" ? "当前无法读取运行环境，原预设已保留。" : "The current environment could not be read. The original preset is preserved.");
-        _persistence.Presets.UpdateUserEnvironment(preset.Id, _persistence.Environment);
-        PresetsChanged?.Invoke();
-    }
     internal void LoadQueryHistory(QueryHistoryEntry record, string title)
     {
         if (HasActiveSearch) throw new InvalidOperationException("Stop the current search before applying a preset.");
-        // This command reopens the recorded search, including its choice of rules.
-        // Historical builds authored searches against the installed game and profile.
-        var original = record.Draft.Environment ?? SeedSearchEnvironment.Compatible;
-        if (original != _persistence.SearchEnvironment) _persistence.SetSearchEnvironment(original);
         RestorePreset(record.AsPreset(title), render: true, historyId: record.Id);
     }
 
@@ -74,7 +60,8 @@ internal sealed partial class QueryWorkbenchFrame
     {
         if (_persistence.Runtime.Receiving) return;
         MarkSearchContextManual();
-        if (multiplayer && (!_partyConfigured || (!_multiplayer && _useFullUnlocks))) UseManualPartyUnlocks();
+        if (multiplayer != _multiplayer) DiscardClearUndo();
+        if (multiplayer && !_partyConfigured) UseManualPartyUnlocks();
         _multiplayer = multiplayer;
         _seat = Math.Min(_seat, multiplayer ? _playerCount - 1 : 0);
         if (render) Refresh(_language, _text); else RefreshEditorContexts(false);
@@ -84,16 +71,15 @@ internal sealed partial class QueryWorkbenchFrame
     {
         _presetRoot = new Control { Name = "WorkbenchPresets", MouseFilter = MouseFilterEnum.Ignore };
         _presetRoot.Theme = RolltheSpire2.Ui.Theme.MainPanelTheme.Create();
-        SearchTooltip.AttachScope(_presetRoot, this);
+        UiTooltip.AttachScope(_presetRoot, this);
         shell.AddChild(_presetRoot); _presetRoot.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        var tooltip = new AnchoredTooltipHost(new RuntimeRelicTooltipResolver(), new RuntimePotionTooltipResolver(), new RuntimeCardTooltipResolver());
-        _presetSave = new(_icons, tooltip);
+        _presetSave = new(_icons);
         _presetSave.Theme = RolltheSpire2.Ui.Theme.MainPanelTheme.Create();
         _presetConfirm = new();
         _presetConfirm.Theme = RolltheSpire2.Ui.Theme.MainPanelTheme.Create();
-        _presetIconPicker = new(_icons, tooltip);
+        _presetIconPicker = new(_icons);
         _presetIconPicker.Theme = RolltheSpire2.Ui.Theme.MainPanelTheme.Create();
-        foreach (var child in new Control[] { _presetSave, _presetConfirm, _presetIconPicker, tooltip })
+        foreach (var child in new Control[] { _presetSave, _presetConfirm, _presetIconPicker })
         { _presetRoot.AddChild(child); child.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); }
         _presetSave.SaveRequested += CommitPresetSave;
         _presetSave.Cancelled += FinishPresetModal;
@@ -108,8 +94,12 @@ internal sealed partial class QueryWorkbenchFrame
         _presetIconPicker.Closed += () => { if (!_closingPresets) _presetSave.FocusAfterChildPicker(0); };
         _presetSave.VisualIconRequested += slot =>
         {
-            var candidates = MegaCrit.Sts2.Core.Models.ModelDb.AllRelics.Select(r => new ModelKey(r.Id.Category, r.Id.Entry)).ToArray();
-            _presetIconPicker.Open(new RelicPickerRequest(_language == "zh" ? "选择标记" : "Choose icon", candidates,
+            var candidates = CompatibleSearch
+                ? MegaCrit.Sts2.Core.Models.ModelDb.AllRelics.Select(r => new ModelKey(r.Id.Category, r.Id.Entry)).ToArray()
+                : _ordinarySearchData?.RuntimeAuthority.FindSemanticDomain(RuntimeAuthorityDomains.Relics)?.Items
+                    .Select(item => ModelKey.TryParseExact(item.StableIdentity, out var key) ? key : default)
+                    .Where(key => key.IsValid).ToArray() ?? [];
+            _presetIconPicker.Open(new RelicPickerRequest(_text.Get("workbench.choose_icon"), candidates,
                 _presetSave.GetVisualIcon(slot), [], new Dictionary<ModelKey, RelicPickerCategory>(), true,
                 GameContentKind.Relic, IconVariant.Small, key => _presetSave.SetVisualIcon(slot, key)));
         };
@@ -157,7 +147,7 @@ internal sealed partial class QueryWorkbenchFrame
             _presetSource = TryResolvePreset(sourceId, out var source) ? source : null;
             _presetCapture = intent == SearchPresetSaveIntentKind.CreateCurrentQuery ? CapturePreset() : null;
             LocalizePresets(); BeginPresetModal();
-            _presetSave.OpenCreate(_language == "zh" ? "保存预设" : "Save preset",
+            _presetSave.OpenCreate(_text.Get("workbench.save_preset"),
                 // Editable/save-by-name text stays literal across UI language changes.
                 _presetSource?.Title ?? "",
                 _presetSource?.Description ?? "", _presetSource?.VisualIcons.Where(i => i.TryGetModelKey(out _))
@@ -173,7 +163,7 @@ internal sealed partial class QueryWorkbenchFrame
         if (title.Length == 0) return;
         bool duplicate = _persistence.Presets.TryGetUserByName(title, out var sameName);
         if (_presetIntent == SearchPresetSaveIntentKind.EditMetadata && duplicate && sameName.Id != _presetSource?.Id)
-        { _presetSave.ShowValidationError(_language == "zh" ? "此名称已被另一预设使用。" : "Another preset already uses this name."); return; }
+        { _presetSave.ShowValidationError(_text.Get("workbench.presets.name_taken")); return; }
         void Save()
         {
             var catalog = _persistence.Presets;
@@ -185,17 +175,17 @@ internal sealed partial class QueryWorkbenchFrame
             };
             _persistence.PruneAndFlushQueryHistory();
             _presetSave.CloseCommitted(); FinishPresetModal(); PresetsChanged?.Invoke();
-            ReceiptText((_language == "zh" ? "已保存预设：" : "Saved preset: ") + saved.Title);
+            ReceiptText(_text.Format("workbench.saved_preset", saved.Title));
         }
         if (duplicate && _presetIntent != SearchPresetSaveIntentKind.EditMetadata)
-            ConfirmPreset(_language == "zh" ? "更新已有预设" : "Update existing preset", title, Save);
+            ConfirmPreset(_text.Get("workbench.update_existing_preset"), title, Save);
         else try { Save(); } catch (Exception ex) { _presetSave.ShowValidationError(PresetIssue(ex)); }
     }
 
     private void ConfirmPreset(string title, string name, Action commit)
     {
         _presetCommit = commit;
-        _presetConfirm!.Open(title, name, _language == "zh" ? "确认" : "Confirm", _language == "zh" ? "取消" : "Cancel");
+        _presetConfirm!.Open(title, name, _text.Get("workbench.confirm"), _text.Get("workbench.cancel"));
     }
 
     private bool ClosePresetModal()
@@ -231,10 +221,9 @@ internal sealed partial class QueryWorkbenchFrame
         var provenance = SearchPresetProvenance.Unknown(_runtime.Detection.NormalizedVersion, time);
         try
         {
-            var environment = RuntimeAuthorityEnvironment.Current;
             var ordinary = SeedSearchEnvironmentInputs.Ordinary(draft.Environment, _runtime);
-            var authority = ordinary?.RuntimeAuthority ?? environment.Authority;
-            var interpretation = ordinary is null ? environment.Interpretation : RuntimeAuthorityInterpreter.Interpret(authority);
+            var authority = ordinary?.RuntimeAuthority ?? RuntimeAuthorityEnvironment.Current.Authority;
+            var interpretation = ordinary is null ? RuntimeAuthorityEnvironment.Current.Interpretation : RuntimeAuthorityInterpreter.Interpret(authority);
             var content = new SearchEnvironmentSignature { GameVersionIdentity = authority.GameVersion };
             SearchEnvironmentSignatureBuilder.RecordSemanticContent(content, authority);
             if (content.SemanticDomains.Count > 0 || content.SemanticOverallHash.Length > 0)
@@ -341,8 +330,9 @@ internal sealed partial class QueryWorkbenchFrame
         }
         var lobby = IsInsideTree() ? LobbyUnlockReadout.Find(GetTree().Root) : null;
         var players = lobby is null ? null : LobbyUnlockReadout.ReadSearchPartyPlayers(lobby, MaximumPreviewPlayers);
+        int localSlot = ManualProfileSlot(draft);
         return draft.BindPresetIntent(_runtime, slot => players?.Length == draft.Players.Count
-            ? ReadSeatUnlocks(players[slot].unlockState) : ManualSeatUnlocks(slot));
+            ? LobbyUnlockReadout.ReadSeatUnlocks(players[slot].unlockState) : ManualSeatUnlocks(slot, localSlot: localSlot));
     }
 
     internal void ApplyPreset(SearchPresetDefinition preset, bool render = true) => RestorePreset(preset, render);
@@ -374,13 +364,13 @@ internal sealed partial class QueryWorkbenchFrame
         _lastSaved = JsonSerializer.Serialize(draft);
         RestoreDraft(draft, render: false);
         _persistence.PreferredHistoryId = historyId;
-        if (draft.Players.Any(p => p.UnlockSource == "CapturedLobbySlot"))
+        if (draft.Players.Any(p => p.UnlockSource is "CapturedLobbySlot" or LobbyUnlockReadout.AssumedUnreadSlot))
         {
             _readLobby = LobbyUnlockReadout.Find(GetTree().Root);
         }
         _showResults = false; _analysisKey = "";
         if (render) Refresh(_language, _text);
-        if (rebuilt) ReceiptText(_language == "zh" ? "已按生效条件重建旧预设的编辑页。" : "Rebuilt the preset editor from its active conditions.");
+        if (rebuilt) ReceiptText(_text.Get("workbench.presets.rebuilt"));
         return draft;
     }
 

@@ -30,6 +30,8 @@ internal sealed partial class InRunMapPredictionPanel
             MouseFilter = MouseFilterEnum.Stop, Theme = MainPanelTheme.Create() };
         MainPanelTheme.ApplyOptionButton(_collectionPicker);
         MainPanelTheme.ApplyFont(_collectionPicker);
+        _collectionPicker.AddThemeFontSizeOverride("font_size", NavigationFontSize);
+        _collectionPicker.GetPopup().AddThemeFontSizeOverride("font_size", NavigationFontSize);
         _collectionPicker.GetPopup().Theme = _collectionPicker.Theme;
         AddChild(_collectionPicker);
         _collectionPickerIssue = new Label { Name = "OverviewCardCollectionIssue", Visible = false,
@@ -40,11 +42,11 @@ internal sealed partial class InRunMapPredictionPanel
         AddChild(_collectionPickerIssue);
         _collectionPicker.GetPopup().AboutToPopup += () =>
         {
-            CancelStroke();
-            _details.CloseHover();
+            PrepareBottomMenu(_collectionPicker, _collectionPicker.GetPopup());
             PopulateOverviewCollections();
         };
         _collectionPicker.ItemSelected += SelectOverviewCollection;
+        InitializeNavigation();
         ReloadOverviewCollectionPreference();
         PopulateOverviewCollections();
         UpdateCollectionPicker();
@@ -121,26 +123,56 @@ internal sealed partial class InRunMapPredictionPanel
         UpdateCollectionPicker();
     }
 
+    private (Rect2 Bounds, Rect2 Tools, float AttentionY)? _pickerLayout;
+
     private void UpdateCollectionPicker()
     {
+        _pickerLayout = null;
+        FollowCollectionPicker();
+    }
+
+    private void FollowCollectionPicker()
+    {
         if (_collectionPicker == null) return;
-        _collectionPickerIssue.Text = _collectionPreferenceIssue == "load_failed"
-            ? _text.Format("predictor.map.card_collection.load_failed", OverviewCollectionName)
-            : _collectionPreferenceIssue is { } issue ? CollectionText(issue) : "";
         bool visible = _featureEnabled && _screen.IsOpen && IsVisibleInTree() &&
             ActiveScreenContext.Instance.IsCurrent(_screen);
-        _collectionPicker.Visible = visible;
-        _collectionPickerIssue.Visible = visible && _collectionPickerIssue.Text.Length > 0;
-        if (!visible) { _collectionPicker.GetPopup().Hide(); return; }
-        _collectionPicker.Text = _text.Format("predictor.map.card_collection.current", OverviewCollectionName);
+        if (!visible)
+        {
+            if (_pickerLayout == null && !_collectionPicker.Visible) return;
+            _pickerLayout = null;
+            _collectionPicker.Hide(); _collectionPickerIssue.Hide();
+            _collectionPicker.GetPopup().Hide(); _cardLocations.GetPopup().Hide();
+            _cardLocations.Hide(); _returnToSource.Hide();
+            _comparisonMenu.GetPopup().Hide(); _comparisonMenu.Hide(); _pinCards.Hide();
+            CloseAnalysisRouteMenu(); _analysisRouteMenu.Hide();
+            return;
+        }
+        if (!_collectionPicker.Visible) RefreshAnalysisRouteAvailability();
         var inverse = GetGlobalTransform().AffineInverse();
         var canvas = GetCanvasTransform().AffineInverse() * GetViewportRect();
         var bounds = inverse * _screen.GetGlobalRect().Intersection(canvas);
         var tools = _screen.GetNodeOrNull<Control>("%DrawingTools");
         var area = tools == null ? new Rect2(bounds.Position.X + 12, bounds.End.Y - 50, 0, 38) : inverse * tools.GetGlobalRect();
+        float attentionY = _attentionRow is { } row ? RowCenter(row, inverse * _map.GetGlobalTransform()) : 0;
+        if (_pickerLayout == (bounds, area, attentionY)) return;
+        if (_pickerLayout is { } old && old.Bounds == bounds && old.Tools == area)
+        {
+            _pickerLayout = (bounds, area, attentionY);
+            AlignNavigation(bounds, attentionY);
+            return;
+        }
+        _pickerLayout = (bounds, area, attentionY);
+        _collectionPicker.Show();
+        _collectionPickerIssue.Text = _collectionPreferenceIssue == "load_failed"
+            ? _text.Format("predictor.map.card_collection.load_failed", OverviewCollectionName)
+            : _collectionPreferenceIssue is { } issue ? CollectionText(issue) : "";
+        _collectionPickerIssue.Visible = _collectionPickerIssue.Text.Length > 0;
+        _collectionPicker.Text = _text.Format("predictor.map.card_collection.current", OverviewCollectionName);
         float width = Math.Max(1, Math.Min(280, bounds.Size.X - 24));
-        _collectionPicker.CustomMinimumSize = new(width, 38);
-        _collectionPicker.Size = new(width, Math.Max(38, _collectionPicker.GetCombinedMinimumSize().Y));
+        // Reserve one height even before the first match or missing floor.
+        float height = Math.Max(_cardLocations.GetCombinedMinimumSize().Y, _returnToSource.GetCombinedMinimumSize().Y);
+        _collectionPicker.CustomMinimumSize = new(width, Math.Max(38, height));
+        _collectionPicker.Size = new(width, _collectionPicker.GetCombinedMinimumSize().Y);
         var position = new Vector2(area.End.X + 12, area.GetCenter().Y - _collectionPicker.Size.Y * .5f);
         if (position.X + width > bounds.End.X - 12)
             position = new(area.Position.X, area.Position.Y - _collectionPicker.Size.Y - 8);
@@ -150,8 +182,7 @@ internal sealed partial class InRunMapPredictionPanel
         _collectionPicker.Position = position;
         _collectionPickerIssue.CustomMinimumSize = new(width, 0);
         _collectionPickerIssue.Size = new(width, _collectionPickerIssue.GetMinimumSize().Y);
-        _collectionPickerIssue.Position = position - new Vector2(0, _collectionPickerIssue.Size.Y + 6);
-        _collectionPicker.GetPopup().MaxSize = new((int)Math.Max(1, bounds.Size.X - 24), (int)Math.Max(1, bounds.Size.Y * .7f));
+        AlignNavigation(bounds, attentionY);
     }
 
     private bool CollectionPickerBlocksMap(Vector2 global) => _collectionPicker != null &&

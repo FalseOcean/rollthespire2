@@ -1,4 +1,7 @@
+using RolltheSpire2.Presentation.Localization;
 using Godot;
+using RolltheSpire2.Ui.Components;
+using RolltheSpire2.Ui.Workspace;
 using RolltheSpire2.Ui.Theme;
 
 namespace RolltheSpire2.Ui.Shell;
@@ -6,11 +9,12 @@ namespace RolltheSpire2.Ui.Shell;
 /// <summary>Shared presentation for editor headings and optional reference copy.</summary>
 internal static class SearchEditorGuide
 {
-    internal static VBoxContainer Build(Control host, WorkspacePalette palette, float width,
-        string title, string summary, string[] details, bool expanded, Action toggle, Action openArticle)
+    // The workbench owns the same page action across editor rebuilds and paused pages.
+    internal const int ActionWidth = 148, ActionInset = 20;
+
+    internal static VBoxContainer Build(IUiTextProvider labels, SearchWorkspace? preferences, Control host, WorkspacePalette palette, float width,
+        string title, string? topic, string[] details, bool expanded, Action toggle, Action openArticle)
     {
-        bool zh = title.Any(c => c > 0x3000);
-        title = title.Replace(" · 使用说明", "").Replace(" · Guide", "").Replace(" · Usage", "");
         var guide = new VBoxContainer { Size = new(width, 0) };
         guide.AddThemeConstantOverride("separation", 8);
         host.AddChild(guide);
@@ -35,14 +39,17 @@ internal static class SearchEditorGuide
             button.Pressed += action;
             header.AddChild(button);
         }
-        Link(zh ? (expanded ? "收起说明 ▴" : "使用说明 ▾") : (expanded ? "Hide help ▴" : "Help ▾"), toggle);
-        Link(zh ? "百科 ↗" : "Guide ↗", openArticle);
-        if (!string.IsNullOrWhiteSpace(summary))
+        Link(expanded ? labels.Get("editor.guide.hide_help") : labels.Get("editor.guide.help"), toggle);
+        Link(labels.Get("editor.guide.guide"), openArticle);
+        header.AddChild(new Control { CustomMinimumSize = new(ActionWidth, 0), MouseFilter = Control.MouseFilterEnum.Ignore });
+        // This guide lives in a manually positioned pane. Give back the row when
+        // a hint is dismissed, including when the cached editor is off screen.
+        guide.MinimumSizeChanged += () => guide.Size = new(width, 0);
+        if (topic is not null && !expanded)
         {
-            var hint = palette.Label(summary, 16, true);
+            var hint = palette.Label(labels.Get(topic), 16, true);
             hint.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            hint.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
-            guide.AddChild(hint);
+            guide.AddChild(new WorkbenchHint(preferences, topic, hint, labels));
         }
         if (expanded)
         {
@@ -61,7 +68,8 @@ internal static class SearchEditorGuide
             var paragraphs = new VBoxContainer { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill };
             paragraphs.AddThemeConstantOverride("separation", 8);
             scroll.AddChild(paragraphs);
-            foreach (string text in details.Where(s => !string.IsNullOrWhiteSpace(s)))
+            foreach (string text in (topic is null ? details : details.Prepend(labels.Get(topic)))
+                         .Where(s => !string.IsNullOrWhiteSpace(s)).Distinct())
             {
                 var paragraph = palette.Label(text, 15, true);
                 paragraph.AutowrapMode = TextServer.AutowrapMode.WordSmart;

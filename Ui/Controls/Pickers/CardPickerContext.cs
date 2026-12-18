@@ -18,12 +18,27 @@ internal sealed record CardPickerCandidateMetadata(
     public bool IsColorlessPoolMember { get; init; }
 }
 
-internal sealed record CardPickerContext(
-    IReadOnlyList<ModelKey> AllowedCardModelKeys,
-    IReadOnlyDictionary<ModelKey, CardPickerCandidateMetadata> CandidateMetadata,
-    bool AllowCharacterFilter,
-    string SourceId)
+internal sealed class CardPickerContext
 {
+    private readonly HashSet<ModelKey> _allowed;
+    public IReadOnlyList<ModelKey> AllowedCardModelKeys { get; }
+    public IReadOnlyDictionary<ModelKey, CardPickerCandidateMetadata> CandidateMetadata { get; }
+    public bool AllowCharacterFilter { get; }
+    public string SourceId { get; }
+
+    public CardPickerContext(IReadOnlyList<ModelKey> AllowedCardModelKeys,
+        IReadOnlyDictionary<ModelKey, CardPickerCandidateMetadata> CandidateMetadata,
+        bool AllowCharacterFilter, string SourceId)
+    {
+        this.AllowedCardModelKeys = AllowedCardModelKeys.ToArray();
+        this.CandidateMetadata = CandidateMetadata;
+        this.AllowCharacterFilter = AllowCharacterFilter;
+        this.SourceId = SourceId;
+        // Filter passes query membership for each tile. Keep the source order
+        // for display and index only the allowed set for this invocation.
+        _allowed = this.AllowedCardModelKeys.ToHashSet(ModelKeyComparer.Instance);
+    }
+
     public IReadOnlyList<ModelKey> AvailableCharacterKeys => AllowedCardModelKeys
         .Where(CandidateMetadata.ContainsKey)
         .SelectMany(key => CandidateMetadata[key].CharacterKeys)
@@ -49,7 +64,7 @@ internal sealed record CardPickerContext(
         .ToArray();
 
     public bool IsAllowed(ModelKey key) =>
-        key.IsValid && AllowedCardModelKeys.Contains(key, ModelKeyComparer.Instance);
+        key.IsValid && _allowed.Contains(key);
 
     public bool IsColorlessPoolMember(ModelKey key) =>
         TryGet(key, out CardPickerCandidateMetadata metadata) && metadata.IsColorlessPoolMember &&

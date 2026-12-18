@@ -6,6 +6,7 @@ using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Pages.Search;
 using RolltheSpire2.Ui.Persistence;
@@ -79,7 +80,124 @@ internal static class SeedEnvironmentRecordChecks
         {
             if (!condition) throw new InvalidOperationException(message);
         }
-        if (phase == "create")
+        if (phase is "library-create" or "library-reopen")
+        {
+            store.SetWorkbenchSearchMode("CPU");
+            store.Preferences.SearchWorkerBudget = 1;
+            store.Preferences.PersistentSearch = true;
+            store.SetSearchEnvironment(SeedSearchEnvironment.Ordinary);
+            var frame = new QueryWorkbenchFrame(runtime, store);
+            host.AddChild(frame);
+            var text = RolltheSpire2.Presentation.Localization.JsonUiTextProvider.CreateUi13("en");
+            frame.Refresh("en", text);
+            var a = frame.CaptureDraft().WithoutEditorSnapshots() with { Ascension = 0, UseFullUnlocks = true,
+                Query = SearchQuery.Empty with { OpeningRoute = new(BaseGameModelKeys.Relics.NeowsBones) } };
+            T Control<T>(string name) where T : Node => (T)typeof(QueryWorkbenchFrame)
+                .GetField(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(frame)!;
+            LineEdit OpenSettings()
+            {
+                ((Button)frame.FindChild("OpenSearchSettings", true, false)).ButtonPressed = true;
+                return (LineEdit)frame.FindChild("RunOrigin", true, false);
+            }
+            void SetOrigin()
+            {
+                var input = OpenSettings();
+                input.Text = "000000000179";
+                input.EmitSignal(LineEdit.SignalName.TextChanged, input.Text);
+                var apply = (Button)frame.FindChild("RunOriginApply", true, false);
+                Require(!apply.Disabled, "Manual seed is applicable");
+                apply.EmitSignal(BaseButton.SignalName.Pressed);
+                Require(store.CurrentNextCursorSeed == input.Text, "Manual seed applied");
+            }
+            async Task Search(int count, ulong expected)
+            {
+                string displayedSeed = OpenSettings().Text;
+                Require(displayedSeed == Beta110SeedCodec.FormatOrdinal(expected), "Settings show the actual next seed");
+                Control<SpinBox>("_targetCount").Value = count;
+                string previous = store.Workspace.ResultBatchId;
+                var start = Control<Button>("_start");
+                Require(!start.Disabled, "Start button disabled");
+                start.EmitSignal(BaseButton.SignalName.Pressed);
+                frame.Visible = false;
+                await Finish();
+                frame.Visible = true;
+                var request = store.ResultBatch?.Start;
+                var history = store.ActiveHistory;
+                Require(request is not null && previous != request.BatchId && request.ScanStartOrdinal == expected &&
+                    store.Runtime.SessionResults.Count == count && history?.Progress?.MatchCount == count && history.Results.Count(r => r.SearchStartedAtUtc == request.StartedAtUtc &&
+                    r.EffectiveValidationDisposition == SearchDisposition.Match) == count,
+                    $"Expected {count} new matches at {expected}, got {request?.ScanStartOrdinal}, {history?.Progress?.MatchCount}: {Control<Label>("_status").Text}");
+                receipts.Add(new { expected, displayedSeed, request!.ScanStartOrdinal, store.CurrentNextCursorOrdinal, count, history!.Id,
+                    seeds = history.Results.Select(r => r.Seed).ToArray() });
+            }
+            try
+            {
+                if (phase == "library-create")
+                {
+                    Require(store.RecentQueries.Count == 0, "Fresh profile");
+                    frame.RestoreDraft(a, true);
+                    SetOrigin();
+                    store.Presets.SaveUserPreset("A", "", [], frame.CapturePreset());
+                    await Search(10, store.CurrentNextCursorOrdinal);
+                    frame.RestoreDraft(a with { Ascension = 1 }, true);
+                    await Search(3, store.CurrentNextCursorOrdinal);
+                }
+                else
+                {
+                    var first = store.RecentQueries.Single(h => h.Draft.Ascension == 0);
+                    var second = store.RecentQueries.Single(h => h.Draft.Ascension == 1);
+                    ulong next = second.Continuation!.NextOrdinal;
+                    Require(next == store.CurrentNextCursorOrdinal && next != first.Continuation!.NextOrdinal, "B owns global position");
+                    frame.LoadQueryHistory(first, "A");
+                    await Search(10, next);
+                    Require(first.Results.Select(r => r.Seed).Distinct().Count() == 20 && second.Results.Count == 3,
+                        "A has 20 unique seeds and B has three");
+                    frame.ShowCurrentSessionResults();
+                    var rows = Control<VBoxContainer>("_resultRows");
+                    var labels = rows.FindChildren("ResultSeed", "Label", true, false).OfType<Label>().Select(label => label.Text);
+                    Require(labels.SequenceEqual(first.Results.Skip(10).Concat(first.Results.Take(10)).Select(row => row.Seed)),
+                        "Results show all 20 seeds with the newest batch first");
+                    var preset = store.Presets.GetAll().Single(p => p.Source == SearchPresetSource.User);
+                    Require(store.QueriesForPreset(preset).Single().Results.Count == 20, "Preset sees both batches");
+                    frame.ApplyPreset(preset);
+                    await Search(1, store.CurrentNextCursorOrdinal);
+                    frame.RestoreDraft(a, true);
+                    await Search(1, store.CurrentNextCursorOrdinal);
+                    Require(first.Results.Count == 22, "Recreated conditions resolve to A");
+                    store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
+                    frame.LoadQueryHistory(first, "A");
+                    Require(frame.CaptureDraft().Environment == SeedSearchEnvironment.Compatible &&
+                        store.SearchEnvironment == SeedSearchEnvironment.Compatible &&
+                        first.Draft.Environment == SeedSearchEnvironment.Ordinary && store.CurrentNextCursorOrdinal == store.Workspace.ResultContinuation!.NextOrdinal,
+                        "Reloading conditions respects the selected environment and original receipt");
+                    frame.ShowLastResults();
+                    Require(Control<VBoxContainer>("_resultRows").FindChildren("ResultSeed", "Label", true, false).Count == 22,
+                        "The same conditions can browse original results across environments");
+                    store.SetSearchEnvironment(SeedSearchEnvironment.Ordinary);
+                    frame.RestoreDraft(a, true);
+                    SetOrigin();
+                    await Search(1, store.CurrentNextCursorOrdinal);
+                    Require(store.ActiveHistory!.Results.Single().Seed == first.Results.First().Seed, "Explicit rescan");
+                    var origin = OpenSettings();
+                    ((Button)frame.FindChild("RunOriginRandom", true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+                    Require(store.Cursor.PendingOriginChangeId.Length > 0 && origin.Text == store.CurrentNextCursorSeed,
+                        "Random reset applies a new shared position");
+                    next = store.CurrentNextCursorOrdinal;
+                    var saved = store.ResultAction(first.Results.First(), first.Id);
+                    library.Save(saved.Result.Seed, saved.Context!, "A", association: saved.Association,
+                        resultProvenance: saved.Provenance, queryIntent: saved.Draft);
+                    store.Presets.DeleteUserPreset(preset.Id);
+                    Require(store.RecentQueries.Contains(first), "Preset deletion leaves history");
+                    store.SetQueryHistoryLimit(1);
+                    var reopened = new SearchWorkspace(directory, false);
+                    Require(reopened.Workspace.QueryHistory.Count == 1 && reopened.CurrentNextCursorOrdinal == next &&
+                        new SeedLibraryStore(directory, []).GetAll().Single().ResultProvenance?.SearchRecordId == first.Id,
+                        "Pruning history preserves the next seed and the favorite");
+                }
+            }
+            finally { frame.Free(); }
+        }
+        else if (phase == "create")
         {
             Require(!store.HasChosenSearchEnvironment, "Expected a fresh profile.");
             store.SetWorkbenchSearchMode("CPU");
@@ -115,7 +233,7 @@ internal static class SeedEnvironmentRecordChecks
                 Require(draft?.Environment == mode && history.AsPreset("Shop").Workbench?.Environment == mode &&
                     history.Context?.SearchEnvironment == mode && favorite.ResultProvenance?.SearchRecordId == history.Id &&
                     history.Continuation is not null, "Missing draft, preset, saved result, favorite or continuation source.");
-                var previous = history.Continuation!;
+                ulong next = store.CurrentNextCursorOrdinal;
                 string id = history.Id;
                 store.SetSearchEnvironment(mode);
                 var frame = new QueryWorkbenchFrame(runtime, store);
@@ -130,9 +248,9 @@ internal static class SeedEnvironmentRecordChecks
                 var feasibility = await store.Runtime.StartAsync(draft, runtime, 1, 2, host.GetTree());
                 var start = store.ResultBatch?.Start;
                 Require(!feasibility.IsImpossible && start?.HistoryId == id &&
-                    start.Resolution.Continuation?.NextOrdinal == previous.NextOrdinal, "Search resumed the wrong source or cursor.");
+                    start.ScanStartOrdinal == next, "Search resumed the wrong source or cursor.");
                 await Finish();
-                receipts.Add(new { mode, id, favorite.Seed, resumedAt = previous.NextOrdinal,
+                receipts.Add(new { mode, id, favorite.Seed, resumedAt = next,
                     next = store.Workspace.QueryHistory.Single(h => h.Id == id).Continuation?.NextOrdinal });
             }
             if (workload.Length > 0)

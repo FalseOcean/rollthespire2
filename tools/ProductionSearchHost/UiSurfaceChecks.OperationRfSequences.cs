@@ -37,8 +37,7 @@ internal static partial class UiSurfaceChecks
         var originalRooms = PredictorOperationCapture.Read<List<AbstractRoom>>(run, "_currentRooms").ToArray();
         var originalEvent = PredictorOperationCapture.ReadNullable(eventNode, "_event");
         var eventSync = RunManager.Instance.EventSynchronizer;
-        var syncEvents = PredictorOperationCapture.Read<List<EventModel>>(eventSync, "_events");
-        var oldSyncEvents = syncEvents.ToArray();
+        using var eventSlots = NativeGameFixture.PreserveEvents(eventSync);
         var oldCanonicalEvent = PredictorOperationCapture.ReadNullable(eventSync, "_canonicalEvent");
         uint oldPage = PredictorOperationCapture.Read<uint>(eventSync, "_pageIndex");
         var syncVotes = PredictorOperationCapture.Read<List<uint?>>(eventSync, "_playerVotes");
@@ -221,7 +220,7 @@ internal static partial class UiSurfaceChecks
             player.RelicGrabBag.LoadFromSerializable(oldPersonalBag); run.SharedRelicGrabBag.LoadFromSerializable(oldSharedBag);
             player.PlayerRng.LoadFromSerializable(oldPlayerRng); player.PlayerOdds.LoadFromSerializable(oldOdds); run.Rng.LoadFromSerializable(oldRng);
             set(eventNode, "_event", originalEvent);
-            syncEvents.Clear(); syncEvents.AddRange(oldSyncEvents); set(eventSync, "_canonicalEvent", oldCanonicalEvent); set(eventSync, "_pageIndex", oldPage);
+            set(eventSync, "_canonicalEvent", oldCanonicalEvent); set(eventSync, "_pageIndex", oldPage);
             syncVotes.Clear(); syncVotes.AddRange(oldVotes);
             while (run.CurrentRoom != null) run.PopCurrentRoom();
             foreach (var room in originalRooms) run.PushRoom(room);

@@ -20,12 +20,10 @@ internal static partial class UiSurfaceChecks
         }
         shell.Open();
         await AwaitPageReady(root, shell);
-        ((Button)typeof(WorkspaceShell).GetField("_settings", System.Reflection.BindingFlags.NonPublic |
-            System.Reflection.BindingFlags.Instance)!.GetValue(shell)!).EmitSignal(Button.SignalName.Pressed);
+        ((Button)shell.FindChild("FilterPro", true, false)).EmitSignal(Button.SignalName.Pressed);
+        ((Button)frame.FindChild("SearchCategory_combat", true, false)).EmitSignal(Button.SignalName.Pressed);
         await AwaitPageReady(root, shell);
-        ((Button)shell.FindChild("SettingsCategory2", true, false)).EmitSignal(Button.SignalName.Pressed);
-        await AwaitPageReady(root, shell);
-        var rewardScope = (CheckButton)shell.FindChild("SettingsAnyCombatRewardOpening", true, false);
+        CheckButton Scope() => (CheckButton)frame.FindChild("SettingsAnyCombatRewardOpening", true, false);
         var originalDraft = frame.CaptureDraft();
         var neutral = originalDraft with { Character = BaseGameModelKeys.Characters.Silent, Ascension = 0, UseFullUnlocks = true,
             Query = RolltheSpire2.Search.Semantics.SearchQuery.Empty with
@@ -34,17 +32,14 @@ internal static partial class UiSurfaceChecks
             CombatCardRewards = new(3, CombatRewardSequenceOrderMode.Unordered, [new ModelKey("CARD", "ACCURACY"), null, null])
         } };
         bool originalPreference = store.Preferences.AllowAnyCombatRewardOpening;
-        Check(!originalPreference && !rewardScope.ButtonPressed, "new settings default to neutral openings");
+        Check(!originalPreference && !Scope().ButtonPressed, "new queries default to neutral openings");
         frame.RestoreDraft(neutral);
-        rewardScope.ButtonPressed = false;
-        rewardScope.ButtonPressed = true;
+        Scope().ButtonPressed = true;
         var expanded = frame.CaptureDraft();
-        Check(SearchWorkspace.ReadFeaturePreferences(state).AllowAnyCombatRewardOpening, "reward opening preference survives reload");
-        Check(store.Preferences.AllowAnyCombatRewardOpening && expanded.Query.AllowAnyCombatRewardOpening,
-            "selecting any actual opening changes the current reward query");
+        Check(!SearchWorkspace.ReadFeaturePreferences(state).AllowAnyCombatRewardOpening &&
+            expanded.Query.AllowAnyCombatRewardOpening, "opening choice belongs to this draft without changing global defaults");
         frame.RestoreDraft(neutral);
         Check(!frame.CaptureDraft().Query.AllowAnyCombatRewardOpening, "restoring an older neutral reward query preserves its scope");
-        rewardScope.ButtonPressed = false;
         frame.RestoreDraft(expanded);
         Check(frame.CaptureDraft().Query.AllowAnyCombatRewardOpening, "restoring a saved any-opening query preserves its scope");
         const string seed = "4CP88N3L2A5P";
@@ -57,7 +52,6 @@ internal static partial class UiSurfaceChecks
             neutralResult.RewardOpenings is null && anyResult.EffectiveValidationDisposition == SearchDisposition.Match &&
             anyResult.RewardOpenings is [{ Relic: "RELIC:SILKEN_TRESS" }],
             "library history and favorite rechecks evaluate the saved scope on the same Silent A0 seed");
-        rewardScope.ButtonPressed = originalPreference;
         ((Button)typeof(WorkspaceShell).GetField("_search", System.Reflection.BindingFlags.NonPublic |
             System.Reflection.BindingFlags.Instance)!.GetValue(shell)!).EmitSignal(Button.SignalName.Pressed);
         await AwaitPageReady(root, shell);
@@ -70,6 +64,10 @@ internal static partial class UiSurfaceChecks
             } };
         store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
         store.SetSkipExactValidation(false);
+        // The fixture checks a specific first result. Use one worker to keep
+        // another simultaneous match from completing first.
+        store.SetWorkbenchSearchMode("CPU");
+        store.Preferences.SearchWorkerBudget = 1;
         frame.RestoreDraft(request);
         var old = await frame.CheckSavedSeeds(request, "neutral-card-rewards", ["EC8WNJ8LY0QE"], CancellationToken.None);
         Check(old.Values.Single() is { EffectiveValidationDisposition: SearchDisposition.NoMatch,
@@ -96,8 +94,19 @@ internal static partial class UiSurfaceChecks
         frame.ShowCurrentSessionResults();
         await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
         var chinese = SearchResultValidationDisplay.RewardOpeningText(hit.RewardOpenings, JsonUiTextProvider.CreateUi13("zh"));
-        Check(chinese == "涅奥选「金色珍珠」" && Descendants(frame).OfType<Label>().Any(label => label.IsVisibleInTree() && label.Text == chinese),
-            "the Chinese game name and choice are visible on the actual result row");
+        var seedLabel = Descendants(frame).OfType<Label>().Single(label =>
+            label.Name == "ResultSeed" && label.IsVisibleInTree() && label.Text == hit.Seed);
+        var row = seedLabel.GetParent();
+        var more = row.GetNode<Button>("ResultMore");
+        var details = row.GetParent().GetNode<Control>("ResultDetails");
+        Check(more.IsVisibleInTree() && !more.Disabled && !details.Visible, "confirmed row starts compact with reachable details");
+        more.ButtonPressed = true;
+        await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
+        var choice = Descendants(details).OfType<Label>().Single(label => label.Name == "CombatRewardMatch");
+        Check(chinese == "涅奥选「金色珍珠」" && choice.IsVisibleInTree() && choice.Text.Split('\n').Contains(chinese),
+            "expanding the confirmed seed reveals the Chinese game name and choice in its own row");
+        more.ButtonPressed = false;
+        Check(!choice.IsVisibleInTree(), "closing details hides the opening again");
         var pick = hit.RewardOpenings!.Single();
         Check(ModelKey.TryParseExact(pick.Relic, out var relic), "the displayed relic has a stable identity");
         var pinned = request with { Query = request.Query with { OpeningRoute = new(relic) } };

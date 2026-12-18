@@ -11,6 +11,8 @@ namespace RolltheSpire2.Ui.InRunConsole;
 internal sealed partial class InRunConsolePanel
 {
     private bool _restoring;
+    internal SpinBox PanelScale { get; } = new() { Name = "SettingsConsoleScale", MinValue = 75,
+        MaxValue = 125, Step = 5, Suffix = "%", Value = 100, CustomMinimumSize = new(0, 34) };
 
     private void Build()
     {
@@ -51,6 +53,13 @@ internal sealed partial class InRunConsolePanel
         _status = _p.Label("", 15, true);
         _status.Name = "ConsoleStatus"; _status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _status.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        var scaleRow = Row(railBody);
+        var scaleLabel = _p.Label(T("settings.console.scale"), 15, true);
+        scaleLabel.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        scaleLabel.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        scaleRow.AddChild(scaleLabel);
+        PanelScale.CustomMinimumSize = new(90, 34);
+        scaleRow.AddChild(PanelScale);
         var statusScroll = new ScrollContainer { Name = "ConsoleStatusScroll", Visible = false, CustomMinimumSize = new(0, 70), HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         railBody.AddChild(statusScroll); statusScroll.AddChild(_status);
 

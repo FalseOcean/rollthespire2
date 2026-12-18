@@ -49,6 +49,9 @@ public static class EventStaticEligibilityCatalog
     private static readonly IReadOnlyDictionary<ModelKey, IReadOnlyList<int>> Modern113AllowedActs =
         BuildModern113AllowedActs();
 
+    private static readonly IReadOnlyDictionary<ModelKey, string> Modern113Names =
+        Modern113AllowedActs.Keys.ToDictionary(key => key, key => Normalize(key.Entry));
+
     public static bool IsAuditedModern113(ModelKey eventKey) => Modern113AllowedActs.ContainsKey(eventKey);
 
     public static IReadOnlyList<int> KnownModern113AllowedActs(ModelKey eventKey) =>
@@ -121,6 +124,13 @@ public static class EventStaticEligibilityCatalog
         EventImmutableEligibilityContext context = immutableContext ?? EventImmutableEligibilityContext.Unknown;
         bool modern113 = context.RngSemantics == RngSemanticProfileId.Modern113;
         PredictionPrecision precision = ProjectionPrecision(profileId);
+        // Retain these in the shuffle and the Ancient cursor. They are
+        // ineligible only when walking the resulting single-player queue.
+        if (context.ThingsRules && context.IsSinglePlayerExact && eventKey.Category == "EVENT" &&
+            eventKey.Entry is "THINGS_BRONZE_CAULDRON" or "THINGS_SPIKED_DOOR" or
+                "THINGS_SILENT_BANQUET" or "THINGS_VOLUNTEERS_BURDEN")
+            return new(EventStaticEligibilityDecision.RejectByPlayerMode, "MultiplayerOnly:" + eventKey.Entry,
+                [], precision, "event-pool-sequence.static-rule.things-party", EventCandidateEligibilityKind.StaticEligible);
         string profileEvidence = profileId switch
         {
             RuntimeProfileId.Stable107 => "stable107-static-candidate-contract",
@@ -137,8 +147,7 @@ public static class EventStaticEligibilityCatalog
             _ => Stable107Rules
         };
 
-        bool audited = !modern113 || IsAuditedModern113(eventKey);
-        string normalized = audited ? Normalize(eventKey.Entry) : string.Empty;
+        string normalized = modern113 ? Modern113Names.GetValueOrDefault(eventKey) ?? string.Empty : Normalize(eventKey.Entry);
         Rule? rule = normalized.Length > 0 && rules.TryGetValue(normalized, out Rule? found) ? found : null;
         if (modern113 && normalized == "MUSEUMOFTORTURE")
             rule = Beta113MuseumRule;
@@ -204,7 +213,7 @@ public static class EventStaticEligibilityCatalog
         PredictionPrecision precision,
         string profileEvidence)
     {
-        if (normalized == Normalize("FakeMerchant") && context.IsMultiplayerExact)
+        if (normalized == "FAKEMERCHANT" && context.IsMultiplayerExact)
         {
             return new EventStaticEligibilityResult(
                 EventStaticEligibilityDecision.RejectByPlayerMode,
@@ -215,7 +224,7 @@ public static class EventStaticEligibilityCatalog
                 EventCandidateEligibilityKind.StaticEligible);
         }
 
-        if ((normalized == Normalize("DenseVegetation") || normalized == Normalize("JungleMazeAdventure")) &&
+        if ((normalized == "DENSEVEGETATION" || normalized == "JUNGLEMAZEADVENTURE") &&
             context.IsSinglePlayerExact)
         {
             return new EventStaticEligibilityResult(
@@ -227,7 +236,7 @@ public static class EventStaticEligibilityCatalog
                 EventCandidateEligibilityKind.StaticEligible);
         }
 
-        if (normalized == Normalize("ColorfulPhilosophers") &&
+        if (normalized == "COLORFULPHILOSOPHERS" &&
             context.IsSinglePlayerExact && context.CharacterCardPoolCountExact)
         {
             string unlockRule = context.RngSemantics == RngSemanticProfileId.Modern113
@@ -259,12 +268,12 @@ public static class EventStaticEligibilityCatalog
         string normalized,
         EventImmutableEligibilityContext context)
     {
-        if ((normalized == Normalize("DenseVegetation") || normalized == Normalize("JungleMazeAdventure")) &&
+        if ((normalized == "DENSEVEGETATION" || normalized == "JUNGLEMAZEADVENTURE") &&
             context.IsSinglePlayerExact)
         {
             return EventCandidateEligibilityKind.StaticEligible;
         }
-        if (normalized == Normalize("ColorfulPhilosophers"))
+        if (normalized == "COLORFULPHILOSOPHERS")
         {
             return context.IsSinglePlayerExact && context.CharacterCardPoolCountExact && context.CharacterCardPoolCount > 1
                 ? EventCandidateEligibilityKind.StaticEligible

@@ -17,6 +17,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="NativeGameFixture.cs" />
     <Compile Include="HextechRuneAvailabilityChecks.cs" />
+    <Compile Include="ThingsPredictionChecks.cs" />
     <Compile Include="EncyclopediaEditionChecks.cs" />
     <Compile Include="LiveRunSeedPremisesChecks.cs" />
     <Compile Include="AncientTransformationLocalEditorChecks.cs" />
@@ -33,6 +34,7 @@
     <Compile Include="CrystalSearchIntegrationChecks.cs" />
     <Compile Include="CrystalNativePoolChecks.cs" />
     <Compile Include="EventOperationAuthorityChecks.cs" />
+    <Compile Include="OperationPotionNativeChecks.cs" />
     <Compile Include="CrystalSeedGoalChecks.cs" />
     <Compile Include="EventOpportunityEditorChecks.cs" />
     <Compile Include="NeowEntryIdentityChecks.cs" />
@@ -46,6 +48,19 @@
     <Compile Include="ShionExactTrialChecks.cs" />
     <Compile Include="NeowCpuFourWayChecks.cs" />
     <Compile Include="PreparedCombatRewardPoolChecks.cs" />
+    <Compile Include="OpeningRewardPreviewChecks.cs" />
+    <Compile Include="CombatRewardOpeningPickerChecks.cs" />
+    <Compile Include="EventSearchPreviewChecks.cs" />
+    <Compile Include="WorkbenchDraftChecks.cs" />
+    <Compile Include="WorkbenchContentChecks.cs" />
+    <Compile Include="WorkbenchSeedVerificationChecks.cs" />
+    <Compile Include="WorkbenchFavoriteChecks.cs" />
+    <Compile Include="PartyFirstChestChecks.cs" />
+    <Compile Include="PartyRelicEligibilityChecks.cs" />
+    <Compile Include="HunterMapOverviewChecks.cs" />
+    <Compile Include="AnalysisEnvironmentChecks.cs" />
+    <Compile Include="BlitzRewardRerollChecks.cs" />
+    <Compile Include="DreadSearchChecks.cs" />
     <Compile Include="CCompleteMatchingChecks.cs" />
     <Compile Include="CAssignmentEarlyChecks.cs" />
     <Compile Include="SimpleProbabilityPrinciplesChecks.cs" />
@@ -70,6 +85,7 @@
     <Compile Include="PredictorOperationEventProjectionChecks.cs" />
     <Compile Include="PredictorOperationEventCaptureChecks.cs" />
     <Compile Include="PredictorOperationCaptureChecks.cs" />
+    <Compile Include="BlitzMerchantTransformChecks.cs" />
     <Compile Include="SearchFailureContinuationChecks.cs" />
     <Compile Include="SearchFailureContinuationChecks.RecoveryCost.cs" />
     <Compile Include="FamilyCanonicalCostChecks.cs" />
@@ -81,6 +97,8 @@
     <Compile Include="CombinationRegressionChecks.cs" />
     <Compile Include="CombinationRegressionChecks.Party.cs" />
     <Compile Include="CombinationRegressionChecks.CapsuleResume.cs" />
+    <Compile Include="CombinationRegressionChecks.FixedCompanion.cs" />
+    <Compile Include="CombinationRegressionChecks.OpeningFacts.cs" />
     <Compile Include="PersistenceChecks.cs" />
     <Compile Include="AccountStorageChecks.cs" />
     <Compile Include="DeveloperNotesArchiveChecks.cs" />
@@ -94,6 +112,7 @@
     <Compile Include="ResultMapLayoutChecks.cs" />
     <Compile Include="SaveStatusVersionChecks.cs" />
     <Compile Include="SeedLibraryWorkflowChecks.cs" />
+    <Compile Include="RecordedSoloValidationChecks.cs" />
     <Compile Include="SeedLibraryPersistenceChecks.cs" />
     <Compile Include="CardCollectionStoreChecks.cs" />
     <Compile Include="CombatCardExclusionChecks.cs" />
@@ -105,6 +124,8 @@
     <Compile Include="MapPreviewChecks.cs" />
     <Compile Include="MapFullIntegrationChecks.cs" />
     <Compile Include="MapRouteChecks.cs" />
+    <Compile Include="PairedMapEvidenceChecks.cs" />
+    <Compile Include="PairedMapWorkbenchChecks.cs" />
     <Compile Include="ElitePrefixResearchChecks.cs" />
     <Compile Include="MerchantRelicSearchChecks.cs" />
     <Compile Include="FishingRodDrawResearchChecks.cs" />
@@ -145,6 +166,7 @@
     <Compile Include="CExplicitOpeningChecks.cs" />
     <Compile Include="CombatRarityAuditChecks.cs" />
     <Compile Include="FamilyWorldChecks.cs" />
+    <Compile Include="WorldDiscoveryChecks.cs" />
     <Compile Include="EncounterQueueChecks.cs" />
     <Compile Include="VariantOpeningPreparationChecks.cs" />
     <Compile Include="VariantOpeningSurvivalChecks.cs" />
@@ -187,6 +209,8 @@
     <Compile Include="PredictorRuntimeSourceChecks.cs" />
     <Compile Include="PredictorLiveCaptureChecks.cs" />
     <Compile Include="PredictorCombatRewardFactsChecks.cs" />
+    <Compile Include="PredictorModeRewardChecks.cs" />
+    <Compile Include="NextRoomVictoryChecks.cs" />
     <Compile Include="PredictorCombatKnowledgeChecks.cs" />
     <Compile Include="PredictorCardRewardNicheKnowledgeChecks.cs" />
     <Compile Include="PredictorRewardPickupScopeChecks.cs" />
@@ -204,6 +228,9 @@
     <Compile Include="PredictorEncounterEntryChecks.cs" />
     <Compile Include="PredictorEventChecks.cs" />
     <Compile Include="PredictorShopChecks.cs" />
+    <Compile Include="BlitzMerchantPreviewChecks.cs" />
+    <Compile Include="MerchantPotionSearchChecks.cs" />
+    <Compile Include="MerchantPartyShelfChecks.cs" />
     <Compile Include="PredictorObtainChecks.cs" />
     <Compile Include="PredictorMapChecks.cs" />
     <Compile Include="PredictorAncientChecks.cs" />

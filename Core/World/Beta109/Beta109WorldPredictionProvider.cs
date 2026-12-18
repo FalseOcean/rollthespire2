@@ -9,6 +9,13 @@ namespace RolltheSpire2.Core.World.Beta109;
 
 public static class Beta109WorldPredictionProvider
 {
+    // A copied Act owns the source-order pools. Each seeded queue still
+    // creates a fresh GrabBag and applies its own encounter retry history.
+    private sealed record EncounterPools(IReadOnlyList<Beta109EncounterEntrySnapshot> Weak,
+        IReadOnlyList<Beta109EncounterEntrySnapshot> Regular, IReadOnlyList<Beta109EncounterEntrySnapshot> Elite,
+        IReadOnlyList<ModelKey> Bosses);
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Beta109ActGenerationSnapshot, EncounterPools> PoolsByAct = new();
+
     public static WorldPredictionResult Predict(
         string canonicalSeed,
         int ascension,
@@ -95,12 +102,9 @@ public static class Beta109WorldPredictionProvider
             snapshot.CanReplayBossIdentityForSearch;
         bool bossExact = runtimeAuthorityExact && snapshot.AllowsBossProductionExact;
         bool ancientIdentityExact = runtimeAuthorityExact && snapshot.AllowsAncientIdentityProductionExact;
-        SourceAuthority bossAuthority = bossExact
-            ? SourceAuthority.OfficialRuntimeExact
-            : SourceAuthority.Incomplete;
-        SnapshotCompleteness bossCompleteness = bossExact
-            ? SnapshotCompleteness.Complete
-            : SnapshotCompleteness.Partial;
+        bool ExactBoss(Beta109ActGenerationSnapshot act) => bossExact ||
+            bossSearchReplayable && snapshot.HasVerifiedBossVersionFixture &&
+            (snapshot.SkipsDiscovery() || act.BossDiscovery?.Order is not null);
 
         if ((snapshot.ModeFactsExact && snapshot.GameMode is not (WorldGameMode.Singleplayer or WorldGameMode.Multiplayer)) ||
             !snapshot.IsVanilla ||
@@ -133,8 +137,8 @@ public static class Beta109WorldPredictionProvider
                 issue,
                 issue) { RoomGenerationIssueCode = issue };
         }
-        var selectedActs = snapshot.SelectedActsExact ? snapshot.SelectedActs : Array.Empty<ModelKey>();
-        if (!snapshot.HasExactReplayInputs)
+        var selectedActs = snapshot.SelectedActsExact || snapshot.HasSelectedPrefix ? snapshot.SelectedActs : Array.Empty<ModelKey>();
+        if (!snapshot.HasRoomReplayInputs)
         {
             string issue = DeterminePrecisionIssue(snapshot, snapshot.UpFrontPrefix.PriorInputsExact);
             return new WorldPredictionResult(
@@ -144,7 +148,7 @@ public static class Beta109WorldPredictionProvider
                 Array.Empty<AncientPredictionResult>(),
                 Diagnostics(snapshot, issue),
                 issue,
-                issue) { SelectedActs = selectedActs, RoomGenerationIssueCode = issue };
+                issue) { SelectedActs = selectedActs, TrainSeed = snapshot.RunSeedRootExact ? snapshot.RunSeedRoot : null, RoomGenerationIssueCode = issue };
         }
 
         Beta109WorldRng upFront = CreateUpFront(snapshot);
@@ -154,8 +158,24 @@ public static class Beta109WorldPredictionProvider
             snapshot.SelectedActs,
             snapshot.OrderedActCatalog,
             snapshot.SharedAncients,
-            upFront, snapshot.SharedAncientReferenceIds);
+            upFront, snapshot.SharedAncientReferenceIds, snapshot.HasSelectedPrefix ? snapshot.KnownActCount : null);
         var bosses = new List<BossPredictionResult>();
+        void AddBoss(Beta109ActGenerationSnapshot act, int ordinal, ModelKey key, bool replayable, string evidence)
+        {
+            bool exact = replayable && ExactBoss(act);
+            bosses.Add(new BossPredictionResult(act.Act, ordinal, key,
+                exact ? PredictionPrecision.Exact : PredictionPrecision.Partial,
+                exact ? SourceAuthority.OfficialRuntimeExact : SourceAuthority.Incomplete,
+                exact ? SnapshotCompleteness.Complete : SnapshotCompleteness.Partial,
+                "up_front", upFront.CallCount, Evidence(snapshot, evidence))
+            {
+                RngTrace = upFront.Trace.ToArray(),
+                AuthorityFingerprint = snapshot.SnapshotFingerprint,
+                GenerationRuleFingerprint = snapshot.GenerationRuleFingerprint,
+                SearchIdentityReplayable = replayable,
+                SearchCompatibilityIssueCode = BossSearchCompatibilityIssue(snapshot, exact, replayable)
+            });
+        }
         var ancients = new List<AncientPredictionResult>();
         var eventSequences = new List<EventPoolActSequenceResult>();
         Dictionary<int, string>? eventIssues = null;
@@ -165,6 +185,7 @@ public static class Beta109WorldPredictionProvider
             : "MissingModernEventSourceAuthority";
 
         string? interrupted = null;
+        string? missingDiscovery = null;
         for (int index = 0; index < snapshot.SelectedActs.Count; index++)
         {
             ModelKey selectedActKey = snapshot.SelectedActs[index];
@@ -182,18 +203,24 @@ public static class Beta109WorldPredictionProvider
                 ancientPool.AddRange(assignedSharedAncients);
             }
             bool ancientOrderExact = act.UnlockedAncientOrderExact ?? act.UnlockFilteringExact;
-            bool openingAncientCursorAuthorityExact = ancientOrderExact && ancientPool.Count > 0;
+            bool monster = snapshot.StartsAtMonster(act.Act);
+            bool openingAncientCursorAuthorityExact = monster || ancientOrderExact && ancientPool.Count > 0;
             int eventCallsBefore = upFront.CallCount;
             if (EventPoolSequenceProjector.TryPrepare(act.Act, act.ActKey, act.EventRngConsumptionExact,
                     act.OrderedRawEvents, snapshot.EventAuthority.OrderedSharedEventsRaw, snapshot.EventAuthority,
                     act.OrderedEligibleEvents, out var preparedEvents, out string eventIssue) && preparedEvents is not null)
             {
                 upFront.UnstableShuffle(preparedEvents.Candidates, $"act{act.Act}:event-shuffle");
-                var context = new EventEffectiveCandidateContext(1, openingAncientCursorAuthorityExact,
-                    "NormalNeowStandardOpeningAncient", EventImmutableEligibilityContext.From(snapshot));
-                eventSequences.Add(EventPoolSequenceProjector.Complete(
+                var context = new EventEffectiveCandidateContext(monster ? 0 : 1, openingAncientCursorAuthorityExact,
+                    monster ? "StartingMonster" : "NormalNeowStandardOpeningAncient", EventImmutableEligibilityContext.From(snapshot));
+                var queue = snapshot.UsesFirstRunQueue(act, world.EncounterNumberOfRuns)
+                    ? EventPoolSequenceProjector.FirstRunQueue(preparedEvents, act) : null;
+                if (snapshot.EventOrderUnknown(act, world.EncounterNumberOfRuns) || queue is { Count: < 2 })
+                    eventIssue = "EventDiscoveryContextMissing";
+                else eventSequences.Add(EventPoolSequenceProjector.Complete(
                     snapshot.Profile, preparedEvents, context, world.SourceAuthority, SnapshotCompleteness.Complete,
-                    eventCallsBefore, upFront.CallCount, Evidence(snapshot, "event-pool.direct-source-shuffle")));
+                    eventCallsBefore, upFront.CallCount, Evidence(snapshot, queue is null
+                        ? "event-pool.direct-source-shuffle" : "event-pool.first-run-discovery"), snapshot.EventAuthority, queue));
                 if (!openingAncientCursorAuthorityExact) eventIssue = "MissingOpeningAncientCursorAuthority";
             }
             else if (snapshot.RngSemantics == RngSemanticProfileId.Modern113)
@@ -222,23 +249,24 @@ public static class Beta109WorldPredictionProvider
                 break;
             }
 
+            var pools = PoolsByAct.GetValue(act, static a => new(a.WeakEncounters, a.RegularEncounters, a.EliteEncounters, a.Bosses));
             int regularSlots = Math.Max(0, act.TotalNormalRooms - act.WeakEncounterSlots);
             var normalHistory = new List<Beta109EncounterEntrySnapshot>();
             ConsumeEncounterQueue(
-                act.WeakEncounters,
+                pools.Weak,
                 act.WeakEncounterSlots,
                 upFront,
                 normalHistory,
                 $"act{act.Act}:weak");
             ConsumeEncounterQueue(
-                act.RegularEncounters,
+                pools.Regular,
                 regularSlots,
                 upFront,
                 normalHistory,
                 $"act{act.Act}:regular");
             var eliteHistory = new List<Beta109EncounterEntrySnapshot>();
             ConsumeEncounterQueue(
-                act.EliteEncounters,
+                pools.Elite,
                 act.EliteEncounterSlots,
                 upFront,
                 eliteHistory,
@@ -246,36 +274,20 @@ public static class Beta109WorldPredictionProvider
 
             encounterSequences.Add(Beta109EncounterSequenceProjection.Build(act, normalHistory, eliteHistory, snapshot, world));
 
-            if (act.Bosses.Count == 0)
+            if (pools.Bosses.Count == 0)
             {
                 interrupted = "EmptyBossPool:" + act.ActKey.Serialized;
                 break;
             }
-            ModelKey boss = upFront.NextModelKey(act.Bosses, $"act{act.Act}:boss:first");
-            if (snapshot.IsMultiplayer && snapshot.PartyBossDiscoveryOverrides.TryGetValue(act.ActKey.Serialized, out var discoveryBoss))
-                boss = discoveryBoss;
-            bool bossIdentityReplayable =
-                bossSearchReplayable &&
-                prefixExact;
-            bosses.Add(new BossPredictionResult(
-                act.Act,
-                1,
-                boss,
-                bossExact && bossIdentityReplayable
-                    ? PredictionPrecision.Exact
-                    : PredictionPrecision.Partial,
-                bossAuthority,
-                bossCompleteness,
-                "up_front",
-                upFront.CallCount,
-                Evidence(snapshot, "direct-source.boss.up-front"))
-            {
-                RngTrace = upFront.Trace.ToArray(),
-                AuthorityFingerprint = snapshot.SnapshotFingerprint,
-                GenerationRuleFingerprint = snapshot.GenerationRuleFingerprint,
-                SearchIdentityReplayable = bossIdentityReplayable,
-                SearchCompatibilityIssueCode = BossSearchCompatibilityIssue(snapshot, bossExact, bossIdentityReplayable)
-            });
+            ModelKey boss = upFront.NextModelKey(pools.Bosses, $"act{act.Act}:boss:first");
+            // Discovery changes the result, never the draw. A missing rule
+            // affects this boss and its A10 exclusion, not the next room rolls.
+            boss = snapshot.ReplacementBoss(act) ?? boss;
+            if (act.JourneyPair) boss = act.Bosses[0];
+            if (!snapshot.CanResolveBoss(act))
+                missingDiscovery ??= "MissingBossDiscovery:" + act.ActKey.Serialized;
+            else
+                AddBoss(act, 1, boss, bossSearchReplayable && prefixExact, "direct-source.boss.up-front");
 
             if (!ancientOrderExact)
             {
@@ -316,6 +328,7 @@ public static class Beta109WorldPredictionProvider
                 ancientIdentityExact, ancientIdentityPrecision, upFront.CallCount, upFront.Trace.ToArray(), ancientOptionConditions));
         }
 
+        if (snapshot.HasSelectedPrefix) interrupted ??= "ActSelectionGroupIncomplete:Act" + (snapshot.SelectedActs.Count + 1);
         if (interrupted is null && snapshot.SelectedActs.Count > 0 && ascension >= 10)
         {
             ModelKey finalActKey = snapshot.SelectedActs[^1];
@@ -332,31 +345,24 @@ public static class Beta109WorldPredictionProvider
                         bossSearchReplayable &&
                         prefixExact &&
                         finalAct.HasExactGenerationInputs;
-                    bosses.Add(new BossPredictionResult(
-                        finalAct.Act,
-                        2,
-                        second,
-                        bossExact && secondBossIdentityReplayable
-                            ? PredictionPrecision.Exact
-                            : PredictionPrecision.Partial,
-                        bossAuthority,
-                        bossCompleteness,
-                        "up_front",
-                        upFront.CallCount,
-                        Evidence(snapshot, "direct-source.boss.a10-second-excludes-first"))
-                    {
-                        RngTrace = upFront.Trace.ToArray(),
-                        AuthorityFingerprint = snapshot.SnapshotFingerprint,
-                        GenerationRuleFingerprint = snapshot.GenerationRuleFingerprint,
-                        SearchIdentityReplayable = secondBossIdentityReplayable,
-                        SearchCompatibilityIssueCode = BossSearchCompatibilityIssue(snapshot, bossExact, secondBossIdentityReplayable)
-                    });
+                    AddBoss(finalAct, 2, second, secondBossIdentityReplayable, "direct-source.boss.a10-second-excludes-first");
                 }
             }
         }
 
+        // JourneyGenerateRoomsPatch reassigns corridor then rail after the
+        // normal generation (including A10). Both default pools are singletons.
+        if (interrupted is null && snapshot.SelectedActs.Count == 3 &&
+            snapshot.OrderedActCatalog.FirstOrDefault(a => a.ActKey == snapshot.SelectedActs[2]) is { JourneyPair: true } journey)
+        {
+            upFront.NextInt(1, "journey:corridor-boss");
+            upFront.NextInt(1, "journey:rail-boss");
+            if (ascension < 10)
+                AddBoss(journey, 2, journey.Bosses[1], bossSearchReplayable && prefixExact, "things.journey.rail");
+        }
+
         string commonIssue = DeterminePrecisionIssue(snapshot, prefixExact);
-        string bossIssue = interrupted ?? (bossExact ? string.Empty :
+        string bossIssue = interrupted ?? missingDiscovery ?? (bossExact ? string.Empty :
             bossSearchReplayable
                 ? BossSearchCompatibilityIssue(snapshot, bossExact: false, replayable: true)
                 : snapshot.HasExactReplayInputs && snapshot.TutorialBossOverrideWillApply
@@ -392,7 +398,7 @@ public static class Beta109WorldPredictionProvider
             bossIssue,
             ancientIssue)
         {
-            SelectedActs = selectedActs,
+            SelectedActs = selectedActs, TrainSeed = snapshot.RunSeedRootExact ? snapshot.RunSeedRoot : null,
             RoomGenerationIssueCode = interrupted ?? string.Empty,
             EventSequenceReplayAssumption = snapshot.EventSequenceReplayAssumption,
             EventSequenceIssues = eventIssues is null
@@ -503,14 +509,15 @@ public static class Beta109WorldPredictionProvider
         IReadOnlyList<Beta109ActGenerationSnapshot> catalog,
         IReadOnlyList<ModelKey> source,
         Beta109WorldRng rng,
-        IReadOnlyList<int>? referenceIds = null)
+        IReadOnlyList<int>? referenceIds = null, int? knownActCount = null)
     {
         var output = new Dictionary<int, List<ModelKey>>();
         var remaining = source.Select((key, i) => (Key: key, Reference: referenceIds?[i] ?? i)).ToList();
         rng.UnstableShuffle(remaining, "shared-ancient:shuffle");
-        for (int index = 1; index < selectedActKeys.Count; index++)
+        for (int index = 1; index < (knownActCount ?? selectedActKeys.Count); index++)
         {
-            int actNumber = catalog.FirstOrDefault(item => item.ActKey == selectedActKeys[index])?.Act ?? index + 1;
+            int actNumber = index < selectedActKeys.Count
+                ? catalog.FirstOrDefault(item => item.ActKey == selectedActKeys[index])?.Act ?? index + 1 : index + 1;
             int count = rng.NextInt(remaining.Count + 1, $"shared-ancient:act{actNumber}:prefix-count");
             var selected = remaining.Take(count).ToList();
             output[actNumber] = selected.Select(item => item.Key).ToList();
@@ -654,7 +661,7 @@ public static class Beta109WorldPredictionProvider
         if (!snapshot.Act1OverrideExact) return "MissingAct1Override";
         if (!snapshot.ModeFactsExact) return "MissingModeFacts";
         if (!(snapshot.GameMode == WorldGameMode.Singleplayer && !snapshot.IsMultiplayer && snapshot.PlayerCount == 1) &&
-            !snapshot.HasExactFixedParty) return "MissingOrderedPartyWorldAuthority";
+            !snapshot.HasExactPartyRelicBags) return "MissingOrderedPartyWorldAuthority";
         if (snapshot.LobbyPlayers.Count != snapshot.PlayerCount || snapshot.LobbyPlayers.Any(player => !player.Exact))
             return "MissingLobbyPlayerAuthority";
         if (snapshot.LobbyPlayers.Any(player => player.IsRandomCharacter))

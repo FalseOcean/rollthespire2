@@ -41,6 +41,20 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
     private OptionButton? _railCharacter;
     private ModelKey[] _railKeys = [];
     private Label? _railTitle;
+    internal readonly OptionButton EnvironmentPicker = new()
+    {
+        Name = "PredictorEnvironment", FitToLongestItem = false, ClipText = true,
+        CustomMinimumSize = new Vector2(0, 38), SizeFlagsHorizontal = SizeFlags.ExpandFill
+    };
+
+    internal void SetCharacters(ModelKey[] keys, IGameContentNameResolver? names)
+    {
+        if (_railKeys.SequenceEqual(keys)) return;
+        _railKeys = keys;
+        _characterPicker.SetKeys(keys);
+        if (_uiText is not null && names is not null)
+            ApplyLocalization(_uiText, names, _uiText.Get(Ui1TextKey.MissingIconTooltip));
+    }
     private Button? _railSolo, _railMulti;
     private OptionButton? _partyPlayer;
     private Button? _partyConfig;
@@ -92,6 +106,8 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
         column.AddThemeConstantOverride("separation", 12); AddChild(column);
         var palette = WorkspacePalette.MainPanel;
         _railTitle = palette.Label("", 15, true, heading: true); column.AddChild(_railTitle);
+        EnvironmentPicker.AddThemeFontSizeOverride("font_size", 16);
+        column.AddChild(EnvironmentPicker);
         var mode = new HBoxContainer { Name = "PredictorModeTabs" };
         mode.AddThemeConstantOverride("separation", 8); column.AddChild(mode);
         _railSolo = palette.Button(""); _railMulti = palette.Button("");
@@ -139,13 +155,19 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
             }
         }
         Move(_characterLabel, column);
-        _railKeys = keys.ToArray(); _railCharacter = new OptionButton { CustomMinimumSize = new Vector2(0, 40), FitToLongestItem = false };
+        _railKeys = keys.ToArray(); _railCharacter = new OptionButton { Name = "PredictorCharacter", CustomMinimumSize = new Vector2(0, 40), FitToLongestItem = false };
         CharacterDropdownVisuals.Apply(_railCharacter);
         _railCharacter.ExpandIcon = true;
         _railCharacter.ClipText = true;
         _railCharacter.AddThemeConstantOverride("icon_max_width", 28);
         column.AddChild(_railCharacter);
-        _railCharacter.ItemSelected += i => _characterPicker.Select(_railKeys[(int)i], notify: true);
+        _railCharacter.ItemSelected += i =>
+        {
+            if ((ulong)i >= (ulong)_railKeys.Length) return;
+            var key = _railKeys[(int)i];
+            CharacterDropdownVisuals.SelectCurrent(_railCharacter, _railKeys, key);
+            _characterPicker.Select(key, notify: true);
+        };
         Move(_ascensionLabel, column); Move(_ascension, column);
         Move(_unlockLabel, column); Move(_unlockSummary, column); Move(_partySummary, column);
     }
@@ -245,7 +267,7 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
         _randomSeed.Pressed += () => RandomSeedRequested?.Invoke();
         _characterPicker.SelectionChanged += _ => ContextChanged?.Invoke(CurrentReactiveDraft);
         _ascension.ValueChanged += _ => ContextChanged?.Invoke(CurrentReactiveDraft);
-        _characterPicker.Select(BaseGameModelKeys.Characters.Silent, notify: false);
+        _characterPicker.Select(default, notify: false);
     }
 
     public event Action<AnalysisRequestDraft>? SubmitRequested;
@@ -286,7 +308,7 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
             _partyConfig!.Text = uiText.Get("predictor.party.configure");
             _railCharacter.Clear();
             foreach (var key in _railKeys) _railCharacter.AddIconItem(_characterIcons.Resolve(key).Texture, contentNames.Resolve(key, GameContentKind.Character));
-            _railCharacter.Select(Math.Max(0, Array.IndexOf(_railKeys, _characterPicker.SelectedKey)));
+            CharacterDropdownVisuals.SelectCurrent(_railCharacter, _railKeys, _characterPicker.SelectedKey);
         }
     }
 
@@ -344,9 +366,9 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
             _playerSlotIndex = Math.Clamp(playerSlotIndex, 0, Math.Max(0, _playersCount - 1));
         }
         if (_partyPlayer is { ItemCount: > 0 }) _partyPlayer.Select(Math.Min(_playerSlotIndex, _partyPlayer.ItemCount - 1));
-        _characterPicker.Select(_characterPicker.ResolveAvailableSelection(characterKey), notify: false);
+        _characterPicker.Select(characterKey, notify: false);
         if (_railCharacter is { ItemCount: > 0 })
-            _railCharacter.Select(Math.Max(0, Array.IndexOf(_railKeys, _characterPicker.SelectedKey)));
+            CharacterDropdownVisuals.SelectCurrent(_railCharacter, _railKeys, _characterPicker.SelectedKey);
         _ascension.SetValue(ascension, notify: false);
         UpdatePartySummary();
         if (notify)

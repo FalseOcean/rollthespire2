@@ -144,7 +144,8 @@ internal sealed record SearchPresetDefinition(
         ? BuiltInTitle.Resolve(language) : Title;
     public string DescriptionFor(string language) => Source == SearchPresetSource.BuiltIn && BuiltInDescription?.Zh == Description
         ? BuiltInDescription.Resolve(language) : Description;
-    [JsonIgnore] public string SearchText => Title + " " + Description + " " + TitleFor("en") + " " + DescriptionFor("en");
+    [JsonIgnore] public string SearchText => string.Join(" ",
+        RolltheSpire2.Presentation.Localization.UiLanguages.All.Select(l => TitleFor(l.Code) + " " + DescriptionFor(l.Code)));
     public string EnvironmentFingerprint { get; init; } = "";
     // Captured when this marker was written. Provenance stays tied to the original query.
     public SearchPresetContentMarker? MarkedEnvironment { get; init; }

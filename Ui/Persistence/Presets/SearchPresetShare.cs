@@ -1,7 +1,9 @@
+using RolltheSpire2.Presentation.Localization;
 using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Text.Json;
+using RolltheSpire2.Compatibility;
 using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Ui.Persistence;
@@ -19,11 +21,50 @@ internal static class SearchPresetShare
     };
 
     private static WorkbenchSearchDraft SharedIntent(WorkbenchSearchDraft draft) =>
-        (draft with { UseFullUnlocks = true }).ToPresetIntent();
+        (draft with { UseFullUnlocks = true, Environment = null }).ToPresetIntent();
 
-    internal static string Encode(SearchPresetDefinition preset)
+    internal static string Encode(SearchPresetDefinition preset) =>
+        EncodeDraft(preset.Workbench ?? throw new InvalidDataException("PresetCurrentIntentRequired"));
+
+    // The seed is a separate, readable line. Copying only the second line
+    // remains a normal RT2P2 import on earlier builds.
+    internal static string WithSeed(string seed, WorkbenchSearchDraft draft) =>
+        SeedLine(seed) + "\n" + EncodeDraft(draft);
+
+    internal static (SearchPresetDefinition Preset, string? Seed) ReadClipboard(string raw, string language)
     {
-        var draft = preset.Workbench ?? throw new InvalidDataException("PresetCurrentIntentRequired");
+        var text = raw.Trim();
+        int newline = text.IndexOfAny(['\n', '\r']);
+        if (newline < 0) return (Decode(text, language), null);
+        string code = text[newline..].TrimStart();
+        // A standalone code may wrap across lines. A second code prefix can
+        // never be Base64 continuation text. Keep canonical custom seeds usable
+        // even when the seed itself begins with RT2P2-.
+        if (!HasPrefix(code))
+            return (Decode(text, language), null);
+        var seed = SeedLine(text[..newline]);
+        if (HasPrefix(text) && IsCompleteCode(text[..newline])) throw new InvalidDataException("PresetShareMultipleCodes");
+        return (Decode(code, language), seed);
+
+        static bool HasPrefix(string value) => value.StartsWith(Prefix, StringComparison.Ordinal) ||
+            value.StartsWith(LegacyPrefix, StringComparison.Ordinal);
+
+        bool IsCompleteCode(string line)
+        {
+            try { Decode(line, language); return true; }
+            catch (Exception e) when (e is InvalidDataException or FormatException or JsonException) { return false; }
+        }
+    }
+
+    private static string SeedLine(string raw)
+    {
+        var seed = ProfileSeedRules.Canonicalize(raw);
+        if (seed.Length == 0 || seed.Any(char.IsControl)) throw new InvalidDataException("PresetShareSeed");
+        return seed;
+    }
+
+    private static string EncodeDraft(WorkbenchSearchDraft draft)
+    {
         var payload = SharedSearchConditions.From(draft);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, Json);
         if (bytes.Length > MaximumBytes) throw new InvalidDataException("PresetShareTooLarge");
@@ -59,7 +100,7 @@ internal static class SearchPresetShare
         else
         {
             var conditions = JsonSerializer.Deserialize<SharedSearchConditions>(bytes, Json) ?? throw new InvalidDataException("PresetShareEmpty");
-            data = new(language == "zh" ? "分享预设" : "Shared preset", "", [], conditions.ToDraft());
+            data = new(JsonUiTextProvider.CreateUi13(language).Get("preset.shared_preset"), "", [], conditions.ToDraft());
         }
         SearchPresetCompatibilityResolver.ValidateWorkbenchShape(data.Draft);
         var draft = SharedIntent(data.Draft);

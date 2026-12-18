@@ -54,6 +54,16 @@ internal static class CCompleteMatchingChecks
             ("CollectionWhite3", Collection(3, CombatCardCollectionMode.Whitelist, identities.Where(k => k != a).ToArray())),
             ("CollectionWhiteAll6", Collection(6, CombatCardCollectionMode.Whitelist, identities)),
             ("CollectionWhite6", Collection(6, CombatCardCollectionMode.Whitelist, identities.Where(k => k != b).ToArray())),
+            ("CollectionAny1", Collection(1, CombatCardCollectionMode.AnyOffered, a, b)),
+            ("CollectionAny3", Collection(3, CombatCardCollectionMode.AnyOffered, outside, third)),
+            ("CollectionAnyOutside6", Collection(6, CombatCardCollectionMode.AnyOffered, outside)),
+            ("CollectionAnyAll6", Collection(6, CombatCardCollectionMode.AnyOffered, identities)),
+            ("CollectionAnyShort", Cards(6, CombatRewardSequenceOrderMode.Ordered, null, null, null, null, null, a) with {
+                CombatCardExclusion = new(1, [a, b]) { Mode = CombatCardCollectionMode.AnyOffered } }),
+            ("CollectionAnyLong", Cards(2, CombatRewardSequenceOrderMode.Unordered, a, null) with {
+                CombatCardExclusion = new(6, [b, third]) { Mode = CombatCardCollectionMode.AnyOffered } }),
+            ("CollectionAnyReuse", Cards(3, CombatRewardSequenceOrderMode.Unordered, a, a, null) with {
+                CombatCardExclusion = new(3, [a]) { Mode = CombatCardCollectionMode.AnyOffered } }),
             ("CollectionTargetConflict", Cards(1, CombatRewardSequenceOrderMode.Ordered, a) with {
                 CombatCardExclusion = new(1, identities.Where(k => k != a).ToArray()) { Mode = CombatCardCollectionMode.Whitelist } }),
             ("CollectionDifferentWindows", Cards(6, CombatRewardSequenceOrderMode.Ordered, null, null, null, null, null, a) with {
@@ -121,8 +131,12 @@ internal static class CCompleteMatchingChecks
                     Math.Max(q.CombatCardRewards?.Count ?? 0, q.CombatPotionRewards?.Count ?? 0)), "Typed horizon " + fixture.Name);
                 if (q.CombatCardExclusion is { } collection)
                 {
-                    Check(replay.Plan.CollectionFilterCovered && replay.Plan.Predicates.Count(p => !p.IsAnyBattle) >= collection.BattleCount,
-                        "collection universally checks every fixed battle " + fixture.Name);
+                    var row = replay.Plan.Predicates.Last();
+                    bool correctWindow = collection.Mode == CombatCardCollectionMode.AnyOffered
+                        ? row.IsAnyBattle && row.CardAny.Length == collection.CardKeys.Count &&
+                            (row.AnyBattleWindow == 0 ? replay.Plan.MaximumBattleOrdinal : row.AnyBattleWindow) == collection.BattleCount
+                        : replay.Plan.Predicates.Count(p => !p.IsAnyBattle) >= collection.BattleCount;
+                    Check(replay.Plan.CollectionFilterCovered && correctWindow, "collection window and quantifier " + fixture.Name);
                     Check(!replay.CanUsePotionPrefix && gpu.ChecksCardCollection, "collection cannot bypass card observations " + fixture.Name);
                 }
                 if (fixture.Name != "MixedPotionIdentity") Check(gpu.UsesHotLoop, "Complete assignment retains hot loop " + fixture.Name);
@@ -243,9 +257,18 @@ internal static class CCompleteMatchingChecks
 
     internal static bool ExactPositiveOracle(SearchQuery query, IReadOnlyList<NormalCombatRewardBattleResult> battles)
     {
-        if (query.CombatCardExclusion is { IsEmpty: false } collection && battles.Take(collection.BattleCount)
-            .SelectMany(CardKeys).Any(key => collection.Mode == CombatCardCollectionMode.Whitelist
-                ? !collection.CardKeys.Contains(key, ModelKeyComparer.Instance) : collection.CardKeys.Contains(key, ModelKeyComparer.Instance))) return false;
+        if (query.CombatCardExclusion is { IsEmpty: false } collection)
+        {
+            var offers = battles.Take(collection.BattleCount).SelectMany(CardKeys);
+            bool Member(ModelKey key) => collection.CardKeys.Contains(key, ModelKeyComparer.Instance);
+            if (collection.Mode switch
+            {
+                CombatCardCollectionMode.Whitelist => !offers.All(Member),
+                CombatCardCollectionMode.Blacklist => offers.Any(Member),
+                CombatCardCollectionMode.AnyOffered => !offers.Any(Member),
+                _ => throw new InvalidOperationException()
+            }) return false;
+        }
         if (query.CombatCardRewards is { IsEmpty: false } cards && !Match(cards.Slots.Where(k => k.HasValue).Select(k => k!.Value).ToArray(),
             cards.OrderMode, cards.Count, (key, battle) => CardKeys(battle).Contains(key),
             cards.Slots.Select((key, i) => !key.HasValue || CardKeys(battles[i]).Contains(key.Value)).All(x => x), battles)) return false;

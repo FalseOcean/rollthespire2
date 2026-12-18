@@ -627,7 +627,8 @@ internal static class TransformationAggregateChecks
                     "Additional N and T share a positive authoritative witness");
                 File.WriteAllText(output+"/shared-extra.json",JsonSerializer.Serialize(new ProductionSearchReplayWorkload(1,additional,options),json));
                 var reversed=q with {OpeningRouteRelicRequirement=new(c.RequiredOpeningKey,[BaseGameModelKeys.Relics.NewLeaf,BaseGameModelKeys.Relics.LeafyPoultice],BonesRouteOrderMode.ExactOrder)};
-                Reject(reversed,"Conflicting pickup order rejected");
+                Reject(reversed with {TransformationAggregate=c with{PickupOrder=TransformationPickupOrder.LeafyThenNewLeaf}},"Conflicting pickup order rejected");
+                _=Request(reversed);
                 _=Request(reversed with {TransformationAggregate=c with{PickupOrder=TransformationPickupOrder.NewLeafThenLeafy}});
                 checks++;
             }
@@ -639,10 +640,9 @@ internal static class TransformationAggregateChecks
         var unresolvedRelic = Query(condition with { Opening = TransformationOpening.NewLeaf }) with {
             RelicSequenceConstraints = [new(RelicSequenceKind.Shop, SearchSequenceRangeMode.FirstN, 1, new([new("RELIC","ANCHOR")], [], []))] };
         var unresolvedRelicRequest = Request(unresolvedRelic);
-        Check(TransformationAggregateCondition.HasUnresolvedRelicContinuation(unresolvedRelicRequest.Model.CompiledSearch.NormalizedQuery),
-            "Unimplemented T relic continuation remains an authored obligation");
-        Check(!FamilyExecutionCoordinator.CreateRegisteredFamilies(unresolvedRelicRequest, false).Any(f=>f.Coverage.Contains("R.Relic")),
-            "Initial relic bag cannot reject an unresolved T continuation");
+        Check(!TransformationAggregateCondition.HasUnresolvedRelicContinuation(unresolvedRelicRequest.Model.CompiledSearch.NormalizedQuery) &&
+            unresolvedRelicRequest.Model.CompiledSearch.NormalizedQuery.OpeningRoute?.RouteRelicKey == BaseGameModelKeys.Relics.NewLeaf,
+            "A direct transform names its own opening for the relic continuation");
         var unclosed = condition with { EventScenario = new(context.Authority, scenario.Premises with { VanillaLocalDependenciesBound = false }, targets) };
         var unknownRequest = Request(Query(unclosed));
         var unknownNumerical = new TransformationAggregateNumericalPlan(unknownRequest.Model);

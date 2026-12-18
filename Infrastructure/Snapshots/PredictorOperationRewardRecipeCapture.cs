@@ -5,6 +5,7 @@ using MegaCrit.Sts2.Core.Models.Events;
 using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
+using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.PredictorRuntime;
 using static RolltheSpire2.Infrastructure.Snapshots.PredictorLiveRunCapture;
 using static RolltheSpire2.Infrastructure.Snapshots.PredictorOperationCapture;
@@ -15,6 +16,9 @@ namespace RolltheSpire2.Infrastructure.Snapshots;
 // event ancestry and scene facts; they never replace this concrete recipe.
 internal static class PredictorOperationRewardRecipeCapture
 {
+    // The older supported assemblies have no BlitzRunModel.
+    private static readonly Type? BlitzRunModel = typeof(CardReward).Assembly.GetType("MegaCrit.Sts2.Core.Models.Blitz.BlitzRunModel");
+
     internal static PredictorRewardPlan? Capture(CardReward reward)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
@@ -29,6 +33,8 @@ internal static class PredictorOperationRewardRecipeCapture
     private static PredictorRewardPlan? CaptureRecipe(CardReward reward)
     {
         var options = Read<CardCreationOptions>(reward, "<RerollOptions>k__BackingField");
+        var run = reward.Player.RunState;
+        bool blitz = run.GameMode.ToString() == "Blitz";
         // A missing recipe affects reroll only. Other actions keep their actual
         // generated content; no delegate is retained in the detached snapshot.
         bool personalRng = options.RngOverride == null || ReferenceEquals(options.RngOverride, reward.Player.PlayerRng.Rewards);
@@ -37,7 +43,8 @@ internal static class PredictorOperationRewardRecipeCapture
         if (options.CardPools.Count == 0 ||
             (options.Flags & (CardCreationFlags.NoHookUpgrades | CardCreationFlags.NoModifyHooks | CardCreationFlags.NoCardModelModifications)) != 0)
             return null;
-        RolltheSpire2.Core.Effects.Snapshots.EffectCardRarity? fixedRarity = null;
+        EffectCardRarity? fixedRarity = null;
+        bool blitzFilter = false;
         if (options.CardPoolFilter is { } filter)
         {
             // Philosophers reads rarity; Future of Potions reads rarity and
@@ -49,15 +56,20 @@ internal static class PredictorOperationRewardRecipeCapture
                 filter.Target is CrystalSphereCardReward && DeclaredBy(filter, typeof(CrystalSphereCardReward));
             bool knownFilter = filter.GetInvocationList().Length == 1 &&
                 (DeclaredBy(filter, philosophers) || DeclaredBy(filter, typeof(TheFutureOfPotions)));
-            if ((!knownFilter && !crystalFilter) || options.Source != CardCreationSource.Other ||
+            // Both the primary reward and 0.115's The Hunt use the game's own
+            // fixed-rarity predicate. An ordinary encounter recipe can coexist
+            // with these on the same screen (White Star, Prayer Wheel).
+            blitzFilter = blitz && BlitzRunModel != null && filter.GetInvocationList().Length == 1 &&
+                DeclaredBy(filter, BlitzRunModel) && options.Flags.HasFlag(CardCreationFlags.IsFromCombat | CardCreationFlags.NoUpgradeRoll);
+            if ((!knownFilter && !crystalFilter && !blitzFilter) || options.Source != CardCreationSource.Other ||
                 options.RarityOdds != CardRarityOddsType.Uniform ||
-                !crystalFilter && !options.Flags.HasFlag(CardCreationFlags.NoCardPoolModifications | CardCreationFlags.NoRarityModification))
+                !crystalFilter && !blitzFilter && !options.Flags.HasFlag(CardCreationFlags.NoCardPoolModifications | CardCreationFlags.NoRarityModification))
                 return null;
             // Crystal permits vanilla pool additions. Preserve the predicate
             // after those additions too, rather than widening its reroll to
             // every rarity in Dingy Rug / Prismatic Gem's added pools.
             if (crystalFilter)
-                fixedRarity = Enum.Parse<RolltheSpire2.Core.Effects.Snapshots.EffectCardRarity>(
+                fixedRarity = Enum.Parse<EffectCardRarity>(
                     Read<CardRarity>(filter.Target!, "_rarity").ToString());
         }
         // Materialize the actual unlocked pool, in native order, on the main
@@ -79,10 +91,27 @@ internal static class PredictorOperationRewardRecipeCapture
         // during initial population. Its authored base is exactly the owner's
         // character pool; replay the modeled additions once, in native order.
         // Reusing the expanded mutable list would add Dingy Rug twice.
-        var pool = (fixedRarity == null ? options.GetPossibleCards(reward.Player) :
+        var possible = fixedRarity == null ? options.GetPossibleCards(reward.Player) :
             reward.Player.Character.CardPool.GetUnlockedCards(reward.Player.UnlockState,
-                reward.Player.RunState.CardMultiplayerConstraint).Where(options.CardPoolFilter!))
-            .Select(Key).ToImmutableArray();
+                run.CardMultiplayerConstraint).Where(options.CardPoolFilter!);
+        int? blitzUpgrades = null;
+        if (blitz)
+        {
+            // CardReward reuses the options already expanded by the first
+            // population. CardFactory de-duplicates, then filters for the run.
+            // Freeze that final order so detached pool additions cannot put
+            // excluded cards (including Hand of Greed) back into the roll.
+            var allowed = CardFactoryPools.ForRun(run, possible.Distinct()).ToArray();
+            if (blitzFilter)
+            {
+                if (allowed.Length == 0 || allowed.Any(card => card.Rarity != allowed[0].Rarity)) return null;
+                fixedRarity = Enum.Parse<EffectCardRarity>(allowed[0].Rarity.ToString());
+            }
+            possible = allowed;
+            blitzUpgrades = options.Flags.HasFlag(CardCreationFlags.IsFromCombat) && run.CurrentRoom?.RoomType != RoomType.Boss
+                ? run.CurrentActIndex : 0;
+        }
+        var pool = possible.Select(Key).ToImmutableArray();
         var odds = options.RarityOdds switch
         {
             CardRarityOddsType.RegularEncounter => PredictorCardOdds.Regular,
@@ -109,7 +138,8 @@ internal static class PredictorOperationRewardRecipeCapture
             NoCardPoolModifications: options.Flags.HasFlag(CardCreationFlags.NoCardPoolModifications),
             ForceRarityOddsChange: options.Flags.HasFlag(CardCreationFlags.ForceRarityOddsChange),
             NoRarityModification: options.Flags.HasFlag(CardCreationFlags.NoRarityModification),
-            UseEventRng: eventRng, Rarity: fixedRarity) { UpgradeAfterGeneration = upgradeAfterGeneration, RerollCursor = cursor };
+            UseEventRng: eventRng, Rarity: fixedRarity)
+            { UpgradeAfterGeneration = upgradeAfterGeneration, RerollCursor = cursor, BlitzUpgradeCount = blitzUpgrades };
     }
 
     private static bool DeclaredBy(Delegate callback, Type owner)

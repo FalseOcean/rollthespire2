@@ -1,3 +1,5 @@
+using RolltheSpire2.Core.Rewards;
+using RolltheSpire2.Core.Neow;
 using System.Reflection;
 using System.Text.Json;
 using MegaCrit.Sts2.Core.Entities.Cards;
@@ -179,6 +181,14 @@ internal static class CustomOpeningCardChecks
                 }
             }
             CheckPartyPotions(output);
+            // The headless test scene has no audio node for relic flashes.
+            bool oldTest = MegaCrit.Sts2.Core.TestSupport.TestMode.IsOn;
+            try
+            {
+                MegaCrit.Sts2.Core.TestSupport.TestMode.IsOn = true;
+                CheckStartingListeners(output, stateProperty);
+            }
+            finally { MegaCrit.Sts2.Core.TestSupport.TestMode.IsOn = oldTest; }
             CheckTutorialGuest(output);
         }
         finally
@@ -190,6 +200,190 @@ internal static class CustomOpeningCardChecks
         File.WriteAllText(Path.Combine(output,"opening-card-quantities.json"), JsonSerializer.Serialize(quantityReceipts));
         File.WriteAllText(Path.Combine(output,"vanilla-opening-cards.json"),JsonSerializer.Serialize(receipts));
         Console.WriteLine($"CUSTOM_OPENING_PASS nativeSeats={receipts.Count} exactGroups=true sameSelection=true");
+    }
+
+    // Controlled starting inventories, not claims that a particular mod
+    // grants these relics. Run the real game reward factory before RT2.
+    private static void CheckStartingListeners(string output, PropertyInfo stateProperty)
+    {
+        const string seed = "4CP88N3L2EHD";
+        var input = TrustedRootHashInput.FromCanonicalSeed(Beta111Profile.Instance, seed);
+        var samples = new List<object>();
+        foreach (string[] extra in new string[][] { [], ["PRAYER_WHEEL"], ["WHITE_BEAST_STATUE"],
+            ["LASTING_CANDY"], ["AMETHYST_AUBERGINE"], ["WHITE_BEAST_STATUE", "PRAYER_WHEEL", "LASTING_CANDY"] })
+        {
+            var player = Player.CreateForNewRun<Silent>(UnlockState.all, 1);
+            var run = CreateCustomRun([player], [], seed, 0);
+            stateProperty.SetValue(RunManager.Instance, run);
+            foreach (string id in extra)
+                player.AddRelicInternal(ModelDb.GetById<RelicModel>(new ModelId("RELIC", id)).ToMutable(), silent: true);
+            var hero = new ModelKey("CHARACTER", player.Character.Id.Entry);
+            var authority = RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(Beta111Profile.Instance, seed,
+                CharacterIdentity.FromKey(hero), 0, NativeGameFixture.GameVersionOr("0.114.0"), 1, 0,
+                WorldGameMode.Singleplayer, PredictionGameModeAuthority.ExplicitRequest, UnlockState.all, [hero]);
+            authority = authority.WithEffectAuthority(authority.EffectAuthority! with
+                { StartingRelics = player.Relics.Select(r => new ModelKey("RELIC", r.Id.Entry)).ToArray() });
+            var choiceKey = BaseGameModelKeys.Relics.LavaRock;
+            var projection = Beta111NeowEffectProjector.ProjectFromRootHash(choiceKey, PredictionPrecision.Exact, authority, input.RootHash);
+            var choice = new NeowChoiceResult(0, choiceKey, PredictionPrecision.Exact, projection.Capability,
+                projection.Precision, projection.EffectGroups, projection.Warnings, "fixture", projection.EvidenceCode,
+                new(true, null, "sts2", SourceAuthority.AuditedStaticExact, IdentityResolutionStatus.Exact),
+                OpeningRewardContinuations: projection.OpeningRewardContinuations);
+            var route = NormalCombatRewardSequencePredictor.PredictFromRootHash(Beta111Profile.Instance, input.RootHash,
+                seed, 0, 0, [choice], authority.EffectAuthority, authority.WorldAuthority).Routes.Single();
+            if (extra is ["WHITE_BEAST_STATUE"]) CheckPotionBoundary(seed, hero, choice, input, authority);
+            var goals = new List<CombatPotionRewardSlotSearchCondition>();
+            var panels = new List<ModelKey[]>();
+            for (int battle = 1; battle <= 2; battle++)
+            {
+                var encounter = ModelDb.AllEncounters.First(e => e.RoomType == RoomType.Monster).ToMutable();
+                var room = new CombatRoom(encounter, run);
+                var set = new RewardsSet(player).WithRewardsFromRoom(room);
+                set.GenerateWithoutOffering().GetAwaiter().GetResult();
+                var groups = set.Rewards.OfType<CardReward>().Select(group =>
+                    group.Cards.Select(card => new ModelKey("CARD", card.Id.Entry)).ToArray()).ToArray();
+                var pot = set.Rewards.OfType<PotionReward>().SingleOrDefault()?.Potion;
+                var potions = pot == null ? Array.Empty<ModelKey>() : [new ModelKey("POTION", pot.Id.Entry)];
+                goals.Add(pot == null ? new(CombatPotionSlotRequirement.NoDrop, null)
+                    : new(CombatPotionSlotRequirement.DropSpecific, potions[0]));
+                panels.Add([.. groups.SelectMany(g => g), .. potions]);
+                var projected = route.Battles[battle - 1];
+                int gold = set.Rewards.OfType<GoldReward>().Sum(reward => reward.Amount);
+                int draws = player.PlayerRng.Rewards.ToSerializable().counter;
+                if (groups.Length != projected.CardRewards.Count ||
+                    groups.Where((g, i) => !g.SequenceEqual(projected.CardRewards[i].Cards.Select(c => c.CardKey))).Any() ||
+                    pot?.Id.Entry != projected.Potion.PotionKey?.Entry || gold != projected.GoldRewards.Sum(g => g.Amount) ||
+                    draws != projected.RngCallCountAfter)
+                    throw new InvalidOperationException($"Native starter {string.Join(",", extra)} battle {battle}: " +
+                        JsonSerializer.Serialize(new { groups, gold, draws, potion = pot?.Id.Entry, projected }));
+                samples.Add(new { extra, battle, groups, gold, draws, potion = pot?.Id.Entry });
+                if (battle == 1)
+                    foreach (var candy in player.Relics.OfType<MegaCrit.Sts2.Core.Models.Relics.LastingCandy>())
+                        candy.BeforeCombatRewardOffered(set, room).GetAwaiter().GetResult();
+            }
+            var query = SearchQuery.Empty with { CombatPotionRewards = new(2, CombatRewardSequenceOrderMode.Ordered, goals) };
+            var eval = CustomOpeningSearch.ForSeat(authority, query, new CustomRunSearchConfig("Standard", []), input, true, default);
+            var offers = eval.Evidence.Where(e => e.Code == "CustomRun.CombatReward").ToArray();
+            if (offers.Length != panels.Count || panels.Where((p,i) => !p.SequenceEqual(offers[i].OrderedOptionKeys!)).Any())
+                throw new InvalidOperationException($"Custom starter {string.Join(",", extra)}: {eval.FailureCode}");
+        }
+        File.WriteAllText(Path.Combine(output, "starting-listeners.json"), JsonSerializer.Serialize(samples));
+        Console.WriteLine($"STARTING_REWARD_PASS nativePanels={samples.Count} generatedGroups=true gold=true potion=true draws=true");
+    }
+
+    private static int _optionCalls;
+    private static void CountPotionOptions() => _optionCalls++;
+
+    // A selector may change membership after the character and shared pools
+    // have been read. Detection must not call the selector to inspect it.
+    private static IEnumerable<HarmonyLib.CodeInstruction> MenuRewrite(IEnumerable<HarmonyLib.CodeInstruction> instructions)
+        => instructions;
+
+    private static void CheckPotionBoundary(string seed, ModelKey hero, NeowChoiceResult choice,
+        TrustedRootHashInput input, RuntimeContextAuthoritySnapshot original)
+    {
+        var method = typeof(PotionFactory).GetMethod(nameof(PotionFactory.GetPotionOptions))!;
+        var patch = typeof(CustomOpeningCardChecks).GetMethod(nameof(CountPotionOptions),
+            BindingFlags.NonPublic | BindingFlags.Static)!;
+        var harmony = new HarmonyLib.Harmony("rt2.test.options");
+        RuntimeContextAuthoritySnapshot Capture() => RuntimeContextAuthorityCapture.CaptureRuntimeReadOnly(
+            Beta111Profile.Instance, seed, CharacterIdentity.FromKey(hero), 0, NativeGameFixture.GameVersionOr("0.114.0"),
+            1, 0, WorldGameMode.Singleplayer, PredictionGameModeAuthority.ExplicitRequest, UnlockState.all, [hero]);
+        var generatorMethod = typeof(MegaCrit.Sts2.Core.Models.Events.Neow).GetMethod("GenerateInitialOptions",
+            BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)!;
+        var rewrite = typeof(CustomOpeningCardChecks).GetMethod(nameof(MenuRewrite), BindingFlags.NonPublic | BindingFlags.Static)!;
+        harmony.Patch(generatorMethod, transpiler: new HarmonyLib.HarmonyMethod(rewrite));
+        try
+        {
+            var snapshot = Capture();
+            if (snapshot.CapturedNeowOffers?.MenuGeneratorRewritten != true ||
+                snapshot.HasExactModernNeowIdentityInputs || snapshot.VanillaNeowCatalogExact == true ||
+                snapshot.NeowPreparation.EligibleCurses.IsEmpty || snapshot.EffectAuthority?.HasExactCharacterRewardPool != true)
+                throw new InvalidOperationException("Menu rewrite with intact pools was not localized");
+        }
+        finally { harmony.Unpatch(generatorMethod, rewrite); }
+        if (!Capture().HasExactModernNeowIdentityInputs) throw new InvalidOperationException("Stale menu patch");
+        Console.WriteLine("NEOW_MENU_REWRITE_PASS samePool=true identity=unknown restored=true");
+        _optionCalls = 0;
+        harmony.Patch(method, postfix: new HarmonyLib.HarmonyMethod(patch));
+        try
+        {
+            var recorded = HarmonyLib.Harmony.GetPatchInfo(method)!.Postfixes.Single(p => p.owner == harmony.Id);
+            if (new LoadedPatchMethods().Find(recorded) != patch)
+                throw new InvalidOperationException("Stored patch identity was not resolved");
+            var sample = Capture();
+            var effect = sample.EffectAuthority! with { StartingRelics = original.EffectAuthority!.StartingRelics };
+            var route = NormalCombatRewardSequencePredictor.PredictFromRootHash(Beta111Profile.Instance, input.RootHash,
+                seed, 0, 0, [choice], effect, sample.WorldAuthority).Routes.Single();
+            var panel = route.Battles.First();
+            var control = NormalCombatRewardSequencePredictor.PredictFromRootHash(Beta111Profile.Instance, input.RootHash,
+                seed, 0, 0, [choice], original.EffectAuthority, original.WorldAuthority).Routes.Single().Battles.First();
+            if (!effect.PotionOptionsUnobserved || effect.PotionPoolExact || effect.HasExactPotions ||
+                effect.PotionPool?.Count != original.EffectAuthority.PotionPool?.Count ||
+                effect.MerchantPotionStock != null || panel.Potion.PotionKey != null ||
+                panel.RngCallCountAfter != control.RngCallCountAfter || !panel.RngCallCountAfter.HasValue ||
+                !panel.ConditionalAssumptions.Contains(NormalCombatRewardConditionalAssumption.SuccessfulStandardPotionDrawWithUnknownOptions) ||
+                !panel.Cards.Select(c => c.CardKey).SequenceEqual(control.Cards.Select(c => c.CardKey)) ||
+                !panel.Potion.Generated || _optionCalls != 0)
+                throw new InvalidOperationException("Potion selector boundary " + _optionCalls);
+            var conditional = sample.WithEffectAuthority(effect);
+            var actual = original;
+            var native = NormalCombatRewardSequencePredictor.PredictFromRootHash(Beta111Profile.Instance, input.RootHash,
+                seed, 0, 0, [choice], actual.EffectAuthority, actual.WorldAuthority).Routes.Single().Battles.Take(2).ToArray();
+            var query = SearchQuery.Empty with
+            {
+                CombatCardRewards = new(2, CombatRewardSequenceOrderMode.Ordered,
+                    native.Select(b => (ModelKey?)b.Cards[0].CardKey).ToArray()),
+                CombatPotionRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [new(CombatPotionSlotRequirement.DropAny, null)])
+            };
+            var config = new CustomRunSearchConfig("Standard", []);
+            var combined = CustomOpeningSearch.ForSeat(conditional, query, config, input, true, default);
+            var specific = query with
+            {
+                CombatPotionRewards = new(1, CombatRewardSequenceOrderMode.Ordered,
+                    [new(CombatPotionSlotRequirement.DropSpecific, control.Potion.PotionKey)])
+            };
+            if (combined.Disposition != SearchDisposition.Match || combined.Evidence.Any(e => e.Code == "CustomRun.CombatReward") ||
+                CustomOpeningSearch.ForSeat(conditional, specific, config, input, true, default).Disposition != SearchDisposition.Unknown ||
+                CustomOpeningSearch.ForSeat(actual, specific, config, input, true, default).Disposition != SearchDisposition.Match)
+                throw new InvalidOperationException("Custom potion boundary " + combined.FailureCode);
+            var generator = typeof(PotionFactory).GetMethod(nameof(PotionFactory.CreateRandomPotionOutOfCombat))!;
+            harmony.Patch(generator, postfix: new HarmonyLib.HarmonyMethod(patch));
+            try
+            {
+                var changed = Capture().EffectAuthority! with { StartingRelics = effect.StartingRelics };
+                var unknown = NormalCombatRewardSequencePredictor.PredictFromRootHash(Beta111Profile.Instance, input.RootHash,
+                    seed, 0, 0, [choice], changed, sample.WorldAuthority).Routes.Single().Battles.Single();
+                if (!unknown.Potion.Generated || unknown.RngCallCountAfter.HasValue || unknown.Cards.Count > 0 || _optionCalls != 0)
+                    throw new InvalidOperationException("Unobserved potion generator changed continuation");
+            }
+            finally { harmony.Unpatch(generator, patch); }
+        }
+        finally { harmony.Unpatch(method, patch); }
+        if (Capture().EffectAuthority?.PotionPoolExact != true) throw new InvalidOperationException("Stale potion patch");
+        Console.WriteLine("POTION_SELECTOR_PASS customTwoBattles=true drop=true identity=unknown standardCards=true opaqueGeneratorStops=true calls=0 restored=true");
+
+        var cards = typeof(CardCreationOptions).GetMethod(nameof(CardCreationOptions.GetPossibleCards))!;
+        harmony.Patch(cards, postfix: new HarmonyLib.HarmonyMethod(patch));
+        try
+        {
+            var recorded = HarmonyLib.Harmony.GetPatchInfo(cards)!.Postfixes.Single(p => p.owner == harmony.Id);
+            if (new LoadedPatchMethods().Find(recorded) != patch)
+                throw new InvalidOperationException("Stored patch identity was not resolved");
+            var sample = Capture();
+            var effect = sample.EffectAuthority! with { StartingRelics = original.EffectAuthority!.StartingRelics };
+            var panel = NormalCombatRewardSequencePredictor.PredictFromRootHash(Beta111Profile.Instance, input.RootHash,
+                seed, 0, 0, [choice], effect, sample.WorldAuthority).Routes.Single().Battles.Single();
+            if (!effect.RewardCardOptionsUnobserved || effect.HasExactCharacterRewardPool ||
+                effect.CharacterRewardPool?.Count != original.EffectAuthority.CharacterRewardPool?.Count ||
+                panel.Potion.PotionKey == null || panel.Cards.Count > 0 || !panel.Gold.HasValue ||
+                panel.RngCallCountAfter != null || _optionCalls != 0)
+                throw new InvalidOperationException("Card factory selector boundary " + _optionCalls);
+        }
+        finally { harmony.Unpatch(cards, patch); }
+        if (Capture().EffectAuthority?.RewardCardOptionsUnobserved != false)
+            throw new InvalidOperationException("Stale card patch");
+        Console.WriteLine("CARD_SELECTOR_PASS gold=true potion=true cards=unknown calls=0 restored=true");
     }
 
     private static object CheckQuantities(RuntimeContextAuthoritySnapshot authority, CustomRunSearchConfig config,

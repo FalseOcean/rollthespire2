@@ -10,6 +10,7 @@ namespace RolltheSpire2.Core.Prediction;
 
 public sealed record PlayerInitialOffers(int Slot, ModelKey Character, IReadOnlyList<ModelKey> Offers)
 {
+    internal IReadOnlyList<ModelKey> PossibleExtraOffers { get; init; } = [];
     public bool ObservationRequested { get; init; } = true;
     public string UnlockSource { get; init; } = "CapturedProfile";
     public PredictionPrecision IdentityPrecision { get; init; } = PredictionPrecision.Exact;
@@ -45,6 +46,7 @@ public sealed record PartySeedInformation(string Seed, ulong Root, string Versio
             Players.Count != other.Players.Count || Players.Where((p, i) => p.Slot != other.Players[i].Slot ||
                 p.Character != other.Players[i].Character || p.UnlockSource != other.Players[i].UnlockSource ||
                 p.ObservationRequested != other.Players[i].ObservationRequested ||
+                !p.PossibleExtraOffers.SequenceEqual(other.Players[i].PossibleExtraOffers) ||
                 p.IdentityPrecision != other.Players[i].IdentityPrecision || p.IssueCode != other.Players[i].IssueCode || !p.Offers.SequenceEqual(other.Players[i].Offers)).Any())
             throw new InvalidOperationException("Party.FilterInformationMismatch");
     }
@@ -90,6 +92,8 @@ public sealed record PartySeedInformation(string Seed, ulong Root, string Versio
             bool exact = offers.ExactAuthority && !offers.UnknownEligibilityAffectedPool;
             return new PlayerInitialOffers(p.PlayerSlotIndex, p.Character.CharacterKey, offers.RelicKeys)
             {
+                PossibleExtraOffers = p.CapturedNeowOffers is { PossibleExtraOffers.IsDefaultOrEmpty: false } extended
+                    ? extended.PossibleExtraOffers : [],
                 UnlockSource = party.UnlockSources[p.PlayerSlotIndex],
                 IdentityPrecision = exact ? PredictionPrecision.Exact : PredictionPrecision.Unknown,
                 IssueCode = exact ? string.Empty : "Party.NeowAuthorityIncomplete"

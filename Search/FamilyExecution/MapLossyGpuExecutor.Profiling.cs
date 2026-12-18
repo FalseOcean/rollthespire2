@@ -36,7 +36,7 @@ internal sealed partial class MapLossyGpuExecutor
             Ms(PlanSetupTicks), Ms(PrepareWorkTicks), Ms(CpuBudgetWaitTicks), Ms(PreparationWaitTicks),
             Ms(UploadRecordTicks), Ms(SubmitTicks), Ms(SyncWaitTicks), Ms(ReadbackDecodeTicks), Ms(totalTicks));
     }
-    private sealed record PreparedChunk(ulong[] Ordinals, byte[] Data);
+    private sealed record PreparedChunk(int First, int Count, byte[] Data);
     private PreparedChunk PrepareChunk(FamilyCandidateSet input, ReadOnlyMemory<ulong> compact, int first,
         MapLossyActPlan[] acts, int ascension, CancellationToken token, PhaseMeasurement metrics)
     {
@@ -49,12 +49,9 @@ internal sealed partial class MapLossyGpuExecutor
             token.ThrowIfCancellationRequested();
             ExecutionProbe?.Invoke("PrepareStarting");
             int count = Math.Min(_capacity, input.Count - first);
-            var ordinals = new ulong[count];
-            if (input.IsDense) for (int i = 0; i < count; i++) ordinals[i] = (ulong)(first + i);
-            else compact.Span.Slice(first, count).CopyTo(ordinals);
-            byte[] data = Prepare(input.Batch, ordinals, acts, ascension, token);
+            byte[] data = Prepare(input.Batch, compact, first, count, acts, ascension, token);
             ExecutionProbe?.Invoke("Prepared");
-            return new(ordinals, data);
+            return new(first, count, data);
         }
         finally
         {

@@ -14,6 +14,7 @@ internal sealed partial class PredictorRun
         ImmutableArray<PredictorPlannedNode> Plans, ImmutableDictionary<string, PredictorPlannedEvent> PotionPlans)
     {
         internal PredictorEventPotionInput? CapturedPotions { get; init; }
+        internal int? LiveMapRouteAct { get; init; }
         internal static readonly RoutePreviewSettings Default = new(PredictorRoutePreviewPolicy.AuthoredChoices,
             false, [], ImmutableDictionary<string, PredictorPlannedEvent>.Empty);
     }
@@ -113,6 +114,8 @@ internal sealed partial class PredictorRun
         copy._preview.Settings = new(policy, prefixes, plans, plans.Where(plan => plan.Event?.Potions != null)
             .ToImmutableDictionary(plan => plan.NodeId, plan => plan.Event!))
         {
+            LiveMapRouteAct = prefixes && policy == PredictorRoutePreviewPolicy.LiveMapDefaults &&
+                _liveMapPreviewRoute is { } route && Routes.Contains(route) ? route.Act : null,
             CapturedPotions = policy == PredictorRoutePreviewPolicy.LiveMapDefaults
                 ? new() { OrderedSlots = currentPotionSlots.IsDefault ? Working.PotionSlots.Select(slot => slot?.Key).ToImmutableArray() : currentPotionSlots }
                 : null
@@ -138,7 +141,8 @@ internal sealed partial class PredictorRun
         // A replay observes/binds its supplied prefix, not the route walker's
         // future obtain-target plan. Keep the existing boundary explicit.
         copy._preview.Settings = eventPolicy ? _preview.Settings with { Plans = [] }
-            : RoutePreviewSettings.Default with { AcceptsPrefixes = _preview.Settings.AcceptsPrefixes };
+            : RoutePreviewSettings.Default with { AcceptsPrefixes = _preview.Settings.AcceptsPrefixes,
+                LiveMapRouteAct = _preview.Settings.LiveMapRouteAct };
         copy._preview.RequiresEventChoice = eventPolicy && _preview.RequiresEventChoice;
         if (eventPolicy) copy.CopyLivePaelsToothFrom(this, replayNodeEntry: true);
         return copy;

@@ -1,6 +1,8 @@
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Prediction;
+using RolltheSpire2.Core.Neow;
+using RolltheSpire2.Core.Relics;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Search.Compilation;
 using RolltheSpire2.Search.Contracts;
@@ -9,10 +11,11 @@ using System.Runtime.CompilerServices;
 
 namespace RolltheSpire2.Search.Runtime;
 
-// One run-global ordinary Unknown observation, with each authored source kept.
-// This owns no opening choice, acquisition, route witness, or multiplayer chest.
+// Run-global observations. Only a selected opening branch may supply removals
+// to the first chest. Never compare a per-seat award to a shared offer.
 internal static class PartyInitialRooms
 {
+    internal const string ChestEvidence = "PartyFirstChestContains";
     private static readonly ConditionalWeakTable<SearchModel, Lazy<SearchModel>> IndependentProjections = new();
     internal readonly record struct PrefixRequirement(int? Slot, int Count, UnknownRoomCategory Category = UnknownRoomCategory.Event)
     {
@@ -72,7 +75,42 @@ internal static class PartyInitialRooms
 
     }
 
-    internal static SearchQueryEvaluation Evaluate(SearchModel request, ulong root)
+    internal static bool ChestNeedsOpening(SearchModel request) =>
+        request.CompiledSearch.NormalizedQuery is { TreasureRelics.IsEmpty: false } query &&
+        query.Players.Any(p => p.Conditions.OpeningRoute is not null ||
+            p.Conditions.HasCombatRewardConstraints && request.CompiledSearch.PlayerSearches[p.Slot]
+                .ResolvedRouteSemantics.CombatReward.Kind == ResolvedCombatRewardRouteKind.AnyRealOpeningRoute);
+
+    internal static SearchQueryEvaluation EvaluateChest(SearchModel request, ulong root, IEnumerable<NeowChoiceResult> selected)
+    {
+        var party = request.CompiledSearch.Context.Party!;
+        var goals = request.CompiledSearch.NormalizedQuery.TreasureRelics!;
+        if (request.CompiledSearch.Context.AppliedCustomRun?.Has("VINTAGE") == true)
+            return SearchQueryEvaluation.Unknown("PartyTreasure.VintageNeedsPriorRewards");
+        var chest = PartyFirstChest.Predict(party, root, selected);
+        // Party goals are distinct identities in the same row. Independent
+        // offers can witness them, but unknown seats cannot count twice.
+        if (chest.Issue.Length != 0)
+        {
+            int missing = goals.Slots.Take(goals.Count).Count(k => !chest.Offers.Contains(k!.Value));
+            if (missing > party.Players.Count - chest.Offers.Length)
+                return SearchQueryEvaluation.NoMatch("PartyTreasure.TooFewRemainingOffers");
+            if (missing > 0) return SearchQueryEvaluation.Unknown(chest.Issue);
+        }
+        // One draw per concrete opening, never a union of separate branches.
+        for (int i = 0; i < goals.Count; i++)
+            if (!chest.Offers.Contains(goals.Slots[i]!.Value))
+                return SearchQueryEvaluation.NoMatch("PartyTreasure.NotOffered:" + goals.Slots[i]!.Value.Serialized);
+        var evidence = new SearchMatchEvidence[goals.Count];
+        for (int i = 0; i < goals.Count; i++)
+            evidence[i] = new(ChestEvidence, goals.Slots[i]!.Value,
+                EvidenceCode: new("search.treasure.shared-first-ordinary-before-vote"), ProfileId: request.ProfileId,
+                StreamDomain: TreasureRelicPredictionResult.RngStream, AuthorityFingerprint: party.Fingerprint,
+                OrderedOptionKeys: chest.Issue.Length == 0 ? chest.Offers : null, Ordinal: 1, ConditionId: i == 0 ? "PartyTreasure" : $"PartyTreasure.{i + 1}");
+        return SearchQueryEvaluation.Match(evidence);
+    }
+
+    internal static SearchQueryEvaluation Evaluate(SearchModel request, ulong root, bool chestCheckedAtOpening = false)
     {
         var requirements = Prefixes(request);
         SearchQueryEvaluation unknown = SearchQueryEvaluation.Match();
@@ -102,9 +140,12 @@ internal static class PartyInitialRooms
                 }
             }
         }
-        // A shared Unknown mismatch can reject independently of the disabled
-        // chest requirement; a partial success cannot confirm the conjunction.
-        return ProductionExactSearchEvaluator.CombineIndependentEvaluations(unknown, HasTreasure(request)
-            ? SearchQueryEvaluation.Unsupported("InitialRooms.SinglePlayerOnly") : SearchQueryEvaluation.Match());
+        var query = request.CompiledSearch.NormalizedQuery;
+        if (query.Players.Any(p => p.Conditions.TreasureRelics is { IsEmpty: false }))
+            unknown = ProductionExactSearchEvaluator.CombineIndependentEvaluations(unknown,
+                SearchQueryEvaluation.Unsupported("InitialRooms.SinglePlayerOnly"));
+        if (chestCheckedAtOpening || query.TreasureRelics is not { IsEmpty: false }) return unknown;
+        return ProductionExactSearchEvaluator.CombineIndependentEvaluations(unknown, ChestNeedsOpening(request)
+            ? SearchQueryEvaluation.Unknown("PartyTreasure.OpeningUnresolved") : EvaluateChest(request, root, []));
     }
 }

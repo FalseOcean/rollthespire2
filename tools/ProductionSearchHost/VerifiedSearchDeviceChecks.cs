@@ -31,6 +31,34 @@ internal static class VerifiedSearchDeviceChecks
         var again = await Run("verified-second", null);
         Require(again.Order.SequenceEqual(hot.FamilyOrder), "SecondSearchRetainsHotPreviewOrder");
 
+        // Simulate a renderer/compute adapter disagreement, even if the old
+        // pricing identity is restored by the local owner during planning.
+        var local = SearchPerformanceProfileFoundation.CaptureKnownDeviceIdentity();
+        long priceRevision = SearchPerformanceProfileFoundation.QuoteDeviceRevision;
+        string pricingEnvironment = state.Capture().NumericEnvironmentKey;
+        SearchPerformanceProfileFoundation.ObserveRenderer(pricingEnvironment, "Fixture-Other-Renderer", local.RenderingBackend);
+        Require(SearchPerformanceProfileFoundation.CaptureKnownDeviceIdentity() == local &&
+            SearchPerformanceProfileFoundation.QuoteDeviceRevision == priceRevision, "ReopenedRendererKeepsComputeDevice");
+        var reference = local with { GpuIdentity = "NVIDIA GeForce RTX 4060 Laptop GPU", RenderingBackend = "d3d12" };
+        Require(ModernNeowCapsuleComposite.IsMeasuredDevice(reference) &&
+            !ModernNeowCapsuleComposite.IsMeasuredDevice(reference with { GpuIdentity = "Fixture-Other-Adapter" }) &&
+            !ModernNeowCapsuleComposite.IsMeasuredDevice(reference with { RenderingBackend = "vulkan" }),
+            "MeasuredNeowRelicPreferenceRequiresTheMeasuredComputeDevice");
+        SearchPerformanceProfileFoundation.ObserveGpuIdentity(local.GpuIdentity, local.RenderingBackend);
+        Require(SearchPerformanceProfileFoundation.QuoteDeviceRevision == priceRevision, "SameDeviceKeepsPricingRevision");
+        SearchPerformanceProfileFoundation.ObserveGpuIdentity("Fixture-Other-Pricing-Adapter", local.RenderingBackend);
+        long staleQuote = SearchPerformanceProfileFoundation.QuoteDeviceRevision;
+        var switched = await Run("verified-price-switch", null);
+        var arithmetic = new FamilyGpuNumericReceipt(switched.Int64, switched.Float64);
+        Require(!FamilyExecutionCoordinator.CanReuseVerifiedPlan(arithmetic, staleQuote, out bool sameDevice) && !sameDevice &&
+            FamilyExecutionCoordinator.CanReuseVerifiedPlan(arithmetic, SearchPerformanceProfileFoundation.QuoteDeviceRevision, out _) &&
+            !FamilyExecutionCoordinator.CanReuseVerifiedPlan(arithmetic with { Float64 = false }, SearchPerformanceProfileFoundation.QuoteDeviceRevision, out _),
+            "DiscardStaleQuoteEvenIfBothDevicesVerifyBothWidths");
+        Require(SearchPerformanceProfileFoundation.CaptureKnownDeviceIdentity() == local &&
+            SearchPerformanceProfileFoundation.QuoteDeviceRevision > priceRevision &&
+            switched.Order.SequenceEqual(first.Order) && switched.Matches.SequenceEqual(first.Matches) && switched.Next == first.Next,
+            "LocalOwnerReplacesStalePricingDeviceWithoutChangingResults");
+
         var firstWindow = SearchPreparationCompiler.Compile(compiled, request.RunOptions with { ScanCount = 1 }).Plan!;
         var prefix = await Run("verified-resume-prefix", null, prepared: firstWindow);
         var checkpoint = ProductionSearchReplay.Read<SearchContinuationSnapshot>(Path.Combine(output, "verified-resume-prefix.continuation.json"));
@@ -90,8 +118,20 @@ internal static class VerifiedSearchDeviceChecks
         var active = state.Capture();
         state.ObserveEnvironment(active.EnvironmentKey + ":fixture-other-environment", true, active.RenderingBackend);
         Require(FamilyGpuNumerics.Preview() is null, "OtherEnvironmentCannotReadReceipt");
+        string other = state.Capture().NumericEnvironmentKey;
+        SearchPerformanceProfileFoundation.ObserveRenderer(other, "Fixture-New-Renderer", active.RenderingBackend);
+        var expected = SearchPerformanceProfileFoundation.CaptureKnownDeviceIdentity();
+        long switchedRevision = SearchPerformanceProfileFoundation.QuoteDeviceRevision;
+        FamilyDeviceProfileFoundation.ObserveFamilyComputeAvailable("Fixture-Late-Adapter", active.NumericEnvironmentKey);
+        Require(expected.GpuIdentity == "Fixture-New-Renderer" &&
+            SearchPerformanceProfileFoundation.CaptureKnownDeviceIdentity() == expected &&
+            SearchPerformanceProfileFoundation.QuoteDeviceRevision == switchedRevision, "IgnoreLateComputeAfterRendererChange");
         state.ObserveEnvironment(active.EnvironmentKey, true, active.RenderingBackend);
         Require(FamilyGpuNumerics.Preview() is null, "ReobservedEnvironmentRequiresItsOwnReceipt");
+        SearchPerformanceProfileFoundation.ObserveRenderer(state.Capture().NumericEnvironmentKey, local.GpuIdentity, active.RenderingBackend);
+        FamilyDeviceProfileFoundation.ObserveFamilyComputeAvailable("Fixture-Late-Adapter", active.NumericEnvironmentKey);
+        Require(SearchPerformanceProfileFoundation.CaptureKnownDeviceIdentity() == local,
+            "ReturningToSameRendererStillRejectsItsPreviousGeneration");
         long revision = FamilyGpuNumerics.PreviewRevision;
         await using (var firstOwner = new FamilyGpuExecutionOwner())
         await using (var secondOwner = new FamilyGpuExecutionOwner())
@@ -115,7 +155,7 @@ internal static class VerifiedSearchDeviceChecks
             ColdOrder = cold.FamilyOrder, HotOrder = hot.FamilyOrder, Cases = cases, Prefix = prefix, Resumed = resumed,
             FailedHealthRechecksAndRestoresPreview = true, CancelledDuringInt64 = true, ReobservedEnvironmentInvalidatesPreview = true,
             InjectedGpuWorkFaultInvalidatesPreview = true, ConcurrentVerificationSingleFlight = true,
-            SyntheticSecondDeviceIdentityDisablesPreview = true
+            SyntheticSecondDeviceIdentityDisablesPreview = true, LateAdapterIgnored = true, StaleQuoteDiscarded = true
         });
         Console.WriteLine("VERIFIED_SEARCH_DEVICE_PASS actual=true;injectedRestrictions=4;cancellation=true;preview=true;searchResults=true");
 

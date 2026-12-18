@@ -20,8 +20,10 @@ internal sealed partial class MapWorkspace : PanelContainer
     private readonly Button[] _actButtons = new Button[3];
     private readonly Label _routeHint;
     private readonly Label _routeState;
+    private readonly Button _adoptRoute;
     public event Action? Closed;
     public event Action<int>? ActRequested;
+    internal event Action<MapPrediction, IReadOnlyList<MapPosition>>? RouteAdoptionRequested;
 
     public MapWorkspace()
     {
@@ -67,6 +69,14 @@ internal sealed partial class MapWorkspace : PanelContainer
         _routeHint = MainPanelTheme.Label(string.Empty, Ui1TextRole.Muted, true);
         _routeState = MainPanelTheme.Label(string.Empty, Ui1TextRole.Meta, true);
         witnessInfo.AddChild(_routeHint); witnessInfo.AddChild(_routeState);
+        _adoptRoute = new Button { Name = "AdoptMapWitness", Visible = false, SizeFlagsHorizontal = SizeFlags.ShrinkBegin };
+        MainPanelTheme.ApplyButton(_adoptRoute, Ui1ButtonRole.Secondary);
+        _adoptRoute.Pressed += () =>
+        {
+            if (Visible && !_adoptRoute.Disabled && _routeMap is { } map && PreviewRoute is { } route)
+                RouteAdoptionRequested?.Invoke(map, route);
+        };
+        witnessInfo.AddChild(_adoptRoute);
         information.AddChild(witnessInfo);
         var informationScroll = new ScrollContainer { Name = "MapInformationScroll", SizeFlagsHorizontal = SizeFlags.ExpandFill,
             SizeFlagsStretchRatio = 2, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
@@ -114,6 +124,7 @@ internal sealed partial class MapWorkspace : PanelContainer
         _map.ApplyLocalization(text);
         if (_routeMap is not null) _status.Text = text.Get("ui1.map.witness.scope");
         _routeHint.Text = text.Get("ui1.map.witness.hint");
+        _adoptRoute.Text = text.Get("ui1.map.witness.adopt");
         RefreshWitnessStatus();
     }
 

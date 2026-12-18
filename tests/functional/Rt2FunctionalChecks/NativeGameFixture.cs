@@ -7,6 +7,7 @@ using MegaCrit.Sts2.Core.Entities.Merchant;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Factories;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.TestSupport;
@@ -32,13 +33,41 @@ internal static class NativeGameFixture
             : Activator.CreateInstance(typeof(AscensionManager), level)!);
     }
 
+    public static RunState CreateRun(IReadOnlyList<Player> players, string seed, GameMode gameMode = GameMode.Standard,
+        int ascensionLevel = 0, IReadOnlyList<ActModel>? acts = null)
+    {
+        var create = typeof(RunState).GetMethod(nameof(RunState.CreateForTest))!;
+        return (RunState)create.Invoke(null, BindingFlags.DoNotWrapExceptions, null,
+            create.GetParameters().Select(p => p.Name switch
+            {
+                "players" => players, "seed" => seed, "gameMode" => gameMode, "ascensionLevel" => ascensionLevel,
+                "acts" => acts, _ => p.DefaultValue
+            }).ToArray(), null)!;
+    }
+
+    // CardSelectorStack and RelicReward's rngOverride are optional trailing
+    // parameters absent from 0.111. Invoke the native overload of this game.
+    public static T Reward<T>(params object[] input) where T : MegaCrit.Sts2.Core.Rewards.Reward
+    {
+        var ctor = typeof(T).GetConstructors().Single(c =>
+        {
+            var args = c.GetParameters();
+            return args.Length >= input.Length &&
+                !input.Where((item, i) => !args[i].ParameterType.IsInstanceOfType(item)).Any() &&
+                args.Skip(input.Length).All(p => p.HasDefaultValue);
+        });
+        return (T)ctor.Invoke([.. input, .. ctor.GetParameters().Skip(input.Length).Select(p => p.DefaultValue)]);
+    }
+
     public static IDisposable UseSelector(ICardSelector selector)
     {
         var stack = typeof(CardSelectCmd).Assembly.GetType("MegaCrit.Sts2.Core.CardSelection.CardSelectorStack");
         var method = stack?.GetMethod("SetTestSelector", [typeof(ICardSelector)])
             ?? typeof(CardSelectCmd).GetMethod("UseSelector", [typeof(ICardSelector)])
+            ?? typeof(CardSelectCmd).GetMethod("UseSelector", [typeof(ICardSelector), typeof(bool)])
             ?? throw new MissingMethodException("Native card selector fixture binding");
-        return (IDisposable)method.Invoke(null, BindingFlags.DoNotWrapExceptions, null, [selector], null)!;
+        return (IDisposable)method.Invoke(null, BindingFlags.DoNotWrapExceptions, null,
+            method.GetParameters().Length == 1 ? [selector] : [selector, false], null)!;
     }
 
     public static MerchantCardEntry MerchantCard(Player player, MerchantInventory inventory,
@@ -50,6 +79,49 @@ internal static class NativeGameFixture
     }
 
     private sealed class Restore(Action restore) : IDisposable { public void Dispose() => restore(); }
+
+    // Since 0.115 each slot also remembers the previous option task. Preserve
+    // these native objects when a scene temporarily runs another event.
+    private static FieldInfo EventSlots()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        return typeof(EventSynchronizer).GetField("_playerEvents", flags) ??
+            typeof(EventSynchronizer).GetField("_events", flags) ??
+            throw new MissingFieldException(nameof(EventSynchronizer), "_playerEvents / _events");
+    }
+
+    public static IDisposable PreserveEvents(EventSynchronizer sync)
+    {
+        var slots = (System.Collections.IList)EventSlots().GetValue(sync)!;
+        var previous = slots.Cast<object>().ToArray();
+        return new Restore(() =>
+        {
+            slots.Clear();
+            foreach (var entry in previous) slots.Add(entry);
+        });
+    }
+
+    public static void SetEvents(EventSynchronizer sync, params EventModel[] events)
+    {
+        var field = EventSlots();
+        if (field.GetValue(sync) is not System.Collections.IList slots)
+        {
+            slots = (System.Collections.IList)Activator.CreateInstance(field.FieldType)!;
+            field.SetValue(sync, slots);
+        }
+        var entryType = field.FieldType.GetGenericArguments().Single();
+        slots.Clear();
+        foreach (var model in events)
+        {
+            if (entryType == typeof(EventModel)) slots.Add(model);
+            else
+            {
+                var entry = Activator.CreateInstance(entryType)!;
+                entryType.GetField("eventModel")!.SetValue(entry, model);
+                slots.Add(entry);
+            }
+        }
+    }
 
     public static IDisposable UseRoomInventory(RunState run, MerchantRoom room, MerchantInventory inventory)
     {

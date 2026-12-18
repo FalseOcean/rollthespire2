@@ -2,7 +2,6 @@ using Godot;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Prediction;
-using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Search.Semantics;
@@ -14,11 +13,11 @@ internal sealed partial class AnalysisPage
     private CustomOpeningPreview? _customOpening;
     private bool _showStandardOpening;
     internal CustomRunSearchConfig? OpeningConfiguration => _searchRunConfiguration;
-    internal bool HasCustomOpeningCards => OpeningConfiguration?.Modifiers.Any(m => OpeningCardAction.For(m.Id) != null) == true;
+    internal bool HasCustomCombatRewards => OpeningConfiguration is { Modifiers.Length: > 0 };
 
     private CustomOpeningPreview? ProjectCustomOpening(SeedPredictionRequest request, string seed, OrderedPartyAuthority? party)
     {
-        if (!HasCustomOpeningCards) return null;
+        if (!HasCustomCombatRewards) return null;
         var input = request.TrustedRootHashInput ?? TrustedRootHashInput.FromCanonicalSeed(_runtime.Profile, seed);
         bool? hasNeow = _liveRunPremises?.StartedWithNeow ?? CustomOpeningSearch.HasNeow(party?.Players ?? [request.Authority]);
         return ObservePreview("CustomOpening", () => CustomOpeningSearch.Preview(request.Authority, OpeningConfiguration!, input, hasNeow))
@@ -62,11 +61,12 @@ internal sealed partial class AnalysisPage
                 "CustomRun.NeowEpochNotCaptured" => "predictor.custom.unknown_unlocks",
                 _ => "predictor.custom.unavailable"
             })));
+        RenderCustomBattleRewards(preview);
         var reference = WAction("predictor.custom.standard_opening");
         reference.ToggleMode = true;
         reference.SetPressedNoSignal(_showStandardOpening);
         reference.Toggled += value => { _showStandardOpening = value; RenderWorkbench(); };
         _wbCenter.AddChild(reference);
-        if (_showStandardOpening) RenderOpeningInspector();
+        if (_showStandardOpening) RenderOpeningInspector(ReportSection("NeowSection"));
     }
 }

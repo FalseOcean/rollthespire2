@@ -41,7 +41,7 @@ internal sealed partial class CompactPredictionItem : PanelContainer
             string detail = item.Tooltip == visibleText ? string.Empty : item.Tooltip;
             if (descriptor.IsMissing)
                 detail = detail.Length == 0 ? missingIconTooltip : detail + "\n" + missingIconTooltip;
-            SearchTooltip.Set(icon, detail);
+            UiTooltip.Set(icon, detail);
             row.AddChild(icon);
         }
         else

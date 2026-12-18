@@ -28,6 +28,81 @@ internal static partial class UiSurfaceChecks
         }
     }
 
+    // The constructor signature changed across game versions. Only the event and
+    // route fixtures need it. Keep it out of the JIT path for queue checks.
+    private static MegaCrit.Sts2.Core.Unlocks.UnlockState DeclaredPredictorUnlocks() =>
+        new(MegaCrit.Sts2.Core.Timeline.EpochModel.AllEpochIds.ToImmutableArray(),
+            MegaCrit.Sts2.Core.Models.ModelDb.AllEncounters.Select(e => e.Id).ToImmutableArray(), 1);
+
+    private static async Task CheckRelicLocation(Node host, Control page, LineEdit search, Control results,
+        SeedAnalysisViewModel model, string language)
+    {
+        async Task Settle()
+        {
+            for (int i = 0; i < 5; i++) await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
+        }
+        var scroll = (ScrollContainer)page.FindChild("PredictorMainScroll", true, false);
+        async Task Click(Control control)
+        {
+            var point = control.GetGlobalRect().GetCenter();
+            if (!scroll.GetGlobalRect().HasPoint(point)) throw new Exception("Relic action out of view " + control.GetPath());
+            foreach (bool pressed in new[] { true, false })
+                host.GetViewport().PushInput(new InputEventMouseButton
+                    { Position = point, ButtonIndex = MouseButton.Left, Pressed = pressed });
+            await Settle();
+        }
+        await Settle();
+        // The same relic can be present in both the personal and shared bags.
+        var personal = model.RelicSequenceDomain.Items.Where(l => l.Kind != RolltheSpire2.Core.Relics.RelicSequenceKind.Shop);
+        var pair = (from a in personal.SelectMany(l => l.FullEntries)
+                    join b in model.TreasureRoomRelicSequenceDomain.Items.SelectMany(l => l.FullEntries)
+                        on a.RelicDisplay.ModelKey equals b.RelicDisplay.ModelKey
+                    where a.Position != b.Position
+                    orderby b.Position descending
+                    select (a, b)).First();
+        var query = pair.a.RelicDisplay.DisplayName;
+        search.Text = query;
+        search.EmitSignal(LineEdit.SignalName.TextChanged, query);
+        await Settle();
+        Control Match(int group, int position)
+        {
+            var slots = results.GetChild(group).FindChildren("RelicQueueItems", "", true, false)
+                .SelectMany(grid => grid.GetChildren().OfType<Control>()).Where(s => s.IsVisibleInTree());
+            return slots.Single(s => s.FindChildren("*", "Label", true, false).OfType<Label>()
+                .Any(l => l.Text == position.ToString("D2")));
+        }
+        static bool Marked(Control slot)
+        {
+            var panel = slot is MarginContainer ? slot.GetChild<PanelContainer>(0) : (PanelContainer)slot;
+            return panel.GetThemeStylebox("panel") is StyleBoxFlat { BorderWidthTop: > 0 };
+        }
+        var personalHit = Match(0, pair.a.Position);
+        var sharedHit = Match(1, pair.b.Position);
+        foreach (var (group, position, hit, other) in new[]
+            { (1, pair.b.Position, sharedHit, personalHit), (0, pair.a.Position, personalHit, sharedHit) })
+        {
+            scroll.EnsureControlVisible(hit);
+            await Settle();
+            int before = scroll.ScrollVertical;
+            await Click(hit);
+            var back = (Button?)results.FindChild("RelicQueueReturn", true, false);
+            if (back is null || !back.IsVisibleInTree() || !results.GetChild(group).IsAncestorOf(back) ||
+                !scroll.GetGlobalRect().Encloses(hit.GetGlobalRect()) ||
+                !Marked(hit) || Marked(other) ||
+                !hit.GetParent().GetChildren().OfType<Control>().All(c => c.IsVisibleInTree()))
+                throw new Exception($"Missed {language} relic location group={group} #{position} '{query}'");
+            await Click(back);
+            if (search.Text != query || scroll.ScrollVertical != before || Marked(hit) ||
+                !ReferenceEquals(hit, Match(group, position)) || results.FindChild("RelicQueueReturn", true, false) != null)
+                throw new Exception($"Did not return to {language} relic matches '{query}'");
+        }
+        search.Text = "";
+        search.EmitSignal(LineEdit.SignalName.TextChanged, "");
+        await Settle();
+        string display = personalHit is MarginContainer ? "names" : "icons";
+        GD.Print($"RELIC_LOCATE_PASS {language} {display} '{query}' personal={pair.a.Position} shared={pair.b.Position}");
+    }
+
     internal static async Task RunPredictorAsync(Node host, string output, string pck)
     {
         Directory.CreateDirectory(output);
@@ -95,6 +170,34 @@ internal static partial class UiSurfaceChecks
         int checks = 0;
         int eventResultChecks = 0;
         int tiedRouteChecks = 0;
+        if (OS.GetCmdlineUserArgs().Contains("--relic-queue-ui"))
+        {
+            foreach (string language in new[] { "zh", "en" })
+            {
+                bool small = language == "en";
+                host.GetWindow().Size = small ? new Vector2I(1280, 720) : new Vector2I(1600, 900);
+                canvas.Scale = Vector2.One * (small ? .8f : 1);
+                canvas.Position = new Vector2(32, 96) * canvas.Scale;
+                MegaCrit.Sts2.Core.Saves.SaveManager.Instance.SettingsSave.Language = small ? "eng" : "zhs";
+                MegaCrit.Sts2.Core.Localization.LocManager.Initialize();
+                var names = RolltheSpire2.Infrastructure.ContentNames.RuntimeGameContentNameResolver.Create(language);
+                Call(page, "ApplyLocalization", JsonUiTextProvider.CreatePredictorUi13(language), names);
+                Call(page, "ShowFacts", request, document, null);
+                ((List<Button>)Field(page, "_wbTabs"))[3].EmitSignal(Button.SignalName.Pressed);
+                ((Button)page.FindChild("FullRelicQueueTab", true, false)).EmitSignal(Button.SignalName.Pressed);
+                var search = (LineEdit)page.FindChild("RelicQueueSearch", true, false);
+                var results = (Control)page.FindChild("RelicQueueResults", true, false);
+                var model = (SeedAnalysisViewModel)Field(page, "_viewModel");
+                await CheckRelicLocation(host, page, search, results, model, language);
+                ((Button)page.FindChild("RelicQueueDisplayMode", true, false)).EmitSignal(Button.SignalName.Pressed);
+                await CheckRelicLocation(host, page, search, results, model, language);
+            }
+            canvas.QueueFree();
+            tooltip.QueueFree();
+            await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
+            return;
+        }
+
         if (OS.GetCmdlineUserArgs().Contains("--analysis-model-premises"))
         {
             var world = fixtureAuthority.WorldAuthority!;
@@ -191,9 +294,7 @@ internal static partial class UiSurfaceChecks
         {
             string[] entries = ["DOLL_ROOM", "DENSE_VEGETATION", "JUNGLE_MAZE_ADVENTURE", "LOST_WISP",
                 "LUMINOUS_CHOIR", "CRYSTAL_SPHERE", "SUNKEN_TREASURY", "SUNKEN_STATUE", "THIS_OR_THAT", "WHISPERING_HOLLOW"];
-            var eventUnlocks = new MegaCrit.Sts2.Core.Unlocks.UnlockState(
-                MegaCrit.Sts2.Core.Timeline.EpochModel.AllEpochIds.ToImmutableArray(),
-                MegaCrit.Sts2.Core.Models.ModelDb.AllEncounters.Select(e => e.Id).ToImmutableArray(), 1).ToSerializable();
+            var eventUnlocks = DeclaredPredictorUnlocks().ToSerializable();
             foreach (string language in new[] { "zh", "en" })
             {
                 MegaCrit.Sts2.Core.Saves.SaveManager.Instance.SettingsSave.Language = language == "zh" ? "zhs" : "eng";
@@ -271,9 +372,7 @@ internal static partial class UiSurfaceChecks
             MegaCrit.Sts2.Core.Saves.SaveManager.Instance.Progress = new MegaCrit.Sts2.Core.Saves.ProgressState();
             // The page must use this declared prediction context, independently
             // of the empty mock account configured above.
-            var declaredUnlocks = new MegaCrit.Sts2.Core.Unlocks.UnlockState(
-                MegaCrit.Sts2.Core.Timeline.EpochModel.AllEpochIds.ToImmutableArray(),
-                MegaCrit.Sts2.Core.Models.ModelDb.AllEncounters.Select(e => e.Id).ToImmutableArray(), 1);
+            var declaredUnlocks = DeclaredPredictorUnlocks();
             var routeUnlocks = declaredUnlocks.ToSerializable();
             if (MegaCrit.Sts2.Core.Saves.SaveManager.Instance.GenerateUnlockStateFromProgress().ToSerializable()
                 .UnlockedEpochs.SequenceEqual(routeUnlocks.UnlockedEpochs))
@@ -345,7 +444,7 @@ internal static partial class UiSurfaceChecks
                     (string)Property(routeContext, "Seed") != routeSeed)
                     throw new Exception("Route UI did not retain the fresh declared prediction/unlock context");
                 var map = Call(routeRun, "RouteMap", 1, default(CancellationToken))!;
-                var routes = New("Core.Prediction.Maps.MapRouteSet", map, null, false);
+                var routes = New("Core.Prediction.Maps.MapRouteSet", map, null, false, false);
                 var path = (Array)Call(routes, "At", System.Numerics.BigInteger.Zero)!;
                 var edits = (System.Collections.IDictionary)Field(page, "_routeEdits");
                 var create = typeof(System.Collections.Immutable.ImmutableArray).GetMethods(BindingFlags.Public | BindingFlags.Static)
@@ -470,7 +569,7 @@ internal static partial class UiSurfaceChecks
                 if (completedBattle.Room != RolltheSpire2.Core.PredictorRuntime.PredictorRoomKind.Monster)
                     throw new Exception("Rewind fixture did not finish its ordinary battle");
                 Buttons((Node)Field(page, "_wbCenter")).Single(b => b.IsVisibleInTree() && !b.IsQueuedForDeletion() &&
-                    b.TooltipText == text.Get("predictor.runtime.rewind") && b.Text == completedBattle.TotalFloor.ToString())
+                    b.AccessibilityName == text.Get("predictor.runtime.rewind") && b.Text == completedBattle.TotalFloor.ToString())
                     .EmitSignal(Button.SignalName.Pressed);
                 for (int frame = 0; frame < 4; frame++) await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
                 if (Field(page, "_routeMessage").ToString()!.Length != 0 ||
@@ -686,10 +785,12 @@ internal static partial class UiSurfaceChecks
             Call(page, "ShowFacts", request, document, null);
             var tabs = (List<Button>)Field(page, "_wbTabs");
             if (tabs.Count != 4) throw new Exception("Expected four Predictor pages");
-            if (Maps().Count != 1 || !((Control)page.FindChild("PredictorAuxiliaryRail", true, false)).Visible)
-                throw new Exception("Opening map must be visible by default");
+            // Only opening the cross-Act sequence should start additional maps.
+            if (page.FindChild("EventQueue", true, false) is null || Maps().Count != 1 || !Maps().Contains(1) ||
+                !((Control)page.FindChild("PredictorAuxiliaryRail", true, false)).IsVisibleInTree())
+                throw new Exception($"Opening map must be visible by default ({language}, maps={Maps().Count})");
             tabs[0].EmitSignal(Button.SignalName.Pressed);
-            ((Button)page.FindChild("OverviewTab", true, false)).EmitSignal(Button.SignalName.Pressed);
+            ((Button)page.FindChild("UnknownSequenceToggle", true, false)).EmitSignal(Button.SignalName.Pressed);
             var firstMapTask = Maps()[1];
             tabs[1].EmitSignal(Button.SignalName.Pressed);
             tabs[0].EmitSignal(Button.SignalName.Pressed);
@@ -737,7 +838,7 @@ internal static partial class UiSurfaceChecks
                     if (characterPicker.GetItemIcon(characterPicker.Selected) is null) throw new Exception("Character portrait missing");
                     var mapTaskBeforeDraw = Maps()[index + 1];
                     var unknownType = Enum.Parse(asm.GetType("RolltheSpire2.Core.Prediction.Maps.MapPointType")!, "Unknown");
-                    var unknownRoutes = New("Core.Prediction.Maps.MapRouteSet", Field(map, "_map"), unknownType, false);
+                    var unknownRoutes = New("Core.Prediction.Maps.MapRouteSet", Field(map, "_map"), unknownType, false, false);
                     var path = ((System.Collections.IEnumerable)Call(unknownRoutes, "At", System.Numerics.BigInteger.Zero)!).Cast<object>().ToArray();
                     Vector2 Position(object point) => map.GetGlobalTransformWithCanvas() * (Vector2)Call(map, "StrokePosition",
                         New("Core.Prediction.Maps.MapStrokePoint", Convert.ToDouble(point.GetType().GetProperty("Column")!.GetValue(point)),
@@ -783,7 +884,7 @@ internal static partial class UiSurfaceChecks
                     foreach (string metricName in new[] { "RestSite", "Unknown" })
                     {
                         var metric = Enum.Parse(unknownType.GetType(), metricName);
-                        var candidates = New("Core.Prediction.Maps.MapRouteSet", Field(map, "_map"), metric, false);
+                        var candidates = New("Core.Prediction.Maps.MapRouteSet", Field(map, "_map"), metric, false, false);
                         var count = (System.Numerics.BigInteger)Property(candidates, "Count");
                         ((Button)page.FindChild("MapMaximum" + metricName, true, false)).EmitSignal(Button.SignalName.Pressed);
                         var previous = (Button)page.FindChild("PreviousMapRoute", true, false);
@@ -820,13 +921,13 @@ internal static partial class UiSurfaceChecks
                     var combat = (Control)page.FindChild("CombatDetails", true, false);
                     if (index > 0 && !combat.Visible) throw new Exception("Later Act combat hidden");
                     var encounterArt = combat.FindChildren("Encounter*", "Button", true, false).OfType<Button>()
-                        .SelectMany(b => b.GetChildren().OfType<TextureRect>()).ToArray();
+                        .SelectMany(b => b.FindChildren("*", "TextureRect", true, false).OfType<TextureRect>()).ToArray();
                     if (encounterArt.Length == 0 || encounterArt.Any(t => t.Texture is not ImageTexture))
                         throw new Exception("Native encounter portraits did not populate");
                     var eventStrip = (Container)page.FindChild("EventQueue", true, false);
                     var eventTiles = eventStrip.GetChildren().OfType<Button>().ToArray();
-                    if (((GridContainer)eventStrip).Columns != 8 || eventTiles.Any(t => Math.Abs(t.Position.Y - eventTiles[0].Position.Y) > 1))
-                        throw new Exception("Default events must share one row");
+                    if (((GridContainer)eventStrip).Columns != 4 || eventTiles.Any(t => t.FindChildren("*", "Label", true, false).Count < 2))
+                        throw new Exception("Event preview must pair each thumbnail with its ordinal and name");
                     var expectedEvents = ((SeedAnalysisViewModel)Field(page, "_viewModel")).EventPoolSequenceDomain.Items.Single(a => a.Act == index + 1).Entries.OrderBy(e => e.Ordinal).ToArray();
                     if (eventTiles.Length != Math.Min(8, expectedEvents.Length)) throw new Exception("Event preview must contain eight candidates");
                     var hoverText = (IUiTextProvider)Field(page, "_uiText");
@@ -938,6 +1039,25 @@ internal static partial class UiSurfaceChecks
                     for (int frame = 0; frame < 5; frame++) await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
                     await host.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
                     host.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, $"predictor-{language}-relic-names.png"));
+                    // Search a name below the fold before scrolling there. Its original
+                    // bag position must survive filtering, clearing and reflow.
+                    var search = (LineEdit)page.FindChild("RelicQueueSearch", true, false);
+                    var results = (Control)page.FindChild("RelicQueueResults", true, false);
+                    var bag = ((SeedAnalysisViewModel)Field(page, "_viewModel")).RelicSequenceDomain.Items
+                        .First(lane => lane.Kind != RolltheSpire2.Core.Relics.RelicSequenceKind.Shop && lane.FullEntries.Count > 0);
+                    async Task CheckRelicSearch(string query, int position)
+                    {
+                        search.Text = query;
+                        search.EmitSignal(LineEdit.SignalName.TextChanged, query);
+                        for (int frame = 0; frame < 4; frame++) await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
+                        var entry = bag.FullEntries[position];
+                        var labels = results.FindChildren("*", "Label", true, false).OfType<Label>();
+                        if (!labels.Any(label => label.IsVisibleInTree() && label.Text == entry.RelicDisplay.DisplayName &&
+                            label.GetParent().GetChildren().OfType<Label>().Any(number => number.Text == entry.Position.ToString("D2"))))
+                            throw new Exception($"Relic search lost {entry.Position} {entry.RelicDisplay.DisplayName} for '{query}'");
+                    }
+                    await CheckRelicSearch(bag.FullEntries[^1].RelicDisplay.DisplayName, bag.FullEntries.Count - 1);
+                    await CheckRelicSearch("", 0);
                     ((Button)page.FindChild("RelicQueueDisplayMode", true, false)).EmitSignal(Button.SignalName.Pressed);
                     for (int frame = 0; frame < 5; frame++) await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
                     await host.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
@@ -960,8 +1080,7 @@ internal static partial class UiSurfaceChecks
             if (Routes().Contains(1) || !Routes().Contains(2) || page.FindChild("Act2OverviewMap", true, false).GetChildren().OfType<TextureRect>().Any(t => t.Name.ToString().StartsWith("ResolvedUnknown_")))
                 throw new Exception("Clearing an earlier route retained stale later-Act room results");
             tabs[0].EmitSignal(Button.SignalName.Pressed);
-            ((Button)page.FindChild("OpeningPredictionTab", true, false)).EmitSignal(Button.SignalName.Pressed);
-            if (page.FindChild("EventQueue", true, false) is not null) throw new Exception("Opening view contains overview events");
+            if (page.FindChild("EventQueue", true, false) is null) throw new Exception("Act 1 lost its events");
             var vm = (SeedAnalysisViewModel)Field(page, "_viewModel");
             var merchantProjection = Call(page, "BuildMerchantColorlessProjection");
             var bones = vm.NeowChoices.First(c => c.RelicKey == BaseGameModelKeys.Relics.NeowsBones);
@@ -1032,12 +1151,27 @@ internal static partial class UiSurfaceChecks
             if (!SeedPredictionRequest.TryCreate("K5ET15V6EN5C", context.Authority.Character, 10, 1, 0, fixtureAuthority,
                 context.EvaluationAssumptions.AncientEligibilityAssumptions, SeedPredictionDomainSelection.All, SeedPredictionInputLimits.MaximumRelicSequencePreviewCount,
                 false, out var replacement, out issue)) throw new Exception(issue.ToString());
+            ((RolltheSpire2.Ui.Pages.Analysis.AnalysisPage)page).EnableDistributionFixture = true;
             var replacementDocument = RuntimeProfileRegistry.Observe(detection, replacement!);
             Call(page, "ShowFacts", replacement, replacementDocument);
             if (Maps().Count != 1 || Routes().Count != 0 || Metrics().Count != 0 || ReferenceEquals(oldEvents, Call(page, "BuildEventResultProjection")) ||
                 ReferenceEquals(merchantProjection, Call(page, "BuildMerchantColorlessProjection")))
                 throw new Exception("Changed context reused stale projections");
-            ((Button)page.FindChild("OverviewTab", true, false)).EmitSignal(Button.SignalName.Pressed);
+            await CheckVisibleMap(1, "opening-" + language);
+            if (Maps().Count != 1) throw new Exception("A cold opening preloaded other Acts");
+            ((Button)page.FindChild("MapRouteCombinations", true, false)).EmitSignal(Button.SignalName.Pressed);
+            var combinations = (Control)page.FindChild("MapCombinationPanel", true, false);
+            combinations.FindChildren("MapPair*", "Button", owned: false).OfType<Button>().First().EmitSignal(Button.SignalName.Pressed);
+            ((Button)page.FindChild("CompareMapChoices", true, false)).EmitSignal(Button.SignalName.Pressed);
+            for (int frame = 0; frame < 8; frame++) await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
+            await host.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+            var comparison = (Control)page.FindChild("MapChoiceComparison", true, false);
+            var report = (ScrollContainer)page.FindChild("PredictorMainScroll", true, false);
+            if (!comparison.IsVisibleInTree() || !report.GetGlobalRect().Grow(1).Encloses(comparison.GetGlobalRect()) ||
+                report.GetHScrollBar().Visible || Routes().Count != 0 || Metrics().Count != 0)
+                throw new Exception("Comparing route choices must fit the opening and keep the plan empty: " + language);
+            host.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, $"predictor-choices-{language}.png"));
+            ((Button)page.FindChild("CloseMapCombinations", true, false)).EmitSignal(Button.SignalName.Pressed);
             if (ReferenceEquals(firstMapTask, Maps()[1])) throw new Exception("Changed context reused an old map");
             var bar = Field(page, "_requestBar");
             // Prediction accepts nonempty custom seeds (including "!"). Empty
@@ -1047,8 +1181,25 @@ internal static partial class UiSurfaceChecks
             tabs[2].EmitSignal(Button.SignalName.Pressed);
             if ((bool)Field(page, "_wbHasResult")) throw new Exception("Invalid seed retained old results");
             if (Maps().Count != 0 || Routes().Count != 0 || Metrics().Count != 0) throw new Exception("Invalid seed retained cached maps or selected routes");
-            // Locale changes preserve navigation. Return to the opening tab before replaying this fixture.
             tabs[0].EmitSignal(Button.SignalName.Pressed);
+        }
+        async Task CheckVisibleMap(int act, string stage)
+        {
+            var rail = (Control)page.FindChild("PredictorAuxiliaryRail", true, false);
+            if (page.FindChild($"Act{act}OverviewMap", true, false) is not Control map)
+                throw new Exception($"Missing Act {act} map at {stage}");
+            var wait = System.Diagnostics.Stopwatch.StartNew();
+            while (wait.Elapsed.TotalSeconds < 15 && !map.GetChildren().OfType<TextureRect>().Any())
+                await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
+            for (int frame = 0; frame < 6; frame++) await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
+            await host.ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+            var icons = map.GetChildren().OfType<TextureRect>().ToArray();
+            GD.Print($"PREDICTOR_MAP_VISIBLE {stage} act={act} cached={Maps().Count} rail={rail.IsVisibleInTree()} rect={rail.GetGlobalRect()} map={map.IsVisibleInTree()} rect={map.GetGlobalRect()} icons={icons.Length} canvas={canvas.GetGlobalRect()}");
+            host.GetViewport().GetTexture().GetImage().SavePng(Path.Combine(output, $"predictor-map-{stage}.png"));
+            if (!rail.IsVisibleInTree() || !map.IsVisibleInTree() || !canvas.GetGlobalRect().Grow(1).Encloses(rail.GetGlobalRect()) ||
+                !rail.GetGlobalRect().Grow(1).Encloses(map.GetGlobalRect()) || icons.Length == 0 ||
+                icons.Any(icon => !icon.IsVisibleInTree() || !map.GetGlobalRect().Grow(1).Encloses(icon.GetGlobalRect())))
+                throw new Exception($"Map, rail or room outside the visible area at {stage}");
         }
         Call(page, "ShowFacts", request, document, null);
         var navigation = (List<Button>)Field(page, "_wbTabs");
@@ -1062,11 +1213,15 @@ internal static partial class UiSurfaceChecks
         navigation[1].EmitSignal(Button.SignalName.Pressed);
         if (Field(tooltip, "_anchor") is not null) throw new Exception("Changing Act retained the previous event tooltip");
         HoverFirstEvent();
+        var secondMapTask = Maps()[2];
         MegaCrit.Sts2.Core.Saves.SaveManager.Instance.SettingsSave.Language = "zhs";
         MegaCrit.Sts2.Core.Localization.LocManager.Initialize();
         var chineseNames = asm.GetType("RolltheSpire2.Infrastructure.ContentNames.RuntimeGameContentNameResolver")!.GetMethod("Create")!.Invoke(null, ["zh"])!;
         Call(page, "ApplyLocalization", JsonUiTextProvider.CreatePredictorUi13("zh"), chineseNames);
         if (Field(tooltip, "_anchor") is not null) throw new Exception("Changing language retained the previous event tooltip");
+        await CheckVisibleMap(2, "overview-en-to-zh");
+        if (secondMapTask is null || !ReferenceEquals(secondMapTask, Maps()[2]))
+            throw new Exception("Changing language discarded the displayed overview map");
         HoverFirstEvent();
         canvas.QueueFree();
         for (int frame = 0; frame < 3; frame++) await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
