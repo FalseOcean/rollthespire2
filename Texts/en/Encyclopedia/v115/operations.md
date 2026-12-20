@@ -2,10 +2,12 @@
 
 I hadn’t planned to build in-run previews. As I played, I kept wanting to see more, and I wanted search, analysis and in-run choices in one mod. So I made a version for my own use.
 
-I use Full mode myself. The Fair setting takes inspiration from Random Foreseer and limits previews to actions you could retry by saving and loading in a solo run.
+I use Full mode myself. The Fair setting takes inspiration from Random Foreseer and limits previews to actions you could retry by reloading a save.
+
+Solo and multiplayer have separate settings. Your previous choice carries over to solo runs. Multiplayer previews are off by default.
 
 - **Off** hides action previews.
-- **Fair** limits previews to current-room actions you could retry by reloading a saveable solo run. Next-room and post-combat potion forecasts stay hidden.
+- **Fair** shows actions you can retry in the current room after a reload. In multiplayer, the host can reload so the team can repeat the same actions, such as voting for the same chest relics. Next-room and post-combat potion forecasts stay hidden.
 - **Full** shows supported predictions. Automatic deduplication also checks which features are enabled in Random Foreseer when you use both mods.
 
 ## Which actions get a preview?

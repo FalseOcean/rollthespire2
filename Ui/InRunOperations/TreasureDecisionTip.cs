@@ -36,6 +36,12 @@ internal sealed partial class TreasureDecisionTip : Control
 
     private static bool Enabled => InRunFeaturePreferences.OperationPredictionEnabled;
 
+    // The synchronizer uses two rounds in Blitz. In a single round the
+    // observed row and votes suffice, regardless of how the relics got here.
+    // Repeating the same votes after a host reload uses the saved treasure stream.
+    internal static bool CanPreviewContest(GameMode mode, int seats) =>
+        seats is >= 2 and <= 8 && mode.ToString() != "Blitz";
+
     internal static void Focus(NTreasureRoomRelicHolder holder)
     {
         try
@@ -44,8 +50,7 @@ internal sealed partial class TreasureDecisionTip : Control
             if (!Enabled || RunManager.Instance.DebugOnlyGetState() is not
                 { CurrentRoom: TreasureRoom } run ||
                 NGame.Instance?.HoverTipsContainer is not { } layer) return;
-            bool contest = run is { Players.Count: >= 2 and <= 8, GameMode: GameMode.Standard } &&
-                !InRunFeaturePreferences.CaptureOperationModes().FairOnly;
+            bool contest = CanPreviewContest(run.GameMode, run.Players.Count);
             if (!contest && holder.Relic.Model.Id.Entry is not ("WHETSTONE" or "WAR_PAINT")) return;
             var tip = new TreasureDecisionTip { Name = "Rt2TreasureDecision", _holder = holder, _contest = contest,
                 _sync = RunManager.Instance.TreasureRoomRelicSynchronizer, MouseFilter = Ignore, Visible = false, ZIndex = 100 };

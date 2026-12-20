@@ -128,7 +128,7 @@ internal sealed partial class CombatRewardReplay
                 HasExactCharacterRewardPool: true, HasExactPotions: true, CardRewardHooksNoOpExact: true } rewardAuthority &&
             rewardAuthority.CapturedProfileId == request.ProfileId;
         if (request.CombatRewardRoutePolicy.IsUnpinned && !unchangedSoloCards &&
-            request.CompiledSearch.Context.AppliedCustomRun?.ChangesRules != true)
+            request.CompiledSearch.Context.AppliedCustomRun?.ReplacesNeow != true)
             NeutralWitness = new(request, Catalog);
         _playerSlot = request.Authority.PlayerSlotIndex;
         _players = request.Authority.PlayersCount;

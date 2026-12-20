@@ -118,8 +118,9 @@ internal sealed partial class AnalysisPageController
             Infrastructure.Snapshots.PartyRuntimeAuthorityCapture.Capture(_runtime.Profile, draft.RawSeed,
             characters, players.Select(p => p.RequireUnlocks()).ToArray(), draft.Ascension,
             _runtime.Detection.NormalizedVersion, players.Select(p => p.UnlockSource).ToArray());
-        if (_page.UseDreadWorld(draft.Ascension, party.Players, party.UnlockSources))
-            party = CustomWorldRules.Project(party, []);
+        if (_page.UseDreadWorld(draft.Ascension, party.Players, party.UnlockSources) ||
+            _page.OpeningConfiguration is { BaseMode: "Standard" })
+            party = CustomWorldRules.Project(party, CustomWorldRules.OpeningBagRemovals(_page.OpeningConfiguration));
         if (_page.OpeningConfiguration?.Has("CHARACTER_CARDS") == true && _page.HasCustomCombatRewards)
             party = new(party.Players.Select((p, i) => BindOpeningCardPools(p, players[i].RequireUnlocks())).ToArray(),
                 party.UnlockProvenance, party.World, party.UnlockSources);
@@ -145,17 +146,18 @@ internal sealed partial class AnalysisPageController
                     out request, out error);
             if (!created) throw new InvalidOperationException("Party.InformationRequest:" + error);
             IReadOnlyList<Core.Neow.NeowChoiceResult> choices;
+            var liveMenu = ObservedNeow(request!, canonical);
             Exception? openingFailure = null;
             try
             {
                 choices = PartyNeowProjection.ProjectChoices(request!, root, rng.Niche, rng.CombatPotionGeneration, sharedRngKnown,
                     Search.Semantics.PartyInitialQuery.CapsuleEffectPremise(configured.Query.Players[slot].Conditions),
-                    captureTransformationContinuation: true);
+                    captureTransformationContinuation: true, observedMenu: liveMenu);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 openingFailure = ex;
-                choices = [];
+                choices = liveMenu is null ? [] : ObservedIdentityChoices(request!, liveMenu);
                 Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(ex, "AnalysisPartyOpeningFailed",
                     nameof(AnalysisPageController), "PartyOpening", "issues.prediction_failed",
                     correlationId: $"request={request!.RequestId.Serialized};seed={canonical};slot={slot}");
@@ -183,7 +185,21 @@ internal sealed partial class AnalysisPageController
                 else if (path is not null) selection = (option.SlotIndex, path.Route.RouteId);
                 else if (selection.Choice != option.SlotIndex) selection = (option.SlotIndex, "");
             }
-            if (_strictLibrarySeed == canonical && (selection.Choice.HasValue || !string.IsNullOrWhiteSpace(selection.Route)))
+            // The native buttons can arrive after a reference menu was displayed. Move a
+            // preview by route identity, never by a now unrelated button at the old index.
+            if (HasLiveRunPredictionBinding && identitiesKnown && !string.IsNullOrWhiteSpace(selection.Route))
+            {
+                var matching = choices.FirstOrDefault(c => PartyNeowProjection.ConcreteRoutes(c).Any(r =>
+                    r.OpeningRewardContinuations?.Routes.Any(x => x.Route.RouteId == selection.Route) == true));
+                if (matching is not null) selection = (matching.SlotIndex, selection.Route);
+                else
+                {
+                    selection = (null, "");
+                    _partyExplicitSelections.Remove(slot);
+                    _partySelections.Remove(slot);
+                }
+            }
+            if (!HasLiveRunPredictionBinding && _strictLibrarySeed == canonical && (selection.Choice.HasValue || !string.IsNullOrWhiteSpace(selection.Route)))
                 ValidateLibrarySelection(choices, selection.Choice, selection.Route);
             if (identitiesKnown && _strictLibrarySeed == canonical && desired is { IsValid: true } && !choices.Any(c => c.RelicKey == desired))
                 throw new InvalidOperationException(UnavailableOpening);
@@ -225,6 +241,7 @@ internal sealed partial class AnalysisPageController
                             "PartyOpening:" + openingFailure)).ToArray()
                     };
                 }
+                facts = WithLiveRooms(request, facts);
                 _bindingPartyDocument = true;
                 try
                 {

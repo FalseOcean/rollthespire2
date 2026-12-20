@@ -26,44 +26,9 @@ internal sealed partial class NeowOperationOverlay
         return label;
     }
 
-    // The shared MSDF atlas can spend several milliseconds per new CJK
-    // glyph. Rasterize small live text at double resolution in a private
-    // copy of the selected variation. Native cards and map panels keep
-    // their original fonts.
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Font, Font> BodyFonts = new();
-
-    private static Font CreateBodyFont(Font source)
+    private static Label WrappedText(string value, bool heading = false)
     {
-        if (source is not FontVariation { BaseFont: FontFile { MultichannelSignedDistanceField: true } file } variation)
-            return source;
-        try
-        {
-            var face = (FontFile)file.Duplicate(false);
-            face.MultichannelSignedDistanceField = false;
-            face.Oversampling = 2;
-            face.GenerateMipmaps = true;
-            var copy = (FontVariation)variation.Duplicate(false);
-            copy.BaseFont = face;
-            return copy;
-        }
-        catch (Exception error)
-        {
-            RolltheSpire2.Bootstrap.RuntimeLog.WarnException("operationBodyFontFallback=true", error);
-            return source;
-        }
-    }
-
-    private Label SummaryText(string value, int size = 20, bool heading = false)
-    {
-        var label = Text(value, size, heading);
-        if (StageCardFaces && !MapCardPresentation && !heading)
-            label.AddThemeFontOverride("font", BodyFonts.GetValue(MainPanelTheme.Regular, CreateBodyFont));
-        return label;
-    }
-
-    private Label WrappedText(string value, bool heading = false)
-    {
-        var label = SummaryText(value, 18, heading);
+        var label = Text(value, 18, heading);
         label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         label.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         return label;
@@ -79,7 +44,7 @@ internal sealed partial class NeowOperationOverlay
             row.AddChild(new TextureRect { Texture = texture, CustomMinimumSize = new Vector2(iconSize, iconSize),
                 ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize, StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
                 MouseFilter = MouseFilterEnum.Ignore });
-        var label = SummaryText(name, heading ? 22 : 20, heading);
+        var label = Text(name, heading ? 22 : 20, heading);
         label.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         label.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         // Flow containers need a meaningful item width before wrapping; a

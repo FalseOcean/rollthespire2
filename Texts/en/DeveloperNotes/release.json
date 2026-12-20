@@ -4,6 +4,21 @@
   "Blocks": [
     {
       "Type": "Heading",
+      "ReleaseVersion": "1.6.1",
+      "Text": "RT2 1.6.1 · Multiplayer Previews and Custom Runs"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Set action previews separately for solo and multiplayer runs. Your existing settings carry over to solo play. Multiplayer previews default to Off, with Fair and Full available.",
+        "Fixed card predictions in multiplayer shops. In Dread mode, you can now preview whether you’ll win a contested chest relic and what you may get if you lose.",
+        "More search filters now work in Dread mode. With “Vanilla · all unlocked” selected, the modifiers you choose in a custom run now apply to both Search and Analysis.",
+        "Fixed an issue where certain mods prevented you from seeing maps, Ancient offers and room details for later acts during a run.",
+        "Improved the feedback page and made the text in action previews easier to read."
+      ]
+    },
+    {
+      "Type": "Heading",
       "ReleaseVersion": "1.6.0",
       "Text": "RT2 1.6.0 · Simple and Pro"
     },

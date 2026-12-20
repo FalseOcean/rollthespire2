@@ -9,6 +9,8 @@ using MegaCrit.Sts2.Core.Rewards;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
 using RolltheSpire2.Bootstrap;
+using RolltheSpire2.Core.World;
+using System.Collections.Immutable;
 
 namespace RolltheSpire2.Infrastructure.Diagnostics;
 
@@ -29,6 +31,15 @@ internal static class FeedbackPlayObservation
     private static readonly Queue<FeedbackPlayRecord> Recent = new();
     private static readonly HashSet<string> FailedSources = new(StringComparer.Ordinal);
     private static RunBinding? _binding;
+
+    // This stays with the live binding even after the bounded diagnostic history rolls over.
+    internal static ImmutableArray<ObservedAncientMenu> Menus(IRunState run)
+    {
+        if (_binding is not { } binding || !ReferenceEquals(binding.Run, run)) return [];
+        return binding.Offers.Values.Where(pair => pair.Menu.Slot < run.Players.Count &&
+                ReferenceEquals(run.Players[pair.Menu.Slot], pair.Owner))
+            .Select(pair => pair.Menu).ToImmutableArray();
+    }
 
     internal static FeedbackPlayObservations Capture(IRunState? run)
     {
@@ -67,6 +78,7 @@ internal static class FeedbackPlayObservation
         internal Guid RunId { get; } = Guid.NewGuid();
         internal NTopBar TopBar => topBar;
         internal IRunState Run => run;
+        internal readonly Dictionary<(int Act, int Slot), (Player Owner, ObservedAncientMenu Menu)> Offers = [];
 
         internal void Attach()
         {
@@ -103,6 +115,18 @@ internal static class FeedbackPlayObservation
                 buttons.FirstOrDefault()?.Event is not AncientEventModel { IsFinished: false } ancient ||
                 ancient.Owner is not { } player || !ReferenceEquals(player.RunState, binding.Run) ||
                 buttons.Any(button => !ReferenceEquals(button.Event, ancient))) return;
+            var run = binding.Run;
+            int slot = run.GetPlayerSlotIndex(player);
+            int act = run.CurrentActIndex + 1;
+            // Only a complete native menu can replace the predicted order. Never infer a
+            // relic from translated text, an acquisition, a follow-up or a missing button.
+            if (slot >= 0 && buttons.Length <= OfferLimit && buttons.All(b => b.Option.Relic is not null) &&
+                run.CurrentRoom is EventRoom { CanonicalEvent: AncientEventModel model } && model.Id == ancient.Id)
+            {
+                var offers = buttons.Select(b => new ObservedAncientOffer(
+                    new(b.Option.Relic!.Id.Category, b.Option.Relic.Id.Entry), b.Option.IsLocked)).ToImmutableArray();
+                binding.Offers.TryAdd((act, slot), (player, new(act, slot, new(ancient.Id.Category, ancient.Id.Entry), offers)));
+            }
             Record(binding, source, player, buttons.Select(button =>
                 new FeedbackPlayItem(Text(button.Option.Relic?.Id.ToString()),
                     Text(button.Option.TextKey), button.Option.IsLocked)).ToArray());

@@ -96,7 +96,9 @@ internal sealed partial class InitialRoomsPlan
         if (!CustomWorldRules.PreservesOrdinaryUnknownRooms(request.CompiledSearch.Context)) includeUnknown = false;
         if (request.CompiledSearch.Context.Party is not null)
         {
-            if (!includeUnknown || !PartyInitialRooms.TryOrdinaryUnknown(request, out int prefix, out _)) return null;
+            if (!includeUnknown || !PartyInitialRooms.SupportsPrefix(request)) return null;
+            int prefix = PartyInitialRooms.Prefixes(request).Select(r => r.Count).DefaultIfEmpty(0).Max();
+            if (prefix == 0) return null;
             return new(request, prefix, null, [], [], new int[3], [4, 4], [-1, -1], [-1, -1, -1], new bool[2], -1,
                 request.CompiledSearch.NormalizedQuery.TreasureRelics is { IsEmpty: false } ? "PartyTreasure.RetainedByExact" :
                 PartyInitialRooms.HasTreasure(request) ? "InitialRooms.SinglePlayerOnly" : "") { NumericalVariant = numericalVariant };

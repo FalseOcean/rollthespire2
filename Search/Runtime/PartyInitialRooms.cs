@@ -45,18 +45,11 @@ internal static class PartyInitialRooms
                 player.Conditions.TreasureRelics is { IsEmpty: false });
     }
 
-    internal static bool TryOrdinaryUnknown(SearchModel request, out int prefix, out string cause)
-    {
-        prefix = Prefixes(request).Select(requirement => requirement.Count).DefaultIfEmpty(0).Max();
-        var party = request.CompiledSearch.Context.Party;
-        if (prefix == 0) { cause = "FirstActUnknownEventPrefix.NotRequested"; return false; }
-        if (request.ProfileId != RuntimeProfileId.Beta111 || party is null || party.Players.Count is < 2 or > 4)
-        { cause = "FirstActUnknownEventPrefix.PartyProfileUnsupported"; return false; }
-        if (party.Players.Any(owner => !owner.IsBeta111Context || !owner.CanUseCurrentModel) ||
-            party.World.Beta109Generation is not { HasExactPartyRoster: true, NoUnknownHooksOrModifiers: true })
-        { cause = "FirstActUnknownEventPrefix.PartyOrdinaryAuthorityUnavailable"; return false; }
-        cause = ""; return true;
-    }
+    // OrderedPartyAuthority checks the roster and runtime version. Room
+    // types use one shared unknown_map_point stream regardless of roster
+    // size and content packs. InitialRoomsPlan checks ordinary odds separately.
+    internal static bool SupportsPrefix(SearchModel request) =>
+        request.ProfileId == RuntimeProfileId.Beta111 && request.CompiledSearch.Context.Party is not null;
 
     // Only an internal execution projection. The caller retains the original
     // request, fingerprint and all obligations for delivery and final combination.
@@ -116,10 +109,10 @@ internal static class PartyInitialRooms
         SearchQueryEvaluation unknown = SearchQueryEvaluation.Match();
         if (requirements.Length > 0)
         {
-            if (!TryOrdinaryUnknown(request, out int count, out string cause)) unknown = cause == "FirstActUnknownEventPrefix.PartyProfileUnsupported"
-                ? SearchQueryEvaluation.Unsupported(cause) : SearchQueryEvaluation.Unknown(cause);
+            if (!SupportsPrefix(request)) unknown = SearchQueryEvaluation.Unsupported("FirstActUnknownEventPrefix.PartyProfileUnsupported");
             else
             {
+                int count = requirements.Max(r => r.Count);
                 bool juzu = ExplicitOpeningRelicFacts.HasDeclaredJuzuForUnknownRooms(request.CompiledSearch.NormalizedQuery);
                 var matches = CustomWorldRules.MatchesUnknownPrefix(request.CompiledSearch.Context, root, juzu, count,
                     (i, room) => requirements.All(r => i >= r.Count || room == r.Category));

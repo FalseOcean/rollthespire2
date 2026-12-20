@@ -178,7 +178,9 @@ internal sealed partial class AnalysisPage
             var key = OverviewActKey(act);
             try
             {
-                if (!key.IsValid || key.Entry == "THINGS_JOURNEY") _unknownMaximums[act - 1] = -1;
+                if (!key.IsValid || key.Entry == "THINGS_JOURNEY" || !SupportsOverviewMap(act, key) ||
+                    SeenMap(act)?.HasForwardEdgesOnly() == false)
+                    _unknownMaximums[act - 1] = -1;
                 else
                 {
                     var pending = GetOverviewMap(act, key, token);
@@ -238,7 +240,11 @@ internal sealed partial class AnalysisPage
                 continue;
             }
             int maximum = _unknownMaximums[index] ?? -1;
-            if (maximum < 0 && !completed && visitedRooms.Length == 0)
+            // The live stream and odds survive a failed route calculation.
+            // This prefix is conditional on entering more ? rooms. It must
+            // never stand in for a reachable count or advance another act.
+            bool livePrefix = _unknownMaximums[index] < 0 && act == _liveUnknownRooms?.Act;
+            if (maximum < 0 && !completed && !livePrefix && visitedRooms.Length == 0)
             {
                 row.AddChild(WNote(Text(_unknownMaximums[index].HasValue ? "ui1.map.unavailable" : "predictor.unknown_series.loading")));
                 priorDraws = null;
@@ -256,9 +262,12 @@ internal sealed partial class AnalysisPage
             autoCount = completed ? visitedRooms.Length : Math.Max(autoCount, visitedRooms.Length);
             maximum = Math.Max(maximum, autoCount);
             // A single-act glance follows the map. Retain manual counts for the multi-act projection.
-            int count = completed || _inlineUnknownRooms ? autoCount :
+            const int previewLength = 3;
+            int count = livePrefix ? visitedRooms.Length + previewLength : completed || _inlineUnknownRooms ? autoCount :
                 Math.Clamp(_unknownChosenCounts[index] ?? autoCount, visitedRooms.Length, maximum);
-            if (!_inlineUnknownRooms)
+            if (livePrefix)
+                row.AddChild(WLabel(_uiText!.Format("predictor.unknown_series.next", previewLength), fontSize: 15));
+            else if (!_inlineUnknownRooms)
             {
                 var picker = new OptionButton { Name = $"UnknownCount{act}" };
                 picker.AddThemeFontSizeOverride("font_size", 15);
@@ -343,7 +352,8 @@ internal sealed partial class AnalysisPage
             priorDraws += count - visitedRooms.Length;
             if (!completed && _unknownMaximums[index] is not >= 0)
             {
-                row.AddChild(WNote(Text(_unknownMaximums[index].HasValue ? "ui1.map.unavailable" : "predictor.unknown_series.loading")));
+                if (!livePrefix)
+                    row.AddChild(WNote(Text(_unknownMaximums[index].HasValue ? "ui1.map.unavailable" : "predictor.unknown_series.loading")));
                 priorDraws = null;
             }
         }

@@ -153,6 +153,13 @@ internal static partial class UiSurfaceChecks
         var page = (Control)New("Ui.Pages.Analysis.AnalysisPage", runtime, icons, New("Ui.Icons.NativeCharacterPoolIconProvider", icons), BaseGameModelKeys.Characters.All, tooltip);
         var canvas = new Control { Position = new Vector2(32, 96), Size = new Vector2(1536, 772) };
         host.AddChild(canvas); canvas.AddChild(page); host.AddChild(tooltip);
+        RolltheSpire2.Ui.Tooltips.UiTooltip.AttachScope(page,
+            (RolltheSpire2.Ui.Tooltips.AnchoredTooltipHost)tooltip, canvas);
+        var scope = tooltip.GetChildren().OfType<RolltheSpire2.Ui.Tooltips.UiTooltipScope>().Single();
+        bool OwnsPreview(Control tile) =>
+            ReferenceEquals(Field(scope, "_proxy"), Field(tooltip, "_anchor")) &&
+            Field(scope, "_active") is RolltheSpire2.Ui.Tooltips.UiTooltip.Binding active &&
+            active.Anchor.TryGetTarget(out var owner) && ReferenceEquals(owner, tile);
         page.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
         var context = ProductionSearchReplay.Read<ProductionSearchReplayContext>(ProjectSettings.GlobalizePath("res://Corpus/v1/context.json")).Context;
         // Encounter replay parity is unchanged; this pass checks presentation only.
@@ -243,10 +250,10 @@ internal static partial class UiSurfaceChecks
                 Call(page, "ShowFacts", conditional, estimated, null);
                 var tabs = (List<Button>)Field(page, "_wbTabs");
                 tabs[1].EmitSignal(Button.SignalName.Pressed);
-                var expected = text.Format("predictor.analysis.assumed.World", text.Get("predictor.analysis.premise.rooms"));
-                if (page.FindChild("AnalysisAssumptionWorld", true, false) is not Label { Text: var actual } ||
-                    actual != expected || page.FindChild("EventQueue", true, false) is null)
-                    throw new Exception("Act 2 omitted its structured queue or localized room premise: " + language);
+                if (page.FindChild("AnalysisAssumptionWorld", true, false) != null ||
+                    !estimated.ModelAssumptions[SeedPredictionDomainSelection.World].Contains("RoomGenerationMethodPatched") ||
+                    page.FindChild("EventQueue", true, false) is null)
+                    throw new Exception("Act 2 must retain its queue and keep patch evidence diagnostic: " + language);
                 var claw = new ModelKey("RELIC", "PAELS_CLAW");
                 var edited = conditional!.AncientOptionConditions with
                     { PaelGoopyDefendCardsAtLeast3 = !conditional.AncientOptionConditions.PaelGoopyDefendCardsAtLeast3 };
@@ -270,7 +277,7 @@ internal static partial class UiSurfaceChecks
                     localPael.IdentityPrecision != strictPael.IdentityPrecision ||
                     localPael.OptionReplayAssumption != "StandardAncientOptionGenerator:PAEL" ||
                     page.FindChild("AnalysisAssumptionWorld", true, false) != null ||
-                    page.FindChild("AssumedAncientOptions", true, false) is null ||
+                    page.FindChild("AssumedAncientOptions", true, false) != null ||
                     page.FindChild("AssumedEventOrder", true, false) is null)
                     throw new Exception("Independent identity and conditional event/option markers were not preserved");
                 VisibleAncientPremise(page, tabs, paelAct, claw).ButtonPressed = edited.PaelGoopyDefendCardsAtLeast3;
@@ -280,6 +287,18 @@ internal static partial class UiSurfaceChecks
                     revisedPael.OptionReplayAssumption != localPael.OptionReplayAssumption ||
                     revisedPael.OptionPrecision == PredictionPrecision.Exact || revised.Context.RequestId == local.RequestId)
                     throw new Exception("Changing an option under a conditional generator lost its provenance");
+                var mixed = estimated with
+                {
+                    ModelAssumptions = new Dictionary<SeedPredictionDomainSelection, string>
+                    {
+                        [SeedPredictionDomainSelection.World] = "RoomGenerationMethodPatched:Fixture|UnresolvedEligibilityIncluded"
+                    }
+                };
+                Call(page, "ShowFacts", conditional, mixed, null);
+                tabs[1].EmitSignal(Button.SignalName.Pressed);
+                if (page.FindChild("AnalysisAssumptionWorld", true, false) is not Label { Text: var visible } ||
+                    visible != text.Format("predictor.analysis.assumed.World", text.Get("predictor.analysis.premise.eligibility")))
+                    throw new Exception("A missing eligibility input must survive technical premise filtering");
                 Call(page, "ShowFacts", request, document, null);
                 tabs[1].EmitSignal(Button.SignalName.Pressed);
                 if (page.FindChild("AnalysisAssumptionWorld", true, false) != null)
@@ -287,7 +306,7 @@ internal static partial class UiSurfaceChecks
             }
             canvas.QueueFree(); tooltip.QueueFree();
             await host.ToSignal(host.GetTree(), SceneTree.SignalName.ProcessFrame);
-            GD.Print("ANALYSIS_MODEL_PREMISES_PASS normal observation;Act 2 queue;localized premise zh/en;independent bag;per-option and event assumptions;Pael edits;rebind");
+            GD.Print("ANALYSIS_MODEL_PREMISES_PASS Act 2 queue, diagnostic patch data, mixed premises zh/en, independent bag, Pael edits, rebind");
             return;
         }
         if (OS.GetCmdlineUserArgs().Contains("--seed-event-options-only"))
@@ -938,7 +957,7 @@ internal static partial class UiSurfaceChecks
                         string title = ((Label)Field(tooltip, "_title")).Text;
                         string heading = ((Label)Field(tooltip, "_metadata")).Text;
                         string body = ((Label)Field(tooltip, "_description")).Text;
-                        if (!ReferenceEquals(tile, Field(tooltip, "_anchor")) || title != entry.EventDisplay.DisplayName)
+                        if (!OwnsPreview(tile) || title != entry.EventDisplay.DisplayName)
                             throw new Exception("Event tooltip lost its anchor or official title: " + key);
                         string conditional = (string)Call(page, "ConditionalEventResultTooltipText", key)!;
                         var vm = (SeedAnalysisViewModel)Field(page, "_viewModel");
@@ -979,9 +998,8 @@ internal static partial class UiSurfaceChecks
                         throw new Exception("Overview must place events before the visible combat queues");
                     var mainScroll = (ScrollContainer)page.FindChild("PredictorMainScroll", true, false);
                     var sequence = ((Control)page.FindChild("UnknownSequenceCard", true, false)).GetParent<PanelContainer>();
-                    if (sequence.GetGlobalRect().Position.Y < combat.GetGlobalRect().End.Y ||
-                        sequence.GetIndex() != sequence.GetParent().GetChildCount() - 1)
-                        throw new Exception("The question mark sequence must follow the combat queues at the bottom");
+                    if (!sequence.IsVisibleInTree() || sequence.GetGlobalRect().End.Y > eventStrip.GetGlobalRect().Position.Y)
+                        throw new Exception("The question mark sequence must precede the event and combat queues");
                     if (mainScroll.GetVScrollBar().GetGlobalRect().Position.X - sequence.GetGlobalRect().End.X < 10)
                         throw new Exception("Overview cards need a visible gutter before the scrollbar");
                     eventTiles[0].EmitSignal(Control.SignalName.MouseEntered);
@@ -1115,9 +1133,12 @@ internal static partial class UiSurfaceChecks
                 var outcome = page.FindChild($"Battle{battle.BattleOrdinal}Outcome", true, false);
                 for (int group = 0; group < battle.CardRewards.Count; group++)
                 {
-                    var cards = (GridContainer)outcome.FindChild($"CardReward{group + 1}", true, false);
+                    string groupName = $"CardReward{group + 1}";
+                    var cards = outcome.FindChildren(groupName + "*", "HFlowContainer", true, false)
+                        .Where(row => row.Name == groupName || row.Name.ToString().StartsWith(groupName + "Line", StringComparison.Ordinal))
+                        .SelectMany(row => row.GetChildren().OfType<Control>()).ToArray();
                     var expected = battle.CardRewards[group].Cards;
-                    if (cards.GetChildCount() != expected.Count || !cards.GetChildren().OfType<Control>().Select(c => c.GetChild<Label>(1).Text)
+                    if (cards.Length != expected.Count || !cards.Select(c => c.GetChild<Label>(1).Text)
                         .SequenceEqual(expected.Select(c => c.CardDisplay.DisplayName + c.DisplaySuffix)))
                         throw new Exception("Compact rewards lost card count, grouping, order or upgrade suffix");
                 }
@@ -1207,7 +1228,7 @@ internal static partial class UiSurfaceChecks
         {
             var tile = ((Container)page.FindChild("EventQueue", true, false)).GetChild<Button>(0);
             tile.EmitSignal(Control.SignalName.MouseEntered);
-            if (!ReferenceEquals(tile, Field(tooltip, "_anchor"))) throw new Exception("Visible event did not acquire the tooltip");
+            if (!OwnsPreview(tile)) throw new Exception("Visible event did not acquire the tooltip");
         }
         HoverFirstEvent();
         navigation[1].EmitSignal(Button.SignalName.Pressed);
@@ -1233,6 +1254,11 @@ internal static partial class UiSurfaceChecks
         if (eventResultChecks == 0) throw new Exception("Fixture did not exercise the six-result event layout");
         GD.Print($"PREDICTOR_PAGES_PASS pages={checks};languages=zh,en;eventFocus=true;defaultOverviewFits=true;eventResultGrids={eventResultChecks}");
         if (OS.GetCmdlineUserArgs().Contains("--predictor-pages-only")) return;
+        // The saved-result path validates characters against the active catalog.
+        MegaCrit.Sts2.Core.Saves.SaveManager.Instance.InitProgressData();
+        RolltheSpire2.Ui.Shell.WorkspaceShell.InitializeSearchEvidenceOnMainThread();
+        RolltheSpire2.Bootstrap.RuntimeAuthorityEnvironment.CaptureOnMainThread(
+            (RolltheSpire2.Bootstrap.ModRuntimeSnapshot)runtime);
         var shellHost = new Control { Size = new Vector2(1600, 900) }; host.AddChild(shellHost);
         var shell = (Control)New("Ui.Shell.WorkspaceShell");
         Call(shell, "InitializeWithPersistence", runtime, Path.Combine(output, "integration-state", Guid.NewGuid().ToString("N")));

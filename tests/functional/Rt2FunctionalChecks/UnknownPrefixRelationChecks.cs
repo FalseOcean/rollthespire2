@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.Json;
 using RolltheSpire2.Compatibility;
+using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.World;
@@ -75,7 +76,7 @@ internal static class UnknownPrefixRelationChecks
             "DeclaredJuzuContradictionIsProvenBeforeSearch");
         const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
         var factory = typeof(CombinationRegressionChecks).GetMethod("PartyContext", flags)!;
-        foreach (int players in new[] { 2, 4 })
+        foreach (int players in new[] { 2, 4, 5 })
         {
             var party = (SearchContext)factory.Invoke(null, [context, players, null, null])!;
             var q = SearchQuery.Empty with { FirstActUnknownMonsterPrefixCount = 1,
@@ -87,6 +88,34 @@ internal static class UnknownPrefixRelationChecks
                 "PartySharedMaximumAndSources");
             var physical = FamilyExecutionCoordinator.Plan(request, false);
             Check(physical.ExecutionOrderUnits.Count(f => f.FamilyId == VariantOpeningFamily.Id) == 1, "PartyOneSharedFilter");
+            // An unrelated pack can clear the broad vanilla flag. Keep the
+            // ordered seats and isolate the shared room roll from event contents.
+            var source = context.Authority;
+            var world = source.WorldAuthority!;
+            var observed = world.Beta109Generation! with { IsVanilla = false, NoUnknownHooksOrModifiers = false };
+            SearchContext WithRuns(int? runs)
+            {
+                var mod = new RuntimeContextAuthoritySnapshot(source.Character, source.Ascension, 0, 1,
+                    source.NoRunModifiers, source.VanillaNeowCatalogExact, source.AllCharacterCardPoolsUnlocked,
+                    source.UnlockedCommonCards, source.UnlockedUncommonCards, source.GameVersion, source.ProfileId,
+                    false, "fixture", "fixture", SourceAuthority.ModdedRuntimeBestEffort,
+                    source.Completeness, source.ResolutionStatus, source.EffectAuthority,
+                    world with { Beta109Generation = observed, EncounterNumberOfRuns = runs },
+                    source.PredictionGameMode, source.PredictionGameModeAuthority);
+                return (SearchContext)factory.Invoke(null, [context with { Authority = mod }, players, null, null])!;
+            }
+            var eventQuery = q with { FirstActUnknownMonsterPrefixCount = 0, Players = q.Players.Select(p => p with
+                { Conditions = SearchQuery.Empty with { FirstActUnknownEventPrefixCount = p.Slot == players - 1 ? 1 : 0 } }).ToArray() };
+            var modified = Prepare(eventQuery, WithRuns(10));
+            var modifiedFilter = InitialRoomsPlan.TryCompileUnknown(modified.Model);
+            var deadly = Prepare(eventQuery with { CustomRun = new("Standard", [new("DEADLY_EVENTS")]) }, WithRuns(10));
+            var tutorialQuery = eventQuery with { CustomRun = new("Standard", []) };
+            var tutorial = Prepare(tutorialQuery, WithRuns(0));
+            var missing = Prepare(tutorialQuery, WithRuns(null));
+            Check(modifiedFilter is not null && InitialRoomsPlan.TryCompileUnknown(deadly.Model) == null &&
+                InitialRoomsPlan.TryCompileUnknown(tutorial.Model) == null && InitialRoomsPlan.TryCompileUnknown(missing.Model) == null,
+                "PartyOnlyUnchangedOddsUseOrdinaryFilter");
+            bool sawMatch = false, sawMiss = false, sawDeadly = false, sawUnknown = false;
             for (ulong ordinal = 0; ordinal < 128; ordinal++)
             {
                 string seed = VisibleSeedCandidateCodec.FormatOrdinal(Beta111Profile.Instance, ordinal);
@@ -94,13 +123,29 @@ internal static class UnknownPrefixRelationChecks
                 bool expected = OrdinaryUnknownRoomPredictor.ForAct1Filter(root, 3, false).Steps.All(s => s.Room == UnknownRoomCategory.Monster);
                 Check(plan.Matches(root) == expected && PartyInitialRooms.Evaluate(request.Model, root).Disposition ==
                     (expected ? SearchDisposition.Match : SearchDisposition.NoMatch), "PartySharedRoomStream");
+                var input = TrustedRootHashInput.FromCanonicalSeed(Beta111Profile.Instance, seed);
+                var profile = modified.Model.Authority.VersionResolution.SemanticProfileId;
+                bool Event(bool lethal) => OrdinaryUnknownRoomPredictor.ForAct1Filter(root, 1, false, profile, lethal)
+                    .Steps.Single().Room == UnknownRoomCategory.Event;
+                var rolled = Event(false);
+                var adjusted = Event(true);
+                var forced = OrdinaryUnknownRoomPredictor.TutorialRoom(1) == UnknownRoomCategory.Event;
+                static SearchDisposition Decision(bool matches) => matches ? SearchDisposition.Match : SearchDisposition.NoMatch;
+                SearchDisposition Exact(PreparedSearch search) =>
+                    ProductionExactSearchEvaluator.EvaluateCandidate(search.Model, input).Evaluation.Disposition;
+                Check(modifiedFilter!.Matches(root) == rolled && Exact(modified) == Decision(rolled), "PartyNonVanillaPrefixExact");
+                Check(Exact(deadly) == Decision(adjusted), "PartyDeadlyEventsPrefixExact");
+                Check(Exact(tutorial) == Decision(forced), "PartyTutorialPrefixExact");
+                Check(Exact(missing) == (forced == rolled ? Decision(rolled) : SearchDisposition.Unknown), "PartyUnknownRunFact");
+                sawMatch |= rolled; sawMiss |= !rolled; sawDeadly |= rolled != adjusted; sawUnknown |= rolled != forced;
             }
+            Check(sawMatch && sawMiss && sawDeadly && sawUnknown, "PartyDistinctOddsExercised");
             var incompatible = q with { Players = q.Players.Select(p => p.Slot == 0 ? p with {
                 Conditions = p.Conditions with { FirstActUnknownEventPrefixCount = 1 } } : p).ToArray() };
             Check(SearchCompiler.Compile(incompatible, party).Status == QueryNormalizationStatus.Impossible,
                 "PartyCrossSourceContradiction");
         }
-        Console.WriteLine($"UNKNOWN_PREFIX_RELATIONS=PASS;checks={checks};counts=1..3;eventMonster=true;party=2,4;nativeGpuNotRun=true");
+        Console.WriteLine($"UNKNOWN_PREFIX_RELATIONS=PASS;checks={checks};counts=1..3;eventMonster=true;party=2,4,5;moddedFixture=true;nativeGpuNotRun=true");
         return 0;
     }
 }

@@ -312,11 +312,8 @@ internal sealed partial class QueryWorkbenchFrame
             (draft.Environment != SeedSearchEnvironment.Ordinary || selected == SeedSearchEnvironment.Ordinary) };
         if (SeedSearchEnvironmentInputs.Ordinary(selected, _runtime) is { } data)
         {
-            if (draft.Query.CustomRun is { ChangesRules: true })
-                throw new InvalidOperationException("query.environment.requires_compatible");
             return (draft with { UseFullUnlocks = true, SoloLobbyUnlocks = null })
-                .BindPresetIntent(_runtime, slot => (data.FullUnlocks(), "AssumedFullyUnlocked")) with
-                { Query = draft.Query with { CustomRun = null } };
+                .BindPresetIntent(_runtime, slot => (data.FullUnlocks(), "AssumedFullyUnlocked"));
         }
         if (draft.UseFullUnlocks)
             return draft.BindPresetIntent(_runtime, slot => ManualSeatUnlocks(slot, true));

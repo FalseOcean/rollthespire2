@@ -10,7 +10,7 @@ internal sealed partial class QueryWorkbenchFrame
     private readonly OrdinarySearchData? _ordinarySearchData;
     private bool OrdinarySearchUnavailable => !CompatibleSearch && _ordinarySearchData is null;
     private bool CompatibleSearch => _persistence.SearchEnvironment == SeedSearchEnvironment.Compatible;
-    private bool ShowsLobbyControl => CompatibleSearch || (_multiplayer && _entryLobby is { } lobby && !LobbyUnlockReadout.IsSingleplayer(lobby));
+    private bool ShowsLobbyControl => !OrdinarySearchUnavailable;
     private bool ShowsUnlockStatus => CompatibleSearch && (_multiplayer || _soloLobbyUnlocks is not null);
     private bool _environmentChanging;
     private readonly Dictionary<SeedSearchEnvironment, bool> _lobbyFollowByEnvironment = [];

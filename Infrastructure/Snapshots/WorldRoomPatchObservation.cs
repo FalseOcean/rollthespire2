@@ -82,18 +82,11 @@ internal static class WorldRoomPatchObservation
         patched.Any(method => method.DeclaringType?.IsAssignableFrom(owner) == true &&
             names.Contains(method.Name, StringComparer.Ordinal));
 
-    internal static bool MapRuleIntercepted(Type act, IReadOnlySet<MethodBase> patched) =>
-        Intercepts(act, patched, "CreateMap", "GetNumberOfRooms", "get_BaseNumberOfRooms", "GetMapPointTypes") ||
-        patched.Any(m => m.DeclaringType == typeof(MegaCrit.Sts2.Core.Map.StandardActMap) &&
-            m.Name is ".ctor" or "CreateFor");
-
-    internal static ActBossDiscovery ReadBossOrder(object model, IReadOnlySet<ModelKey>? seen, IReadOnlySet<MethodBase> patched, ThingsWorldObservation? things = null)
+    internal static ActBossDiscovery ReadBossOrder(object model, IReadOnlySet<ModelKey>? seen, ThingsWorldObservation? things = null)
     {
-        // Do not invoke an external act's getter, or an intercepted getter,
-        // merely to predict a run. An empty official list is an exact answer.
-        if (seen is null || model is not ActModel act || act.GetType().Assembly != typeof(ActModel).Assembly && things?.IsAct(act.GetType()) != true ||
-            act.GetType().GetProperty(nameof(ActModel.BossDiscoveryOrder))?.GetMethod is not { } read ||
-            patched.Contains(read) || Intercepts(act.GetType(), patched, nameof(ActModel.ApplyDiscoveryOrderModifications)))
+        // Observe the composed list on known acts. Never invoke discovery modifications on the run.
+        if (seen is null || model is not ActModel act ||
+            act.GetType().Assembly != typeof(ActModel).Assembly && things?.IsAct(act.GetType()) != true)
             return new(null, null);
         try
         {

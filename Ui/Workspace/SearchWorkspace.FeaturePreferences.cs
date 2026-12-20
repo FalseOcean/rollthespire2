@@ -31,10 +31,10 @@ internal sealed partial class SearchWorkspace
     private void InitializeFeaturePreferences() => InRunFeaturePreferences.Initialize(_directory, _preferences);
     internal void SyncFeaturePreferences() => InitializeFeaturePreferences();
 
-    internal void SetOperationTier(OperationTier tier)
+    internal void SetOperationTier(OperationTier tier, bool multiplayer = false)
     {
         InitializeFeaturePreferences();
-        InRunFeaturePreferences.SetTier(_directory, tier);
+        InRunFeaturePreferences.SetTier(_directory, tier, multiplayer);
         InitializeFeaturePreferences();
         MarkPreferencesDirty();
         FlushPreferences();

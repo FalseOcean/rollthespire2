@@ -18,8 +18,10 @@ using MegaCrit.Sts2.Core.TestSupport;
 using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Merchant;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Prediction.Maps;
+using RolltheSpire2.Core.Relics;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Infrastructure.Persistence;
@@ -91,14 +93,18 @@ internal static class DreadSearchChecks
         static string Graph(MapPrediction map) => string.Join("|", map.Points.OrderBy(p => p.Position.Row)
             .ThenBy(p => p.Position.Column).Select(p => $"{p.Position},{p.Type},{p.CanBeModified}>" +
                 string.Join(",", p.Children.OrderBy(c => c.Row).ThenBy(c => c.Column))));
-        async Task<string> Native(bool party)
+        string firstWeak = "", firstEvent = "";
+        async Task<string> Native(bool party, bool hunter = false)
         {
             var roster = characters.Take(party ? 2 : 1).Select((key, i) => Player.CreateForNewRun(
                 ModelDb.AllCharacters.Single(c => c.Id.Entry == key.Entry), UnlockState.all, (ulong)(i + 1))).ToArray();
             var acts = ActModel.GetRandomList(new Rng(StringHelper.GetDeterministicHashCode(seed), "act_selection"),
                 new UnlockState(roster.Select(p => p.UnlockState)), party).Select(a => a.ToMutable()).ToArray();
+            ModifierModel[] modifiers = hunter
+                ? [ModelDb.Modifier<MegaCrit.Sts2.Core.Models.Modifiers.Flight>().ToMutable(),
+                   ModelDb.Modifier<MegaCrit.Sts2.Core.Models.Modifiers.BigGameHunter>().ToMutable()] : [];
             var run = (RunState)typeof(RunState).GetMethod(nameof(RunState.CreateForNewRun))!.Invoke(null,
-                [roster, acts, Array.Empty<ModifierModel>(), mode, true, 10, seed])!;
+                [roster, acts, modifiers, mode, true, 10, seed])!;
             var manager = RunManager.Instance;
             TestMode.IsOn = true;
             manager.SetUpTest(run, new NetSingleplayerGameService(), shouldSave: false);
@@ -108,19 +114,30 @@ internal static class DreadSearchChecks
                 Check(!manager.ShouldApplyTutorialModifications(), "Dread custom skips tutorial room substitutions");
                 manager.GenerateRooms();
                 TestMode.IsOn = true;
+                if (!party && !hunter)
+                {
+                    firstWeak = run.Acts[0].GetRoomsDebug().normalEncounters[0].Id.Entry;
+                    // WarHistorianRepy.IsAllowed is always false. The query
+                    // addresses the eligible sequence, not the raw shuffled list.
+                    firstEvent = run.Acts[1].GetRoomsDebug().events.First(e => e.Id.Entry != "WAR_HISTORIAN_REPY").Id.Entry;
+                }
                 Check(run.Acts[2].BossEncounter.Id.Entry == "TEST_SUBJECT_BOSS" &&
                     run.Acts[2].SecondBossEncounter!.Id.Entry == (party ? "AEONGLASS_BOSS" : "QUEEN_BOSS"), "native bosses");
                 var owner = roster[^1];
                 var neow = ModelDb.Event<Neow>().ToMutable();
                 await neow.BeginEvent(owner, null, false);
-                Check(neow.CurrentOptions.Any(o => o.Relic!.Id.Entry == (party ? "PHIAL_HOLSTER" : "GOLDEN_PEARL")), "native offers");
+                Check(hunter ? neow.CurrentOptions.All(o => o.Relic is null) :
+                    neow.CurrentOptions.Any(o => o.Relic!.Id.Entry == (party ? "PHIAL_HOLSTER" : "GOLDEN_PEARL")), "native offers");
                 run.CurrentActIndex = 2;
                 await manager.GenerateMap();
                 var map = InRunMapSnapshot.Actual(run);
                 // 0.113 sets Dominion after entering the act. Newer versions moved it before entry.
                 if (typeof(Hook).GetMethod("BeforeActEntered") is { } before)
                     await (Task)before.Invoke(null, [run])!;
+                int[] banes = roster.Select(p => p.Deck.Cards.Count(c => c.Id.Entry == "ASCENDERS_BANE")).ToArray();
                 await Hook.AfterActEntered(run);
+                Check(roster.Select(p => p.Deck.Cards.Count(c => c.Id.Entry == "ASCENDERS_BANE"))
+                    .SequenceEqual(banes.Select(n => n + 1)), "Dread adds one Bane per seat on later act entry");
                 AbstractModel? Dominion() => (AbstractModel?)typeof(RunState).GetProperty("Dominion")!.GetValue(run);
                 Check(Dominion()?.Id.Entry == (party ? "AEONGLASS_DOMINION" : "QUEEN_DOMINION"), "second boss supplies Dominion");
                 await Hook.BeforeRoomEntered(run, new CombatRoom(run.Act.BossEncounter.ToMutable(), run));
@@ -143,14 +160,119 @@ internal static class DreadSearchChecks
         var oldLevel = solo with { Ascension = 7, Query = solo.Query with { VariantBossBranches = [] } };
         Check(Prepare(oldLevel).Issue == "query.dread.ascension", "do not upgrade old requests silently");
         Check(Prepare(solo with { Query = solo.Query with { CustomRun = new("Dread", [new("VINTAGE")]) } }).Issue ==
-            "query.dread.modifiers", "modifiers not silently discarded");
-        Check(Prepare(solo with { Query = solo.Query with { FirstActUnknownEventPrefixCount = 1 } }).Issue ==
-            "query.dread.conditions", "an unknown event requirement is not a map icon");
+            "CustomRun.OrdinaryOpeningUnavailable", "a modifier still replaces the regular opening");
+        Check(Prepare(solo with { Query = solo.Query with { CustomRun = new("Dread", [new("UNKNOWN_RULE")]) } }).Issue ==
+            "CustomRun.UnsupportedModifier:UNKNOWN_RULE", "unknown modifier cannot fall back to Standard");
         Check(Prepare(solo with { Query = solo.Query with { OpeningRoute = new(new("RELIC", "GOLDEN_PEARL")) } }).Plan != null,
             "pure opening identity supported");
-        Check(Prepare(solo with { Query = solo.Query with
-            { TreasureRelics = new(1, 1, TreasureRelicOrderMode.Ordered, [new("RELIC", "SHURIKEN"), null]) } }).Issue ==
-            "query.dread.conditions", "chest contents are not a map icon");
+        var input = TrustedRootHashInput.FromCanonicalSeed(runtime.Profile, seed);
+        SearchDisposition Compare(WorkbenchSearchDraft draft, string label)
+        {
+            var dread = Prepare(draft);
+            var control = Prepare(draft with { Query = draft.Query with
+                { CustomRun = draft.Query.CustomRun! with { BaseMode = "Standard" } } });
+            if (dread.Plan is null || control.Plan is null)
+                throw new InvalidOperationException(label + " admission " + dread.Issue + "/" + control.Issue);
+            var actual = ProductionExactSearchEvaluator.EvaluateCandidate(dread.Plan.Model, input);
+            var expected = ProductionExactSearchEvaluator.EvaluateCandidate(control.Plan.Model, input);
+            var disposition = actual.Evaluation.Disposition;
+            Check(disposition is SearchDisposition.Match or SearchDisposition.NoMatch &&
+                disposition == expected.Evaluation.Disposition,
+                label + " " + disposition + "/" + actual.FailureCode + " vs " + expected.Evaluation.Disposition + "/" + expected.FailureCode);
+            Console.WriteLine($"DREAD_COMPARE {label} seed={seed} seats={Math.Max(1, draft.Players.Count)} result={disposition} {actual.FailureCode}");
+            return disposition;
+        }
+        var hunter = solo with { Query = solo.Query with { LegacyNeow = LegacyNeowSemanticConstraints.Empty,
+            CustomRun = new("Dread", [new("FLIGHT"), new("BIG_GAME_HUNTER")]) } };
+        string hunterMap = await Native(false, hunter: true);
+        Check(hunterMap != soloMap && Compare(hunter, "hunter-flight") == SearchDisposition.Match, "native hunter graph differs");
+        var hunterHit = ProductionExactSearchEvaluator.EvaluateCandidate(Prepare(hunter).Plan!.Model, input);
+        Check(hunterHit.Evaluation.Evidence.Any(e => e.EvidenceCode.Value == "search.map.big-game-hunter" &&
+            e.ChoicePolicyId == StandardMapExactEvaluator.FlightTravelPolicy), "both map rules on one witness");
+        Compare(solo with { Query = solo.Query with { FirstActUnknownEventPrefixCount = 1 } }, "question-room");
+        Compare(solo with { Query = solo.Query with
+            { TreasureRelics = new(1, 1, TreasureRelicOrderMode.Ordered, [new("RELIC", "SHURIKEN"), null]) } }, "treasure");
+        var duoParty = Prepare(duo).Plan!.Model.CompiledSearch.Context.Party!;
+        var chest = PartyFirstChest.Predict(duoParty, input.RootHash, []);
+        Check(chest.Offers.Length == 2, "duo chest available");
+        var duoChest = duo with { Query = duo.Query with
+            { TreasureRelics = TreasureRelicSearchCondition.SharedRow(chest.Offers.Select(k => (ModelKey?)k)) } };
+        Check(Compare(duoChest, "shared-chest") == SearchDisposition.Match, "both identities from the same row");
+        Console.WriteLine($"DREAD_CHEST seed={seed} shared={string.Join(",", chest.Offers.Select(k => k.Entry))}");
+        Compare(duo with { Query = duo.Query with { Players = duo.Query.Players.Select(p => p with
+            { Conditions = SearchQuery.Empty with { FirstActUnknownEventPrefixCount = p.Slot + 1 } }).ToArray() } },
+            "party-question-rooms");
+        var potions = new[] { CombatPotionSlotRequirement.DropAny, CombatPotionSlotRequirement.NoDrop }
+            .Select(requirement => solo with { Query = solo.Query with { OpeningRoute = new(new("RELIC", "GOLDEN_PEARL")),
+                CombatPotionRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [new(requirement, null)]) } }).ToArray();
+        var rolls = potions.Select(d => Compare(d, "pinned-potion")).ToArray();
+        Check(rolls.Distinct().Count() == 2, "pinned opening cannot satisfy opposite potion requirements");
+        var rewardHit = potions[Array.IndexOf(rolls, SearchDisposition.Match)];
+        var queue = solo with { Query = solo.Query with
+        {
+            EncounterQueues = [new(1, EncounterQueueKind.Weak, SearchSequenceRangeMode.ExactSlot, 1, [new("ENCOUNTER", firstWeak)])],
+            EventSequenceConstraints = [new(2, null, SearchSequenceRangeMode.FirstN, 1, new([new("EVENT", firstEvent)], [], []))]
+        } };
+        Check(Compare(queue, "native-encounter-event") == SearchDisposition.Match, firstWeak + "/" + firstEvent);
+        Compare(solo with { Query = solo.Query with
+            { AncientBranches = [new(2, new("EVENT", "TEZCATARA"), [new("RELIC", "TOASTY_MITTENS")], [])] } }, "ancient");
+        Compare(solo with { Query = solo.Query with { EventResultConditions = [new(EventResultConditionKind.TrashHeapGrabCard,
+            Core.Events.Beta111EventResultCatalog.TrashHeapGrabCards[0])] } }, "event-result");
+        Compare(solo with { Query = solo.Query with { RelicShopSequenceConditions =
+            [new(1, CombatRewardSequenceOrderMode.Ordered, [new ModelKey("RELIC", "BELT_BUCKLE")])] } }, "shop-exclusive");
+        Compare(solo with { Query = solo.Query with { MerchantColorlessConditions =
+            [new(1, MerchantColorlessSlot.Uncommon, Beta111MerchantColorlessAuthority.From(soloPlan.Model.Authority).UncommonPool[0])] } }, "shop-card");
+        if (version is "0.114.0" or "0.115.0")
+        {
+            var vintage = potions.Select(d => d with { Query = SearchQuery.Empty with
+                { CustomRun = new("Dread", [new("VINTAGE")]), CombatPotionRewards = d.Query.CombatPotionRewards } }).ToArray();
+            var outcomes = vintage.Select(d => Compare(d, "vintage-potion")).ToArray();
+            Check(outcomes.Distinct().Count() == 2, "Vintage still checks potion requirements");
+            var positive = vintage[Array.IndexOf(outcomes, SearchDisposition.Match)];
+            var reward = ProductionExactSearchEvaluator.EvaluateCandidate(Prepare(positive).Plan!.Model, input)
+                .Evaluation.Evidence.Single(e => e.Code == "CustomRun.CombatReward" && e.Ordinal == 1);
+            var relic = reward.OrderedOptionKeys!.Single(k => k.Category == "RELIC");
+            Check(Compare(positive with { Query = positive.Query with
+                { CombatRelicRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [relic]) } },
+                "vintage-relic-potion") == SearchDisposition.Match, "relic and potion share the same fight");
+            var bottles = NormalMerchantPotionProjector.Project(input.RootHash, soloPlan.Model.Authority).Merchants[0].Slots;
+            Check(Compare(solo with { Query = solo.Query with { MerchantPotionConditions =
+                [new(1, 1, bottles[0].Key)] } }, "shop-potion") == SearchDisposition.Match, "first shop potion");
+            var modified = solo with { Query = SearchQuery.Empty with
+            {
+                CustomRun = new("Dread", [new("DEADLY_EVENTS")]),
+                MerchantRelicConditions = [new(2, 2, new("RELIC", "BOOK_OF_FIVE_RINGS")), new(2, 2, new("RELIC", "CAPTAINS_WHEEL"))]
+            } };
+            var shopInput = TrustedRootHashInput.FromCanonicalSeed(runtime.Profile, "000000000020");
+            Check(ProductionExactSearchEvaluator.EvaluateCandidate(Prepare(modified).Plan!.Model, shopInput).IsMatch &&
+                ProductionExactSearchEvaluator.EvaluateCandidate(Prepare(modified with { Query = modified.Query with
+                    { CustomRun = new("Dread", []) } }).Plan!.Model, shopInput).Evaluation.Disposition == SearchDisposition.NoMatch,
+                "Deadly Events still changes Dread's second merchant");
+            Console.WriteLine("DREAD_SHOP seed=000000000020 deadly=Match plain=NoMatch");
+            var openingInput = TrustedRootHashInput.FromCanonicalSeed(runtime.Profile, "4CP88N3L2EHD");
+            var mixed = duo with { Query = SearchQuery.Empty with
+            {
+                CustomRun = new("Dread", [new("DRAFT"), new("HOARDER"), new("SPECIALIZED"), new("ALL_STAR"),
+                    new("CHARACTER_CARDS", "DEFECT")]),
+                Players = duo.Query.Players.Select(p => new PlayerOfferQuery(p.Slot, ModelKeySetFilter.Empty)
+                {
+                    Conditions = SearchQuery.Empty with
+                    {
+                        CustomOpeningCardGoals = [new("SPECIALIZED", false,
+                            [new(new("CARD", p.Slot == 0 ? "FIGHT_ME" : "SNAKEBITE"), 15)])],
+                        CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered,
+                            [new ModelKey("CARD", p.Slot == 0 ? "BREAKTHROUGH" : "ACROBATICS")])
+                    }
+                }).ToArray()
+            } };
+            var partyOpening = ProductionExactSearchEvaluator.EvaluateCandidate(Prepare(mixed).Plan!.Model, openingInput);
+            Check(partyOpening.IsMatch, "ordered party opening and first rewards " + partyOpening.FailureCode);
+            var swapped = mixed with { Query = mixed.Query with { Players = mixed.Query.Players
+                .Select(p => p with { Conditions = mixed.Query.Players[1 - p.Slot].Conditions }).ToArray() } };
+            Check(ProductionExactSearchEvaluator.EvaluateCandidate(Prepare(swapped).Plan!.Model, openingInput)
+                .Evaluation.Disposition == SearchDisposition.NoMatch, "swapped seats cannot pass");
+            Console.WriteLine("DREAD_OPENING seed=4CP88N3L2EHD P1=FIGHT_ME+BREAKTHROUGH P2=SNAKEBITE+ACROBATICS swapped=NoMatch");
+        }
         var locked = UnlockState.all.ToSerializable();
         locked.UnlockedEpochs.Remove("DREAD_EPOCH");
         var missing = duo with { UseFullUnlocks = false, Players = [duo.Players[0],
@@ -163,8 +285,9 @@ internal static class DreadSearchChecks
         Evaluate(solo with { UseFullUnlocks = false, SoloLobbyUnlocks = unseen }, true);
         if (OrdinarySearchData.TryGet(version, out _))
         {
-            try { Prepare(solo with { Environment = SeedSearchEnvironment.Ordinary }); throw new Exception("ordinary accepted Dread"); }
-            catch (InvalidOperationException error) when (error.Message == "query.environment.requires_compatible") { checks++; }
+            Evaluate(solo with { Environment = SeedSearchEnvironment.Ordinary }, true);
+            Evaluate(duoChest with { Environment = SeedSearchEnvironment.Ordinary }, true);
+            Evaluate(hunter with { Environment = SeedSearchEnvironment.Ordinary }, true);
         }
         var tree = (SceneTree)Engine.GetMainLoop();
         var scene = new Control { Size = new(1600, 900) };
@@ -220,12 +343,14 @@ internal static class DreadSearchChecks
             store.AppendResult(hit, plan.Model.CompiledSearch.SemanticFingerprint, prepared.History, prepared.Batch);
             return store.ResultAction(store.DisplayResults.Single(r => r.Seed == seed));
         }
-        async Task Overview(bool party, string origin)
+        async Task Overview(bool party, string origin, string? modifiedMap = null)
         {
             var page = Field<AnalysisPage>("_predictor");
             var scope = Named<Label>("LiveRunPredictionScope");
             Check(scope.IsVisibleInTree() && scope.Text.Contains("Dread A10") &&
-                page.OpeningConfiguration is { BaseMode: "Dread", Modifiers.Length: 0 }, origin + " scope " + scope.Text);
+                page.OpeningConfiguration is { BaseMode: "Dread" } config &&
+                (modifiedMap is null ? config.Modifiers.Length == 0 : config.Has("BIG_GAME_HUNTER") && config.Has("FLIGHT")),
+                origin + " scope " + scope.Text);
             Check(page.LastRequest?.Ascension == 10 && page.LastRequest.PlayersCount == (party ? 2 : 1) &&
                 page.LastFacts!.World!.Bosses.Single(b => b.Ordinal == 2).BossKey.Entry ==
                     (party ? "AEONGLASS_BOSS" : "QUEEN_BOSS"), origin + " native last boss");
@@ -233,7 +358,7 @@ internal static class DreadSearchChecks
             await Settle();
             var graph = Named<VerticalMapView>("Act3OverviewMap");
             Check(graph.IsVisibleInTree() && Graph((MapPrediction)AccessTools.Field(typeof(VerticalMapView), "_map")
-                .GetValue(graph)!) == (party ? duoMap : soloMap), origin + " map");
+                .GetValue(graph)!) == (modifiedMap ?? (party ? duoMap : soloMap)), origin + " map");
             var rows = Named<HBoxContainer>("BossIdentities").GetChildren().OfType<HBoxContainer>().ToArray();
             bool Dominion(Node node) => node.FindChildren("*", "Label", true, false).OfType<Label>().Any(l => l.Text.Contains("(Dominion)"));
             Check(rows.Length == 2 && !Dominion(rows[0]) && Dominion(rows[1]), origin + " only second boss marked");
@@ -287,12 +412,9 @@ internal static class DreadSearchChecks
             await ExpectBlocked("query.dread.ascension");
             Select("SearchAscension", 10);
             Check(frame.CaptureDraft().Ascension == 10 && Named<OptionButton>("SearchAscension").Disabled, "explicit resolution");
-            Restore(solo with { Query = solo.Query with
-            {
-                CombatPotionRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [new(CombatPotionSlotRequirement.DropAny, null)])
-            } });
-            await ExpectBlocked("query.dread.conditions");
-            Check(frame.CaptureDraft().Query.CombatPotionRewards is { Count: 1 }, "unverified reward requirement retained");
+            Restore(rewardHit);
+            await RunSearch();
+            Check(frame.CaptureDraft().Query.CombatPotionRewards is { Count: 1 }, "reward requirement retained");
             Restore(solo);
             var preset = store.Presets.SaveUserPreset("Dread solo", "", [], frame.CapturePreset(frame.CaptureDraft()));
             var shared = SearchPresetShare.Decode(SearchPresetShare.Encode(preset), "en");
@@ -454,14 +576,23 @@ internal static class DreadSearchChecks
             if (OrdinarySearchData.TryGet(version, out _))
             {
                 store.SetSearchEnvironment(SeedSearchEnvironment.Ordinary);
-                Check(frame.CaptureDraft() is { Players.Count: 2, Query.CustomRun: null, Ascension: 3, UseFullUnlocks: true } &&
-                    !Named<OptionButton>("SearchAscension").Disabled, "ordinary environment does not import Dread or its A10");
+                Check(frame.CaptureDraft() is { Players.Count: 2, Query.CustomRun.BaseMode: "Dread", Ascension: 10, UseFullUnlocks: true } &&
+                    Named<OptionButton>("SearchAscension").Disabled, "ordinary environment retains Dread and its A10");
                 store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
                 Check(frame.CaptureDraft() is { Players.Count: 2, Query.CustomRun.BaseMode: "Dread", Ascension: 10 },
                     "return to compatible search restores Dread");
             }
             frame.BindSearchLobby(null);
             Check(frame.CaptureDraft().Query.CustomRun == null, "leaving search lobby drops mode");
+            AccessTools.Method(typeof(WorkspaceShell), "OpenSearchResult").Invoke(shell, [Row(hunter)]);
+            await Settle();
+            await Overview(false, "hunter + flight result", hunterMap);
+            var live = LiveRunPredictionPremises.FromSearch(hunter.Query.CustomRun!);
+            page.SetLiveRunPredictionPremises(live with { GameMode = "Standard" });
+            page.SetLiveRunPredictionPremises(live);
+            await Settle();
+            await Overview(false, "live Dread rules", hunterMap);
+            page.SetLiveRunPredictionPremises(null);
         }
         finally { shell.CleanupForTopLevelClose(); scene.Free(); }
         Console.WriteLine($"DREAD_SEARCH_PASS checks={checks} game={version}");

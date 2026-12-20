@@ -28,7 +28,9 @@ internal sealed partial class AnalysisPage
         string Relic(ModelKey key) => _contentNames!.Resolve(key, GameContentKind.Relic);
         var box = WCard(parent, "");
         box.Name = "PartyFirstChest";
-        WTitle(box, "predictor.treasure.party.row");
+        bool incomplete = preview.Chest.Issue.Length > 0;
+        bool hasOffers = preview.Chest.Offers.Length > 0;
+        WTitle(box, incomplete && hasOffers ? "predictor.treasure.party.known" : "predictor.treasure.party.row");
         if (preview.Targets.Length > 0)
         {
             var source = WNote(_uiText!.Format(preview.Verdict switch
@@ -40,7 +42,7 @@ internal sealed partial class AnalysisPage
             source.Name = "PartyChestSearchScope";
             box.AddChild(source);
         }
-        if (preview.Chest.Issue.Length > 0)
+        if (incomplete && !hasOffers)
         {
             var reason = WNote(Text(preview.Chest.Issue switch
             {
@@ -54,7 +56,9 @@ internal sealed partial class AnalysisPage
         }
         else
         {
-            if (preview.Targets.Length > 1)
+            // A partial list contains independent witnesses, not empty slots.
+            // A target absent from it might still be in the unresolved draws.
+            if (!incomplete && preview.Targets.Length > 1)
             {
                 var missing = preview.Targets.Except(preview.Chest.Offers).Select(Relic).ToArray();
                 var comparison = WNote(missing.Length == 0 ? Text("predictor.treasure.party.all")

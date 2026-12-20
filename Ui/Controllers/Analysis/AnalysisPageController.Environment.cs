@@ -15,7 +15,6 @@ internal sealed partial class AnalysisPageController
 {
     private const string DataUnavailable = "predictor.environment.unavailable";
     private const string CharacterUnavailable = "predictor.environment.character";
-    private const string CustomUnavailable = "predictor.environment.custom";
 
     private void InitializeEnvironment(SeedSearchEnvironment environment)
     {
@@ -85,7 +84,6 @@ internal sealed partial class AnalysisPageController
         if (!data.Characters.Contains(draft.CharacterKey) ||
             _partyDraft?.Players.Any(p => p.Slot != draft.PlayerSlotIndex && !data.Characters.Contains(p.Character)) == true)
             return CharacterUnavailable;
-        if ((_partyDraft?.Query.CustomRun ?? _librarySoloCustomRun) is { ChangesRules: true }) return CustomUnavailable;
         return null;
     }
 
@@ -94,7 +92,11 @@ internal sealed partial class AnalysisPageController
         if (HasLiveRunPredictionBinding || selected == _page.EnvironmentMode) return;
         var current = _page.CurrentDraft;
         var roster = _partyDraft;
+        var rules = roster is null ? _librarySoloCustomRun : roster.Query.CustomRun;
+        bool fromLobby = _usingCustomLobby;
         ResetEnvironment(selected);
+        _usingCustomLobby = fromLobby;
+        if (roster is null) _librarySoloCustomRun = rules;
         var saved = _persistence.PredictorFor(selected);
         // The player is comparing the same seed and ordered roster. Choices,
         // physical pools and seat progress belong only to the target source.
@@ -113,7 +115,7 @@ internal sealed partial class AnalysisPageController
                 return new WorkbenchPlayerDraft(p.Slot, p.Character, FullUnlocks(), "AssumedFullyUnlocked");
             }).ToArray();
             _partyDraft = _lastPartyDraft = new WorkbenchSearchDraft(players[0].Character, current.Ascension,
-                SearchQuery.Empty with { Players = roster.Query.Players.Select(p => new PlayerOfferQuery(p.Slot, ModelKeySetFilter.Empty)
+                SearchQuery.Empty with { CustomRun = rules, Players = roster.Query.Players.Select(p => new PlayerOfferQuery(p.Slot, ModelKeySetFilter.Empty)
                     { AncientPremises = p.AncientPremises }).ToArray() }, roster.AncientPremises)
                 { Mode = WorldGameMode.Multiplayer, Environment = selected, Players = players };
             _partySelectionSeed = current.RawSeed;
@@ -123,6 +125,7 @@ internal sealed partial class AnalysisPageController
         }
         else if (saved is not null) RestorePartyConfiguration(saved, false);
         _page.ConfigureParty(current.PlayersCount);
+        _page.SetSearchRunConfiguration(rules);
         var pick = _partySelections.GetValueOrDefault(current.PlayerSlotIndex);
         if (roster is null && saved is { PlayersCount: 1 } && saved.Seed == current.RawSeed &&
             saved.Ascension == current.Ascension && saved.CharacterKey == current.CharacterKey.Serialized)

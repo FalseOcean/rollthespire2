@@ -14,7 +14,6 @@ internal sealed partial class QueryWorkbenchFrame
     private PanelContainer? _runConfigurationPanel;
     private ScrollContainer? _runModifierScroll;
     private Button? _readSearchLobbyButton;
-    private Button? _ordinaryReadLobbyButton;
     private Label? _runConfigurationStatus;
 
     private void RefreshRunConfiguration()
@@ -45,8 +44,7 @@ internal sealed partial class QueryWorkbenchFrame
             _runModifierScroll = null;
         }
         _readSearchLobbyButton = null;
-        if (_ordinaryReadLobbyButton is not null) _ordinaryReadLobbyButton.Disabled = !SearchLobbyAvailable();
-        if (!CompatibleSearch || !_showRunConfiguration || _persistence.Runtime.Receiving) return;
+        if (OrdinarySearchUnavailable || !_showRunConfiguration || _persistence.Runtime.Receiving) return;
 
         var panel = new PanelContainer { Name = "SearchRunConfiguration", ZIndex = 1 };
         var background = _p.Box(_p.Canvas, _p.Line, 1);
@@ -128,7 +126,7 @@ internal sealed partial class QueryWorkbenchFrame
         var rows = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         modifierList.AddChild(rows);
 
-        var options = NativeSearchModifierOptions().Select(model =>
+        var options = (CompatibleSearch ? NativeSearchModifierOptions() : VanillaModifierOptions()).Select(model =>
         {
             var modifier = LobbyUnlockReadout.SearchModifier(model);
             return (Modifier: modifier, Title: model.Title.GetFormattedText());
@@ -154,7 +152,7 @@ internal sealed partial class QueryWorkbenchFrame
 
     private void ChangeSearchConfiguration(CustomRunSearchConfig? config)
     {
-        if (!CompatibleSearch || _persistence.Runtime.Receiving) return;
+        if (OrdinarySearchUnavailable || _persistence.Runtime.Receiving) return;
         if (DreadSearchRules.IsDread(config) && !DreadSearchRules.IsDread(ActiveCustomRun))
         {
             if (_multiplayer) _partyAscension = DreadSearchRules.Ascension;
@@ -166,6 +164,33 @@ internal sealed partial class QueryWorkbenchFrame
         RefreshEditorContexts();
         UpdateDomainCounts();
         UpdateDraftStatus();
+    }
+
+    // Vanilla lobby order. Only look up the models for their translated titles.
+    // Neither installed modifier lists nor installed character pools supply options here.
+    private IEnumerable<ModifierModel> VanillaModifierOptions()
+    {
+        yield return ModelDb.Modifier<Draft>();
+        yield return ModelDb.Modifier<SealedDeck>();
+        yield return ModelDb.Modifier<Hoarder>();
+        yield return ModelDb.Modifier<Specialized>();
+        yield return ModelDb.Modifier<Insanity>();
+        yield return ModelDb.Modifier<AllStar>();
+        yield return ModelDb.Modifier<Flight>();
+        yield return ModelDb.Modifier<Vintage>();
+        foreach (var character in _characters)
+        {
+            var cards = (CharacterCards)ModelDb.Modifier<CharacterCards>().ToMutable();
+            cards.CharacterModel = new("CHARACTER", character.Entry);
+            yield return cards;
+        }
+        yield return ModelDb.Modifier<DeadlyEvents>();
+        yield return ModelDb.Modifier<CursedRun>();
+        yield return ModelDb.Modifier<BigGameHunter>();
+        yield return ModelDb.Modifier<Midas>();
+        yield return ModelDb.Modifier<Murderous>();
+        yield return ModelDb.Modifier<NightTerrors>();
+        yield return ModelDb.Modifier<Terminal>();
     }
 
     internal static IEnumerable<ModifierModel> NativeSearchModifierOptions()
@@ -194,9 +219,14 @@ internal sealed partial class QueryWorkbenchFrame
         {
             // Vanilla unchecks other modifier types in the same exclusive group.
             // Different character parameters of CharacterCards can coexist.
-            var exclusive = ModelDb.MutuallyExclusiveModifiers.FirstOrDefault(set => set.Any(model => model.Id.Entry == chosen.Id));
-            if (exclusive is not null)
-                modifiers = modifiers.Where(modifier => modifier.Id == chosen.Id || !exclusive.Any(model => modifier.Id == model.Id.Entry));
+            if (CompatibleSearch)
+            {
+                var exclusive = ModelDb.MutuallyExclusiveModifiers.FirstOrDefault(set => set.Any(model => model.Id.Entry == chosen.Id));
+                if (exclusive is not null)
+                    modifiers = modifiers.Where(modifier => modifier.Id == chosen.Id || !exclusive.Any(model => modifier.Id == model.Id.Entry));
+            }
+            else if (chosen.Id is "DRAFT" or "SEALED_DECK" or "INSANITY")
+                modifiers = modifiers.Where(modifier => modifier.Id is not ("DRAFT" or "SEALED_DECK" or "INSANITY"));
             modifiers = modifiers.Append(chosen);
         }
         ChangeSearchConfiguration(config with

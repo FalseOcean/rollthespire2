@@ -262,8 +262,6 @@ internal sealed record WorkbenchSearchDraft(ModelKey Character, int Ascension, S
         if (Mode is not (WorldGameMode.Singleplayer or WorldGameMode.Multiplayer) || (Mode == WorldGameMode.Multiplayer) != (Players.Count > 0))
             throw new InvalidOperationException("Party.DraftModeMismatch");
         var ordinary = SeedSearchEnvironmentInputs.Ordinary(Environment, runtime);
-        if (ordinary is not null && Query.CustomRun is { ChangesRules: true })
-            throw new InvalidOperationException("query.environment.requires_compatible");
         if (Players.Count == 0)
             return WorkbenchQueryCompiler.CompileAuthoredQuery(Query, AncientPremises, runtime, Character, Ascension,
                 out authority, capturedAuthority, UseFullUnlocks, SoloLobbyUnlocks, ordinary);
@@ -283,7 +281,7 @@ internal sealed record WorkbenchSearchDraft(ModelKey Character, int Ascension, S
                 Query.Players[slot].Conditions.CombatCardExclusion is { IsEmpty: false }
                     ? Infrastructure.Snapshots.RuntimeContextAuthorityCapture.AttachCardIdentityAuthority(p) : p).ToArray(),
                 party.UnlockProvenance, party.World, party.UnlockSources);
-        if (Query.CustomRun?.Has("CHARACTER_CARDS") == true)
+        if (ordinary is null && Query.CustomRun?.Has("CHARACTER_CARDS") == true)
             party = new OrderedPartyAuthority(party.Players.Select((p, slot) =>
                 Infrastructure.Snapshots.CustomCharacterCardPoolCapture.Bind(p, Query.CustomRun, () =>
                     MegaCrit.Sts2.Core.Unlocks.UnlockState.FromSerializable(Players[slot].RequireUnlocks()))).ToArray(),

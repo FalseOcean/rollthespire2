@@ -14,7 +14,9 @@ internal static class InRunFeaturePreferences
     internal sealed record Snapshot(bool OperationPredictionEnabled, bool MapPredictionEnabled, string LanguageOverride, string FontChoice,
         bool CrystalSphereAvoidCurse, bool CrystalSphereIncludeDriftwood,
         bool CrystalSphereIncludeEnchantments, bool CrystalSphereTransparentMask,
-        OperationPredictionPreferences OperationPredictionModes);
+        OperationPredictionPreferences OperationPredictionModes, OperationTier MultiplayerTier);
+    private static readonly OperationPredictionPreferences MultiplayerModes = new();
+    private static readonly OperationPredictionPreferences MultiplayerFairModes = new() { FairOnly = true };
     private static readonly Dictionary<string, Snapshot> ByDirectory = new(StringComparer.OrdinalIgnoreCase);
     private static string? _runtimeDirectory;
     internal static event Action<bool>? OperationChanged;
@@ -32,13 +34,15 @@ internal static class InRunFeaturePreferences
                 SearchWorkspace.NormalizeFontChoice(preferences.FontChoice),
                 preferences.CrystalSphereAvoidCurse, preferences.CrystalSphereIncludeDriftwood,
                 preferences.CrystalSphereIncludeEnchantments, preferences.CrystalSphereTransparentMask,
-                (preferences.OperationPredictionModes ?? new()).Normalize());
+                (preferences.OperationPredictionModes ?? new()).Normalize(), preferences.MultiplayerOperationTier);
             ByDirectory.Add(directory, current);
         }
         // Another UI surface may construct a workspace while an older instance
         // remains open. Neither its disk copy nor a temporary test root is a
         // new authority for this directory's live feature choices.
         preferences.OperationPredictionEnabled = current.OperationPredictionEnabled;
+        preferences.MultiplayerOperationPredictionEnabled = current.MultiplayerTier != OperationTier.Off;
+        preferences.MultiplayerOperationPredictionFairOnly = current.MultiplayerTier == OperationTier.Fair;
         preferences.MapPredictionEnabled = current.MapPredictionEnabled;
         preferences.LanguageOverride = current.LanguageOverride;
         preferences.CrystalSphereAvoidCurse = current.CrystalSphereAvoidCurse;
@@ -63,39 +67,54 @@ internal static class InRunFeaturePreferences
         }
     }
 
+    // A host can be alone after a disconnect. A modded run can also have
+    // multiple players under a local service. Never use the search roster.
+    private static bool MultiplayerRun => RunManager.Instance is { IsInProgress: true } run &&
+        (run.NetService?.Type is NetGameType.Host or NetGameType.Client ||
+            run.DebugOnlyGetState()?.Players.Count > 1);
+
     internal static bool OperationPredictionEnabled
     {
         get
         {
             var prefs = Runtime;
-            if (!prefs.OperationPredictionEnabled || !prefs.OperationPredictionModes.FairOnly)
+            if (MultiplayerRun)
+            {
+                if (prefs.MultiplayerTier != OperationTier.Fair) return prefs.MultiplayerTier == OperationTier.Full;
+            }
+            else if (!prefs.OperationPredictionEnabled || !prefs.OperationPredictionModes.FairOnly)
                 return prefs.OperationPredictionEnabled;
-            // A local player cannot independently replay a shared run.
+            // The host owns the checkpoint. Clients can retry the same room with the group.
             return RunManager.Instance is { IsInProgress: true, ShouldSave: true } run &&
-                run.NetService.Type == NetGameType.Singleplayer;
+                run.NetService?.Type is NetGameType.Singleplayer or NetGameType.Host or NetGameType.Client;
         }
     }
 
-    internal static void SetTier(string directory, OperationTier tier)
+    internal static void SetTier(string directory, OperationTier tier, bool multiplayer = false)
     {
         directory = Key(directory);
         var current = ByDirectory[directory];
-        var next = current with
-        {
-            OperationPredictionEnabled = tier != OperationTier.Off,
-            OperationPredictionModes = new() { FairOnly = tier == OperationTier.Fair }
-        };
+        var next = multiplayer
+            ? current with { MultiplayerTier = tier }
+            : current with
+            {
+                OperationPredictionEnabled = tier != OperationTier.Off,
+                OperationPredictionModes = new() { FairOnly = tier == OperationTier.Fair }
+            };
         ByDirectory[directory] = next;
-        if (!StringComparer.OrdinalIgnoreCase.Equals(directory, _runtimeDirectory)) return;
+        if (!StringComparer.OrdinalIgnoreCase.Equals(directory, _runtimeDirectory) || multiplayer != MultiplayerRun) return;
         // Clear visible previews and cached forecasts before re-evaluating a focused action.
-        if (current.OperationPredictionEnabled) OperationChanged?.Invoke(false);
+        if (multiplayer ? current.MultiplayerTier != OperationTier.Off : current.OperationPredictionEnabled)
+            OperationChanged?.Invoke(false);
         OperationPolicyChanged?.Invoke();
         if (OperationPredictionEnabled) OperationChanged?.Invoke(true);
     }
     internal static OperationPredictionMode GetOperationMode(OperationPredictionCategory category) =>
-        Runtime.OperationPredictionModes.Get(category);
-    internal static OperationPredictionMode GetOperationMode(string id) => Runtime.OperationPredictionModes.Get(id);
-    internal static OperationPredictionPreferences CaptureOperationModes() => Runtime.OperationPredictionModes;
+        CaptureOperationModes().Get(category);
+    internal static OperationPredictionMode GetOperationMode(string id) => CaptureOperationModes().Get(id);
+    internal static OperationPredictionPreferences CaptureOperationModes() =>
+        !MultiplayerRun ? Runtime.OperationPredictionModes :
+        Runtime.MultiplayerTier == OperationTier.Fair ? MultiplayerFairModes : MultiplayerModes;
     internal static bool MapPredictionEnabled => Runtime.MapPredictionEnabled;
     // Native entry may precede UI initialization. Callers resolve an unknown
     // value through Runtime once; this cached read itself never loads documents.
@@ -137,7 +156,7 @@ internal static class InRunFeaturePreferences
         var current = ByDirectory[directory];
         if (current.OperationPredictionEnabled == enabled) return;
         ByDirectory[directory] = current with { OperationPredictionEnabled = enabled };
-        if (StringComparer.OrdinalIgnoreCase.Equals(directory, _runtimeDirectory)) OperationChanged?.Invoke(enabled);
+        if (StringComparer.OrdinalIgnoreCase.Equals(directory, _runtimeDirectory) && !MultiplayerRun) OperationChanged?.Invoke(enabled);
     }
 
     internal static void SetAllOperationModes(string directory, OperationPredictionMode mode)

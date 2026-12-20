@@ -295,6 +295,30 @@ internal static class WorldDiscoveryChecks
                 harmony.Unpatch(groups, HarmonyLib.HarmonyPatchType.All, harmony.Id);
             }
             Check(Predict(Prepare(Draft(progress, Weak(control)), Capture())).SelectedActs.Count == 3, "removed selector patch");
+            var hive = ordinary[1].GetType();
+            var observers = new[]
+            {
+                hive.GetProperty(nameof(ActModel.AllEvents))!.GetMethod!,
+                hive.GetProperty(nameof(ActModel.BossDiscoveryOrder))!.GetMethod!,
+                typeof(ActModel).GetMethod(nameof(ActModel.CreateMap))!
+            };
+            try
+            {
+                foreach (var method in observers)
+                    harmony.Patch(method, postfix: new HarmonyLib.HarmonyMethod(typeof(WorldDiscoveryChecks), nameof(Observe)));
+                var captured = Capture().WorldAuthority!.Beta109Generation!;
+                var observedHive = captured.OrderedActCatalog.Single(a => a.ActKey == Key(ordinary[1].Id));
+                Check(observedHive.EventRngConsumptionExact && observedHive.OrderedRawEvents.SequenceEqual(ordinary[1].AllEvents.Select(e => Key(e.Id))),
+                    "observed act events remain readable");
+                Check(observedHive.BossDiscovery?.Order?.SequenceEqual(ordinary[1].BossDiscoveryOrder.Select(b => Key(b.Id))) == true,
+                    "observed discovery order remains readable");
+                Check(StandardMapLayout.Supports(captured, 2, observedHive.ActKey, false), "observer keeps standard map layout");
+            }
+            finally
+            {
+                foreach (var method in observers)
+                    harmony.Unpatch(method, HarmonyLib.HarmonyPatchType.All, harmony.Id);
+            }
             Console.WriteLine("WORLD_SELECTOR active=Unknown removed=3");
         }
         var hooked = generation with { OrderedActCatalog = generation.OrderedActCatalog.Select(a =>

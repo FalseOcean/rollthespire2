@@ -327,7 +327,9 @@ internal sealed partial class AnalysisPage
     private void AddModelPremise(Node parent, SeedPredictionDomainSelection domain)
     {
         if (LastFacts is null || !LastFacts.ModelAssumptions.TryGetValue(domain, out var causes)) return;
-        var reasons = RolltheSpire2.Presentation.Ui1.ReplayAssumptionPresentation.Describe(_uiText!, causes);
+        var premises = ReplayAssumptionPresentation.AnalysisPremises(causes);
+        if (premises.Length == 0) return;
+        var reasons = ReplayAssumptionPresentation.Describe(_uiText!, premises);
         var note = WNote(_uiText!.Format("predictor.analysis.assumed." + domain, reasons));
         note.Name = "AnalysisAssumption" + domain;
         parent.AddChild(note);
@@ -615,9 +617,9 @@ internal sealed partial class AnalysisPage
             ? ObservePreview("LiveShopExclusive", () => current.ExclusivePrefix(run, ShopPreviewCount)) : null;
         var colorless = run is null ? BuildMerchantColorlessProjection() :
             current is null ? null : ProjectMerchantColorlessCards(current.Shops);
-        if (colorless is { ReplayAssumption.Length: > 0 })
+        if (ReplayAssumptionPresentation.AnalysisPremises(colorless?.ReplayAssumption) is { Length: > 0 } merchantPremises)
         {
-            var reason = ReplayAssumptionPresentation.Describe(_uiText!, colorless.ReplayAssumption);
+            var reason = ReplayAssumptionPresentation.Describe(_uiText!, merchantPremises);
             var note = WNote(_uiText!.Format("predictor.analysis.assumed.MerchantColorless", reason));
             note.Name = "AnalysisAssumptionMerchantColorless";
             parent.AddChild(note);
@@ -998,9 +1000,8 @@ internal sealed partial class AnalysisPage
         var actInfo = _viewModel!.EventPoolSequenceDomain.Items.FirstOrDefault(a => a.Act == act);
         var actKey = OverviewActKey(act);
         ShowMapGoals(act);
-        bool mapSupported = LastRequest?.Authority.ProfileId == RolltheSpire2.Compatibility.RuntimeProfileId.Beta111 &&
-            (SeenMap(act) is not null || !actKey.IsValid || StandardMapLayout.Supports(
-                LastRequest.Authority.WorldAuthority?.Beta109Generation, act, actKey, LastRequest.PlayersCount > 1));
+        bool mapSupported = SupportsOverviewMap(act, actKey);
+        bool showUnknownRooms = mapSupported || _liveUnknownRooms is { } live && act <= live.Act;
         if (opening is not null) RenderOpeningInspector(opening);
         else if (act == 1 && _customOpening is not null) RenderCustomOpening(_customOpening);
         if (act > 1 && SharedRoomIssue is { Length: > 0 } roomIssue &&
@@ -1014,7 +1015,7 @@ internal sealed partial class AnalysisPage
             ShowAncientOffers(section, act);
             ShowWorldGoals(section, act);
             section.AddChild(WNote(WorldIssueText(roomIssue, "predictor.world.rooms_unknown")));
-            if (mapSupported) BuildUnknownSequenceCard(act);
+            if (showUnknownRooms) BuildUnknownSequenceCard(act);
         }
         else
         {
@@ -1030,7 +1031,7 @@ internal sealed partial class AnalysisPage
                     section.AddChild(WNote(message));
                 }
             }
-            if (mapSupported) BuildUnknownSequenceCard(act);
+            if (showUnknownRooms) BuildUnknownSequenceCard(act);
             RenderEventInspector(act, actInfo);
             _combatSurface = ReportSection("CombatDetails");
             PopulateCombatDetails(act);
@@ -1142,6 +1143,12 @@ internal sealed partial class AnalysisPage
         mapPanel.AddChild(surface);
         LoadOverviewMap(act, actKey, surface, mapStats, undoRoute, clearRoute, routeStatus, saveNotice, routeBrowser, modes);
     }
+    private bool SupportsOverviewMap(int act, ModelKey key) =>
+        SeenMap(act) is not null ||
+        LastRequest?.Authority.ProfileId == RolltheSpire2.Compatibility.RuntimeProfileId.Beta111 &&
+        (!key.IsValid || StandardMapLayout.Supports(LastRequest.Authority.WorldAuthority?.Beta109Generation,
+            act, key, LastRequest.PlayersCount > 1));
+
     private async void LoadOverviewMap(int act, ModelKey actKey, VerticalMapView surface, GridContainer mapStats,
         Button undoRoute, Button clearRoute, Label routeStatus, Label saveNotice, HBoxContainer routeBrowser, HBoxContainer modes)
     {
@@ -1159,6 +1166,17 @@ internal sealed partial class AnalysisPage
             using var update = surface.BeginUpdate();
             surface.Bind(map, bosses.Select(b => _icons.Resolve(b.BossDisplay.ModelKey, GameContentKind.Encounter, IconVariant.WorldCompendiumBossIcon).Texture).ToArray(),
                 ancient is null ? null : _icons.Resolve(ancient.AncientDisplay.ModelKey, GameContentKind.Ancient, IconVariant.WorldCompendiumAncientIcon).Texture, _uiText!);
+            if (SeenMap(act) is { } observed && !observed.HasForwardEdgesOnly())
+            {
+                surface.ReadOnly = true;
+                surface.SetWalkedRoute(observed);
+                undoRoute.Hide();
+                clearRoute.Hide();
+                modes.Hide();
+                mapStats.Hide();
+                Bootstrap.RuntimeLog.Info($"liveMapViewOnly=true;act={act};reason=NonForwardOrMissingEdge");
+                return;
+            }
             RenderMapStats(map, surface, mapStats, undoRoute, clearRoute, routeStatus, saveNotice, routeBrowser, modes);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }

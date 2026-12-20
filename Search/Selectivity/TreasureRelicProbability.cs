@@ -107,7 +107,7 @@ internal static class TreasureRelicProbability
         SearchSelectivityEstimate Unknown(string reason) => SearchSelectivityEstimate.Unpriced(
             "Probability.Treasure.Party." + reason, "The first shared row cannot be priced from the initial bag alone.");
         if (!condition.IsPartyFirstChest ||
-            PartyFirstChest.Source(party) is not { } source || compiled.Context.AppliedCustomRun is { ChangesRules: true })
+            PartyFirstChest.Source(party) is not { } source || compiled.Context.AppliedCustomRun is { Modifiers.Length: > 0 })
             return Unknown("SharedBagUnavailable");
         var removed = new HashSet<ModelKey>(source.RemovedOpeningBagRelics ?? []);
         foreach (var seat in compiled.NormalizedQuery.Players)

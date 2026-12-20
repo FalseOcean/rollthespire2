@@ -301,7 +301,7 @@ internal sealed partial class WorkspaceShell
         _settingsSaveNotice!.Visible = store.PreferencesSaveFailed;
         store.SyncFeaturePreferences();
         var preferences = store.Preferences;
-        RefreshOperationTier(text, preferences.OperationTier);
+        RefreshOperationTiers(text);
         _showHints.SetPressedNoSignal(!preferences.HideWorkbenchHints);
         _restoreHints.Visible = preferences.DismissedWorkbenchHints is { Count: > 0 };
         _mainMenuEntry.SetPressedNoSignal(!preferences.MainMenuLauncherHidden);

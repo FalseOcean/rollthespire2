@@ -1,6 +1,5 @@
 using Godot;
 using RolltheSpire2.Core.Authority;
-using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Shell;
@@ -18,17 +17,18 @@ internal sealed partial class AnalysisPage
     private LiveRunPredictionPremises? _searchRunPremises;
     private string? _dreadIssue;
     private IReadOnlyList<string> _progressSources = [];
-    private bool HasDreadWorld => _liveRunPremises is null && _dreadIssue == "";
+    private bool HasDreadWorld => _liveRunPremises is { } live ? live.GameMode == "Dread" : _dreadIssue == "";
     private bool ShowsStandardMapReference => !HasDreadWorld && (_liveRunPremises ?? _searchRunPremises)?.IsStandardReference == true;
     private bool UsesHunterMap => AppliesMapModifier("BIG_GAME_HUNTER");
 
-    // Live 0.111 runs expose Custom as a game mode. Search uses Standard plus modifiers.
+    // Both Dread and Standard generate act maps through the modifier hooks.
+    // Live 0.111 runs expose Custom as a game mode.
     private bool AppliesMapModifier(string id) =>
         (_liveRunPremises ?? _searchRunPremises) is { } premises &&
         (string.Equals(premises.GameMode, "Standard", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(premises.GameMode, "Dread", StringComparison.OrdinalIgnoreCase) ||
             _liveRunPremises is { GameMode: "Custom" }) &&
-        premises.Modifiers.Any(m => m.Key.Entry == id) &&
-        premises.Modifiers.All(m => m.Key.Category == "MODIFIER" && PredictorSeedState.KnownModifier(m.Key.Entry));
+        premises.Modifiers.Any(m => m.Key.Category == "MODIFIER" && m.Key.Entry == id);
 
     internal void SetSearchRunConfiguration(CustomRunSearchConfig? config, bool fromSearch = false,
         IReadOnlyList<string>? lobbySources = null)
@@ -66,10 +66,13 @@ internal sealed partial class AnalysisPage
         bool wasLive = _liveRunPremises is not null;
         bool leavingRun = premises is null && wasLive;
         bool wasHunter = UsesHunterMap;
+        bool wasDread = HasDreadWorld;
+        bool hadFlight = AppliesMapModifier("FLIGHT");
         bool startedWithNeow = OverviewStartsWithNeow;
         _liveRunPremises = premises;
         RefreshEnvironmentPicker();
-        bool mapChanged = wasHunter != UsesHunterMap || startedWithNeow != OverviewStartsWithNeow;
+        bool mapChanged = wasHunter != UsesHunterMap || startedWithNeow != OverviewStartsWithNeow ||
+            hadFlight != AppliesMapModifier("FLIGHT");
         if (leavingRun || mapChanged) ClearOverviewMaps();
         if (premises is not null) ClearResultNavigation();
         if (leavingRun)
@@ -89,7 +92,7 @@ internal sealed partial class AnalysisPage
             // its own Juzu assumption and routes, before accepting further input.
             if (_wbHasResult) RenderWorkbench();
         }
-        else if (wasLive && mapChanged && _wbHasResult && _wbPage is >= 0 and < 3)
+        else if (wasLive && (mapChanged || wasDread != HasDreadWorld) && _wbHasResult && _wbPage is >= 0 and < 3)
             RenderWorkbench();
         RefreshLiveRunNotice();
         RefreshFavoriteSeed();
@@ -98,13 +101,23 @@ internal sealed partial class AnalysisPage
     private string LiveRunNotice()
     {
         if ((_liveRunPremises ?? _searchRunPremises) is not { } premises || _uiText is null) return "";
+        string WithModifiers(string title)
+        {
+            if (premises.Modifiers.IsEmpty) return title;
+            string Name(Core.Identity.ModelKey key, GameContentKind kind) => _contentNames?.Resolve(key, kind) ?? key.Entry;
+            var modifiers = premises.Modifiers.Select(m => Name(m.Key, GameContentKind.Modifier) +
+                (m.Character is { } character ? " (" + Name(character, GameContentKind.Character) + ")" : ""));
+            return title + " · " + string.Join(", ", modifiers);
+        }
         if (_liveRunPremises is null && _dreadIssue is { } issue)
         {
-            var scope = DreadSearchText.Issue(_uiText, issue) is { } reason
-                ? _uiText.Format("predictor.dread.reference", reason) : Text("predictor.dread.scope");
+            var scope = issue.Length == 0 ? WithModifiers(Text("predictor.dread.scope"))
+                : _uiText.Format("predictor.dread.reference", DreadSearchText.Issue(_uiText, issue) ?? Text("query.context.custom_unsupported"));
             return scope + DreadSearchText.Progress(_uiText, _progressSources);
         }
-        if (premises.IsOrdinaryDreadOpening) return Text("predictor.live.dread_current");
+        if (_liveRunPremises is { GameMode: "Dread" })
+            return WithModifiers(Text("predictor.live.dread_current")) +
+                (premises.StartedWithNeow ? "" : " · " + Text("predictor.live.without_neow"));
         if (!premises.IsStandardReference) return Text("predictor.live.standard_current");
         string mode = premises.GameMode switch
         {
@@ -118,10 +131,7 @@ internal sealed partial class AnalysisPage
         };
         if (_liveRunPremises is null)
         {
-            string Name(Core.Identity.ModelKey key, GameContentKind kind) => _contentNames?.Resolve(key, kind) ?? key.Entry;
-            var modifiers = premises.Modifiers.Select(m => Name(m.Key, GameContentKind.Modifier) +
-                (m.Character is { } character ? " (" + Name(character, GameContentKind.Character) + ")" : ""));
-            if (!premises.Modifiers.IsEmpty) mode += " · " + string.Join(", ", modifiers);
+            mode = WithModifiers(mode);
             if (!HasCustomCombatRewards) return _uiText.Format("predictor.search.standard_reference", mode);
             if (_configurationFromSearch) mode = _uiText.Format("predictor.custom.search_mode", mode);
             var unread = LobbyUnlockReadout.SlotsWithSource(_progressSources, LobbyUnlockReadout.AssumedUnreadSlot);

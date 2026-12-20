@@ -47,9 +47,11 @@ internal sealed partial class WorkspaceShell
         }
         else if (mode == WorldGameMode.Singleplayer && saved.PlayersCount == 1 && saved.Seed == run.Rng.StringSeed &&
             saved.CharacterKey == players[0].Character.Serialized && saved.Ascension == run.AscensionLevel)
+            // A detached preview may have used different unlocks or a different content source.
+            // Restore a matching tab as a preference, never as a required library route.
             players[0] = players[0] with { AncientPremises = saved.AncientOptionConditions,
                 Selection = new(saved.PreferredOpeningChoiceSlotIndex >= 0 ? saved.PreferredOpeningChoiceSlotIndex : null,
-                    saved.PreferredOpeningRouteId, true) };
+                    saved.PreferredOpeningRouteId, false) };
         string baseMode = run.GameMode.ToString();
         return new(version, profile, mode, run.AscensionLevel, players, selected)
         {

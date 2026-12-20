@@ -20,6 +20,9 @@ internal static class CustomRunWorkbenchChecks
         Directory.CreateDirectory(evidence);
         var store = new SearchWorkspace(evidence, false);
         store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
+        // This synchronous editor check reads the installed batch immediately after Start.
+        // CPU avoids the asynchronous device probe without skipping Production Exact.
+        store.Preferences.SearchMode = "CPU";
         // This scenario operates the advanced Ancient matching modes.
         store.SetProfessionalInterface(true);
         var panel = new Control { Size = new(1600, 900), Theme = MainPanelTheme.Create() };

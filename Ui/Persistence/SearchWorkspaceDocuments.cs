@@ -56,7 +56,13 @@ internal sealed class UserPreferencesDocument
     public bool CrystalSphereIncludeEnchantments { get; set; }
     public bool CrystalSphereTransparentMask { get; set; }
     // In-run features are opt-in; explicit saved choices still take precedence.
+    // The original fields keep the solo tier and any legacy per-source choices.
+    // A document saved before separate co-op settings has no multiplayer opt-in.
     public bool OperationPredictionEnabled { get; set; }
+    public bool MultiplayerOperationPredictionEnabled { get; set; }
+    public bool MultiplayerOperationPredictionFairOnly { get; set; }
+    [JsonIgnore] internal OperationTier MultiplayerOperationTier => !MultiplayerOperationPredictionEnabled ? OperationTier.Off :
+        MultiplayerOperationPredictionFairOnly ? OperationTier.Fair : OperationTier.Full;
     [JsonIgnore] internal OperationTier OperationTier => !OperationPredictionEnabled ? OperationTier.Off :
         OperationPredictionModes.FairOnly ? OperationTier.Fair : OperationTier.Full;
     public OperationPredictionPreferences OperationPredictionModes { get; set; } = new();

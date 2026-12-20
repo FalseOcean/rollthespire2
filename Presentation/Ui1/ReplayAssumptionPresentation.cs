@@ -5,6 +5,17 @@ namespace RolltheSpire2.Presentation.Ui1;
 
 internal static class ReplayAssumptionPresentation
 {
+    // Keep technical provenance in facts and feedback. A default generator
+    // used with the captured inputs does not need a compatibility warning.
+    // Search verdicts and missing inputs have separate presentation rules.
+    internal static string AnalysisPremises(string? causes) =>
+        string.IsNullOrEmpty(causes) ? "" : string.Join("|", causes
+            .Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(cause => cause.Split(':', 2)[0] is not (
+                "RoomGenerationMethodPatched" or "RelicInitializationMethodPatched" or
+                "StandardAncientOptionGenerator" or "StandardNeowOfferRules" or
+                "StandardRewardCardSelection" or Beta111MerchantColorlessAuthority.StandardRulesAssumption)));
+
     internal static string Describe(IUiTextProvider text, string causes)
     {
         var labels = causes.Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)

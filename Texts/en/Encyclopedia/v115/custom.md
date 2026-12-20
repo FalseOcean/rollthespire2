@@ -1,6 +1,6 @@
 # Custom runs
 
-Choose [[default-environment|current game content]] in the professional view and set the modifiers you plan to use. Opening filters depend on how the game deals the cards.
+Set the modifiers you plan to use. Both [[default-environment|environments]] support vanilla modifiers. For example, choose fully unlocked vanilla and enable Big Game Hunter to search its maps. Opening filters depend on how the game deals the cards.
 
 ## Offers and picks
 
@@ -12,4 +12,4 @@ Replacing the starting deck pauses transform targets that rely on starter cards.
 
 ## Dread
 
-Dread is fixed at A10. Everyone must have unlocked it and no additional modifiers are supported. You can filter Acts, Bosses, maps and Neow’s initial options. Analysis entries marked as standard play references cannot confirm Dread outcomes.
+Dread is fixed at A10. Everyone needs to unlock it to start a run. You can add modifiers and combine filters for maps, events, shops and combat rewards. Modifiers change Neow’s opening options, so use the same modifiers when playing the seed.

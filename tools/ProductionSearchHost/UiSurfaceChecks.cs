@@ -313,7 +313,11 @@ internal static partial class UiSurfaceChecks
             {
                 int checks = 0;
                 void Check(bool ok, string reason) { checks++; Require(ok, reason); }
-                shell.Open(); Call(shell, "OpenSettings");
+                shell.Open();
+                await AwaitPageReady(root, shell);
+                shell.IntroFocus?.EmitSignal(BaseButton.SignalName.Pressed);
+                Check(shell.IntroFocus is null, "dismiss the first-run choice before inspecting settings");
+                Call(shell, "OpenSettings");
                 await AwaitPageReady(root, shell);
                 var language = (OptionButton)Field(shell, "_language");
                 var page = (ScrollContainer)shell.FindChild("SettingsScroll", true, false);
@@ -321,8 +325,23 @@ internal static partial class UiSurfaceChecks
                     "SettingsOperationConfigure", "SettingsQueryHistoryLimit", "SettingsPersistentSearch", "SettingsSkipExact" }
                     .All(name => page.FindChild(name, true, false) is null), "no categories, diagnostics or search options in gear");
                 Button Tier(string name) => (Button)page.FindChild("SettingsOperation" + name, true, false);
+                Button PartyTier(string name) => (Button)page.FindChild("SettingsPartyOperation" + name, true, false);
                 void SelectTier(string name) => Tier(name).EmitSignal(Button.SignalName.Pressed);
                 var map = (CheckButton)Field(shell, "_mapPrediction");
+                Check(PartyTier("Off").ButtonPressed && !PartyTier("Full").ButtonPressed &&
+                    !PartyTier("Fair").ButtonPressed, "multiplayer is opt-in");
+                string legacy = Path.Combine(output, "legacy-operation-tier");
+                var legacyDirectory = Directory.CreateDirectory(Path.Combine(legacy, "RolltheSpire2", "state"));
+                File.WriteAllText(Path.Combine(legacyDirectory.FullName, "user_preferences.json"),
+                    """{"SchemaVersion":1,"OperationPredictionEnabled":true,"OperationPredictionModes":{"FairOnly":true,"Entries":{"shop:restock":"Off"}}}""");
+                var upgraded = new SearchWorkspace(legacy, false);
+                Check(upgraded.Preferences.OperationTier == RolltheSpire2.Ui.Settings.OperationTier.Fair &&
+                    !upgraded.Preferences.MultiplayerOperationPredictionEnabled, "legacy tier belongs only to solo");
+                upgraded.SetOperationTier(RolltheSpire2.Ui.Settings.OperationTier.Full, multiplayer: true);
+                var retained = SearchWorkspace.ReadFeaturePreferences(legacy);
+                Check(retained.MultiplayerOperationTier == RolltheSpire2.Ui.Settings.OperationTier.Full && retained.OperationPredictionModes.FairOnly &&
+                    retained.OperationPredictionModes.Get("shop:restock") == RolltheSpire2.Ui.Settings.OperationPredictionMode.Off,
+                    "multiplayer opt-in cannot wipe legacy solo exclusions");
                 Check(Tier("Off").ButtonPressed && !map.ButtonPressed, "operation and map prediction default off");
                 SelectTier("Full"); map.ButtonPressed = true;
                 Check(persistence.Preferences.OperationPredictionEnabled && persistence.Preferences.MapPredictionEnabled,
@@ -334,12 +353,35 @@ internal static partial class UiSurfaceChecks
                 Check(!readback.Preferences.OperationPredictionEnabled && !readback.Preferences.MapPredictionEnabled,
                     "feature preferences survive reload");
                 SelectTier("Fair"); map.ButtonPressed = true;
+                PartyTier("Full").EmitSignal(Button.SignalName.Pressed);
+                readback.SetMapPredictionEnabled(true);
+                Check(Tier("Fair").ButtonPressed && PartyTier("Full").ButtonPressed &&
+                    SearchWorkspace.ReadFeaturePreferences(state).MultiplayerOperationPredictionEnabled,
+                    "party full survives a stale workspace save alongside solo fair");
+                SelectTier("Off");
+                Check(PartyTier("Full").ButtonPressed && !Tier("Full").ButtonPressed,
+                    "turning off solo keeps the party choice");
+                PartyTier("Fair").EmitSignal(Button.SignalName.Pressed);
+                readback.SetMapPredictionEnabled(false);
+                var partyFair = SearchWorkspace.ReadFeaturePreferences(state);
+                Check(PartyTier("Fair").ButtonPressed && !PartyTier("Full").ButtonPressed &&
+                    partyFair.MultiplayerOperationTier == RolltheSpire2.Ui.Settings.OperationTier.Fair &&
+                    !partyFair.OperationPredictionEnabled, "party fair survives a stale save with solo off");
+                PartyTier("Full").EmitSignal(Button.SignalName.Pressed);
+                Check(SearchWorkspace.ReadFeaturePreferences(state).MultiplayerOperationTier ==
+                    RolltheSpire2.Ui.Settings.OperationTier.Full, "party full clears fair");
+                SelectTier("Fair");
+                PartyTier("Off").EmitSignal(Button.SignalName.Pressed);
+                Check(PartyTier("Off").ButtonPressed && Tier("Fair").ButtonPressed &&
+                    !SearchWorkspace.ReadFeaturePreferences(state).MultiplayerOperationPredictionEnabled,
+                    "party off survives disk reload without clearing solo fair");
                 var fairModes = SearchWorkspace.ReadFeaturePreferences(state).OperationPredictionModes;
                 Check(fairModes.FairOnly && fairModes.Get("shop:restock") == RolltheSpire2.Ui.Settings.OperationPredictionMode.Auto &&
                     fairModes.Get("reward:reroll") == RolltheSpire2.Ui.Settings.OperationPredictionMode.Auto &&
                     fairModes.Get("extra:next-rooms") == RolltheSpire2.Ui.Settings.OperationPredictionMode.Off &&
                     fairModes.Get("extra:combat-potion-drop") == RolltheSpire2.Ui.Settings.OperationPredictionMode.Off,
                     "fair mode preserves room choices and hides future rooms and drops after reload");
+                PartyTier("Fair").EmitSignal(Button.SignalName.Pressed);
                 foreach (var locale in new[] { ("zh", 1), ("en", 2) })
                 {
                     language.Select(locale.Item2); language.EmitSignal(OptionButton.SignalName.ItemSelected, (long)locale.Item2);
@@ -349,7 +391,8 @@ internal static partial class UiSurfaceChecks
                         host.Size = new Vector2(width, width * 9 / 16);
                         await AwaitPageReady(root, shell);
                         for (int frame = 0; frame < 5; frame++) await root.ToSignal(root.GetTree(), SceneTree.SignalName.ProcessFrame);
-                        Check(page.IsVisibleInTree() && Tier("Fair").ButtonPressed, "one page with stable tier");
+                        Check(page.IsVisibleInTree() && Tier("Fair").ButtonPressed && PartyTier("Fair").ButtonPressed,
+                            "one page with stable tiers");
                         Check(shell.GetGlobalRect().End.X <= width + 1 && shell.GetGlobalRect().End.Y <= width * 9 / 16 + 1,
                             "settings canvas fits actual viewport");
                         Check(page.GetHScrollBar().MaxValue <= page.GetHScrollBar().Page + 2,
@@ -464,10 +507,16 @@ internal static partial class UiSurfaceChecks
                     ProjectSettings.SetSetting(logPath + ".pc", "user://feedback-test/desktop.log");
                     var enabled = (RolltheSpire2.Infrastructure.Diagnostics.FeedbackBundleRequest)Call(shell, "CaptureFeedbackRequest")!;
                     Require(!enabled.CaptureWarnings.Any(w => w.StartsWith("Godot file logging is disabled")), "desktop logging override prevents false warning");
-                    Require(enabled.GodotLog == ProjectSettings.GlobalizePath("user://feedback-test/desktop.log"), "effective desktop log path");
+                    if (GameModHelper.CanReadGameLog)
+                        Require(enabled.UsesGameLogApi && string.IsNullOrEmpty(enabled.GodotLog) &&
+                            enabled.GodotFileLoggingEnabled is null, "game log API takes precedence over desktop files");
+                    else
+                        Require(!enabled.UsesGameLogApi && enabled.GodotLog == ProjectSettings.GlobalizePath("user://feedback-test/desktop.log"),
+                            "effective desktop log path");
                     ProjectSettings.SetSetting(logging + ".pc", false);
                     var disabled = (RolltheSpire2.Infrastructure.Diagnostics.FeedbackBundleRequest)Call(shell, "CaptureFeedbackRequest")!;
-                    Require(disabled.CaptureWarnings.Any(w => w.StartsWith("Godot file logging is disabled")), "actually disabled logging still warns");
+                    Require(disabled.CaptureWarnings.Any(w => w.StartsWith("Godot file logging is disabled")) ==
+                        !GameModHelper.CanReadGameLog, "disabled desktop logging only affects the file-based capture");
                 }
                 finally
                 {

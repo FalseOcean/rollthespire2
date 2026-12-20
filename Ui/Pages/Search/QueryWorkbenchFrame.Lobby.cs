@@ -24,7 +24,7 @@ internal sealed partial class QueryWorkbenchFrame
     private CustomRunSearchConfig? _partyCustomRun;
 
     internal CustomRunSearchConfig? CurrentCustomRun => CopyCustomRun(ActiveCustomRun);
-    private CustomRunSearchConfig? ActiveCustomRun => CompatibleSearch ? (_multiplayer ? _partyCustomRun : _soloCustomRun) : null;
+    private CustomRunSearchConfig? ActiveCustomRun => _multiplayer ? _partyCustomRun : _soloCustomRun;
 
     private static CustomRunSearchConfig? CopyCustomRun(CustomRunSearchConfig? config) =>
         config is null ? null : config with { Modifiers = config.Modifiers.ToArray() };
@@ -44,7 +44,7 @@ internal sealed partial class QueryWorkbenchFrame
         _entryLobbyScreen = source;
         SetEntryLobby(lobby);
         _followLobby = source is not null || lobby is not null;
-        if (!CompatibleSearch || (_followLobby && (lobby is null || !lobby.Modifiers.Any())))
+        if (_followLobby && (lobby is null || !lobby.Modifiers.Any()))
             _showRunConfiguration = false;
         _lobbyInputs = null;
         _lobbyLocalSeat = -1;
@@ -106,19 +106,18 @@ internal sealed partial class QueryWorkbenchFrame
         if (_rosterPoll > 0) return;
         _rosterPoll = .5;
         if (_followLobby) SyncSearchLobby();
-        else if (_readSearchLobbyButton is not null || _ordinaryReadLobbyButton is not null)
+        else if (_readSearchLobbyButton is not null)
         {
             RefreshEntryLobby();
             bool unavailable = !SearchLobbyAvailable();
             if (_readSearchLobbyButton is not null) _readSearchLobbyButton.Disabled = unavailable;
-            if (_ordinaryReadLobbyButton is not null) _ordinaryReadLobbyButton.Disabled = unavailable;
         }
     }
 
     private void ReadSearchLobbyAgain()
     {
         RefreshEntryLobby();
-        if (!SearchLobbyAvailable() || (!CompatibleSearch && LobbyUnlockReadout.IsSingleplayer(_entryLobby!))) return;
+        if (!SearchLobbyAvailable()) return;
         _followLobby = true;
         _lobbyInputs = null;
         ReceiptText(SyncSearchLobby());
@@ -135,7 +134,6 @@ internal sealed partial class QueryWorkbenchFrame
         try
         {
             bool solo = LobbyUnlockReadout.IsSingleplayer(lobby);
-            if (solo && !CompatibleSearch) return string.Empty;
             bool fullUnlocks = !CompatibleSearch || _partyDrafts.UseFullUnlocks;
             var players = solo ? lobby.Players.ToArray() : LobbyUnlockReadout.ReadSearchPartyPlayers(lobby, MaximumPreviewPlayers);
             if (players is null) return SetLobbyReadIssue("query.context.lobby_slots_unavailable");
@@ -143,23 +141,23 @@ internal sealed partial class QueryWorkbenchFrame
             {
                 if (players.Length != 1 || players[0].slotId != 0 || players[0].id != lobby.NetService.NetId)
                     return SetLobbyReadIssue("query.context.solo_lobby_unavailable");
-                if (players[0].unlockState?.UnlockedEpochs is null || players[0].unlockState.EncountersSeen is null)
+                if (CompatibleSearch && (players[0].unlockState?.UnlockedEpochs is null || players[0].unlockState.EncountersSeen is null))
                     return SetLobbyReadIssue("query.context.lobby_read_failed");
             }
             var characters = players.Select(p => new ModelKey(BaseGameModelKeys.Categories.Character, p.character.Id.Entry)).ToArray();
             if (characters.Any(character => !_characters.Contains(character)))
                 return SetLobbyReadIssue(CompatibleSearch ? "query.context.lobby_character_unavailable" :
                     "settings.search_environment.vanilla_characters");
-            var custom = CompatibleSearch ? LobbyUnlockReadout.SearchConfiguration(lobby) : null;
-            int ascension = CompatibleSearch && lobby.GameMode.ToString() == "Dread" ? DreadSearchRules.Ascension : lobby.Ascension;
+            var custom = LobbyUnlockReadout.SearchConfiguration(lobby);
+            int ascension = lobby.GameMode.ToString() == "Dread" ? DreadSearchRules.Ascension : lobby.Ascension;
             string inputs = JsonSerializer.Serialize(new
             {
                 Ascension = ascension,
                 CustomRun = custom,
-                FullUnlocks = !solo && fullUnlocks,
+                FullUnlocks = solo ? !CompatibleSearch : fullUnlocks,
                 LocalPlayer = lobby.NetService.NetId,
                 Players = players.Select(p => new { p.slotId, p.id, Character = p.character.Id.Entry,
-                    Unlocks = !solo && fullUnlocks ? null : p.unlockState })
+                    Unlocks = (solo ? !CompatibleSearch : fullUnlocks) ? null : p.unlockState })
             });
             if (inputs != _lobbyInputs)
             {
@@ -169,7 +167,7 @@ internal sealed partial class QueryWorkbenchFrame
                 {
                     _soloCharacter = characters[0];
                     _soloAscension = ascension;
-                    _soloLobbyUnlocks = LobbyUnlockReadout.Copy(players[0].unlockState);
+                    _soloLobbyUnlocks = CompatibleSearch ? LobbyUnlockReadout.Copy(players[0].unlockState) : null;
                     StoreCustomRun(custom, multiplayer: false);
                     _multiplayer = false;
                     _seat = 0;
@@ -184,7 +182,7 @@ internal sealed partial class QueryWorkbenchFrame
                 catch { _lobbyReadIssue = previousIssue; throw; }
                 _lobbyInputs = inputs;
             }
-            if (solo) return _text.Get("query.context.solo_lobby_read_success");
+            if (solo) return _text.Get(CompatibleSearch ? "query.context.solo_lobby_read_success" : "query.context.vanilla_lobby_read");
             if (!CompatibleSearch) return _text.Format("query.context.lobby_read_success", players.Length);
             if (fullUnlocks) return _text.Get("query.context.assumed_full");
             var assumed = LobbyUnlockReadout.SlotsWithSource(_partyUnlockSources.Take(players.Length), LobbyUnlockReadout.AssumedUnreadSlot);

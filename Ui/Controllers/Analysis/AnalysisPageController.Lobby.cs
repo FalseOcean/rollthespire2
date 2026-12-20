@@ -22,12 +22,12 @@ internal sealed partial class AnalysisPageController
     // A lobby supplies the run setup even before the player has entered a seed.
     internal bool ReadCustomOpeningLobby(StartRunLobby? lobby, bool retry = false)
     {
-        if (_page.UsesOrdinaryEnvironment) return true;
+        if (_page.UsesOrdinaryEnvironment && _page.OrdinaryData is null) return true;
         var pending = _pendingCustomLobby;
         _pendingCustomLobby = null;
         if (retry && pending is not null && !_usingCustomLobby) return true;
         var config = lobby is null ? null : LobbyUnlockReadout.SearchConfiguration(lobby);
-        bool dread = config is { Modifiers.Length: 0 } && DreadSearchRules.IsDread(config);
+        bool dread = DreadSearchRules.IsDread(config);
         // Vintage replaces combat cards and Big Game Hunter changes the map.
         // Neither deals an opening card, but both require the actual lobby.
         bool standard = config is { BaseMode: "Standard", Modifiers.Length: > 0 };
@@ -41,7 +41,7 @@ internal sealed partial class AnalysisPageController
         if (players is not { Length: > 0 } || solo && players.Length != 1 || players.Any(p => p.character == null)) return false;
         int selected = Array.FindIndex(players, p => p.id == lobby!.NetService.NetId);
         if (selected < 0) return false;
-        if (players.Any(p => !LobbyUnlockReadout.HasProgress(p.unlockState)))
+        if (!_page.UsesOrdinaryEnvironment && players.Any(p => !LobbyUnlockReadout.HasProgress(p.unlockState)))
         {
             if (solo) return false;
             // As in party search, preserve known seats and state the full-unlock
@@ -55,7 +55,9 @@ internal sealed partial class AnalysisPageController
         }
         var roster = players.Select((p, slot) =>
         {
-            var (unlocks, source) = LobbyUnlockReadout.ReadSeatUnlocks(p.unlockState);
+            var (unlocks, source) = _page.OrdinaryData is { } data
+                ? (data.FullUnlocks(), "AssumedFullyUnlocked")
+                : LobbyUnlockReadout.ReadSeatUnlocks(p.unlockState);
             return new SeedLibraryPlayer(slot, new ModelKey("CHARACTER", p.character.Id.Entry),
                 unlocks, source, AncientOptionConditionProfile.BroadDefault, SearchQuery.Empty, null);
         }).ToArray();
@@ -102,7 +104,7 @@ internal sealed partial class AnalysisPageController
 
     private RuntimeContextAuthoritySnapshot BindOpeningCardPools(RuntimeContextAuthoritySnapshot authority, SerializableUnlockState unlocks)
     {
-        if (!_page.HasCustomCombatRewards) return authority;
+        if (_page.UsesOrdinaryEnvironment || !_page.HasCustomCombatRewards) return authority;
         try { return CustomCharacterCardPoolCapture.Bind(authority, _page.OpeningConfiguration, () => UnlockState.FromSerializable(unlocks)); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

@@ -189,7 +189,7 @@ internal sealed partial class PredictorRun
                 return PredictorInputResult.Accepted;
             case ("WAR_HISTORIAN_REPY", "INITIAL_UNLOCK_CAGE"):
             case ("WAR_HISTORIAN_REPY", "INITIAL_UNLOCK_CHEST"):
-                bool repySinglePlayer = Context.Operation?.PlayerCount is not > 1;
+                bool repySinglePlayer = Context.PlayerCount == 1;
                 RemoveRepyLanternKeys(firstOnly: repySinglePlayer);
                 _repySecondPending = repySinglePlayer && Working.Deck.Any(id => Working.Card(id).Key.Entry == "LANTERN_KEY");
                 if (choice.OptionKey == "INITIAL_UNLOCK_CAGE") BeginRepyCage(32, token);

@@ -566,7 +566,7 @@ internal sealed partial class NeowOperationOverlay : Control
             {
                 var row = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
                 row.AddThemeConstantOverride("separation", 7);
-                row.AddChild(SummaryText(action));
+                row.AddChild(Text(action));
                 var identity = Identity(key, NameOf(key), 24);
                 foreach (var label in identity.GetChildren().OfType<Label>())
                     label.CustomMinimumSize = new(Math.Min(260, label.CustomMinimumSize.X), 0);
@@ -577,7 +577,7 @@ internal sealed partial class NeowOperationOverlay : Control
         }
         var line = new HFlowContainer { MouseFilter = MouseFilterEnum.Ignore };
         line.AddThemeConstantOverride("h_separation", 7); line.AddThemeConstantOverride("v_separation", 2);
-        line.AddChild(SummaryText(action));
+        line.AddChild(Text(action));
         foreach (var key in models) line.AddChild(Identity(key, NameOf(key), 24));
         block.AddChild(line);
     }

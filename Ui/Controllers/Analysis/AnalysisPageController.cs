@@ -188,8 +188,9 @@ internal sealed partial class AnalysisPageController
                     explicitUnlockState: CapturePredictionUnlocks());
                 authority = BindOpeningCardPools(authority, _lastPredictionUnlocks!);
             }
-            if (_page.UseDreadWorld(draft.Ascension, [authority], [_librarySoloUnlockSource]))
-                authority = CustomWorldRules.Project(authority, []);
+            if (_page.UseDreadWorld(draft.Ascension, [authority], [_librarySoloUnlockSource]) ||
+                _page.OpeningConfiguration is { BaseMode: "Standard" })
+                authority = CustomWorldRules.Project(authority, CustomWorldRules.OpeningBagRemovals(_page.OpeningConfiguration));
 
             if (!SeedPredictionRequest.TryCreate(
                     draft.RawSeed,
@@ -232,8 +233,10 @@ internal sealed partial class AnalysisPageController
             request = request!.WithComplexBonesDeckInteractions(
                 _searchOpeningSeed == draft.RawSeed && _searchOpeningQuery.StructuredOpeningEffects.Count > 0);
             request = BindSearchTargets(request);
+            BindObservedSoloOpening(request);
             RecordInputs(request);
             SeedPredictionFacts facts = RuntimeProfileRegistry.Observe(_runtime.Detection, request!);
+            facts = WithLiveRooms(request, facts);
             SeedPredictionDocument document = SeedPredictionDocument.FromFacts(facts);
             ApplySearchOpening(request, facts);
             if (_strictLibrarySeed == document.CanonicalSeed && _librarySoloSelection is { Explicit: true } savedSelection &&
@@ -297,8 +300,10 @@ internal sealed partial class AnalysisPageController
     }
     private void SetAnalysisResultStatus(SeedPredictionFacts facts)
     {
-        bool modeled = facts.ModelAssumptions.Count > 0 || facts.World?.EventSequenceReplayAssumption is { Length: > 0 } ||
-            facts.World?.Ancients.Any(a => a.OptionReplayAssumption is { Length: > 0 }) == true;
+        static bool NeedsPremise(string? reason) =>
+            Presentation.Ui1.ReplayAssumptionPresentation.AnalysisPremises(reason).Length != 0;
+        bool modeled = facts.ModelAssumptions.Values.Any(NeedsPremise) || NeedsPremise(facts.World?.EventSequenceReplayAssumption) ||
+            facts.World?.Ancients.Any(a => NeedsPremise(a.OptionReplayAssumption)) == true;
         bool failedDomain = facts.Warnings.Any(w => w.Code == PredictionWarningCode.AnalysisFailed);
         var (kind, key) = facts.InputStatus switch
         {

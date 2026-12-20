@@ -15,6 +15,7 @@ using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Tests.FastSearch;
+using RolltheSpire2.Ui.InRunOperations;
 
 internal static class PartyRelicEligibilityChecks
 {
@@ -35,14 +36,14 @@ internal static class PartyRelicEligibilityChecks
             if (!ok) throw new InvalidOperationException("PartyRelicEligibility " + message);
         }
 
-        RunState Start(string seed, bool first, GameMode mode = GameMode.Standard)
+        RunState Start(string seed, bool first, GameMode mode = GameMode.Standard, Player[]? roster = null, int level = 0)
         {
-            var run = NativeGameFixture.CreateRun([Player.CreateForNewRun<Silent>(UnlockState.all, 1),
-                Player.CreateForNewRun<Ironclad>(first ? UnlockState.none : UnlockState.all, 2)], seed, mode);
+            var run = NativeGameFixture.CreateRun(roster ?? [Player.CreateForNewRun<Silent>(UnlockState.all, 1),
+                Player.CreateForNewRun<Ironclad>(first ? UnlockState.none : UnlockState.all, 2)], seed, mode, level);
             LocalContext.NetId = run.Players[0].NetId;
             state.SetValue(manager, run);
-            ascension.SetValue(manager, mode == GameMode.Standard ? NativeGameFixture.StandardAscension(0)
-                : Activator.CreateInstance(typeof(AscensionManager), mode, 0));
+            ascension.SetValue(manager, mode == GameMode.Standard ? NativeGameFixture.StandardAscension(level)
+                : Activator.CreateInstance(typeof(AscensionManager), mode, level));
             if (typeof(RunState).GetProperty("RunModels")?.GetValue(run) is IEnumerable<object> models)
                 foreach (object model in models) model.GetType().GetMethod("OnRunCreated")!.Invoke(model, [run]);
             run.SharedRelicGrabBag.Populate(ModelDb.RelicPool<SharedRelicPool>().GetUnlockedRelics(run.UnlockState), run.Rng.UpFront);
@@ -59,6 +60,42 @@ internal static class PartyRelicEligibilityChecks
 
         try
         {
+            // Exercise the next-room context, not just an in-shop Operation.
+            // These rosters model the reported runs before any purchases.
+            foreach (int count in new[] { 1, 4, 5 })
+            {
+                string input = count == 5 ? "N38JCPMBNMSV" : "0YMVEXP6XP73";
+                GameMode mode = count > 1 && Enum.TryParse<GameMode>("Dread", out var dread) ? dread : GameMode.Standard;
+                Check(TreasureDecisionTip.CanPreviewContest(mode, count) == (count > 1), "single-round party allocation");
+                var seats = new List<Player> { Player.CreateForNewRun<Ironclad>(UnlockState.all, 1) };
+                if (count > 1)
+                {
+                    seats.Add(Player.CreateForNewRun<Defect>(UnlockState.all, 2));
+                    seats.Add(Player.CreateForNewRun<Silent>(UnlockState.all, 3));
+                    seats.Add(Player.CreateForNewRun<Regent>(UnlockState.all, 4));
+                    if (count > 4) seats.Add(Player.CreateForNewRun<Silent>(UnlockState.all, 5));
+                }
+                var run = Start(input, false, mode, seats.ToArray(), 10);
+                foreach (var player in run.Players)
+                {
+                    LocalContext.NetId = player.NetId;
+                    var before = Facts(run);
+                    var predicted = PredictorLiveRunCapture.CaptureNextRoom(run, player, version, null, default).Shop();
+                    Check(before == Facts(run), "preview advanced a live stream or bag");
+                    var shop = MerchantInventory.CreateForNormalMerchant(player);
+                    var native = shop.CardEntries.Select(e => (e.CreationResult!.Card.Id.Entry, e.Cost))
+                        .Concat(shop.RelicEntries.Select(e => (e.Model!.Id.Entry, e.Cost)))
+                        .Concat(shop.PotionEntries.Select(e => (e.Model!.Id.Entry, e.Cost))).ToArray();
+                    var preview = predicted.Where(e => e.Kind != PredictorShopEntryKind.CardRemoval)
+                        .OrderBy(e => e.Kind).Select(e => (e.Key!.Value.Entry, e.Cost)).ToArray();
+                    string label = $"{input} {mode} seats={count} P{player.NetId}";
+                    Console.WriteLine($"Stock {label}: {string.Join(",", native)}");
+                    Check(native.Length == 13 && native.SequenceEqual(preview), $"{label} predicted {string.Join(",", preview)}");
+                }
+            }
+            if (Enum.TryParse<GameMode>("Blitz", out var twoRounds))
+                Check(!TreasureDecisionTip.CanPreviewContest(twoRounds, 4), "Blitz has two rounds");
+
             foreach (var first in new[] { false, true })
             foreach (int seat in new[] { 0, 1 })
             {

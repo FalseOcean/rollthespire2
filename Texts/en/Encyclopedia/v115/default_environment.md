@@ -16,6 +16,6 @@ The simple view keeps common filters at hand. Switch to the professional view fo
 
 The fully unlocked vanilla option uses base-game data for the selected version, even when you have other mods installed.
 
-For your own progress, modded pools or custom modifiers, select current game content in the professional view. In [[multiplayer|co-op]], match the seats too.
+For your own progress or modded pools, select current game content. Both environments support [[custom|vanilla modifiers]]. In [[multiplayer|co-op]], match the seats too.
 
 Going from a search to analysis keeps the same environment. A historical result opens with its original context. In a live run, predictions use what's actually there. See [[mods|Mods]].

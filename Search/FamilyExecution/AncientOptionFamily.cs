@@ -26,7 +26,7 @@ internal static partial class AncientOptionFamily
         GpuNumericalVariant numericalVariant = GpuNumericalVariant.NativeFloat64)
     {
         result = null;
-        if (model.CompiledSearch.Context.AppliedCustomRun?.ChangesRules == true &&
+        if (model.CompiledSearch.Context.AppliedCustomRun?.ReplacesNeow == true &&
             (model.Evaluation.AncientOptionFilters.Any(c => c.Act == 1 && !c.IsEmpty) ||
              model.Evaluation.AncientSeaGlassTargetFilters.Any(c => c.Act == 1 && !c.IsEmpty) ||
              model.Evaluation.AncientBranchConditions.Any(c => c.Act == 1 &&

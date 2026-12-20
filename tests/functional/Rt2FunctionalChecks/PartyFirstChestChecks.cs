@@ -596,6 +596,23 @@ internal static class PartyFirstChestChecks
                 l.Text.Contains(sharedTitle)), "party queue must not display the shared bag");
             Click("PartyChestTab"); await Settle();
             Check(ChestNames().SequenceEqual(before.Select(k => Relic(k.Entry))), "first chest survives tab changes");
+            var fullChest = page.PartyChest!;
+            var partialChest = fullChest() with
+            {
+                Chest = new([before[0]], "PartyTreasure.DropEligibilityUnknown"),
+                Targets = before.ToArray(),
+                Verdict = SearchDisposition.Unknown
+            };
+            page.PartyChest = () => partialChest;
+            // Refresh the cached pane as a new prediction would.
+            AccessTools.Method(typeof(AnalysisPage), "RenderWorkbench").Invoke(page, null);
+            await Settle();
+            Check(ChestNames().SequenceEqual([Relic(before[0].Entry)]) &&
+                shell.FindChild("PartyChestComparison", true, false) == null,
+                "a known draw stays visible without ruling out a target on the unresolved lane");
+            page.PartyChest = fullChest;
+            AccessTools.Method(typeof(AnalysisPage), "RenderWorkbench").Invoke(page, null);
+            await Settle();
             var tabs = Named<HBoxContainer>("PredictorPages");
             tabs.GetChild<Button>(0).EmitSignal(BaseButton.SignalName.Pressed); await Settle();
             var strip = Field<NeowChoiceStrip>(page, "_neowChoiceStrip");

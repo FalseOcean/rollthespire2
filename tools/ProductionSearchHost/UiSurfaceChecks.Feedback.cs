@@ -80,6 +80,11 @@ internal static partial class UiSurfaceChecks
             for (int i = 0; i < 5; i++) await Frame();
             var export = Read<Button>("_feedbackExport");
             var second = Read<Button>(action);
+            var logRow = (HBoxContainer)shell.FindChild("FeedbackLogRow", true, false);
+            var logPath = logRow.GetChild<LineEdit>(1);
+            Check(logRow.GetChild<Label>(0).GetLineCount() == 1 && logRow.Size.Y < 60 &&
+                logPath.Size.X > 0 && logRow.GetGlobalRect().End.X <= host.GetGlobalRect().End.X + 1,
+                $"log title stays on one line and the path fits the row at {width} {language}");
             bool OnScreen(Control c) => c.IsVisibleInTree() && host.GetGlobalRect().Encloses(c.GetGlobalRect());
             Check(OnScreen(export) && OnScreen(second) && !export.GetGlobalRect().Intersects(second.GetGlobalRect()) &&
                 OnScreen(Read<Button>("_feedbackCopyIssue")), $"feedback actions fit {width} {language} {action}");

@@ -64,6 +64,7 @@ public sealed class SeedAncientPremiseVariants
 
         foreach (var ancient in facts.World?.Ancients ?? [])
         {
+            if (ancient.OptionEvidenceCode.Value == "live.ancient.buttons") continue;
             var keys = AncientOptionConditionProfile.OptionsForAncient(ancient.AncientKey)
                 .Where(key => request.AncientOptionConditions.ShowArrivalOption(key, request.Authority.IsVanilla)).ToArray();
             if (keys.Length == 0) continue;

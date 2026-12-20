@@ -33,6 +33,7 @@ internal sealed partial class AnalysisPage
     {
         ClosePartyConfiguration();
         var ordinary = OrdinaryData;
+        var rules = current.Query.CustomRun;
         if (UsesOrdinaryEnvironment && ordinary is null) return;
         SerializableUnlockState Full() => ordinary?.FullUnlocks() ?? UnlockState.all.ToSerializable();
         string T(string suffix) => _uiText!.Get("predictor.party." + suffix);
@@ -175,12 +176,13 @@ internal sealed partial class AnalysisPage
                         ? new WorkbenchPlayerDraft(slot, key, ordinary.FullUnlocks(), "AssumedFullyUnlocked")
                         : new WorkbenchPlayerDraft(slot, key, LobbyUnlockReadout.Copy(p.unlockState), "CapturedLobbySlot");
                 }).ToArray();
+                rules = LobbyUnlockReadout.SearchConfiguration(lobby);
                 for (int slot = 0; slot < captured.Length; slot++)
                 {
                     staged[slot] = captured[slot];
                     if (ordinary is null) capturedProgress[slot] = captured[slot];
                 }
-                count.Select(captured.Length - 2); ascension.Value = lobby.Ascension;
+                count.Select(captured.Length - 2); ascension.Value = DreadSearchRules.IsDread(rules) ? DreadSearchRules.Ascension : lobby.Ascension;
                 message.Text = T(ordinary is null ? "read_ok" : "ordinary"); Refresh();
             }
             catch (Exception ex)
@@ -197,7 +199,7 @@ internal sealed partial class AnalysisPage
             if (_partyConfigurationPopup != popup || !popup.Visible) return;
             int n = count.GetSelectedId();
             var players = staged.Take(n).ToArray();
-            var query = current.Query with { Players = Enumerable.Range(0, n).Select(slot =>
+            var query = current.Query with { CustomRun = rules, Players = Enumerable.Range(0, n).Select(slot =>
                 slot < current.Query.Players.Count ? current.Query.Players[slot]
                     : new PlayerOfferQuery(slot, ModelKeySetFilter.Empty) { AncientPremises = AncientOptionConditionProfile.BroadDefault }).ToArray() };
             popup.Hide();

@@ -7,6 +7,7 @@ using MegaCrit.Sts2.Core.Models.Modifiers;
 using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Merchant;
 using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.World;
@@ -34,6 +35,7 @@ internal static class HunterMapOverviewChecks
     {
         const string version = "0.115.0", seed = "4CP88N3L2EHD";
         var runtime = NativeWorkbenchCheckEnvironment.Initialize("HunterMapOverview", version);
+        NativeWorkbenchCheckEnvironment.RegisterCardScenes();
         var tree = (SceneTree)Engine.GetMainLoop();
         var scene = new Control { Size = new(1600, 900) };
         tree.CurrentScene.AddChild(scene);
@@ -153,12 +155,11 @@ internal static class HunterMapOverviewChecks
         }
         try
         {
-            try
-            {
-                (draft with { Environment = SeedSearchEnvironment.Ordinary }).Compile(runtime, out _);
-                throw new Exception("Ordinary environment silently accepted modifiers");
-            }
-            catch (InvalidOperationException error) when (error.Message == "query.environment.requires_compatible") { checks++; }
+            var vanillaHunter = draft with { Environment = SeedSearchEnvironment.Ordinary };
+            vanillaHunter.Compile(runtime, out var fullAuthority);
+            Check(fullAuthority.IsVanilla && fullAuthority.SupportEvidence.Unlock.RevealedEpochs.Contains("DREAD_EPOCH") &&
+                fullAuthority.EffectAuthority?.OtherCharacterPools?.Any(p => p.CharacterKey.Entry == "FOOL") == true,
+                "0.115 hunter compiles with vanilla Dread progress and the Fool card pool");
             Check(hunter.PausesCombatRewardFilters, "Big Game Hunter combat filters stay paused");
             var nativePoint = ResourceLoader.Load<PackedScene>("res://scenes/ui/normal_map_point.tscn");
             var borrowed = nativePoint.GetState();
@@ -168,7 +169,13 @@ internal static class HunterMapOverviewChecks
                     white.GetShaderParameter("map_color").AsColor() == Colors.White.Lerp(Colors.Gray, .5f) &&
                     black.GetShaderParameter("map_color").AsColor() == Colors.Black.Lerp(Colors.Gray, .5f),
                     "reading one map must not dispose the shared scene state or recolor a second map");
-            var row = Row(draft);
+            var shared = vanillaHunter with { Query = draft.Query with
+                { CustomRun = new("Standard", [new("VINTAGE"), new("CHARACTER_CARDS", "DEFECT"), new("BIG_GAME_HUNTER")]) } };
+            var code = SearchPresetShare.Encode(new QueryHistoryEntry { Id = "hunter", Draft = shared }.AsPreset("Hunter"));
+            var decoded = SearchPresetShare.Decode(code).Workbench!;
+            Check(decoded.Query.CustomRun!.Modifiers.SequenceEqual(shared.Query.CustomRun!.Modifiers),
+                "sharing preserves modifier order and the named character");
+            var row = Row(vanillaHunter);
             var frame = Field<QueryWorkbenchFrame>(shell, "_references");
             frame.ShowCurrentSessionResults();
             await Settle();
@@ -182,6 +189,14 @@ internal static class HunterMapOverviewChecks
             AccessTools.Method(typeof(AnalysisPage), "RenderWorkbench").Invoke(page, null);
             await Settle();
             await VerifyWitness("result");
+            Check(page.UsesOrdinaryEnvironment && page.OpeningConfiguration!.Modifiers.SequenceEqual(hunter.Modifiers),
+                "vanilla hunter keeps ordered rules");
+            store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
+            await Settle();
+            await Overview(1, true);
+            store.SetSearchEnvironment(SeedSearchEnvironment.Ordinary);
+            await Settle();
+            await Overview(1, true);
             var selectedMap = Named<VerticalMapView>("Act1OverviewMap");
             var originalRooms = selectedMap.GetChildren().OfType<TextureRect>().Select(r => r.GetInstanceId()).ToArray();
             Press("MapMaximumElite");
@@ -233,6 +248,10 @@ internal static class HunterMapOverviewChecks
             Check(Field<MapPosition[]>(Named<VerticalMapView>("Act1OverviewMap"), "_highlight").SequenceEqual(chosen),
                 "ordinary edits preserve the custom route");
             Console.WriteLine($"HUNTER_SAMPLE seed={seed} act={firstMap.Act.Entry} elites={firstMap.Points.Count(p => p.Type == MapPointType.Elite)} max={new MapRouteSet(firstMap, MapPointType.Elite).Value}");
+            Check(firstMap.Points.Count(p => p.Type == MapPointType.Elite) == 12 &&
+                new MapRouteSet(firstMap, MapPointType.Elite).Value == 5 &&
+                standard.Points.Count(p => p.Type == MapPointType.Elite) == 5 &&
+                new MapRouteSet(standard, MapPointType.Elite).Value == 2, "hunter and unmodified native route counts");
             var second = await Overview(2, true);
             Named<CheckButton>("SpoilsMapToggle").ButtonPressed = true;
             await Settle();
@@ -245,7 +264,30 @@ internal static class HunterMapOverviewChecks
             Named<CheckButton>("SpoilsMapToggle").ButtonPressed = false;
             await Overview(2, true);
             await Overview(3, true);
-            var flight = draft with { Query = draft.Query with
+            var deadly = vanillaHunter with
+            {
+                Character = BaseGameModelKeys.Characters.Ironclad, Ascension = 10,
+                Query = SearchQuery.Empty with
+                {
+                    CustomRun = new("Standard", [new("DEADLY_EVENTS")]),
+                    MerchantRelicConditions = [new(2, 2, new("RELIC", "BOOK_OF_FIVE_RINGS")),
+                        new(2, 2, new("RELIC", "CAPTAINS_WHEEL"))],
+                    RelicShopSequenceConditions = [new(3, CombatRewardSequenceOrderMode.Ordered,
+                        [null, new ModelKey("RELIC", "SCREAMING_FLAGON"), null])]
+                }
+            };
+            await Open(Row(deadly, "000000000020"));
+            Check(page.LastRequest!.Authority.WorldAuthority?.Beta109Generation?.RemovedOpeningBagRelics?
+                .Any(key => key.Entry == "JUZU_BRACELET") == true,
+                "Deadly Events removes Juzu Bracelet from the analysis relic bag");
+            var shopRoot = TrustedRootHashInput.FromCanonicalSeed(runtime.Profile, "000000000020").RootHash;
+            var stock = NormalMerchantRelicProjector.ProjectForSeat(shopRoot, page.LastRequest.Authority,
+                page.LastFacts!.Relics!, 2, null).Merchants[1];
+            Check(new[] { stock.Left.RelicKey?.Entry, stock.Middle.RelicKey?.Entry }.ToHashSet()
+                .SetEquals(["BOOK_OF_FIVE_RINGS", "CAPTAINS_WHEEL"]) &&
+                NormalMerchantRelicProjector.KnownExclusiveSlot(page.LastFacts.Relics, 2)?.Entry == "SCREAMING_FLAGON",
+                "Deadly Events analysis reproduces all three slots of the second merchant");
+            var flight = vanillaHunter with { Query = draft.Query with
             {
                 CustomRun = new("Standard", [new("BIG_GAME_HUNTER"), new("FLIGHT")]),
                 StandardMapRoutes = [new(1, [new([StandardMapRoomType.Elite]), new([StandardMapRoomType.Shop]), new([StandardMapRoomType.Elite])])]
@@ -295,7 +337,7 @@ internal static class HunterMapOverviewChecks
             Press("BackToPrediction");
             await Settle();
             Check(Named<VerticalMapView>("Act3OverviewMap").IsVisibleInTree(), "return to the requested Act");
-            var party = draft with
+            var party = vanillaHunter with
             {
                 Mode = WorldGameMode.Multiplayer, Ascension = 10,
                 Players = [new(0, draft.Character, UnlockState.all.ToSerializable(), "AssumedFullyUnlocked"),
@@ -304,6 +346,7 @@ internal static class HunterMapOverviewChecks
             };
             await Open(Row(party));
             await VerifyWitness("two players A10");
+            Check(page.UsesOrdinaryEnvironment, "two player hunter uses the original source");
             await Overview(3, true);
             await Open(Row(ordinary with { Ascension = 10, Environment = SeedSearchEnvironment.Compatible }));
             await Overview(1, false);
@@ -450,10 +493,11 @@ internal static class HunterMapOverviewChecks
             await Overview(3, true);
             var reference = live with { Modifiers = live.Modifiers.Add(new(new("MODIFIER", "OTHER_MOD"), null)) };
             page.SetLiveRunPredictionPremises(reference with { StartedWithNeow = false });
-            var monster = await Overview(1, false, startedWithNeow: false);
+            // Unrelated additional rules cannot erase the observed Hunter modifier.
+            var monster = await Overview(1, true, startedWithNeow: false);
             Check(monster.Points.Single(p => p.Position.Row == 0).Type == MapPointType.Monster, "no Neow starts at Monster");
             page.SetLiveRunPredictionPremises(reference with { StartedWithNeow = true });
-            var ancient = await Overview(1, false);
+            var ancient = await Overview(1, true);
             Check(ancient.Points.Single(p => p.Position.Row == 0).Type == MapPointType.Ancient, "Neow invalidates starting room");
             page.SetLiveRunPredictionPremises(live);
             page.SyncLiveRoute(native);

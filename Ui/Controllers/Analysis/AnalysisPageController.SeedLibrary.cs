@@ -143,8 +143,6 @@ internal sealed partial class AnalysisPageController
     {
         var mode = premises is null ? context.SearchEnvironment : SeedSearchEnvironment.Compatible;
         var ordinary = Ui.Workspace.SeedSearchEnvironmentInputs.Ordinary(mode, _runtime);
-        if (ordinary is not null && context.CustomRun is { ChangesRules: true })
-            throw new InvalidOperationException(CustomUnavailable);
         if (premises is not null)
             SeedLibraryStore.ValidateCapturedRunContext(context, Bootstrap.RuntimeAuthorityEnvironment.Current.Authority);
         else

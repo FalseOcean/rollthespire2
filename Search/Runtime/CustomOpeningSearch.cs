@@ -43,8 +43,7 @@ internal static partial class CustomOpeningSearch
     }
 
     private static bool KnownRules(CustomRunSearchConfig config) =>
-        string.Equals(config.BaseMode, "STANDARD", StringComparison.OrdinalIgnoreCase) &&
-        config.Modifiers.All(m => PredictorSeedState.KnownModifier(m.Id));
+        CustomRunPredicates.Unsupported(config) is null;
 
     private static bool KnownStartingRelics([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] NeowEffectAuthoritySnapshot? effects) =>
         effects?.StartingRelics is { } relics && relics.Distinct().Count() == relics.Count &&

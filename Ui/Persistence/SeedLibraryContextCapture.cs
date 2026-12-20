@@ -22,14 +22,15 @@ internal static class SeedLibraryContextCapture
 
     internal static SeedLibraryContext ForSearch(WorkbenchSearchDraft draft, ModRuntimeSnapshot runtime)
     {
+        var ordinary = SeedSearchEnvironmentInputs.Ordinary(draft.Environment, runtime);
         var players = draft.Mode == WorldGameMode.Multiplayer
-            ? draft.Players.Select(p => new SeedLibraryPlayer(p.Slot, p.Character, LobbyUnlockReadout.Copy(p.RequireUnlocks()),
-                p.UnlockSource, draft.Query.Players[p.Slot].AncientPremises,
+            ? draft.Players.Select(p => new SeedLibraryPlayer(p.Slot, p.Character, ordinary?.FullUnlocks() ?? LobbyUnlockReadout.Copy(p.RequireUnlocks()),
+                ordinary is null ? p.UnlockSource : "AssumedFullyUnlocked", draft.Query.Players[p.Slot].AncientPremises,
                 OpeningPremise(draft.Query.Players[p.Slot].Conditions), null)).ToArray()
-            : [new SeedLibraryPlayer(0, draft.Character, SeedSearchEnvironmentInputs.Ordinary(draft.Environment, runtime)?.FullUnlocks() ?? (draft.SoloLobbyUnlocks is { } slot
+            : [new SeedLibraryPlayer(0, draft.Character, ordinary?.FullUnlocks() ?? (draft.SoloLobbyUnlocks is { } slot
                     ? LobbyUnlockReadout.Copy(slot)
                     : (draft.UseFullUnlocks ? UnlockState.all : SaveManager.Instance.GenerateUnlockStateFromProgress()).ToSerializable()),
-                draft.SoloLobbyUnlocks is not null ? "CapturedLobbySlot" : draft.UseFullUnlocks ? "AssumedFullyUnlocked" : "CapturedLocalProfile", draft.AncientPremises, OpeningPremise(draft.Query), null)];
+                ordinary is not null ? "AssumedFullyUnlocked" : draft.SoloLobbyUnlocks is not null ? "CapturedLobbySlot" : draft.UseFullUnlocks ? "AssumedFullyUnlocked" : "CapturedLocalProfile", draft.AncientPremises, OpeningPremise(draft.Query), null)];
         return new(runtime.Detection.NormalizedVersion, runtime.Profile.ProfileId, draft.Mode, draft.Ascension, players)
         {
             SearchEnvironment = draft.Environment,

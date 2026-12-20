@@ -11,20 +11,23 @@ internal static class CustomRunPredicates
         config?.Modifiers.Any(m => goal.Source is null ? GivesCards(m.Id) : m.Id == goal.Source) == true;
     internal static bool Active(SearchQuery q) => q.CustomRun != null || HasCustomTargets(q) ||
         q.Players.Any(p => HasCustomTargets(p.Conditions));
-    // An empty Standard lobby still owns its projected world and saved identity.
+    // An unmodified Standard or Dread lobby still owns its projected world and saved identity.
     // Ordinary filters can operate on that world without simulating a modifier.
     internal static bool RequiresCustomFilters(SearchQuery q) =>
-        q.CustomRun?.ChangesRules == true ||
+        q.CustomRun is { Modifiers.Length: > 0 } ||
         HasCustomTargets(q) || q.Players.Any(p => HasCustomTargets(p.Conditions));
     private static bool HasCustomTargets(SearchQuery q) => q.CustomOpeningCardGoals is { Length: > 0 } || q.CombatRelicRewards != null;
 
-    // Standard modifier simulations and their fast paths use this narrower
-    // test. Admission of a complete query also considers Dread's initial facts.
-    internal static string? Unsupported(CustomRunSearchConfig? config) =>
-        config == null ? null : !string.Equals(config.BaseMode, "Standard", StringComparison.OrdinalIgnoreCase)
-            ? "CustomRun.UnsupportedMode:" + config.BaseMode
-            : config.Modifiers.FirstOrDefault(m => !PredictorSeedState.KnownModifier(m.Id)) is { } unknown
-                ? "CustomRun.UnsupportedModifier:" + unknown.Id : null;
+    // The same ordered modifier hooks run in Standard and Dread. Admission
+    // of a complete query also checks the Dread setup for every seat.
+    internal static string? Unsupported(CustomRunSearchConfig? config)
+    {
+        if (config is null) return null;
+        if (!string.Equals(config.BaseMode, "Standard", StringComparison.OrdinalIgnoreCase) && !DreadSearchRules.IsDread(config))
+            return "CustomRun.UnsupportedMode:" + config.BaseMode;
+        return config.Modifiers.FirstOrDefault(m => !PredictorSeedState.KnownModifier(m.Id)) is { } unknown
+            ? "CustomRun.UnsupportedModifier:" + unknown.Id : null;
+    }
 
     internal static SearchQueryEvaluation? Admission(CompiledSearch compiled)
     {
@@ -53,7 +56,7 @@ internal static class CustomRunPredicates
         var q = compiled.NormalizedQuery;
         var config = q.CustomRun;
         if (!Active(q) || Unsupported(config) != null) return null;
-        bool replacesNeow = config?.Modifiers.Length > 0;
+        bool replacesNeow = config?.ReplacesNeow == true;
         foreach (var seat in q.Players.Select(p => p.Conditions).Prepend(q))
         {
             if (config != null && RequiresRemovedBagRelic(seat, config)) return "CustomRun.RemovedBagRelic";

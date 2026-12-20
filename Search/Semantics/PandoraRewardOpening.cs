@@ -15,7 +15,7 @@ internal readonly record struct PandoraRewardOpening(bool CanRemoveBasics, bool 
 
     internal static PandoraRewardOpening For(SearchQuery query, RuntimeContextAuthoritySnapshot? authority,
         CustomRunSearchConfig? customRun, bool anyRealByPolicy = false) =>
-        authority?.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113 && customRun?.ChangesRules != true
+        authority?.VersionResolution.SemanticProfileId == RngSemanticProfileId.Modern113 && customRun?.ReplacesNeow != true
             ? ForDraft(query, anyRealByPolicy, authority.VanillaNeowCatalogExact == true && authority.CapturedNeowOffers is null)
             : default;
 
@@ -23,7 +23,7 @@ internal readonly record struct PandoraRewardOpening(bool CanRemoveBasics, bool 
     // an authority is captured. The compiler checks the actual profile above.
     internal static PandoraRewardOpening ForDraft(SearchQuery query, bool anyRealByPolicy = false, bool vanillaMenu = false)
     {
-        if (query.CustomRun?.ChangesRules == true ||
+        if (query.CustomRun?.ReplacesNeow == true ||
             query.OpeningRoute is not null || query.TransformationAggregate?.UsesNeow == true ||
             !query.HasCombatRewardConstraints) return default;
         var offers = query.LegacyNeow.NeowRelics;

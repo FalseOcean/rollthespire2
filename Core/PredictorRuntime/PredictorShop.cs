@@ -529,7 +529,7 @@ internal sealed partial class PredictorRun
         }
         if (modern) pool = pool.Where(c => !excluded.Contains(c.CardKey)).DistinctBy(c => c.CardKey).ToList();
         pool = pool.Where(c => c.Rarity is not (EffectCardRarity.Basic or EffectCardRarity.Ancient) &&
-            c.IsUnlockedInCapturedPool && (Context.Operation?.PlayerCount > 1 || !c.IsMultiplayerOnly)).ToList();
+            c.IsUnlockedInCapturedPool && (Context.PlayerCount > 1 || !c.IsMultiplayerOnly)).ToList();
         var rng = state.Streams.Single(s => s.Stream == PredictorStream.Shops).Restore();
         var stream = ShopRarityStream;
         var rolls = stream == PredictorStream.Shops ? rng : state.Streams.Single(s => s.Stream == stream).Restore();

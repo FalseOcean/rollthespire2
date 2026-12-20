@@ -299,10 +299,10 @@ internal sealed partial class AnalysisPage
         }
         string? optionAssumption = LastFacts?.World?.Ancients.FirstOrDefault(item =>
             item.Act == ancient.Act && item.AncientKey == ancient.AncientDisplay.ModelKey)?.OptionReplayAssumption;
-        if (!string.IsNullOrEmpty(optionAssumption))
+        if (ReplayAssumptionPresentation.AnalysisPremises(optionAssumption) is { Length: > 0 } premises)
         {
             var note = WNote(_uiText!.Format("predictor.analysis.assumed.ancient_options",
-                ReplayAssumptionPresentation.Describe(_uiText, optionAssumption)));
+                ReplayAssumptionPresentation.Describe(_uiText, premises)));
             note.Name = "AssumedAncientOptions";
             section.AddChild(note);
         }

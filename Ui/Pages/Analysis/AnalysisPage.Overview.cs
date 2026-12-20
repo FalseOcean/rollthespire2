@@ -205,7 +205,11 @@ internal sealed partial class AnalysisPage
         bossTitle.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
         bossTitle.CustomMinimumSize = new(0, 38);
         bosses.AddChild(bossTitle);
-        if (actBosses.Length == 0 || LastRequest?.Ascension >= 10 && LastFacts?.World?.SelectedActs.Count == act && actBosses.Length == 1)
+        // RoomSet.DominionBoss selects the second boss when present.
+        // An incomplete final pair must not label its first boss.
+        bool expectsSecond = actBosses.Any(b => b.Ordinal == 2) ||
+            LastRequest?.Ascension >= 10 && LastFacts?.World?.SelectedActs.Count == act;
+        if (actBosses.Length == 0 || expectsSecond && actBosses.All(b => b.Ordinal != 2))
             bosses.AddChild(WNote(WorldIssueText(_viewModel.BossDomain.IssueCode, actBosses.Length == 0
                 ? "predictor.world.boss_unknown" : "predictor.world.second_boss_unknown")));
         // Journey has two separate destinations with long encounter names.
@@ -226,7 +230,7 @@ internal sealed partial class AnalysisPage
                 number.SizeFlagsHorizontal = SizeFlags.Fill;
                 row.AddChild(number);
             }
-            bool dominion = HasDreadWorld && boss.Ordinal == (act == 3 ? 2 : 1) &&
+            bool dominion = HasDreadWorld && boss.Ordinal == (expectsSecond ? 2 : 1) &&
                 boss.IdentityPrecision == Core.Prediction.PredictionPrecision.Exact;
             string title = dominion ? _uiText!.Format("predictor.dread.dominion", boss.BossDisplay.DisplayName)
                 : boss.BossDisplay.DisplayName;

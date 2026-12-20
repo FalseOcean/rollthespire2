@@ -331,7 +331,7 @@ internal static class TransformationAggregateValidator
         RuntimeContextAuthoritySnapshot authority, IRuntimeProfile profile, TransformationAggregateCondition condition,
         IReadOnlyList<NeowChoiceResult>? choices)
     {
-        if (request.CompiledSearch.Context.AppliedCustomRun?.ChangesRules == true ||
+        if (request.CompiledSearch.Context.AppliedCustomRun?.ReplacesNeow == true ||
             !authority.IsBeta111NeowIdentityAuthorityExact || !authority.VersionResolution.IsAuditedCompatible ||
             authority.CapturedNeowOffers is not null || authority.UsesStandardOpeningAssumption ||
             authority.UsesBestEffortModel) return null;

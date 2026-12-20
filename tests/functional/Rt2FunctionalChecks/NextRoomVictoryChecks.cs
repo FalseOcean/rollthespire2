@@ -85,6 +85,7 @@ internal static class NextRoomVictoryChecks
         }
 
         using var belt = new VictoryPotionBelt(Check);
+        bool firstParty = true;
         static string Bottle(RewardsSet set) =>
             set.Rewards.OfType<PotionReward>().FirstOrDefault()?.Potion?.Id.Entry ?? "-";
         static void Offer(RewardsSet set) =>
@@ -338,6 +339,15 @@ internal static class NextRoomVictoryChecks
                 !predictedRelics.Contains("PLANISPHERE"), "floor 38 chest excludes a currently eligible relic");
             Check(!Refresh() && ReferenceEquals(tables, forecast.Details()), "stable hover");
             if (lamp || party) CheckPanel(forecast, kind, Check);
+            if (party && firstParty)
+            {
+                Check(!InRunFeaturePreferences.OperationPredictionEnabled, "solo opt-in did not enable multiplayer");
+                belt.ExpectHidden();
+                belt.CheckPartyFair();
+                belt.EnableParty();
+                firstParty = false;
+            }
+            Check(InRunFeaturePreferences.OperationPredictionEnabled, "use the active run's preference");
             string thisBottle = belt.Read(kind, kind);
             Check(before == NativeState(run), "hover changed live state");
             Fight(null);
@@ -641,6 +651,48 @@ internal static class NextRoomVictoryChecks
             InRunFeaturePreferences.SetOperation(_directory, true);
         }
 
+        internal void CheckPartyFair()
+        {
+            var manager = RunManager.Instance;
+            var save = typeof(RunManager).GetProperty("ShouldSave", Members)!;
+            var service = typeof(RunManager).GetProperty("NetService", Members)!;
+            var previous = service.GetValue(manager);
+            var shouldSave = manager.ShouldSave;
+            try
+            {
+                save.SetValue(manager, true);
+                InRunFeaturePreferences.SetTier(_directory, OperationTier.Fair, multiplayer: true);
+                ExpectHidden();
+                var modes = InRunFeaturePreferences.CaptureOperationModes();
+                _check(modes.FairOnly && modes.Get("shop:restock") == OperationPredictionMode.Auto &&
+                    modes.Get("extra:next-rooms") == OperationPredictionMode.Off &&
+                    modes.Get(Mode) == OperationPredictionMode.Off, "party fair only previews retryable actions");
+                // These services supply just the Type discriminator. No network is started.
+                foreach (var type in new[] { typeof(NetHostGameService), typeof(NetClientGameService) })
+                {
+                    service.SetValue(manager, System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type));
+                    save.SetValue(manager, true);
+                    _check(InRunFeaturePreferences.OperationPredictionEnabled, type.Name + " uses host checkpoint");
+                    save.SetValue(manager, false);
+                    _check(!InRunFeaturePreferences.OperationPredictionEnabled, type.Name + " requires a checkpoint");
+                }
+            }
+            finally
+            {
+                service.SetValue(manager, previous);
+                save.SetValue(manager, shouldSave);
+            }
+        }
+
+        internal void EnableParty()
+        {
+            InRunFeaturePreferences.SetTier(_directory, OperationTier.Full, multiplayer: true);
+            InRunFeaturePreferences.SetOperationMode(_directory, Mode, OperationPredictionMode.Off);
+            _check(InRunFeaturePreferences.GetOperationMode(Mode) == OperationPredictionMode.Auto,
+                "solo exclusions do not leak into multiplayer");
+            InRunFeaturePreferences.SetOperationMode(_directory, Mode, OperationPredictionMode.Auto);
+        }
+
         internal string Read(RoomType? room, RoomType column)
         {
             Poll();
@@ -659,6 +711,7 @@ internal static class NextRoomVictoryChecks
 
         public void Dispose()
         {
+            InRunFeaturePreferences.SetTier(_directory, OperationTier.Off, multiplayer: true);
             InRunFeaturePreferences.SetOperationMode(_directory, Mode, _mode);
             InRunFeaturePreferences.SetOperation(_directory, _enabled);
             _margin.Free(); _bar.Free(); _ui.Free(); _native.Free(); _scenes.Free(); _game.Free();

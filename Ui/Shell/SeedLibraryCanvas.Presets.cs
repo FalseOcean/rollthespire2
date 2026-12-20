@@ -173,11 +173,9 @@ internal sealed partial class SeedLibraryCanvas
         OrdinarySearchData? ordinary = null;
         if (_historyStore?.SearchEnvironment == RolltheSpire2.Search.Contracts.SeedSearchEnvironment.Ordinary)
         {
-            if (preset.Workbench?.Query.CustomRun is { ChangesRules: true } ||
-                !OrdinarySearchData.TryGet(_currentGameVersion?.ToString() ?? "", out ordinary))
+            if (!OrdinarySearchData.TryGet(_currentGameVersion?.ToString() ?? "", out ordinary))
             {
-                issue = DescribeSavedIssue(preset.Workbench?.Query.CustomRun is { ChangesRules: true }
-                    ? "query.environment.requires_compatible" : "query.environment.ordinary_data_unavailable")!;
+                issue = DescribeSavedIssue("query.environment.ordinary_data_unavailable")!;
                 return false;
             }
         }

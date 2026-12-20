@@ -18,6 +18,7 @@ internal sealed partial class WorkspaceShell
         RefreshFeedback();
     }
 
+    private VBoxContainer? _feedbackExportHelp;
     private LineEdit? _logPath;
     private Label? _logFeedback;
     private string _logReceiptKey = "";
@@ -45,6 +46,7 @@ internal sealed partial class WorkspaceShell
             if (primary) _palette.ApplyCandidateSurface(button);
             button.CustomMinimumSize = new(112, 40);
             button.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
+            button.SizeFlagsVertical = SizeFlags.ShrinkCenter;
             button.AddThemeFontSizeOverride("font_size", 18); button.Pressed += action;
             _feedbackButtons.Add((button, key)); return button;
         }
@@ -64,8 +66,14 @@ internal sealed partial class WorkspaceShell
         // Reserve the first layout position before deferred font preparation
         // mounts the complete heading group.
         var headingHost = new VBoxContainer { Name = "FeedbackHeading" }; page.AddChild(headingHost);
-        var heading = new VBoxContainer(); heading.AddThemeConstantOverride("separation", 14); AttachPageBuildGroup(headingHost, heading);
-        heading.AddChild(Text("feedback.title", 28));
+        var heading = new HBoxContainer(); heading.AddThemeConstantOverride("separation", 14); AttachPageBuildGroup(headingHost, heading);
+        var title = Text("feedback.title", 28);
+        title.AutowrapMode = TextServer.AutowrapMode.Off;
+        heading.AddChild(title);
+        var intro = Text("feedback.intro", 17, true);
+        intro.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        intro.VerticalAlignment = VerticalAlignment.Center;
+        heading.AddChild(intro);
 
         // Keep the normal page compact; retain scrolling for expanded details and smaller windows.
         var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
@@ -76,10 +84,10 @@ internal sealed partial class WorkspaceShell
         var cards = new HBoxContainer { Name = "FeedbackSteps" };
         cards.AddThemeConstantOverride("separation", 16); body.AddChild(cards);
         yield return "chrome";
-        VBoxContainer Card(string titleKey)
+        VBoxContainer Card(HBoxContainer parent, string titleKey)
         {
             var panel = Panel(_palette.Surface); panel.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-            panel.SizeFlagsStretchRatio = 1; AttachPageBuildGroup(cards, panel);
+            panel.SizeFlagsStretchRatio = 1; AttachPageBuildGroup(parent, panel);
             var column = new VBoxContainer(); column.AddThemeConstantOverride("separation", 12); panel.AddChild(column);
             column.AddChild(Text(titleKey, 22));
             return column;
@@ -93,8 +101,12 @@ internal sealed partial class WorkspaceShell
             return label;
         }
 
-        var export = Card("feedback.export.title");
-        export.AddChild(Text("feedback.export.help", 17, true));
+        var export = Card(cards, "feedback.export.title");
+        _feedbackExportHelp = new VBoxContainer { Visible = FeedbackPath is null };
+        _feedbackExportHelp.AddThemeConstantOverride("separation", 12);
+        export.AddChild(_feedbackExportHelp);
+        _feedbackExportHelp.AddChild(Text("feedback.export.help", 17, true));
+        _feedbackExportHelp.AddChild(Text(GameModHelper.CanOpenLink ? "feedback.submit.help" : "feedback.submit.copy_help", 16, true));
         yield return "export-header";
         var exportActions = Actions(export);
         _feedbackExport = Action("feedback.export", StartFeedbackExport, true); _feedbackExport.Name = "FeedbackExport";
@@ -124,14 +136,17 @@ internal sealed partial class WorkspaceShell
             fileActions.AddChild(_feedbackFolder);
         }
         _feedbackCopy = Action("feedback.copy", CopyFeedbackPath); fileActions.AddChild(_feedbackCopy);
-        _feedbackWarnings = Receipt(export);
-        _feedbackWarnings.AddThemeColorOverride("font_color", _palette.Warning);
         yield return "export-artifact";
 
-        var submit = Card("feedback.submit.title");
-        submit.AddChild(Text(GameModHelper.CanOpenLink ? "feedback.submit.help" : "feedback.submit.copy_help", 17, true));
-        var checklist = new VBoxContainer(); checklist.AddThemeConstantOverride("separation", 8); submit.AddChild(checklist);
-        foreach (string key in new[] { "feedback.submit.describe", "feedback.submit.attach" }) checklist.AddChild(Text(key, 16, true));
+        _feedbackDetailsToggle = Action("feedback.details", () =>
+        { _feedbackDetails.Visible = !_feedbackDetails.Visible; RefreshFeedback(); });
+        _feedbackDetailsToggle.Name = "FeedbackDetailsToggle";
+        _feedbackDetailsToggle.AddThemeStyleboxOverride("normal", new StyleBoxEmpty());
+        AttachPageBuildGroup(export, _feedbackDetailsToggle);
+        var submit = Card(cards, "feedback.submit.title");
+        submit.AddChild(Text("feedback.submit.describe", 17, true));
+        submit.AddChild(Text("feedback.submit.attach", 17, true));
+        submit.AddChild(Text("feedback.submit.public", 16, true));
         var submitActions = Actions(submit);
         _feedbackIssue = Action(GameModHelper.CanOpenLink ? "feedback.github" : "feedback.copy_github",
             () => RequestFeedbackIssue("github"), true); submitActions.AddChild(_feedbackIssue);
@@ -146,33 +161,38 @@ internal sealed partial class WorkspaceShell
             _feedbackShowGitHubLimit = false;
             RefreshFeedback();
         }));
-        submit.AddChild(Text("feedback.submit.public", 15, true));
         _feedbackSubmitReceipt = Receipt(submit);
         yield return "submit";
 
-        var rule = new ColorRect { CustomMinimumSize = new(0, 1), MouseFilter = MouseFilterEnum.Ignore };
-        MainPanelTheme.SetBackground(rule, _palette.Line);
-        body.AddChild(rule);
-        var footer = new HBoxContainer(); footer.AddThemeConstantOverride("separation", 40); body.AddChild(footer);
-        var support = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        support.AddThemeConstantOverride("separation", 10); AttachPageBuildGroup(footer, support);
-        _feedbackDetailsToggle = Action("feedback.details", () =>
-        { _feedbackDetails.Visible = !_feedbackDetails.Visible; RefreshFeedback(); });
-        _feedbackDetailsToggle.AddThemeStyleboxOverride("normal", new StyleBoxEmpty()); support.AddChild(_feedbackDetailsToggle);
-        _feedbackDetails = Panel(_palette.Surface, 20); _feedbackDetails.Visible = false; AttachPageBuildGroup(body, _feedbackDetails);
-        var details = new VBoxContainer(); details.AddThemeConstantOverride("separation", 12); _feedbackDetails.AddChild(details);
-        details.AddChild(Text("feedback.privacy", 16, true));
-        details.AddChild(Text("feedback.details.help", 16, true));
-        if (!PlayerDataFiles.CanShowFolder) details.AddChild(Text("feedback.previous.manual", 16, true));
-        details.AddChild(Text("feedback.boundary", 16, true));
-        details.AddChild(Text("feedback.versions.help", 16, true));
-        var logs = new HBoxContainer();
-        logs.AddThemeConstantOverride("separation", 10);
-        details.AddChild(logs);
-        logs.AddChild(Text("settings.logs.title", 16, true));
+        _feedbackWarnings = Receipt(body);
+        _feedbackWarnings.AddThemeColorOverride("font_color", _palette.Warning);
+        _feedbackDetails = new VBoxContainer { Visible = false };
+        _feedbackDetails.AddThemeConstantOverride("separation", 8);
+        AttachPageBuildGroup(body, _feedbackDetails);
+        _feedbackDetails.AddChild(Text("feedback.privacy", 16, true));
+        _feedbackDetails.AddChild(Text("feedback.details.help", 16, true));
+        if (!PlayerDataFiles.CanShowFolder) _feedbackDetails.AddChild(Text("feedback.previous.manual", 16, true));
+        _feedbackPath = new LineEdit { Editable = false, ExpandToTextLength = false, CustomMinimumSize = new(0, 38) };
+        StyleSettingsInput(_feedbackPath); _feedbackPath.AddThemeFontSizeOverride("font_size", 15);
+        _feedbackDetails.AddChild(_feedbackPath);
+        yield return "details";
+
+        var logPanel = Panel(_palette.Surface);
+        AttachPageBuildGroup(body, logPanel);
+        var logColumn = new VBoxContainer();
+        logPanel.AddChild(logColumn);
+        var logs = new HBoxContainer { Name = "FeedbackLogRow" };
+        logs.AddThemeConstantOverride("separation", 12);
+        logColumn.AddChild(logs);
+        var logTitle = Text("settings.logs.title", 20);
+        logTitle.AutowrapMode = TextServer.AutowrapMode.Off;
+        logTitle.VerticalAlignment = VerticalAlignment.Center;
+        logs.AddChild(logTitle);
         _logPath = new LineEdit { Name = "SettingsLogPath", Editable = false, ExpandToTextLength = false,
-            SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new(0, 38) };
+            SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ShrinkCenter,
+            CustomMinimumSize = new(0, 40) };
         StyleSettingsInput(_logPath);
+        _logPath.AddThemeFontSizeOverride("font_size", 16);
         logs.AddChild(_logPath);
         if (PlayerDataFiles.CanShowFolder)
             logs.AddChild(Action("settings.logs.open", () =>
@@ -185,20 +205,32 @@ internal sealed partial class WorkspaceShell
         {
             _logReceiptKey = string.IsNullOrWhiteSpace(RuntimeLog.CurrentLogPath)
                 ? "settings.logs.directory_copied" : "settings.logs.copied";
-            DisplayServer.ClipboardSet(_logPath.Text);
+            DisplayServer.ClipboardSet(CurrentLogLocation());
             RefreshFeedback();
         }));
         if (_liveRun is not null) logs.AddChild(Action("settings.diagnostics.issues", ShowIssues));
-        _logFeedback = Receipt(details);
-        _feedbackPath = new LineEdit { Editable = false, ExpandToTextLength = false, CustomMinimumSize = new(0, 38) };
-        StyleSettingsInput(_feedbackPath); _feedbackPath.AddThemeFontSizeOverride("font_size", 15); details.AddChild(_feedbackPath);
-        yield return "details";
-        var versions = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        versions.AddThemeConstantOverride("separation", 8); AttachPageBuildGroup(footer, versions);
-        versions.AddChild(Action(GameModHelper.CanOpenLink ? "feedback.versions.open" : "feedback.versions.copy", OpenFeedbackReleases));
+        _logFeedback = Receipt(logColumn);
+        yield return "logs";
+
+        var footer = new HBoxContainer();
+        footer.AddThemeConstantOverride("separation", 16);
+        body.AddChild(footer);
+        var support = Card(footer, "feedback.about");
+        support.AddChild(Text("feedback.boundary", 17, true));
+        yield return "support";
+        var versions = Card(footer, "feedback.versions.title");
+        versions.AddChild(Text("feedback.versions.help", 17, true));
+        var releases = Actions(versions);
+        var version = _palette.Label($"RT2 v{typeof(ModRuntime).Assembly.GetName().Version?.ToString(3)}", 17, true);
+        version.SizeFlagsVertical = SizeFlags.ShrinkCenter;
+        releases.AddChild(version);
+        releases.AddChild(Action(GameModHelper.CanOpenLink ? "feedback.versions.open" : "feedback.versions.copy", OpenFeedbackReleases));
         _feedbackVersionReceipt = Receipt(versions);
         yield return "versions";
     }
+
+    private static string CurrentLogLocation() =>
+        string.IsNullOrWhiteSpace(RuntimeLog.CurrentLogPath) ? RuntimeLog.LogDirectory : RuntimeLog.CurrentLogPath;
 
     private void RefreshFeedback()
     {
@@ -207,9 +239,10 @@ internal sealed partial class WorkspaceShell
         foreach (var (button, key) in _feedbackButtons) button.Text = text.Get(key);
         if (_logPath is not null)
         {
-            var log = RuntimeLog.CurrentLogPath;
-            _logPath.Text = string.IsNullOrWhiteSpace(log) ? RuntimeLog.LogDirectory : log;
-            UiTooltip.Set(_logPath, _logPath.Text);
+            var location = CurrentLogLocation();
+            // Avoid exposing account and Windows user names in feedback screenshots.
+            _logPath.Text = Path.GetFileName(Path.TrimEndingDirectorySeparator(location));
+            UiTooltip.Set(_logPath, location);
             _logFeedback!.Text = _logReceiptKey.Length == 0 ? "" : text.Get(_logReceiptKey);
             _logFeedback.Visible = _logReceiptKey.Length > 0;
         }
@@ -234,6 +267,7 @@ internal sealed partial class WorkspaceShell
         if (_feedbackCopyIssue is not null) _feedbackCopyIssue.Disabled = busy || checking;
         if (_feedbackFolder is not null) _feedbackFolder.Disabled = path is null;
         if (_feedbackCopy is not null) _feedbackCopy.Disabled = path is null || checking;
+        if (_feedbackExportHelp is not null) _feedbackExportHelp.Visible = path is null;
         if (_feedbackArtifact is not null) _feedbackArtifact.Visible = path is not null;
         if (_feedbackOrigin is not null)
         {
@@ -271,7 +305,7 @@ internal sealed partial class WorkspaceShell
             if (gaps.HasFlag(FeedbackBundleGaps.Rt2Log)) warnings.Add(text.Get("feedback.missing.rt2_log"));
             if (gaps.HasFlag(FeedbackBundleGaps.GodotLog)) warnings.Add(text.Get("feedback.missing.game_log"));
             if (warnings.Count > 0) warnings.Add(text.Get("feedback.missing.help"));
-            _feedbackWarnings.Text = string.Join("\n", warnings);
+            _feedbackWarnings.Text = string.Join("  ", warnings);
             _feedbackWarnings.Visible = !busy && warnings.Count > 0;
         }
         if (_feedbackDetailsToggle is not null) _feedbackDetailsToggle.Text = (_feedbackDetails?.Visible == true ? "⌄  " : "›  ") + text.Get("feedback.details");

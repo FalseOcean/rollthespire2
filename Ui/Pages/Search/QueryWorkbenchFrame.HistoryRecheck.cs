@@ -27,11 +27,9 @@ internal sealed partial class QueryWorkbenchFrame
                 new PersistedSearchResult { Seed = seed, SourceAssociation = association, Context = prediction,
                     ValidationDisposition = verdict, ValidationIssue = issue }, StringComparer.Ordinal));
         if (selected == SeedSearchEnvironment.Ordinary &&
-            (original.Query.CustomRun is { ChangesRules: true } ||
-             !OrdinarySearchData.TryGet(_runtime.Detection.NormalizedVersion, out _)))
+            !OrdinarySearchData.TryGet(_runtime.Detection.NormalizedVersion, out _))
         {
-            string issue = original.Query.CustomRun is { ChangesRules: true }
-                ? "query.environment.requires_compatible" : "query.environment.ordinary_data_unavailable";
+            string issue = "query.environment.ordinary_data_unavailable";
             return AllSeeds(SearchDisposition.Unknown, issue);
         }
         var (content, encounters) = SeedSearchEnvironmentInputs.Catalogs(selected, _runtime);

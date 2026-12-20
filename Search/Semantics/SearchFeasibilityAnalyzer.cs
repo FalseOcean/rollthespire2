@@ -703,7 +703,7 @@ internal static class SearchFeasibilityAnalyzer
         NeowEffectAuthoritySnapshot effects)
     {
         var owner = compiled.Context.Authority;
-        if (compiled.Context.AppliedCustomRun?.ChangesRules == true ||
+        if (compiled.Context.AppliedCustomRun?.ReplacesNeow == true ||
             owner.VersionResolution is not { SemanticProfileId: RngSemanticProfileId.Modern113, IsAuditedCompatible: true } ||
             !owner.IsBeta111NeowIdentityAuthorityExact || owner.CapturedNeowOffers is not null ||
             party.World.Beta109Generation is not { IsMultiplayer: true, NoUnknownHooksOrModifiers: true } ||

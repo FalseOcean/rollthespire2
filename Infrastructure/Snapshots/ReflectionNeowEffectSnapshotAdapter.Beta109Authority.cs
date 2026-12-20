@@ -267,7 +267,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
             unlockState,
             isMultiplayer,
             modeFactsExact,
-            eventAuthority, seen, patchedMethods, things, schedule).ConfigureAwait(false);
+            eventAuthority, seen, things, schedule).ConfigureAwait(false);
         bool eventCatalogExact = eventAuthority.HasExactFilteringAuthority &&
                                  orderedActs.Count > 0 &&
                                  orderedActs.All(act => act.EventRngConsumptionExact);
@@ -555,7 +555,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
         bool isMultiplayer,
         bool modeFactsExact,
         Beta109EventCatalogAuthoritySnapshot eventAuthority, IReadOnlySet<ModelKey>? seen,
-        IReadOnlySet<MethodBase> patched, ThingsWorldObservation? things, NativeObservationSchedule schedule)
+        ThingsWorldObservation? things, NativeObservationSchedule schedule)
     {
         var output = new List<Beta109ActGenerationSnapshot>();
         foreach (Beta109ActSourceGroup group in groups.OrderBy(group => group.ActNumber))
@@ -573,8 +573,9 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                     continue;
                 }
 
-                ModelListCapture rawEvents = WorldRoomPatchObservation.Intercepts(model.GetType(), patched, "get_AllEvents")
-                    ? new([], false) : CapturePossiblyEmptyInstanceModelsWorld(
+                // Framework hooks can append content or leave this act unchanged. Read the
+                // resulting catalog and room counts, without running CreateMap or GenerateRooms.
+                ModelListCapture rawEvents = CapturePossiblyEmptyInstanceModelsWorld(
                     model,
                     "AllEvents",
                     "Events");
@@ -604,9 +605,7 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                 IReadOnlyList<Beta109EncounterEntrySnapshot> encounters =
                     encounterCapture.Encounters;
                 bool encounterOrderExact = encounterCapture.OrderExact;
-                (int weakSlots, int totalRooms, bool roomShapeExact) = WorldRoomPatchObservation.Intercepts(
-                    model.GetType(), patched, "GetNumberOfRooms", "get_BaseNumberOfRooms", "get_NumberOfWeakEncounters")
-                    ? (0, 0, false) : CaptureBeta109RoomShape(
+                (int weakSlots, int totalRooms, bool roomShapeExact) = CaptureBeta109RoomShape(
                     model,
                     isMultiplayer,
                     modeFactsExact);
@@ -652,8 +651,8 @@ internal static partial class ReflectionNeowEffectSnapshotAdapter
                 {
                     OrderedRawEvents = rawEvents.Keys,
                     ThingsAct = extraAct, Train = train,
-                    BossDiscovery = WorldRoomPatchObservation.ReadBossOrder(model, seen, patched, things),
-                    MapRuleIntercepted = extraAct && group.ActNumber == 3 || WorldRoomPatchObservation.MapRuleIntercepted(model.GetType(), patched),
+                    BossDiscovery = WorldRoomPatchObservation.ReadBossOrder(model, seen, things),
+                    MapRuleIntercepted = extraAct && group.ActNumber == 3,
                     OrderedEligibleEvents = eligibleEvents,
                     UnlockedAncientOrderExact = ancients.Exact,
                     AncientsWithUnknownGenerator = ancients.UnknownAncientGenerators,

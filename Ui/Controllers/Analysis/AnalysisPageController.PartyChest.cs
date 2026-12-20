@@ -27,7 +27,9 @@ internal sealed partial class AnalysisPageController
         if (CustomRunPredicates.Unsupported(config) is not null) return Result(new([], "PartyTreasure.SharedBagUnavailable"));
         if (config?.Has("VINTAGE") == true) return Result(new([], "PartyTreasure.VintageNeedsPriorRewards"));
         var choices = new List<NeowChoiceResult>();
-        if (!_page.HasCustomCombatRewards)
+        // A Dread party without modifiers can still take the regular Neow
+        // choices. Carry each selected pickup into the shared bag in seat order.
+        if (config?.ReplacesNeow != true)
         {
             var rng = NeowEffectRngContext.CreateFromRootHash(_runtime.Profile, root, 0);
             bool known = true;

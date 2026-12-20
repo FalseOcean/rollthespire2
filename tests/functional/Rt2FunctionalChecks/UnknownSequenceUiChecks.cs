@@ -10,12 +10,14 @@ using MegaCrit.Sts2.Core.Unlocks;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Core.Diagnostics;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Controllers;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Pages.Analysis;
+using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Shell;
 using RolltheSpire2.Ui.Tooltips;
 using RolltheSpire2.Ui.Workspace;
@@ -193,6 +195,30 @@ internal static class UnknownSequenceUiChecks
             visits.EmitSignal(OptionButton.SignalName.ItemSelected, 0);
             Require(Toggle().IsVisibleInTree() && !Toggle().ButtonPressed && Toggle().Text.Contains("未持有") &&
                 Room(2).AccessibilityName.Contains("普通战斗"), $"offline assumption does not enter a live run with {count} seat(s)");
+            // A mod can connect rooms on the same floor. Preserve the observed
+            // graph and history without using the forward-only route solver.
+            var key = new RouteBookKey(seed, run.AscensionLevel, count, "observed-cross-link");
+            var book = new RouteBook(key);
+            var act = (ModelKey)typeof(AnalysisPage).GetMethod("OverviewActKey", Private)!.Invoke(page, [1])!;
+            book.Seen[1] = new SeenAct(act.Serialized, 7, [
+                new(new(3, 0), MapPointType.Ancient, false, [new(2, 1)]),
+                new(new(2, 1), MapPointType.Unknown, false, [new(4, 1)]),
+                new(new(4, 1), MapPointType.Monster, false, [new(3, 2)]),
+                new(new(3, 2), MapPointType.Boss, false, [])
+            ], [new(3, 0), new(2, 1)], []);
+            void BindBook(RouteBook? value)
+            {
+                typeof(AnalysisPage).GetField("_liveRouteKey", Private)!.SetValue(page, value?.Key);
+                typeof(AnalysisPage).GetField("_routeBook", Private)!.SetValue(page, value);
+                typeof(AnalysisPage).GetMethod("InvalidateRouteMap", Private)!.Invoke(page, [1]);
+                ShowUnknownSequence(page);
+            }
+            BindBook(book);
+            Require(page.FindChild("Act1OverviewMap", true, false) is Ui.Components.VerticalMapView { ReadOnly: true } &&
+                Room(1).Disabled && Room(2).AccessibilityName.Contains("普通战斗") &&
+                page.FindChild("UnknownCount1", true, false) is null && page.FindChild("Unknown2_1", true, false) is null,
+                "a horizontal edge preserves the live map, visits and next roll without inventing an Act 2 cursor");
+            BindBook(null);
             holder.AddRelicInternal(relic, silent: true);
             page.SyncLiveRoute(run);
             Require(Toggle().IsVisibleInTree() && Toggle().ButtonPressed, $"active bracelet on seat {count}");

@@ -466,8 +466,8 @@ internal static class PredictorOperationCaptureChecks
         var button = new NRestSiteButton { Option = option, Position = new(320, 256), Size = new(180, 48) };
         var harmony = new Harmony("rt2.operation.dig.hover.fixture." + Guid.NewGuid().ToString("N"));
         string directory = Path.Combine(OS.GetUserDataDir(), "RolltheSpire2", "state");
-        bool enabled = InRunFeaturePreferences.OperationPredictionEnabled;
-        var mode = InRunFeaturePreferences.GetOperationMode("relic:SHOVEL");
+        var saved = new RolltheSpire2.Ui.Persistence.UserPreferencesDocument();
+        InRunFeaturePreferences.Initialize(directory, saved);
         try
         {
             _digFixtureButton = button;
@@ -481,8 +481,13 @@ internal static class PredictorOperationCaptureChecks
             host.AddChild(hoverTips);
             host.AddChild(button);
             instanceProperty.SetValue(null, nativeGame);
+            // This fixture has two players. Solo previews alone must not publish a Dig tip.
+            InRunFeaturePreferences.SetTier(directory, OperationTier.Off, multiplayer: true);
             InRunFeaturePreferences.SetOperation(directory, true);
-            InRunFeaturePreferences.SetOperationMode(directory, "relic:SHOVEL", OperationPredictionMode.Auto);
+            NeowOperationHoverController.Focus(button, version);
+            Check(hoverTips.GetNodeOrNull<NeowOperationHoverController>(NeowOperationHoverController.NodeName) is null,
+                "Dig stays hidden with party previews off");
+            InRunFeaturePreferences.SetTier(directory, OperationTier.Full, multiplayer: true);
 
             setRelic(false);
             NeowOperationHoverController.Focus(button, version);
@@ -534,8 +539,8 @@ internal static class PredictorOperationCaptureChecks
         finally
         {
             NeowOperationHoverController.Leave(button);
-            InRunFeaturePreferences.SetOperationMode(directory, "relic:SHOVEL", mode);
-            InRunFeaturePreferences.SetOperation(directory, enabled);
+            InRunFeaturePreferences.SetTier(directory, saved.MultiplayerOperationTier, multiplayer: true);
+            InRunFeaturePreferences.SetOperation(directory, saved.OperationPredictionEnabled);
             instanceProperty.SetValue(null, priorGame);
             hoverTips.GetParent()?.RemoveChild(hoverTips); hoverTips.Free();
             button.GetParent()?.RemoveChild(button); button.Free();

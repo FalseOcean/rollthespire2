@@ -116,7 +116,7 @@ internal sealed partial class QueryWorkbenchFrame
 
     private WorkbenchSearchDraft? TransferableDraft(SeedSearchEnvironment selected, WorkbenchSearchDraft? previous)
     {
-        if (previous is not null && previous.Query.CustomRun is not { ChangesRules: true })
+        if (previous is not null)
         {
             var catalogs = SeedSearchEnvironmentInputs.Catalogs(selected, _runtime);
             var resolution = SearchPresetCompatibilityResolver.Resolve(previous.ToPresetIntent(), catalogs.Content, catalogs.Encounters);

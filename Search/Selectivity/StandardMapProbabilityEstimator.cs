@@ -22,7 +22,7 @@ internal static partial class StandardMapProbabilityEstimator
             { DirectSourceAudited: true, ModeFactsExact: true, ActSelectionGroups.Count: > 0 } ||
             context.Authority.IsVanilla && (context.Party?.Players.All(p => p.IsVanilla) ?? true)) &&
         context.Authority.VersionResolution.SemanticProfileId is RngSemanticProfileId.Modern110 or RngSemanticProfileId.Modern113 &&
-        (context.AppliedCustomRun is not { ChangesRules: true } lobby ||
+        (context.AppliedCustomRun is not { Modifiers.Length: > 0 } lobby ||
             CustomWorldRules.CanReuseVanillaFamilies(context) && !lobby.Has("BIG_GAME_HUNTER") && !lobby.Has("FLIGHT"));
 
     internal static JointSelectivityResult Compose(SearchSelectivityInput input, Func<SearchSelectivityInput, JointSelectivityResult> estimate)

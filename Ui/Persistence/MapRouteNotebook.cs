@@ -43,6 +43,14 @@ internal sealed record SeenAct(string Act, int Columns, IReadOnlyList<MapPredict
     internal MapPrediction Map(string seed, int act) => new(seed,
         ModelKey.TryParseExact(Act, out var key) ? key : default, act - 1, Columns, Points, 0);
 
+    // The game can draw a horizontal link or keep a link to a removed room.
+    // Neither is a legal edge for the forward-only route solver.
+    internal bool HasForwardEdgesOnly()
+    {
+        var positions = Points.Select(p => p.Position).ToHashSet();
+        return Points.All(p => p.Children.All(c => c.Row > p.Position.Row && positions.Contains(c)));
+    }
+
     internal static SeenAct Capture(IRunState run)
     {
         var map = InRunMapSnapshot.Actual(run);

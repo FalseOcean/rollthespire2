@@ -373,15 +373,33 @@ internal static class PartySearchContextChecks
                     store.SetSearchEnvironment(SeedSearchEnvironment.Ordinary);
                     var standard = frame.CaptureDraft();
                     check(standard is { Environment: SeedSearchEnvironment.Ordinary, Players.Count: 2, Ascension: 6,
-                            Query.CustomRun: null, UseFullUnlocks: true } &&
+                            Query.CustomRun: { } rules, UseFullUnlocks: true } && rules.Modifiers.SequenceEqual([characterCards]) &&
                         standard.Players.Select(player => player.Character.Entry).SequenceEqual(["SILENT", "DEFECT"]) &&
                         standard.Players.All(player => player.UnlockSource == "AssumedFullyUnlocked" &&
                             SameProgress(player.Unlocks, ordinary.FullUnlocks())),
-                        "ordinary reads native party seats and ascension while ignoring modifiers and lobby unlocks");
+                        "ordinary reads native party seats and ascension and modifiers while replacing lobby progress");
                     check(frame.FindChild("SearchRunConfiguration", owned: false) is null &&
-                        frame.FindChild("SearchRunConfigurationEntry", owned: false) is null &&
+                        frame.FindChild("SearchRunConfigurationEntry", owned: false) is Button &&
                         ControlNamed<OptionButton>("SearchCharacter").ItemCount == ordinary.Characters.Count,
-                        "ordinary party keeps only the original roster authority and no custom modifier panel");
+                        "ordinary party offers custom configuration and only original characters");
+                    Press("SearchRunConfigurationEntry");
+                    // The preset migration fixture uses 0.111 snapshots even when hosted by 0.115.
+                    var expectedOptions = native.Where(m => m.Character is null ||
+                        ordinary.Characters.Any(key => key.Entry == m.Character)).Select(ModifierNode).ToArray();
+                    var vanillaOptions = frame.FindChildren("SearchModifier_*", "CheckBox", owned: false).Cast<CheckBox>().ToArray();
+                    check(native.Select(m => m.Id).Distinct().Count() == 16 &&
+                        vanillaOptions.Select(box => box.Name.ToString()).SequenceEqual(expectedOptions) &&
+                        vanillaOptions.Single(box => box.ButtonPressed).Name == ModifierNode(characterCards),
+                        "vanilla modifier list differs from native: " + string.Join(",", vanillaOptions.Select(box => box.Name)) +
+                        " expected " + string.Join(",", expectedOptions));
+                    Toggle("SearchModifier_BIG_GAME_HUNTER", true);
+                    var modified = frame.CaptureDraft();
+                    check(modified.Query.CustomRun!.Modifiers.SequenceEqual([characterCards, new("BIG_GAME_HUNTER")]),
+                        "vanilla editing keeps character parameter and native order");
+                    modified.Compile(runtime, out var vanillaSeat);
+                    check(vanillaSeat.EffectAuthority?.OtherCharacterPools?.Any(pool => pool.CharacterKey.Entry == characterCards.Character) == true,
+                        "additional card pools come from the snapshot");
+                    Press("CloseSearchRunConfiguration");
                     store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
                     check(frame.CaptureDraft() is { Players.Count: 2, Query.CustomRun: not null } &&
                         frame.CurrentCustomRun?.Modifiers.SequenceEqual([characterCards]) == true,

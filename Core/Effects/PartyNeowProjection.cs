@@ -14,14 +14,21 @@ internal static class PartyNeowProjection
         bool sharedRngKnown = true,
         IReadOnlyDictionary<ModelKey, IReadOnlySet<ModelKey>>? authoredCapsuleEffects = null,
         Lazy<IReadOnlyList<NeowEffectRelicSnapshot>>? preparedRelicBag = null,
-        bool captureTransformationContinuation = false)
+        bool captureTransformationContinuation = false,
+        IReadOnlyList<ModelKey>? observedMenu = null)
     {
         var owner = request.Authority;
         if (owner.EffectAuthority is { } effects)
             owner = owner.WithEffectAuthority(effects with { CurrentPotionCount = 0, PotionCapacity = owner.Ascension >= 4 ? 2 : 3 });
-        var offers = Core.Neow.ModernNeowIdentityPredictor.PredictModernCore(root, owner, Beta111Profile.Instance, owner.IsBeta111NeowIdentityAuthorityExact);
-        bool identityExact = offers.ExactAuthority && !offers.UnknownEligibilityAffectedPool;
-        return offers.RelicKeys.Select((key, index) =>
+        bool identityExact = true;
+        var menu = observedMenu;
+        if (menu == null)
+        {
+            var offers = Core.Neow.ModernNeowIdentityPredictor.PredictModernCore(root, owner, Beta111Profile.Instance, owner.IsBeta111NeowIdentityAuthorityExact);
+            identityExact = offers.ExactAuthority && !offers.UnknownEligibilityAffectedPool;
+            menu = offers.RelicKeys;
+        }
+        return menu.Select((key, index) =>
         {
             bool sharedConsumer = owner.VersionResolution.SemanticProfileId != RngSemanticProfileId.Modern113 &&
                 (key == BaseGameModelKeys.Relics.PhialHolster ||
@@ -44,7 +51,8 @@ internal static class PartyNeowProjection
                         .WithShared(niche.Clone(), potions.Clone()), preparedRelicBag);
             return Core.Neow.NeowChoiceFacts.Choice(index + 1, key, request,
                 identityExact ? PredictionPrecision.Exact : PredictionPrecision.Unknown,
-                "beta111.party-neow.initial", effect) with { PartyMenu = identityExact ? offers.RelicKeys : null };
+                observedMenu == null ? "beta111.party-neow.initial" : "live.neow.buttons", effect)
+                with { PartyMenu = identityExact ? menu : null };
         }).ToArray();
     }
 

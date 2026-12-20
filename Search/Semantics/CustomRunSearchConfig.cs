@@ -9,6 +9,9 @@ public sealed record CustomRunModifier(string Id, string? Character = null);
 public sealed record CustomRunSearchConfig(string BaseMode, CustomRunModifier[] Modifiers)
 {
     internal bool ChangesRules => Modifiers.Length > 0 || !string.Equals(BaseMode, "Standard", StringComparison.OrdinalIgnoreCase);
+    // Neow switches to the modifier menu only when at least one is active.
+    // Dread alone keeps the real opening choices and their continuations.
+    internal bool ReplacesNeow => Modifiers.Length > 0;
     public bool Has(string id) => Modifiers.Any(modifier => modifier.Id == id);
     internal bool PausesCombatRewardFilters => Has("BIG_GAME_HUNTER");
     internal static bool ClearsDeck(string id) => id is "DRAFT" or "SEALED_DECK" or "INSANITY";

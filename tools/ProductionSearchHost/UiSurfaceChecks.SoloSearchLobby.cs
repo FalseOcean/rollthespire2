@@ -188,10 +188,10 @@ internal static partial class UiSurfaceChecks
                 "first-run workbench rendered in Chinese");
             var ordinaryDraft = frame.CaptureDraft();
             Check(ordinaryDraft is { Environment: SeedSearchEnvironment.Ordinary, UseFullUnlocks: true,
-                    Players.Count: 0, Query.CustomRun: null, SoloLobbyUnlocks: null } &&
-                (ordinaryDraft.Character.Entry, ordinaryDraft.Ascension) != ("SILENT", 3) &&
-                frame.FindChild("SearchRunConfigurationEntry", owned: false) is null,
-                "ordinary solo does not apply lobby character, progress, or Vintage and keeps custom controls out of the way");
+                    Players.Count: 0, Query.CustomRun.Modifiers: [{ Id: "VINTAGE" }], SoloLobbyUnlocks: null } &&
+                (ordinaryDraft.Character.Entry, ordinaryDraft.Ascension) == ("SILENT", 3) &&
+                Named<Button>(frame, "SearchRunConfigurationEntry").IsVisibleInTree(),
+                "ordinary solo reads the lobby character, ascension and Vintage without lobby progress");
 
             await Click(Named<Button>(frame, "OpenSearchSettings"));
             Check(Named<OptionButton>(frame, "RunSearchEnvironment").IsVisibleInTree(), "simple exposes the environment selector");
@@ -211,7 +211,7 @@ internal static partial class UiSurfaceChecks
             var selector = Named<OptionButton>(frame, "RunSearchEnvironment");
             Check(selector.GetSelectedId() == (int)SeedSearchEnvironment.Compatible, "global settings retain live content");
             await ChooseEnvironment(selector, SeedSearchEnvironment.Ordinary);
-            Check(frame.CurrentCustomRun is null, "returning to vanilla restores the regular draft");
+            Check(frame.CurrentCustomRun?.Has("VINTAGE") == true, "returning to vanilla keeps Vintage");
             await ChooseEnvironment(Named<OptionButton>(frame, "RunSearchEnvironment"), SeedSearchEnvironment.Compatible);
             Check(new SearchWorkspace(OS.GetUserDataDir(), false) is { HasChosenSearchEnvironment: true,
                     SearchEnvironment: SeedSearchEnvironment.Compatible },
@@ -409,8 +409,12 @@ internal static partial class UiSurfaceChecks
             await Click(Named<Button>(frame, "AncientEligibilityToggle"));
             var ancientSettings = Named<Control>(frame, "AncientMatchingSettings");
             var modesTop = Named<Button>(ancientSettings, "AncientModeBasic").Position.Y;
-            Check(ancientSettings.GetChildren().OfType<Button>().Count(button => button.Position.Y > 0 && button.Position.Y < modesTop) == 8,
-                "all eight editable eligibility options appear above the matching modes");
+            // Vanilla always meets Touch of Orobas. Its default is hidden there only.
+            int expectedOptions = compiledAuthority.IsVanilla && initial.AncientPremises.OrobasTouchOfOrobasConditionMet ? 7 : 8;
+            int visibleOptions = ancientSettings.GetChildren().OfType<Button>().Count(button =>
+                button.IsVisibleInTree() && button.Position.Y > 0 && button.Position.Y < modesTop);
+            Check(visibleOptions == expectedOptions,
+                $"editable eligibility options above the matching modes: {visibleOptions}/{expectedOptions}");
             Check(viewport.GetTexture().GetImage().SavePng(Path.Combine(output, "ancient-eligibility.png")) == Error.Ok,
                 "expanded Ancient eligibility saved from the same workspace");
             await Click(Named<Button>(frame, "SearchCategory_combat"));

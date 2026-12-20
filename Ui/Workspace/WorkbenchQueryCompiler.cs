@@ -86,8 +86,9 @@ internal static class WorkbenchQueryCompiler
             throw new InvalidOperationException("Workbench.CapturedContextMismatch");
         if (ordinary is null && query.CombatCardExclusion is { IsEmpty: false })
             authority = RuntimeContextAuthorityCapture.AttachCardIdentityAuthority(authority);
-        authority = CustomCharacterCardPoolCapture.Bind(authority, query.CustomRun, () => unlocks ??
-            MegaCrit.Sts2.Core.Saves.SaveManager.Instance.GenerateUnlockStateFromProgress());
+        if (ordinary is null)
+            authority = CustomCharacterCardPoolCapture.Bind(authority, query.CustomRun, () => unlocks ??
+                MegaCrit.Sts2.Core.Saves.SaveManager.Instance.GenerateUnlockStateFromProgress());
         SearchContext context = SearchContextFactory.From(
             runtime.Profile.ProfileId, characterKey, ascension, authority, runtime.Detection, ancientAssumptions);
         var scenarioAuthority = authority;

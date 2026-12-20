@@ -34,6 +34,9 @@ internal sealed partial class AnalysisPage
         return new
         {
             Source = "SeedAnalysis.LastFacts",
+            LiveRoomCounts = _liveRunPremises?.Rooms.Select(a => new { a.Act, Key = a.Key.Serialized,
+                Events = a.RawEvents.Length, Normal = a.NormalEncounters.Length, Elite = a.EliteEncounters.Length,
+                Bosses = a.Bosses.Select(k => k.Serialized) }),
             RequestId = facts.Context.RequestId.Serialized,
             Seed = facts.CanonicalSeed, GameVersion = facts.DetectedGameVersion,
             Rules = LastRequest?.Authority.VersionResolution.SemanticProfileId.ToString(),
@@ -49,6 +52,7 @@ internal sealed partial class AnalysisPage
                 Choices = neow.Choices.Select(c => new
                 {
                     c.SlotIndex, Key = c.RelicKey.Serialized, IdentityPrecision = c.IdentityPrecision.ToString(),
+                    IdentityEvidence = c.EvidenceCode.ToString(),
                     EffectPrecision = c.EffectPrecision.ToString(), Evidence = c.EffectEvidenceCode.ToString(),
                     Kaleidoscope = c.RelicKey == BaseGameModelKeys.Relics.Kaleidoscope ? CardOffers(c.EffectGroups) : null,
                     Bones = c.BonesOutcome is { } bones ? new
@@ -65,6 +69,7 @@ internal sealed partial class AnalysisPage
                 })
             } : null,
             Ancients = facts.World?.Ancients.Select(a => new { a.Act, Key = a.AncientKey.Serialized,
+                IdentityEvidence = a.IdentityEvidenceCode.ToString(), OptionEvidence = a.OptionEvidenceCode.ToString(),
                 IdentityPrecision = a.IdentityPrecision.ToString(), OptionPrecision = a.OptionPrecision.ToString(),
                 Status = a.OptionsEvaluationStatus.ToString(), a.OptionIssueCode, a.OptionReplayAssumption,
                 Options = a.Options.Select(o => o.OptionKey.Serialized) }),

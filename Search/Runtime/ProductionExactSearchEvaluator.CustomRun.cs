@@ -33,7 +33,7 @@ internal static partial class ProductionExactSearchEvaluator
             return new(null, false, rejection);
         if (CustomRunPredicates.Conflict(model.CompiledSearch) is { } conflict)
             return new(null, false, SearchQueryEvaluation.NoMatch(conflict));
-        bool replacesOpening = original.CustomRun?.Modifiers.Length > 0;
+        bool replacesOpening = original.CustomRun?.ReplacesNeow == true;
         bool needsOpening = false;
         SearchQuery Other(SearchQuery q)
         {

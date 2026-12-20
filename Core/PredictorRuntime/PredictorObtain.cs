@@ -1362,7 +1362,7 @@ internal static partial class PredictorObtainSources
                 if (observed is { } captured && captured[pool].Issue is { } issue)
                     throw new InvalidOperationException($"KaleidoscopePoolUnavailable:{captured[pool].Source}:{issue}");
                 var options = observed.HasValue ? pools[pool] :
-                    pools[pool].Where(c => context.Operation?.PlayerCount > 1 || !c.IsMultiplayerOnly).ToImmutableArray();
+                    pools[pool].Where(c => context.PlayerCount > 1 || !c.IsMultiplayerOnly).ToImmutableArray();
                 var rawCard = PredictorRewardGeneration.GenerateCard(context, ref state,
                     new(PredictorRewardKind.Card, Odds: PredictorCardOdds.Regular), options);
                 // Both lists precede reward modifiers. At this boundary only
@@ -1410,7 +1410,7 @@ internal static partial class PredictorObtainSources
         var catalog = context.Catalog ?? throw new InvalidOperationException("PredictorCatalogMissing");
         bool tablet = source == "HEFTY_TABLET";
         bool massive = source == "MASSIVE_SCROLL";
-        if (massive && context.Operation?.PlayerCount is not > 1)
+        if (massive && context.PlayerCount <= 1)
             throw new InvalidOperationException("PredictorMassiveScrollMultiplayerRequired");
         var pool = massive ? catalog.CharacterCards.Concat(catalog.ColorlessCards).Where(c => c.IsMultiplayerOnly).ToArray()
             : tablet ? catalog.CharacterCards.Where(c => c.Rarity == EffectCardRarity.Rare).ToArray()

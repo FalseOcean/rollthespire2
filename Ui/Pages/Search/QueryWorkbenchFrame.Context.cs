@@ -72,35 +72,24 @@ internal sealed partial class QueryWorkbenchFrame
         _runConfigurationStatus.Name = "SearchRunConfigurationStatus";
         _runConfigurationStatus.Size = new(SelectorWidth, 22);
         _runConfigurationStatus.HorizontalAlignment = HorizontalAlignment.Right;
-        _ordinaryReadLobbyButton = null;
         if (ShowsLobbyControl)
         {
-            var configuration = ContextButton(_text.Get(CompatibleSearch ? "query.context.read_configure_custom" : "query.context.read_lobby"),
+            var configuration = ContextButton(_text.Get("query.context.read_configure_custom"),
                 ColumnInset, ContextTop + 42, RailContentWidth);
             configuration.AddThemeFontSizeOverride("font_size", 13);
             FitContextButton(configuration, RailContentWidth, ContextControlHeight, horizontalPadding: 3);
-            if (CompatibleSearch)
+            configuration.Name = "SearchRunConfigurationEntry";
+            configuration.Pressed += () =>
             {
-                configuration.Name = "SearchRunConfigurationEntry";
-                configuration.Pressed += () =>
+                if (_persistence.Runtime.Receiving) return;
+                if (_multiplayer)
                 {
-                    if (_persistence.Runtime.Receiving) return;
-                    if (_multiplayer)
-                    {
-                        _showRunConfiguration = true;
-                        ReadSearchLobbyAgain();
-                    }
-                    else _showRunConfiguration = !_showRunConfiguration;
-                    RefreshRunConfiguration();
-                };
-            }
-            else
-            {
-                configuration.Name = "OrdinaryReadSearchLobby";
-                _ordinaryReadLobbyButton = configuration;
-                configuration.Disabled = !SearchLobbyAvailable();
-                configuration.Pressed += ReadSearchLobbyAgain;
-            }
+                    _showRunConfiguration = true;
+                    ReadSearchLobbyAgain();
+                }
+                else _showRunConfiguration = !_showRunConfiguration;
+                RefreshRunConfiguration();
+            };
         }
         float characterTop = CharacterTop;
         ModelKey character = _multiplayer ? _seatCharacters[_seat] : _soloCharacter;

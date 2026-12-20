@@ -61,7 +61,12 @@ internal sealed class SharedEventCaptureEvidence(Assembly gameAssembly)
             {
                 foreach (var target in patchedMethods.Where(method => method.DeclaringType?.FullName switch
                          {
-                             "MegaCrit.Sts2.Core.Models.ActModel" => method.Name is "GetRandomList" or "GenerateRooms",
+                             "MegaCrit.Sts2.Core.Models.ActModel" => method.Name is "GetRandomList" or "GenerateRooms" or
+                                 "CreateMap" or "GetNumberOfRooms" or "ApplyDiscoveryOrderModifications",
+                             "MegaCrit.Sts2.Core.Map.StandardActMap" => method.Name is ".ctor" or "CreateFor",
+                             _ when typeof(MegaCrit.Sts2.Core.Models.ActModel).IsAssignableFrom(method.DeclaringType) =>
+                                 method.Name is "get_AllEvents" or "get_BossDiscoveryOrder" or "GetMapPointTypes" or
+                                     "get_BaseNumberOfRooms" or "get_NumberOfWeakEncounters",
                              "MegaCrit.Sts2.Core.Runs.RunManager" => method.Name is "InitializeNewRun" or "GenerateRooms",
                              "MegaCrit.Sts2.Core.Runs.RelicGrabBag" => method.Name is "Shuffle" or "Populate",
                              "MegaCrit.Sts2.Core.Models.AncientEventModel" => method.Name == "GenerateInitialOptionsWrapper",
