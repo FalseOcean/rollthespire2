@@ -149,13 +149,16 @@ internal sealed partial class InRunMapNodePresenter
         // optional precision inputs remain in the premise panel below.
         var prerequisites = PrerequisiteViews(node);
         var information = prerequisites.Select(row => row.Text).ToArray();
+        bool partyOutcome = node.PendingCauses.Any(c => c.Code == "LivePartyOutcome");
+        if (partyOutcome) information = [M("prerequisite.cause.LivePartyOutcome")];
         var sources = prerequisites.Select(row => row.Summary ?? row.Source).Where(value => value != null)
             .Select(value => value!).Distinct().ToArray();
         long localization = _localizationRevision;
         var data = new InRunMapNodeDetailData(node.Position.NodeId, Title(node), subtitle, information,
             sections, [],
             Premises: premises, PremisesLabel: M("reward_influences"))
-        { PrerequisiteSummary = sources.Length == 0 ? null : _text.Format("predictor.map.prerequisite.summary", string.Join(" · ", sources)),
+        { PrerequisiteSummary = partyOutcome ? Title(node) :
+                sources.Length == 0 ? null : _text.Format("predictor.map.prerequisite.summary", string.Join(" · ", sources)),
             IsCurrent = () => localization == _localizationRevision && Valid(context, context.Node.Position.NodeId) };
         _details[location] = data;
         return data;

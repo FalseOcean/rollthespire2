@@ -62,7 +62,7 @@ internal sealed partial class PredictorRun
             .OrderBy(p => p.Position.Column).ThenBy(p => p.Position.Row)
             .Select(p => p.Position).ToList();
         ShuffleFurCoat(candidates, Context.RuntimeProfile.ComputeRootSeed(Context.Seed),
-            Context.Operation?.PlayerSlot ?? 0, Context.VersionResolution.SemanticProfileId);
+            Context.Operation?.PlayerSlot ?? Context.Live?.Party?.Slot ?? 0, Context.VersionResolution.SemanticProfileId);
         Working = Working with { Relics = Working.Relics.SetItem(index, relic with
         { FurCoatCoordsSet = true, FurCoatQuestCoords = candidates.Take(8).ToImmutableArray() }) };
     }
@@ -195,6 +195,7 @@ internal sealed partial class PredictorRun
     }
 
     internal bool UnknownRoomMustBeEvent(int act) =>
+        Context.Live?.Party?.TeammateForcesEvent == true ||
         Working.Relics.Any(r => !r.Melted && r.Key.Entry == "GOLDEN_COMPASS" && r.GoldenPathAct == act - 1) ||
         act == 3 && Working.Deck.Any(id => Working.Card(id).Key.Entry == "LANTERN_KEY");
 

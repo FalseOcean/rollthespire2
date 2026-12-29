@@ -72,85 +72,53 @@ invalid preferred path, reporting the chosen `Source` and `CheckedReferenceDirs`
 
 ## Validation
 
-Current focused checks run independently of the retired R1 aggregate:
+From the repository root, run one check relevant to the change. A Release build
+of a test host disables mod installation.
 
 ```powershell
+dotnet run --project tests/seed-vectors -c Release
 dotnet build tests/functional/Rt2FunctionalChecks -c Release -p:Rt2ModsDir= -m:1
-dotnet run --project tests/functional/Rt2FunctionalChecks -c Release --no-build -- --compatibility-reference
+dotnet tests/functional/Rt2FunctionalChecks/bin/Release/net9.0/Rt2FunctionalChecks.dll --combination-regressions
 ```
 
-`--compatibility-reference` is a small fixed managed smoke; it needs the game
-assemblies but no native Godot process, GPU or full captured Corpus. Many other
-functional modes read full Corpus contexts/workloads that are intentionally absent
-from PublicSource; their source remains available, but running them needs the
-matching private dataset. Inspect each mode's actual input reads before running.
-Other relevant modes include
-`--predictor-closure`, `--exact-boundary`, `--shop-ordered` and the `--family-*` flags
-in `Program.cs`. Select checks for the change; the complete entry point is not a
-single default smoke. Use normal [Production Host](tools/ProductionSearchHost/README.md)
-replay for execution changes.
-
-The existing path-only fixture creates temporary empty DLL placeholders and does
-not build or start a host:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File ./tests/build/verify_sts2_runtime_autodiscovery.ps1
-```
+The first command runs seed and RNG reference vectors. The second project uses
+the game assemblies and the embedded ordinary data. Its [managed entry](tests/functional/Rt2FunctionalChecks/Program.cs)
+accepts one of `--combination-regressions`, `--search-failure-continuation`,
+`--map-estimates`, `--preferences`, `--crystal-seed-goals`, `--feedback-export`
+or `--developer-notes-document`. The separate [paired-map exporter](Search/Selectivity/MapEvidence/README.md)
+writes data only when explicitly invoked with a destination. The path-only
+fixture in `tests/build/verify_sts2_runtime_autodiscovery.ps1` uses temporary
+placeholder files.
 
 ### Native host requirements
 
-`ProductionSearchHost` is a Godot `Node` project, including in `-CpuOnly -Headless`
-mode. Its scripts require a compatible Godot **.NET editor executable** supplied
-through `-Godot`; `Run.ps1` and `RunCorpus.ps1` build Release with deployment disabled.
-`-SkipBuild` requires a previous host Release build. Release binaries are copied to
-the editor's Debug lookup directory. `-UiSurfaceChecks` uses real rendering for page
-screenshots; it is not a managed or GPU-free smoke.
-
-For a visual UI check, run the editor host from the repository root. For example,
-set `$godot` to the Godot .NET console executable and `$pck` to the matching
-game resource pack, then exercise the map editor with mouse input:
+Use a compatible Godot **.NET editor** and matching game resource pack.
+Set `$godot` to the editor console executable and `$pck` to SlayTheSpire2.pck.
+Checks that patch the game's methods with Harmony need a compatible .NET 9
+loader. The editor's own runtime configuration can select a newer CLR even
+when the project targets net9.0.
 
 ```powershell
-$out = Join-Path ([IO.Path]::GetTempPath()) ("rt2-ui-" + [guid]::NewGuid().ToString("N"))
-./tools/ProductionSearchHost/Run.ps1 -Godot $godot -GamePck $pck -MapEditorUi -Output $out
+$out = Join-Path ([IO.Path]::GetTempPath()) ("rt2-" + [guid]::NewGuid().ToString("N"))
+./tools/AuthoredEventChecks/Run.ps1 -Check player-choices -GodotExe $godot -GamePck $pck -Output $out
 ```
 
-UI runs set `APPDATA`, `LOCALAPPDATA`, `TEMP` and `TMP` under `-Output` and
-pass `--force-steam=off` before the editor starts. Screenshots and logs are in
-that output directory. Reuse it when testing a reopen with the same profile.
-For tests requiring the packaged 0.114 game itself, the game reads
-`--force-steam=off` before selecting its save store. Changing AppData alone
-leaves Steam Remote Storage available. The [in-game map measurement launcher](tools/ProductionSearchHost/RunInGameMapMeasurement.ps1)
-shows the offline startup arguments for that specific test.
+[NativeChecks.cs](tests/functional/Rt2FunctionalChecks/NativeChecks.cs) lists
+the exact names. Supply them with or without the leading dashes. Each call
+starts a fresh headless editor and writes its logs under the output directory.
+The script copies the selected Release build to the editor's Debug lookup path.
+Use `-SkipBuild` only with a prepared host for the same source. Check the
+actual assembly identity, process exit and result marker. The host exercises
+the game assemblies and selected interactions. Verify visual layout, pointer
+behavior and multiplayer sessions separately when those change.
 
-`--workbench-contract`, `--object-picker-context`, and `--authored-morphic` require
-`tools/AuthoredEventChecks` to initialize Godot before calling the managed test
-entry. Merely setting `RT2_AUTHORED_GODOT_RUNNER=1` does not supply that initialization.
-After a compatible editor and the reference localization files are available:
-
-```powershell
-$env:RT2_NATIVE_CHECK = '--workbench-contract'
-$env:RT2_NATIVE_GAME_PCK = '<absolute path to matching SlayTheSpire2.pck>'
-./tools/AuthoredEventChecks/Run.ps1 `
-  -GodotExe '<absolute path to Godot .NET console executable>' `
-  -LocalizationSource '<directory containing eng/ and completion.json>'
-```
-
-This native command builds Release without deployment and prepares the editor's
-Debug lookup directory from that output. It is not part of the small managed smoke.
-Supply either `-GamePck` for matching game resources or `-LocalizationSource` for
-extracted strings; a supplied missing PCK does not fall back to local strings.
-The editor loader's own runtime configuration can select a newer CLR than the
-project target. Use a compatible .NET 9 loader for checks that patch the current
-game's Harmony methods; targeting `net9.0` alone does not constrain that loader.
-
-The installed game executable supports ordinary in-game acceptance, but has not
-been validated as a substitute for these editor hosts. Upstream [Godot 4.5.1 assembly
-path resolution](https://github.com/godotengine/godot/blob/4.5.1-stable/modules/mono/godotsharp_dirs.cpp)
-uses different editor and exported-game assembly layouts. Finding the game's DLLs,
-PCK, or the NuGet SDK therefore does not establish that standalone native checks can
-run. Do not infer native-host success from a managed build. Owner Beta111 in-game
-validation remains separate.
+For CPU and GPU searches use [Production search replay](tools/ProductionSearchHost/README.md).
+Even a CPU-only replay uses the .NET editor. A short `-CheckExact` replay
+checks all seeds for false rejections. A performance comparison needs identical
+inputs, real device evidence and full delivery timings. The separate
+[in-game map measurement launcher](tools/ProductionSearchHost/RunInGameMapMeasurement.ps1)
+starts the actual game. AppData redirection alone leaves Steam Remote Storage
+available for a packaged game, so respect its offline startup procedure.
 
 ## Packaging
 

@@ -4,6 +4,18 @@
   "Blocks": [
     {
       "Type": "Heading",
+      "ReleaseVersion": "1.6.2",
+      "Text": "RT2 1.6.2 · Search Performance and Multiplayer Map Fix"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Improved seed search performance.",
+        "Fixed the “Route information could not be read” error when opening the map in multiplayer."
+      ]
+    },
+    {
+      "Type": "Heading",
       "ReleaseVersion": "1.6.1",
       "Text": "RT2 1.6.1 · Multiplayer Previews and Custom Runs"
     },

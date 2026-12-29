@@ -38,14 +38,14 @@ internal sealed class CombatRewardObservedOpening
         opening.ReplayBonesOffer && opening.OrderedRelicIds.Length < 2 ||
         opening.OrderedRelicIds.Any(IsCapsule);
 
-    internal CombatRewardObservedOpening(SearchModel request, NeowAuthoredUpgradeContinuation? upgrades)
+    internal CombatRewardObservedOpening(SearchModel request, NeowAuthoredUpgradeContinuation? upgrades, bool forOfferedMenu = false)
     {
         var opening = Beta110CombatRewardOpeningConsumptionProjector.Project(request.CompiledSearch);
-        DynamicBones = opening.ReplayBonesOffer && opening.OrderedRelicIds.Length < 2;
+        DynamicBones = forOfferedMenu || opening.ReplayBonesOffer && opening.OrderedRelicIds.Length < 2;
         BonesIds = (request.Authority.EffectAuthority?.BonesEligibleRelics ?? [])
             .Where(k => k != BaseGameModelKeys.Relics.NeowsBones)
             .Select(k => Beta110FastRelicCatalog.TryGetId(k, out byte id) ? id : (byte)255).ToArray();
-        bool capsules = opening.OrderedRelicIds.Any(IsCapsule) || DynamicBones && BonesIds.Any(IsCapsule);
+        bool capsules = forOfferedMenu || opening.OrderedRelicIds.Any(IsCapsule) || DynamicBones && BonesIds.Any(IsCapsule);
         var guaranteed = ExplicitOpeningRelicFacts.EnumerateGuaranteed(request.CompiledSearch.NormalizedQuery).ToHashSet();
         var identities = new Dictionary<ModelKey, int>(ModelKeyComparer.Instance);
         var caps = new List<Beta110FastRewardRelicCapability>();
@@ -187,18 +187,33 @@ internal sealed class CombatRewardObservedOpening
         return values;
     }
 
+    // Only for a direct, fully audited pickup. Its non-combat stream cannot
+    // affect a later opening pickup, as the route has ended.
+    internal Beta110OpeningRewardState DirectRewardState(Beta110FastRng rewards, byte id, int draws)
+    {
+        RelicOpeningPrefixPlan.AdvanceObservedRewards(draws, ref rewards);
+        var held = _top[id];
+        return new Beta110OpeningRewardState {
+            Rewards = rewards, PotionOdds = PotionDropRules.InitialChance, CardRarityOffset = CardRarityRules.InitialOffset,
+            InfluenceFlags = held.InfluenceFlags, AdditionalCardRewardCount = held.AdditionalCardRewardCount,
+            FixedGoldAmount = held.FixedGoldAmount, RewardsContinuationAuthorityExact = held.ContinuationSupported,
+            RewardInfluenceAuthorityExact = held.InfluenceSupported };
+    }
+
     internal Beta110OpeningRewardState Replay(ulong root, int route, CombatRewardReplay owner,
-        int playerSlot, int ascension, bool defect, int? precedingNicheDraws, out UpFrontRngCheckpoint? nicheState)
+        int playerSlot, int ascension, bool defect, int? precedingNicheDraws, out UpFrontRngCheckpoint? nicheState, byte offered = 255)
     {
         var rewards = new Beta110FastRng(unchecked(root + (ulong)playerSlot + XxHash64.Hash("rewards"u8, 0)));
         var niche = new Beta110FastRng(unchecked(root + XxHash64.Hash("niche"u8, 0)));
         var nonCombat = owner.UsesChildShuffle ? new Beta110FastRng(unchecked(root + (ulong)playerSlot + NeowFamilyReplay.NonCombatHash)) : default;
         bool nicheKnown = precedingNicheDraws.HasValue;
         for (int i = 0; i < precedingNicheDraws.GetValueOrDefault(); i++) _ = niche.NextDouble();
-        byte first = owner.Plan.OpeningConsumption.OrderedRelicIds.FirstOrDefault((byte)255);
-        byte second = owner.Plan.OpeningConsumption.OrderedRelicIds.Skip(1).FirstOrDefault((byte)255);
-        int count = owner.Plan.OpeningConsumption.OrderedRelicIds.Length;
-        if (owner.Plan.OpeningConsumption.ReplayBonesOffer)
+        bool fullMenu = offered != 255;
+        bool replayBones = fullMenu ? offered == Beta110FastRelicCatalog.NeowsBones : owner.Plan.OpeningConsumption.ReplayBonesOffer;
+        byte first = fullMenu ? offered : owner.Plan.OpeningConsumption.OrderedRelicIds.FirstOrDefault((byte)255);
+        byte second = fullMenu ? (byte)255 : owner.Plan.OpeningConsumption.OrderedRelicIds.Skip(1).FirstOrDefault((byte)255);
+        int count = fullMenu ? 1 : owner.Plan.OpeningConsumption.OrderedRelicIds.Length;
+        if (replayBones)
         {
             if (DynamicBones)
             {
@@ -252,7 +267,7 @@ internal sealed class CombatRewardObservedOpening
             }
             else
             {
-                bool unlisted = DynamicBones && !owner.Plan.OpeningConsumption.OrderedRelicIds.Contains(relic);
+                bool unlisted = fullMenu || DynamicBones && !owner.Plan.OpeningConsumption.OrderedRelicIds.Contains(relic);
                 if (unlisted && !HasPoolFor(relic, owner.Catalog, playerSlot >= 0 && owner.IsMultiplayer))
                 { state.RewardsContinuationAuthorityExact = false; break; }
                 if (relic == Beta110FastRelicCatalog.Kaleidoscope && !owner.UsesChildShuffle && !nicheKnown && !owner.KaleidoscopeCountOnly)
@@ -270,7 +285,7 @@ internal sealed class CombatRewardObservedOpening
             }
             previous = relic;
         }
-        if (owner.Plan.OpeningConsumption.ReplayBonesOffer && !owner.UsesChildShuffle && nicheKnown) _ = niche.NextDouble();
+        if (replayBones && !owner.UsesChildShuffle && nicheKnown) _ = niche.NextDouble();
         state.Rewards = rewards; nicheState = nicheKnown ? niche.CaptureCheckpoint() : null;
         return state;
     }

@@ -1,5 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string]$GodotExe,
+    [string]$Check = $env:RT2_NATIVE_CHECK,
     [string]$LocalizationSource,
     [string]$GamePck,
     [string]$ReleaseBinaryDirectory,
@@ -15,6 +16,8 @@ if (-not (Test-Path -LiteralPath $GodotExe -PathType Leaf)) { throw 'Missing God
 if ($ReleaseBinaryDirectory -and -not $SkipBuild) { throw '-ReleaseBinaryDirectory requires -SkipBuild for an immutable comparison.' }
 $godotPath = (Resolve-Path -LiteralPath $GodotExe).Path
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
+if (!$Check) { throw 'Specify -Check, e.g. player-choices.' }
+$Check = '--' + $Check.TrimStart('-')
 $previousGamePck = $env:RT2_NATIVE_GAME_PCK
 $packSource = if ($GamePck) { $GamePck } else { $previousGamePck }
 $resolvedGamePck = if ($packSource) { (Resolve-Path -LiteralPath $packSource).Path } else { $null }
@@ -66,20 +69,33 @@ function Quote-Argument([string]$Value) {
 $arguments = @('--headless', '--path', (Quote-Argument $PSScriptRoot))
 # Workbench checks locate the repository from the child working directory.
 # Restore the caller's environment immediately after the child inherits it.
+$old = @{}
+foreach ($key in 'APPDATA','LOCALAPPDATA','RT2_NATIVE_CHECK','RT2_NATIVE_GAME_PCK') {
+    $old[$key] = [Environment]::GetEnvironmentVariable($key)
+}
 try {
+    $profile = Join-Path $outputPath ([Guid]::NewGuid().ToString('N'))
+    $env:APPDATA = [IO.Directory]::CreateDirectory((Join-Path $profile 'roaming')).FullName
+    $env:LOCALAPPDATA = [IO.Directory]::CreateDirectory((Join-Path $profile 'local')).FullName
+    $env:RT2_NATIVE_CHECK = $Check
     $env:RT2_NATIVE_GAME_PCK = $resolvedGamePck
     $process = Start-Process -FilePath $godotPath -ArgumentList $arguments -WorkingDirectory $repoRoot `
         -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $outputPath 'runtime.log') `
         -RedirectStandardError (Join-Path $outputPath 'stderr.log')
 } finally {
-    $env:RT2_NATIVE_GAME_PCK = $previousGamePck
+    foreach ($key in $old.Keys) { [Environment]::SetEnvironmentVariable($key, $old[$key]) }
 }
 try {
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
         throw "Authored native check timed out after $TimeoutSeconds seconds; run is invalid. Inspect $outputPath"
     }
     $hostExitCode = $process.ExitCode
-    Write-Output "Authored native check exited ($hostExitCode): $outputPath"
+    $log = Join-Path $outputPath 'runtime.log'
+    if ($hostExitCode -ne 0 -or !(Select-String -LiteralPath $log -SimpleMatch "Host=AuthoredEventChecks;check=$Check;" -Quiet) -or
+        !(Select-String -LiteralPath $log -Pattern '^Host=AuthoredEventChecks;exitCode=0$' -Quiet)) {
+        throw "$Check failed ($hostExitCode). Inspect $outputPath"
+    }
+    Write-Output "$Check passed. Logs: $outputPath"
 } finally {
     if (-not $process.HasExited) { Stop-Process -Id $process.Id }
     $process.Dispose()

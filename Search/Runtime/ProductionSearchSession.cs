@@ -136,7 +136,15 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
                 if (SmallCandidateExactPolicy.SkippedEntireBody(body.Coverage, skipped) && !_skippedCpuTail.Contains(body))
                     _skippedCpuTail.Add(body);
         }
-        _smallCandidateExactPolicy = executionPlan.AllowSmallCandidateExact && !plan.RunOptions.SkipExactValidation
+        // Small CPU windows routinely have <= 8 survivors before a selective
+        // transformation. Finish that numeric stage instead of replaying the
+        // whole run for each survivor. Leave GPU, party and mirrored tails alone.
+        bool finishCpuTransform = _model.Authority.PlayersCount == 1 && plan.WorkerCount <= 4 &&
+            executionPlan.OrderedFamilies.All(body => !body.UsesGpu) &&
+            executionPlan.ExecutionOrderUnits.Count > 1 &&
+            executionPlan.ExecutionOrderUnits[^1] is { FamilyId: TransformationAggregateFamily.Id } last &&
+            !SmallCandidateExactPolicy.CanMatchRoot(last);
+        _smallCandidateExactPolicy = !finishCpuTransform && executionPlan.AllowSmallCandidateExact && !plan.RunOptions.SkipExactValidation
             ? new SmallCandidateExactPolicy(cpuTailBodies.Length > 0 ? CaptureSkippedTail : null, cpuTailBodies) : null;
         _initialGpuCreationFallbackAllowed = allowInitialGpuCreationFallback && !failOnPhysicalRecovery &&
             !plan.RunOptions.SkipExactValidation && executionPlan.RankingAuthority != FamilyPlannerRankingAuthority.UnpricedPhysicalTrial &&

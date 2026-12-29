@@ -54,6 +54,8 @@ function Test-PublicMember([string]$Relative) {
     if ($Relative.StartsWith('docs/')) { return $Relative -in $publicDocInputs }
     if ($Relative -notmatch '/' -and $Relative.EndsWith('.md')) { return $Relative -in $publicRootDocs }
     if ($Relative -in $privateWorkflow -or $Relative -in $internalDocChecks) { return $false }
+    # Standalone research projects are kept only in the private development tree.
+    if ($Relative -match '^tools/(CrystalSphereOddsPrototype|TreasureDecisionBench|TreasureOddsBench)/') { return $false }
     if ($Relative.StartsWith('tools/AuthoredEventChecks/localization/')) { return $false }
     if ($Relative.StartsWith('tools/ProductionSearchHost/Corpus/')) { return $false }
     return $true

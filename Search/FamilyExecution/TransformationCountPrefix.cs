@@ -16,8 +16,13 @@ internal sealed record TransformationCountPrefix(int Draws, int Minimum, uint[] 
     internal bool UsesMask => Words.Length == 2 + Buckets / 32;
     internal int IntervalCount => UsesMask ? 0 : (Words.Length - 2) / 2;
 
-    internal string Shader(int offset, string buffer)
+    internal string Shader(int offset, string buffer, bool wholeFollows = false)
     {
+        // Extending the prefix is safe only when this invocation owns the
+        // complete block. Shared upstream gates keep the original boundary.
+        if (wholeFollows && CountPrefixShader.Select(this, Math.Max(Draws, BlockLimit)) is { } choice)
+            return CountPrefixShader.Program(this, offset, buffer, choice);
+
         string defines = FormattableString.Invariant($"#define PREFIX_META {offset}u\n#define PREFIX_DRAWS {Draws}u\n#define PREFIX_MINIMUM {Minimum}u\n");
         defines += FormattableString.Invariant($"#define PREFIX_SKIP {Skip}u\n") + (UsesMask ? "#define PREFIX_MASK\n" : "");
         string helper = defines + FamilyGpuComputeUtility.LoadEmbeddedShader("TransformationCountPrefix.glsl");

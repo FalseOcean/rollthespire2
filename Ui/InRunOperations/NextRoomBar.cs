@@ -14,15 +14,18 @@ using RolltheSpire2.Ui.Theme;
 
 namespace RolltheSpire2.Ui.InRunOperations;
 
-internal enum NextRoomSlot { Monster, Elite, Unknown, Chest, Shop }
+internal enum NextRoomSlot { Monster, Elite, Unknown, Chest, Shop, Ancient, Boss }
 
 internal sealed partial class NextRoomBar : Control
 {
     private const string NodeName = "Rt2NextRooms";
-    private const float FullWidth = 320;
+    private Control _nativeBoss = null!;
+    private bool _bossEnabled;
+    private static readonly string[] Settings = Enum.GetNames<NextRoomSlot>()
+        .Select(name => "extra:next-" + name.ToLowerInvariant()).ToArray();
     private static readonly string[] Assets = ["monster", "elite", "unknown", "chest", "shop"];
-    private readonly Texture2D[] _icons = new Texture2D[5];
-    private readonly Control[] _hits = new Control[5];
+    private readonly Texture2D[] _icons = new Texture2D[Settings.Length];
+    private readonly Control[] _hits = new Control[Settings.Length];
     private Control _left = null!, _right = null!;
     private Control? _overlappingSave;
     private EncounterPortraitProvider _portraits = null!;
@@ -51,6 +54,7 @@ internal sealed partial class NextRoomBar : Control
         {
             Name = NodeName, MouseFilter = MouseFilterEnum.Ignore, Visible = false,
             TextureFilter = TextureFilterEnum.LinearWithMipmaps,
+            _nativeBoss = bar.GetNode<Control>("%BossIcon"),
             _left = bar.GetNodeOrNull<Control>("LeftAlignedStuff") ?? bar.GetNode<Control>("%BossIcon").GetParent<Control>(),
             _right = bar.GetNodeOrNull<Control>("RightAlignedStuff") ?? bar.GetNode<Control>("%Map").GetParent<Control>(),
             _forecast = new(run, player, version),
@@ -63,16 +67,33 @@ internal sealed partial class NextRoomBar : Control
     {
         _portraits = new EncounterPortraitProvider { SingleMonster = true };
         AddChild(_portraits);
+        _nativeBoss.MouseEntered += EnterBoss;
+        _nativeBoss.MouseExited += ExitBoss;
         foreach (var slot in Enum.GetValues<NextRoomSlot>())
         {
             int i = (int)slot;
-            var atlas = GD.Load<AtlasTexture>($"res://images/atlases/ui_atlas.sprites/map/icons/map_{Assets[i]}.tres");
-            _icons[i] = new AtlasTexture { Atlas = atlas.Atlas, Region = atlas.Region, FilterClip = true };
+            if (i < Assets.Length)
+            {
+                var atlas = GD.Load<AtlasTexture>($"res://images/atlases/ui_atlas.sprites/map/icons/map_{Assets[i]}.tres");
+                _icons[i] = new AtlasTexture { Atlas = atlas.Atlas, Region = atlas.Region, FilterClip = true };
+            }
             var hit = _hits[i] = new Control { Name = slot.ToString(), MouseFilter = MouseFilterEnum.Pass };
             hit.MouseEntered += () => { _hovered = slot; UpdateTip(); };
             hit.MouseExited += () => { if (_hovered == slot) Leave(); };
             AddChild(hit);
         }
+    }
+
+    private void EnterBoss()
+    {
+        if (!Visible || !_bossEnabled) return;
+        _hovered = NextRoomSlot.Boss;
+        UpdateTip();
+    }
+
+    private void ExitBoss()
+    {
+        if (_hovered == NextRoomSlot.Boss) Leave();
     }
 
     public override void _Process(double delta)
@@ -109,7 +130,7 @@ internal sealed partial class NextRoomBar : Control
                 if (_hovered != null) UpdateTip();
                 QueueRedraw();
             }
-            else if (_eliteDrops == null && _forecast.Elite != null && !_forecast.Combat.Waiting)
+            else if (_hits[1].Visible && _eliteDrops == null && _forecast.Elite != null && !_forecast.Combat.Waiting)
             {
                 // Let rapidly changing combat facts settle before capturing a
                 // new table. Only the first warm-up also opens the other jobs.
@@ -117,7 +138,7 @@ internal sealed partial class NextRoomBar : Control
                 {
                     var tables = _forecast.Details();
                     _eliteDrops = tables.Elite;
-                    if (!_warmed && !_forecast.IsBlitz) { _warmed = true; _warmTables = tables; }
+                    if (!_warmed && !_forecast.IsBlitz && _hits[0].Visible && _hits[4].Visible) { _warmed = true; _warmTables = tables; }
                 }
                 catch (Exception ex) { _eliteDrops = Task.CompletedTask; Report(ex); }
             }
@@ -146,6 +167,11 @@ internal sealed partial class NextRoomBar : Control
 
     public override void _ExitTree()
     {
+        if (IsInstanceValid(_nativeBoss))
+        {
+            _nativeBoss.MouseEntered -= EnterBoss;
+            _nativeBoss.MouseExited -= ExitBoss;
+        }
         _glyphs?.Dispose();
         _glyphs = null;
         _warmTables = null;
@@ -155,8 +181,9 @@ internal sealed partial class NextRoomBar : Control
     {
         bool changed = _forecast.Refresh(Report);
         if (changed) { _eliteDrops = null; _eliteDrawn = false; }
-        if (_portraitKey == _forecast.Elite) return changed;
-        _portraitKey = _forecast.Elite;
+        var elite = _hits[(int)NextRoomSlot.Elite].Visible ? _forecast.Elite : null;
+        if (_portraitKey == elite) return changed;
+        _portraitKey = elite;
         _portraitReady = false;
         _portrait = _portraitKey is { } encounter ? _portraits.Get(encounter) : null;
         return true;
@@ -191,7 +218,34 @@ internal sealed partial class NextRoomBar : Control
         }
         left += 8;
         right -= 12;
-        const float minimumWidth = 145;
+        int count = 0;
+        bool changed = false;
+        for (int i = 0; i < _hits.Length; i++)
+        {
+            bool enabled = InRunFeaturePreferences.GetOperationMode(Settings[i]) != OperationPredictionMode.Off;
+            if (i == (int)NextRoomSlot.Ancient)
+            {
+                enabled &= !_forecast.IsBlitz && _forecast.NextAct <= _forecast.LastAct;
+                if (enabled)
+                {
+                    try { _icons[i] = _forecast.Ancient(_forecast.NextAct).RunHistoryIcon; }
+                    catch (Exception ex) { Report(ex); enabled = false; }
+                }
+            }
+            if (i == (int)NextRoomSlot.Boss)
+            {
+                _bossEnabled = enabled && _forecast.HasBoss;
+                if (_bossEnabled) _icons[i] = _nativeBoss.GetNode<TextureRect>("Icon").Texture ?? _icons[0];
+                enabled = _bossEnabled && !_nativeBoss.Visible;
+            }
+            if (_hits[i].Visible != enabled) { changed = true; _hits[i].Visible = enabled; }
+            if (enabled) count++;
+        }
+        if (_hovered is { } active && (active == NextRoomSlot.Boss ? !_bossEnabled : !_hits[(int)active].Visible))
+            Leave();
+        if (count == 0 && !_bossEnabled) return false;
+        // Keep the original five-slot fit with an extended potion belt.
+        float minimumWidth = Math.Min(145, 29 * count);
         _overlappingSave = null;
         if (save != null)
         {
@@ -199,17 +253,26 @@ internal sealed partial class NextRoomBar : Control
             if (start - left >= minimumWidth) right = Math.Min(right, start);
             else if (start < right) _overlappingSave = save;
         }
-        float width = Math.Min(FullWidth, right - left);
-        if (width < minimumWidth) return false;
+        float width = Math.Min(64 * count, right - left);
+        if (width < minimumWidth)
+        {
+            if (!_bossEnabled || !_nativeBoss.Visible) return false;
+            if (_hovered != null && _hovered != NextRoomSlot.Boss) Leave();
+            foreach (var hit in _hits) hit.Hide();
+            count = 0;
+            width = 0;
+        }
         Position = new(Mathf.Round(right - width - Math.Min(22, (right - left - width) / 2)), 0);
         FadeOwnIcons();
-        if (Size.X != width)
+        if (changed || Size.X != width)
         {
             Size = new(width, 76);
-            _step = width / _hits.Length;
+            _step = width / Math.Max(1, count);
+            int index = 0;
             for (int i = 0; i < _hits.Length; i++)
             {
-                _hits[i].Position = new(i * _step, 7);
+                if (!_hits[i].Visible) continue;
+                _hits[i].Position = new(index++ * _step, 7);
                 _hits[i].Size = new(_step, 62);
             }
             QueueRedraw();
@@ -275,18 +338,26 @@ internal sealed partial class NextRoomBar : Control
             (rect.End.Y - 94) / Math.Max(1, _tip.Size.Y)));
         _tip.Scale = Vector2.One * scale;
         float w = _tip.Size.X * scale;
-        float x = ((int)_hovered + .5f) * _step - w / 2;
+        float x = _hits[(int)_hovered].Position.X + .5f * _step - w / 2;
+        if (_hovered == NextRoomSlot.Boss && _nativeBoss.Visible)
+        {
+            // The native description opens below the icon and extends right.
+            float anchor = (GetGlobalTransform().AffineInverse() * _nativeBoss.GetGlobalRect()).Position.X;
+            x = anchor + 390;
+            if (x + w > rect.End.X - 8 && anchor - w >= rect.Position.X + 24) x = anchor - w - 16;
+        }
         _tip.Position = new(Mathf.Round(Mathf.Clamp(x, rect.Position.X + 8, rect.End.X - w - 8)), 83);
     }
 
     public override void _Draw()
     {
         if (_step <= 0) return;
-        float scale = Size.X / FullWidth;
+        float scale = _step / 64;
         const float y = 38;
         for (int i = 0; i < _icons.Length; i++)
         {
-            float x = (i + .5f) * _step;
+            if (!_hits[i].Visible) continue;
+            float x = _hits[i].Position.X + .5f * _step;
             bool hot = _hovered == (NextRoomSlot)i;
             float shade = hot ? 1.56f : 1.23f;
             float badgeScale = Math.Min(Math.Max(scale, .7f), _step / 59);

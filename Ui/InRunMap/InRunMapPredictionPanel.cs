@@ -36,7 +36,8 @@ internal sealed partial class InRunMapPredictionPanel : Control
     private PredictorMapTravelAllowance _actualTravel;
     private bool _featureEnabled;
     private int _featureRevision;
-    private Player? _potionOwner;
+    private Player? _localPlayer;
+    private Player[] _observedParty = [];
     internal bool PredictionEnabled => _featureEnabled;
     internal PredictorMapRouteDraft? DisplayedDraft => _drafts.GetValueOrDefault(_actIndex);
     private sealed record PointVisual(Control Node, Vector2 Scale);
@@ -63,7 +64,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
     {
         RefreshLocalization();
         if (ReferenceEquals(_run, run)) return;
-        ObservePotionInventory(null);
+        ObserveInventory(null);
         CancelStroke(); _visuals.Clear();
         _drafts.Clear(); ResetInformation();
         _run = run; _actIndex = run.CurrentActIndex;
@@ -99,7 +100,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
             if (enabled) { RefreshLocalization(); OnMapChanged(); return; }
             // Keep local mode, route drafts, chosen outcomes and session history.
             // Only the active gesture and rendered observations are transient.
-            ObservePotionInventory(null);
+            ObserveInventory(null);
             CancelStroke(); _ink.Hide();
             CloseInformation(); ClearAnnotations();
         }
@@ -115,6 +116,8 @@ internal sealed partial class InRunMapPredictionPanel : Control
         if (!_screen.IsOpen || !IsVisibleInTree()) return;
         if (!ActiveScreenContext.Instance.IsCurrent(_screen))
         { CancelStroke(); CloseInformation(); return; }
+        if (_run.Players.Count > 1 && !ReferenceEquals(_localPlayer, LocalContext.GetMe(_run.Players)))
+            OnMapChanged();
         RecognizeNativeStroke();
         if (PredictionEnabled || _nativeDrawing != null) RefreshVisuals();
         UpdateInformationPositions();
@@ -174,7 +177,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
         try
         {
             _message = null;
-            ObservePotionInventory(LocalContext.GetMe(_run));
+            ObserveInventory(_run.Players.Count > 1 ? LocalContext.GetMe(_run.Players) : LocalContext.GetMe(_run));
             CancelStroke();
             if (_run.Map is MegaCrit.Sts2.Core.Map.NullActMap) return;
             int actual = _run.CurrentActIndex;
@@ -202,18 +205,33 @@ internal sealed partial class InRunMapPredictionPanel : Control
         CancelStroke(); _ink.Hide(); CloseInformation();
     }
 
-    private void ObservePotionInventory(Player? player)
+    private void ObserveInventory(Player? player)
     {
-        if (ReferenceEquals(player, _potionOwner)) return;
-        if (_potionOwner is { } previous)
+        if (ReferenceEquals(player, _localPlayer)) return;
+        if (_localPlayer is { } previous)
         {
             previous.PotionProcured -= PotionChanged;
             previous.PotionDiscarded -= PotionChanged;
             previous.UsedPotionRemoved -= PotionChanged;
             previous.MaxPotionCountChanged -= PotionCapacityChanged;
         }
-        _potionOwner = player;
+        foreach (var seat in _observedParty)
+        {
+            seat.RelicObtained -= RelicChanged;
+            seat.RelicRemoved -= RelicChanged;
+            seat.Deck.ContentsChanged -= RefreshInventory;
+        }
+        _localPlayer = player;
+        _observedParty = player != null && _run.Players.Count > 1 ? _run.Players.ToArray() : [];
         if (player == null) return;
+        // Another seat can still take a reward (e.g. Juzu Bracelet) while
+        // the local player is already drawing on the open map.
+        foreach (var seat in _observedParty)
+        {
+            seat.RelicObtained += RelicChanged;
+            seat.RelicRemoved += RelicChanged;
+            seat.Deck.ContentsChanged += RefreshInventory;
+        }
         player.PotionProcured += PotionChanged;
         player.PotionDiscarded += PotionChanged;
         player.UsedPotionRemoved += PotionChanged;
@@ -222,9 +240,10 @@ internal sealed partial class InRunMapPredictionPanel : Control
 
     // The top bar can change bottles while the same map and room stay open.
     // Defer the normal refresh so it reads the updated native belt in order.
-    private void PotionChanged(PotionModel _) => RefreshPotionInventory();
-    private void PotionCapacityChanged(int _) => RefreshPotionInventory();
-    private void RefreshPotionInventory()
+    private void RelicChanged(RelicModel _) => RefreshInventory();
+    private void PotionChanged(PotionModel _) => RefreshInventory();
+    private void PotionCapacityChanged(int _) => RefreshInventory();
+    private void RefreshInventory()
     {
         if (_screen.IsOpen) QueueInformationRefresh();
     }
@@ -335,6 +354,8 @@ internal sealed partial class InRunMapPredictionPanel : Control
         var draft = DisplayedDraft;
         _forecastStatus.Text = _predictionFault != null ? _text.Get(_predictionFault) :
             _message != null ? _text.Get(_message) :
+            _prediction.WaitingForSeat ? _text.Get("predictor.map.waiting_seat") :
+            _prediction.WaitingForBoundary && _run.Players.Count > 1 ? _text.Get("predictor.map.party_waiting") :
             _prediction.RoomChoiceInterrupted ? _text.Get("predictor.map.room_choice_interrupted") :
             _prediction.WaitingForBoundary && _prediction.Snapshot == null ? _text.Get(_prediction.WaitingForRoomChoice
                 ? "predictor.map.waiting_room_choice" : "predictor.map.waiting_boundary") : RouteIssue(draft);
@@ -345,7 +366,9 @@ internal sealed partial class InRunMapPredictionPanel : Control
     }
     private string RouteIssue(PredictorMapRouteDraft? draft)
     {
-        if (draft == null || draft.ReadyPrefix.Length == draft.Selected.Length) return "";
+        if (draft == null || draft.Selected.IsEmpty) return "";
+        if (draft.ReadyPrefix.Length == draft.Selected.Length)
+            return _prediction.Snapshot?.Context.Live?.Party != null ? _text.Get("predictor.map.party_local") : "";
         var cause = _prediction.Forecast?.TerminalBoundary?.PendingCauses
             .FirstOrDefault(c => c.Code is "WingedBootsTravelUnavailable" or "WingedBootsTravelPending");
         if (cause != null) return InRunMapPrerequisiteProjection.Action(cause, _text);
@@ -395,7 +418,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
     }
     public override void _ExitTree()
     {
-        ObservePotionInventory(null);
+        ObserveInventory(null);
         ConsoleActions.RunInputsChanged -= OnConsoleInputsChanged;
         InRunFeaturePreferences.MapChanged -= ApplyFeaturePreference;
         RunManager.Instance.RoomEntered -= RememberEnteredRoute;

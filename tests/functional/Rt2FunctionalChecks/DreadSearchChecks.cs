@@ -599,3 +599,22 @@ internal static class DreadSearchChecks
         return 0;
     }
 }
+
+internal partial class PartySearchLobbyScreen : NCharacterSelectScreen
+{
+    public override void _Ready() { }
+    public override void _Process(double delta) { }
+    public override void _Input(InputEvent input) { }
+}
+
+public class PartySearchNetProxy : DispatchProxy
+{
+    internal bool Connected = true;
+    internal NetGameType Type = NetGameType.Host;
+    internal ulong LocalId = 100;
+    protected override object? Invoke(MethodInfo? method, object?[]? args) => method!.Name switch
+    {
+        "get_Type" => Type, "get_IsConnected" => Connected, "get_NetId" => LocalId,
+        _ => method.ReturnType == typeof(void) || !method.ReturnType.IsValueType ? null : Activator.CreateInstance(method.ReturnType)
+    };
+}

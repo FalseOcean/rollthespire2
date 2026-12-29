@@ -91,7 +91,7 @@ internal static class NextRoomTip
         padding.AddChild(column);
         bool elite = slot == NextRoomSlot.Elite;
         if (slot is NextRoomSlot.Monster or NextRoomSlot.Elite && forecast.Combat.Room is { } current &&
-            elite == (current.RoomType == MegaCrit.Sts2.Core.Rooms.RoomType.Elite))
+            current.RoomType == (elite ? MegaCrit.Sts2.Core.Rooms.RoomType.Elite : MegaCrit.Sts2.Core.Rooms.RoomType.Monster))
         {
             var now = Row(column);
             Icon(now, icons[(int)slot], 30, 26);
@@ -101,7 +101,7 @@ internal static class NextRoomTip
             column.AddChild(new ColorRect { Color = new("395677"), CustomMinimumSize = new(0, 1), MouseFilter = Ignore });
         }
         var title = Row(column);
-        Icon(title, icons[(int)slot], 30, 26);
+        if (slot != NextRoomSlot.Ancient) Icon(title, icons[(int)slot], 30, 26);
         string heading = T(slot == NextRoomSlot.Monster ? "normal" : slot.ToString().ToLowerInvariant());
         if (slot is NextRoomSlot.Monster or NextRoomSlot.Elite && (elite ? forecast.Elite : forecast.Monster) is { } enemy)
             heading += " · " + EncounterName(enemy);
@@ -126,13 +126,52 @@ internal static class NextRoomTip
         {
             switch (slot)
             {
+                case NextRoomSlot.Ancient:
+                    for (int act = forecast.NextAct; act <= forecast.LastAct; act++)
+                    {
+                        var line = Row(column);
+                        Label(line, string.Format(T("act"), act), 18, Muted);
+                        try
+                        {
+                            var ancient = forecast.Ancient(act);
+                            Icon(line, ancient.RunHistoryIcon, 39, 39);
+                            Label(line, ancient.Title.GetFormattedText(), 20, Gold);
+                            var gifts = forecast.Gifts(act).ToArray();
+                            if (gifts.Length == 0) Label(column, T("missing"), 17, Muted);
+                            else
+                            {
+                                var options = Row(column, 10);
+                                foreach (var gift in gifts) Item(options, gift);
+                            }
+                        }
+                        catch (Exception ex) { report(ex); Label(column, T("missing"), 17, Muted); }
+                    }
+                    Label(column, T("ancientNow"), 16, Muted);
+                    break;
+                case NextRoomSlot.Boss:
+                    if (forecast.Combat.Waiting) Label(column, T("settling"), 17, Muted);
+                    else if (forecast.Combat.Room?.RoomType == MegaCrit.Sts2.Core.Rooms.RoomType.Boss) Current();
+                    else
+                    {
+                        var preview = forecast.Details();
+                        if (!Ready(preview.Boss)) break;
+                        var rewards = preview.Boss.GetAwaiter().GetResult();
+                        if (rewards.IsEmpty) Label(column, T("missing"), 17, Muted);
+                        else Rewards(rewards);
+                        Label(column, T(preview.Current == null ? "bossNow" : "skip"), 16, Muted);
+                    }
+                    break;
                 case NextRoomSlot.Shop: Shop(); break;
                 case NextRoomSlot.Chest: Chest(); break;
                 case NextRoomSlot.Unknown: Unknown(); break;
                 default: Combat(); break;
             }
         }
-        catch (Exception ex) { report(ex); Label(column, T("missing"), 18, Muted); }
+        catch (Exception ex)
+        {
+            if (slot == NextRoomSlot.Boss) Partial(ex, false);
+            else { report(ex); Label(column, T("missing"), 18, Muted); }
+        }
         if (slot is NextRoomSlot.Monster or NextRoomSlot.Elite or NextRoomSlot.Shop && forecast.ExternalInventory)
             Label(column, T("externalInventory"), 16, Muted);
         return panel;
@@ -202,7 +241,7 @@ internal static class NextRoomTip
 
         void Chest()
         {
-            if (forecast.ChestVoting) { Label(column, T("chestVoting"), 17, Muted); return; }
+            if (forecast.ChestVoting) { Label(column, T("chestVoting"), 17, Muted); ChestQueues(); return; }
             if (forecast.Combat.Waiting) { Label(column, T("settling"), 17, Muted); return; }
             var row = Row(column);
             if (forecast.TreasurePaysGold)
@@ -226,11 +265,11 @@ internal static class NextRoomTip
             }
             if (!forecast.TreasureKnown) Label(row, T(forecast.TreasureComputing ? "loading" : "missing"), 17, Muted);
             else if (forecast.Treasure.Count == 0) Label(row, T("empty"));
-            if (forecast.PartyChest)
-            {
-                Label(column, T(forecast.Combat.Room == null ? "now" : "chestAfter"), 16, Muted);
-                return;
-            }
+            ChestQueues();
+        }
+
+        void ChestQueues()
+        {
             column.AddChild(new ColorRect { Color = new("395677"), CustomMinimumSize = new(0, 1), MouseFilter = Ignore });
             var grid = new GridContainer { Columns = 3, MouseFilter = Ignore };
             grid.AddThemeConstantOverride("h_separation", 20);
@@ -374,7 +413,7 @@ internal static class NextRoomTip
             report(error);
             try
             {
-                if (forecast.Potion(elite, current) is { } potion) Item(Row(column), potion);
+                if (forecast.Potion(elite, current, slot == NextRoomSlot.Boss) is { } potion) Item(Row(column), potion);
             }
             catch (Exception ex) { report(ex); }
             Label(column, T("partial"), 17, Muted);
@@ -404,6 +443,12 @@ internal static class NextRoomTip
                         for (int i = 0; i < reward.Cards.Length; i += 3)
                         {
                             var row = Row(column, 9);
+                            if (slot == NextRoomSlot.Boss)
+                            {
+                                foreach (var card in reward.Cards.Skip(i).Take(3))
+                                    row.AddChild(OperationNativeCardDisplay.Create(card, .62f));
+                                continue;
+                            }
                             Label(row, i > 0 ? "" : T(reward.PreserveCardInstance ? "recovered" :
                                 reward.Cards.Length == 3 ? "three" : "cards"), 18, Muted)
                                 .CustomMinimumSize = new(66, 0);

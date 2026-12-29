@@ -20,7 +20,7 @@ From the repository root, regenerate into a separate directory with the .NET 9 S
 ```powershell
 dotnet build tests/functional/Rt2FunctionalChecks -c Release -p:Rt2ModsDir= -m:1
 dotnet tests/functional/Rt2FunctionalChecks/bin/Release/net9.0/Rt2FunctionalChecks.dll --export-paired-maps .build-evidence/paired-maps
-dotnet tests/functional/Rt2FunctionalChecks/bin/Release/net9.0/Rt2FunctionalChecks.dll --map-route
+dotnet tests/functional/Rt2FunctionalChecks/bin/Release/net9.0/Rt2FunctionalChecks.dll --map-estimates
 ```
 
 [The exporter](../../../tests/functional/Rt2FunctionalChecks/PairedMapEvidenceChecks.cs) checks the complete multiset of triples after decoding each table. The stored format uses Brotli with quality 9 and window 22. Inside, BinaryWriter writes the schema and table name, uint64 begin and int32 count, then three dictionaries of 44-bit signatures. Frequency bands are in descending order. Within each band the signatures are sorted and delta encoded. A zero band length terminates each dictionary. The triples of dictionary indices are sorted as a unit, then written one column at a time. Deltas restart when an earlier column changes. Band sizes, signature deltas and rank deltas use 7-bit integers. A 32-byte SHA-256 digest covers all preceding uncompressed bytes. The sorted row position has no seed identity.
@@ -31,7 +31,7 @@ Extra rooms may appear between any two requested rooms. If every room drawn for 
 
 The workbench can compare the effect of relaxing one explicit bound by one step. Keep every other map requirement, including every projected drawing, on the same sample row. Count each seed once. The comparison excludes unrelated search criteria and leaves the query and witnesses untouched. Legacy solo histograms lack paired rows across Acts. Their supported cross-Act estimates still assume independence.
 
-Use `--map-route-sequence` and `--map-drawing-integration` to compare the projection against complete paths and authored requests. The native `--paired-map-workbench` check also exercises editing and viewing the resulting route.
+Use `--map-estimates` for unseen and contradictory conditions. The native `paired-map-workbench` case exercises editing and viewing the resulting route. Check complete paths separately for changes to the projection.
 
 ## Historical source files
 

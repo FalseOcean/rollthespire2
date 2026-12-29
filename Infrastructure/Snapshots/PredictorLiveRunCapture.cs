@@ -111,7 +111,6 @@ internal static partial class PredictorLiveRunCapture
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
         ArgumentNullException.ThrowIfNull(run);
-        if (run.Players.Count != 1) throw new NotSupportedException("PredictorLiveMultiplayerRoutePending");
         var player = LocalContext.GetMe(run) ?? throw new InvalidOperationException("PredictorLiveLocalPlayerMissing");
         if (!run.Players.Contains(player)) throw new InvalidOperationException("PredictorLivePlayerMismatch");
         if (run.CurrentActIndex < 0 || run.CurrentActIndex >= run.Acts.Count)
@@ -132,12 +131,15 @@ internal static partial class PredictorLiveRunCapture
             predictionGameMode: WorldGameMode.Singleplayer,
             predictionGameModeAuthority: PredictionGameModeAuthority.ExplicitRequest,
             explicitUnlockState: player.UnlockState, explicitDiscoveredActs: discovered);
-        var world = openingCompleted ? ReflectionNeowEffectSnapshotAdapter.CaptureWorld(
+        // Party routes start at actual departure, never at a simulated solo
+        // Ancient menu. The current act's queues are already on the run.
+        bool party = run.Players.Count > 1;
+        var world = !party && openingCompleted ? ReflectionNeowEffectSnapshotAdapter.CaptureWorld(
             profile, run.Rng.StringSeed, character, run.AscensionLevel, 1, 0, noRunModifiers: true, effects: null,
             predictionGameMode: WorldGameMode.Singleplayer,
             predictionGameModeAuthority: PredictionGameModeAuthority.ExplicitRequest,
             gameVersion: version, explicitUnlockState: player.UnlockState, explicitDiscoveredActs: discovered) : null;
-        var authority = world?.AncientOptionRelicCatalog is { Count: > 0 } ? null : OpeningAuthority();
+        var authority = party || world?.AncientOptionRelicCatalog is { Count: > 0 } ? null : OpeningAuthority();
         // Only immutable native canonical upgrade metadata may outlive a
         // capture. Every pool, authority and live value is read at this entry.
         var levels = new CatalogLevels(previous?.Context, timing);
@@ -149,6 +151,10 @@ internal static partial class PredictorLiveRunCapture
             unlocks.EncountersSeen.Select(Key).ToImmutableArray(), discovered, unlocks.NumberOfRuns)
         {
             Catalog = catalog,
+            NextRoom = party ? CaptureNextRoomParty(run) with
+            {
+                InitialEnemies = Compatibility.ModPrediction.Things.ThingsEncounters.Observe(catalog.Encounters, run.Players.Count)
+            } : null,
             AncientAuthority = (authority?.WorldAuthority ?? world)?.Beta109Generation,
             OpeningEligibleRelics = authority == null ? PredictorOperationCapture.ObserveBonesPool(run, player, pools)
                 : authority.EffectAuthority?.BonesEligibleRelics?.ToImmutableArray() ?? [],
@@ -222,8 +228,14 @@ internal static partial class PredictorLiveRunCapture
                 UnmodeledRelic = key.Category == "RELIC" ? key : null,
                 UnmodeledExternalHookSource = externalKeys.Contains(key) ? key : null
             });
-        context = context with { Live = new(act, canLeaveCurrentNode,
-            PredictorRouteCauseEvidence.Normalize(pending)) { PreviousVisits = previousVisits } };
+        context = context with
+        {
+            Live = new(act, canLeaveCurrentNode, PredictorRouteCauseEvidence.Normalize(pending))
+            {
+                PreviousVisits = previousVisits,
+                Party = party ? CaptureRouteParty(run, player) : null
+            }
+        };
         var detachedRewards = CardRewardSubscriptions(player).Select(reward => new PredictorReward(Id(reward),
             PredictorRewardKind.Card, PredictorRewardOrigin.Event, default,
             reward.Cards.Select(c => Card(c, catalog)).ToImmutableArray())
@@ -246,7 +258,7 @@ internal static partial class PredictorLiveRunCapture
             CardShopRemovalsUsed = player.ExtraFields.CardShopRemovalsUsed,
             WongoPoints = player.ExtraFields.WongoPoints, HoarderCardsToSkip = hoarderIds
         };
-        if (captureOpeningOptions && !state.OpeningCompleted && context.Modifiers.IsEmpty)
+        if (!party && captureOpeningOptions && !state.OpeningCompleted && context.Modifiers.IsEmpty)
         {
             // The native first-entry prefix precedes Neow option generation.
             // Reuse the seed predictor's pure source algorithm and copied
@@ -274,6 +286,18 @@ internal static partial class PredictorLiveRunCapture
         return snapshot;
     }
 
+    private static LiveRouteParty CaptureRouteParty(RunState run, Player player)
+    {
+        var others = run.Players.Where(p => p != player && p.IsActiveForHooks).ToArray();
+        var relics = others.SelectMany(p => p.Relics).Where(r => !r.IsMelted && !r.HasBeenRemovedFromState);
+        var cards = others.SelectMany(p => p.Deck.Cards);
+        return new(run.GetPlayerSlotIndex(player), run.UnlockState.NumberOfRuns, relics.Any(r => r is JuzuBracelet),
+            relics.Any(r => r is GoldenCompass c && c.GoldenPathAct == run.CurrentActIndex) ||
+                run.CurrentActIndex == 2 && cards.Any(c => c.Id.Entry == "LANTERN_KEY"),
+            run.MapPointHistory.Sum(h => h.Count(e => e.MapPointType == GameMapType.Unknown)),
+            cards.OfType<Dowsing>().Select(c => c.RoomsEntered).ToImmutableArray());
+    }
+
     internal static string Fingerprint(RunState run, bool canLeaveCurrentNode)
     {
         RuntimeSnapshotThreadGuard.RequireMainThread();
@@ -281,6 +305,8 @@ internal static partial class PredictorLiveRunCapture
         return Hash(new
         {
             run.Rng.StringSeed, run.CurrentActIndex, run.TotalFloor, run.CurrentMapCoord, canLeaveCurrentNode,
+            Party = run.Players.Count > 1 ? CaptureRouteParty(run, player) : null,
+            Seats = run.Players.Select(p => p.NetId).ToArray(),
             run.CurrentRoomCount, Room = run.CurrentRoom?.GetType().FullName, Model = run.CurrentRoom?.ModelId,
             Player = player.ToSerializable(), Rng = run.Rng.ToSerializable(), Odds = run.Odds.ToSerializable(),
             CardIds = player.Deck.Cards.Select(Id).ToArray(), RelicIds = player.Relics.Select(Id).ToArray(),

@@ -320,11 +320,11 @@ internal static class PredictorOperationSceneChecks
             rewardRng.NextFloat();
         }
         state = state.WithRng(PredictorStream.Rewards, rewardRng);
-        var niche = state.Streams.Single(s => s.Stream == PredictorStream.Niche);
-        var nativeNiche = Native(niche);
+        var upgradeStream = state.Streams.Single(s => s.Stream == PredictorStream.NonCombatGeneration);
+        var nativeUpgrade = Native(upgradeStream);
         var expected = state.Deck.Select(state.Card).Where(c => c.Type == EffectCardType.Attack && c.UpgradeLevel < c.MaxUpgradeLevel)
             .Select(c => new SortCard(c)).ToList();
-        SourceStableShuffle(expected, nativeNiche, baseline.Context);
+        SourceStableShuffle(expected, nativeUpgrade, baseline.Context);
         var reward = new PredictorReward(rewardId, PredictorRewardKind.Card, PredictorRewardOrigin.Combat,
             default, [shownCard], CardSelectionEntered: true)
         { CanReroll = false, RerollRecipe = new(PredictorRewardKind.Card) };
@@ -340,11 +340,11 @@ internal static class PredictorOperationSceneChecks
             "Imported sacrifice did not complete its exact source/obtain chain");
         var upgraded = run.Working.Deck.Where(id => run.Working.Card(id).UpgradeLevel != state.Card(id).UpgradeLevel).Order();
         Check(upgraded.SequenceEqual(expected.Take(2).Select(c => c.Card.Id).Order()), "Sacrifice Whetstone master targets differ from native shuffle");
-        var predictedNiche = run.Working.Streams.Single(s => s.Stream == PredictorStream.Niche);
-        var actual = nativeNiche.ToSerializable();
-        Check(predictedNiche.S0 == actual.state0 && predictedNiche.S1 == actual.state1 &&
-            predictedNiche.S2 == actual.state2 && predictedNiche.S3 == actual.state3 &&
-            predictedNiche.Calls == actual.counter, "Sacrifice Whetstone RNG continuation differs");
+        var predictedUpgrade = run.Working.Streams.Single(s => s.Stream == PredictorStream.NonCombatGeneration);
+        var actual = nativeUpgrade.ToSerializable();
+        Check(predictedUpgrade.S0 == actual.state0 && predictedUpgrade.S1 == actual.state1 &&
+            predictedUpgrade.S2 == actual.state2 && predictedUpgrade.S3 == actual.state3 &&
+            predictedUpgrade.Calls == actual.counter, "Sacrifice Whetstone RNG continuation differs");
         Check(original.Relics == baseline.Working.Relics && original.Streams == baseline.Working.Streams,
             "Operation changed its captured source");
     }
@@ -382,14 +382,9 @@ internal static class PredictorOperationSceneChecks
     private static void ModernWhetstoneNativeShuffle(PredictorRun baseline)
     {
         if (typeof(PlayerRngSet).GetProperty("NonCombatGeneration") == null) return;
-        // Native references for this suite are the installed Modern113 runtime.
-        // The basic-deck fixture has identical key/level comparison ties; the
-        // important version difference here is stream ownership and child RNG.
-        var context = baseline.Context with { GameVersion = "0.113.1", Operation = new(1, 0, 1, []) };
+        var context = baseline.Context with { Operation = new(1, 0, 1, []) };
         var before = baseline.Working;
-        var cursor = before.Streams.Single(stream => stream.Stream == PredictorStream.Niche) with
-            { Stream = PredictorStream.NonCombatGeneration };
-        before = before with { Streams = before.Streams.Add(cursor) };
+        var cursor = before.Streams.Single(stream => stream.Stream == PredictorStream.NonCombatGeneration);
         var native = Native(cursor);
         var candidates = before.Deck.Select(before.Card)
             .Where(card => card.Type == EffectCardType.Attack && card.UpgradeLevel < card.MaxUpgradeLevel)
@@ -398,15 +393,15 @@ internal static class PredictorOperationSceneChecks
         var after = PredictorSettlementEffects.AfterRelicAdded(before, Relic("WHETSTONE"), context);
         Check(after.Deck.Where(id => after.Card(id).UpgradeLevel != before.Card(id).UpgradeLevel).Order()
             .SequenceEqual(candidates.Take(2).Select(card => card.Card.Id).Order()),
-            "Modern113 Whetstone differs from installed native stable shuffle");
+            "Whetstone differs from installed native stable shuffle");
         var actual = native.ToSerializable();
         var predicted = after.Streams.Single(stream => stream.Stream == PredictorStream.NonCombatGeneration);
         Check(predicted == new PredictorStreamState(PredictorStream.NonCombatGeneration,
                 actual.state0, actual.state1, actual.state2, actual.state3, actual.counter) &&
             after.Streams.Single(stream => stream.Stream == PredictorStream.Niche) ==
                 before.Streams.Single(stream => stream.Stream == PredictorStream.Niche),
-            "Modern113 Whetstone used shared Niche or lost native child-shuffle continuation");
-        Console.WriteLine("OPERATION_WHETSTONE Modern113 actual native shuffle/NonCombatGeneration + legacy source reference PASS");
+            "Whetstone used shared Niche or lost native child-shuffle continuation");
+        Console.WriteLine("OPERATION_WHETSTONE native shuffle/NonCombatGeneration PASS");
     }
 
     private static void PaidAstrolabeContinuation(PredictorRun baseline)

@@ -30,8 +30,11 @@ internal sealed partial class TreasureDecisionTip : Control
     private bool _inspectPickup = true;
     private bool _contest;
     private bool _dirty = true;
-    private Vector2? _anchor;
-    private Vector2 _pivot;
+    private NHoverTipSet? _native;
+    private Vector2 _nativePosition;
+    private Vector2 _nativeScale;
+    private Vector2? _textPosition;
+    private Vector2 _reserve = new(500, 108);
     private const MouseFilterEnum Ignore = MouseFilterEnum.Ignore;
 
     private static bool Enabled => InRunFeaturePreferences.OperationPredictionEnabled;
@@ -66,14 +69,15 @@ internal sealed partial class TreasureDecisionTip : Control
         if (_active?._holder == holder) _active.Close();
     }
 
-    private void Invalidate()
+    private void Invalidate() => _dirty = true;
+
+    private void CancelPreview()
     {
-        Hide();
         _cancel?.Cancel();
         _cancel?.Dispose();
         _cancel = null;
         _task = null;
-        _dirty = true;
+        _input = null;
     }
 
     private void ClearFaces()
@@ -107,7 +111,7 @@ internal sealed partial class TreasureDecisionTip : Control
                 _faces.AddChild(tile);
                 _faces.Size = tile.Position + tile.Size;
             }
-            PositionPanel();
+            if (!_contest) PositionPickup();
             _faces.Show();
         }
         catch (Exception ex)
@@ -122,7 +126,9 @@ internal sealed partial class TreasureDecisionTip : Control
         if (_active != this) return;
         _active = null;
         _sync.VotesChanged -= Invalidate;
-        Invalidate();
+        RestoreNative();
+        Hide();
+        CancelPreview();
         ClearFaces();
         Name = "RetiredTreasureDecision" + GetInstanceId();
         QueueFree();
@@ -130,17 +136,17 @@ internal sealed partial class TreasureDecisionTip : Control
 
     public override void _ExitTree()
     {
+        RestoreNative();
         ClearFaces();
         if (_active == this)
         {
             _active = null;
             _sync.VotesChanged -= Invalidate;
-            Invalidate();
+            CancelPreview();
         }
     }
 
-    // Capture only allocation inputs. GetPlayerVote includes the local vote
-    // awaiting acknowledgement, which must dismiss the prediction immediately.
+    // A vote is editable until allocation. Only teammates constrain the hypothetical pick.
     private TreasureDecision? Capture(RunState run, IReadOnlyList<RelicModel> offers)
     {
         var me = LocalContext.GetMe(run);
@@ -150,7 +156,7 @@ internal sealed partial class TreasureDecisionTip : Control
         for (int i = 0; i < votes.Length; i++)
         {
             var vote = _sync.GetPlayerVote(run.Players[i]);
-            if (vote.voteReceived && (i == self || vote.index == null)) return null;
+            if (vote.voteReceived && vote.index == null) return null;
             votes[i] = vote.voteReceived ? vote.index!.Value : TreasureDecision.Pending;
         }
         var r = PredictorOperationCapture.Read<MegaCrit.Sts2.Core.Random.Rng>(_sync, "_rng").ToSerializable();
@@ -168,8 +174,7 @@ internal sealed partial class TreasureDecisionTip : Control
                 NMapScreen.Instance?.IsOpen == true || RunManager.Instance.DebugOnlyGetState() is not
                     { CurrentRoom: TreasureRoom } run || RunManager.Instance.TreasureRoomRelicSynchronizer != _sync ||
                 _sync.CurrentRelics is not { } offers || _holder.Index < 0 || _holder.Index >= offers.Count ||
-                _holder.Relic.Model != offers[_holder.Index] || LocalContext.GetMe(run) is not { } me ||
-                _sync.GetPlayerVote(me).voteReceived)
+                _holder.Relic.Model != offers[_holder.Index] || LocalContext.GetMe(run) == null)
             { Close(); return; }
 
             if (_inspectPickup)
@@ -182,21 +187,31 @@ internal sealed partial class TreasureDecisionTip : Control
             if (_dirty)
             {
                 _dirty = false;
-                if (Capture(run,offers) is not { } captured) return;
-                _input = captured;
-                _cancel = new();
-                var token = _cancel.Token;
-                _task = Task.Run(() => captured.Outcomes(token), token);
+                if (Capture(run,offers) is not { } captured)
+                {
+                    CancelPreview(); Hide(); RestoreNative();
+                    PositionPickup();
+                    return;
+                }
+                if (_input?.SameScenario(captured) != true)
+                {
+                    CancelPreview();
+                    _input = captured;
+                    _cancel = new();
+                    var token = _cancel.Token;
+                    _task = Task.Run(() => captured.Outcomes(token), token);
+                    if (!_task.IsCompleted) Present(null, offers);
+                }
             }
-            if (_task is not { IsCompleted: true } task) return;
-            _task = null;
-            int mask = task.GetAwaiter().GetResult();
-            if (Capture(run,offers) is not { } fresh) return;
-            if (fresh.Cursor != _input!.Cursor || fresh.Target != _input.Target || fresh.Self != _input.Self ||
-                !fresh.Votes.SequenceEqual(_input.Votes) || !fresh.Keys.SequenceEqual(_input.Keys))
-            { Invalidate(); return; }
-            // No possible fight. Keep listening for a changed ballot.
-            if (mask != 0) Present(mask, offers);
+            if (_task is { IsCompleted: true } task)
+            {
+                _task = null;
+                int mask = task.GetAwaiter().GetResult();
+                if (Capture(run,offers) is not { } fresh || !_input!.SameScenario(fresh))
+                { CancelPreview(); Invalidate(); return; }
+                Present(mask, offers);
+            }
+            if (Visible) PositionContest();
         }
         catch (Exception ex)
         {
@@ -205,7 +220,7 @@ internal sealed partial class TreasureDecisionTip : Control
         }
     }
 
-    private void Present(int mask, IReadOnlyList<RelicModel> offers)
+    private void Present(int? result, IReadOnlyList<RelicModel> offers)
     {
         foreach (Node child in GetChildren()) { RemoveChild(child); child.QueueFree(); }
         var text = JsonUiTextProvider.CreateUi13(UiLanguagePreferences.LanguageCode);
@@ -216,10 +231,11 @@ internal sealed partial class TreasureDecisionTip : Control
         first.AddThemeConstantOverride("separation",16);
         AddChild(first);
         int target = 1 << _holder.Index;
+        int mask = result ?? 0;
         bool canWin = (mask & target) != 0;
-        bool sure = mask == target;
-        AddLabel(first,T(sure ? "win" : canWin ? "open" : "loss"),23,
-            new Color(sure ? "9aefac" : canWin ? "f3d38a" : "ff998d"));
+        bool sure = mask == target || mask == 0;
+        AddLabel(first,T(result == null ? "updating" : mask == 0 ? "alone" : sure ? "win" : canWin ? "open" : "loss"),23,
+            new Color(result == null ? "c0d0e0" : sure ? "9aefac" : canWin ? "f3d38a" : "ff998d"));
         AddLabel(first,T("premise"),17,new Color("c0d0e0"));
         first.Position = new(16,10);
         first.ResetSize();
@@ -244,7 +260,6 @@ internal sealed partial class TreasureDecisionTip : Control
             height += row.Size.Y + 6;
         }
         Size = tray.Size = new(width+32,height);
-        PositionPanel();
         Show();
     }
 
@@ -257,8 +272,10 @@ internal sealed partial class TreasureDecisionTip : Control
         row.AddChild(label);
     }
 
-    private void PositionPanel()
+    private void PositionPickup()
     {
+        if (_faces == null) return;
+        _faces.Scale = Vector2.One;
         var holder = _holder.GetGlobalRect();
         var area = GetViewportRect().Grow(-12);
         var occupied = _holder.GetParent().GetChildren().OfType<NTreasureRoomRelicHolder>()
@@ -269,45 +286,129 @@ internal sealed partial class TreasureDecisionTip : Control
         occupied.Add(tip.Grow(4));
         if (native?.GetNodeOrNull<Control>("cardHoverTipContainer") is { } cards && cards.IsVisibleInTree())
             occupied.Add(cards.GetGlobalRect().Grow(4));
-        // Keep the same origin across votes. Leave space for the longest row
-        // so a newly certain result cannot push the explanation across the relics.
-        var reserve = Size.Max(new Vector2(470,108));
+        var reserve = _faces.Size.Max(new Vector2(470, 0));
+        float y = holder.GetCenter().Y - reserve.Y / 2;
+        var sides = new[] { tip.Position.X - reserve.X - 12, tip.End.X + 12,
+            occupied.Min(r => r.Position.X) - reserve.X - 8, occupied.Max(r => r.End.X) + 8,
+            area.Position.X, area.End.X - reserve.X };
+        var slots = sides.Select(left => new Vector2(left, y).Clamp(area.Position, area.End - reserve));
+        var anchor = slots.OrderBy(p => occupied.Count(r => r.Intersects(new Rect2(p, reserve))))
+            .ThenBy(p => Math.Abs(p.X + reserve.X / 2 - holder.GetCenter().X)).First();
+        _faces.GlobalPosition = anchor + Vector2.Right * ((reserve.X - _faces.Size.X) / 2);
+    }
+
+    private void RestoreNative()
+    {
+        var set = _native;
+        _native = null;
+        if (!IsInstanceValid(set) || set.IsQueuedForDeletion()) return;
+        set.Position = _nativePosition;
+        set.Scale = _nativeScale;
+        // SetAlignmentForRelic writes global child coordinates. If it ran while
+        // shifted, undoing just our parent offset would displace the surviving tips.
+        if (_textPosition != set.GetNodeOrNull<Control>("textHoverTipContainer")?.Position &&
+            set.IsVisibleInTree() && IsInstanceValid(_holder) && _holder.IsInsideTree() &&
+            IsInstanceValid(_holder.Relic) && IsInstanceValid(NGame.Instance))
+            set.SetAlignmentForRelic(_holder.Relic);
+    }
+
+    // The native set can arrive or be replaced after focus. Keep its own flow,
+    // extra explanations and card tips together, independent of vote updates.
+    private Rect2 NativeBounds()
+    {
+        if (!IsInstanceValid(_native) || _native.IsQueuedForDeletion() || !_native.IsVisibleInTree())
+        {
+            RestoreNative();
+            var layer = GetParent();
+            for (int i = layer.GetChildCount() - 1; i >= 0; i--)
+                if (layer.GetChild(i) is NHoverTipSet set && !set.IsQueuedForDeletion() && set.IsVisibleInTree() &&
+                    ReferenceEquals(PredictorOperationCapture.ReadNullable(set, "_owner"), _holder))
+                {
+                    _native = set;
+                    _nativePosition = set.Position;
+                    _nativeScale = set.Scale;
+                    _textPosition = set.GetNodeOrNull<Control>("textHoverTipContainer")?.Position;
+                    break;
+                }
+        }
+        Rect2 bounds = default;
+        if (_native == null) return bounds;
+        for (int i = 0; i < _native.GetChildCount(); i++)
+        {
+            if (_native.GetChild(i) is not Control { Visible: true } part || part.IsQueuedForDeletion()) continue;
+            Include(part.GetRect());
+            if (part is not VFlowContainer flow) continue;
+            // A second column or a late explanation can extend past the flow's own rect.
+            for (int j = 0; j < flow.GetChildCount(); j++)
+                if (flow.GetChild(j) is Control { Visible: true } child && !child.IsQueuedForDeletion())
+                    Include(flow.GetTransform() * child.GetRect());
+        }
+        return bounds;
+
+        void Include(Rect2 rect)
+        {
+            if (rect.HasArea()) bounds = bounds.HasArea() ? bounds.Merge(rect) : rect;
+        }
+    }
+
+    private void PositionContest()
+    {
+        var native = NativeBounds();
+        var area = GetViewportRect().Grow(-12);
+        var holder = _holder.GetGlobalRect();
+        var row = holder;
+        var parent = _holder.GetParent();
+        for (int i = 0; i < parent.GetChildCount(); i++)
+            if (parent.GetChild(i) is NTreasureRoomRelicHolder other && other.IsVisibleInTree())
+                row = row.Merge(other.GetGlobalRect());
+        row = row.Grow(12);
+
+        // Reserve both vote rows even during "updating". Prefer a whole side
+        // of the row. For long tips protect the focused relic before its peers.
+        _reserve = _reserve.Max(Size);
+        float titleScale = Math.Min(1, area.Size.X / _reserve.X);
+        Scale = Vector2.One * titleScale;
+        var faces = _faces?.Size ?? Vector2.Zero;
+        var text = native.Size * _nativeScale;
+        float gap = faces.X > 0 && text.X > 0 ? 12 : 0;
+        var body = new Vector2(text.X + gap + faces.X, Math.Max(text.Y, faces.Y));
+        float header = _reserve.Y * titleScale + 8;
+        var slot = area;
+        float scale = 0;
+        TrySlot(new(area.Position.X, row.End.Y, area.Size.X, area.End.Y - row.End.Y));
+        TrySlot(new(area.Position.X, area.Position.Y, area.Size.X, row.Position.Y - area.Position.Y));
+        TrySides(row);
+        if (scale < .75f) TrySides(holder.Grow(12));
+        if (scale < .75f) TrySlot(area);
+
+        void TrySides(Rect2 avoid)
+        {
+            TrySlot(new(area.Position.X, area.Position.Y, avoid.Position.X - area.Position.X, area.Size.Y));
+            TrySlot(new(avoid.End.X, area.Position.Y, area.End.X - avoid.End.X, area.Size.Y));
+        }
+
+        void TrySlot(Rect2 space)
+        {
+            if (space.Size.X < Math.Min(_reserve.X, area.Size.X) || space.Size.Y < header) return;
+            float fit = Math.Min(1, Math.Min(space.Size.X / Math.Max(1, body.X),
+                (space.Size.Y - header) / Math.Max(1, body.Y)));
+            if (fit > scale) { scale = fit; slot = space; }
+        }
+
+        var size = new Vector2(Math.Max(_reserve.X * titleScale, body.X * scale), header + body.Y * scale);
+        var origin = (holder.GetCenter() - size / 2).Clamp(slot.Position, (slot.End - size).Max(slot.Position));
+        float center = origin.X + size.X / 2;
+        GlobalPosition = new(center - Size.X * titleScale / 2, origin.Y);
+        var start = new Vector2(center - body.X * scale / 2, origin.Y + Size.Y * titleScale + 8);
+        if (_native != null && native.HasArea())
+        {
+            _native.Scale = _nativeScale * scale;
+            _native.GlobalPosition += start - (_native.GetGlobalTransform() * native).Position;
+        }
         if (_faces != null)
         {
-            float header = _contest ? reserve.Y + 10 : 0;
-            reserve = new(Math.Max(reserve.X, _faces.Size.X), header + _faces.Size.Y);
-            float y = holder.GetCenter().Y - reserve.Y / 2;
-            var sides = new[] { tip.Position.X - reserve.X - 12, tip.End.X + 12,
-                occupied.Min(r => r.Position.X) - reserve.X - 8, occupied.Max(r => r.End.X) + 8,
-                area.Position.X, area.End.X - reserve.X };
-            var slots = sides.Select(left => new Vector2(left, y).Clamp(area.Position, area.End - reserve));
-            if (_anchor == null || !Fits(_anchor.Value))
-                _anchor = slots.OrderBy(p => occupied.Count(r => r.Intersects(new Rect2(p, reserve))))
-                    .ThenBy(p => Math.Abs(p.X + reserve.X / 2 - holder.GetCenter().X)).First();
-            var center = _anchor.Value + new Vector2(reserve.X / 2, header);
-            _faces.GlobalPosition = center - new Vector2(_faces.Size.X / 2, 0);
-            GlobalPosition = center - new Vector2(Size.X / 2, Size.Y + 10);
-            return;
+            _faces.Scale = Vector2.One * scale;
+            _faces.GlobalPosition = start + Vector2.Right * ((text.X + gap) * scale);
         }
-        var x = holder.GetCenter().X - reserve.X/2;
-        var choices = new Vector2[] { new(tip.End.X+9,tip.Position.Y), new(tip.Position.X-reserve.X-9,tip.Position.Y),
-            new(tip.Position.X,tip.End.Y+9), new(x,holder.Position.Y-reserve.Y-16),
-            new(x,occupied.Max(r=>r.End.Y)+10),new(x,occupied.Min(r=>r.Position.Y)-reserve.Y-10) };
-        Vector2 Clamp(Vector2 p) => p.Clamp(area.Position,area.End-reserve);
-        bool Fits(Vector2 p) => !occupied.Any(r => r.Intersects(new Rect2(p,reserve)));
-        if (_anchor == null || !Fits(_anchor.Value))
-        {
-            int index = Array.FindIndex(choices,p => Fits(Clamp(p)));
-            if (index < 0) index = choices.Length-1;
-            _anchor = Clamp(choices[index]);
-            _pivot = index switch
-            {
-                1 => Vector2.Right,
-                3 or 5 => new Vector2(.5f,1),
-                4 => new Vector2(.5f,0),
-                _ => Vector2.Zero
-            };
-        }
-        GlobalPosition = _anchor.Value + (reserve - Size) * _pivot;
     }
 }

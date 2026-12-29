@@ -50,7 +50,8 @@ internal sealed class TransformationAggregateGpuPlan
     private bool LimitTargetCopies { get; }
     internal bool ScopedCountInterval { get; }
     internal TransformationCountPrefix? RequiredDrawPrefix { get; private set; }
-    internal bool UsesDenseTiles => RequiredDrawPrefix is not null;
+    private PackedCountShader? Frame { get; set; }
+    internal bool UsesDenseTiles => RequiredDrawPrefix is not null || Frame is not null;
     internal bool UsesModern113 { get; }
     internal bool PrefixReuse { get; }
     internal const string PrefixReuseRevision = ".DensePrefixReuse.20261027.v1";
@@ -66,7 +67,7 @@ internal sealed class TransformationAggregateGpuPlan
         (ScopedJoint ? (PartialRows ? "T.Gpu.ScopedJoint.NecessaryRows.20261201.v1." : "T.Gpu.ScopedJoint.20261125.v1.") : HasEventPrefix ? "T.Gpu.ScopedStreamCount.EventPrefix.20261124.v1." : ScopedCount ? "T.Gpu.ScopedStreamCount.20261124.v2." : "T.Gpu.Ancient.FixedPool.PrefixTable.20261121.v1.") +
         (RareRemainder ? (LimitTargetCopies ? "ExactCopies." : "") + "RareRemainder.20261125.v1." : "") +
         (compact ? "CompactAbi1" : "Dense") + (ScopedCountInterval ? ".ScopedCountInterval.20261206.v1" : "") +
-        (RequiredDrawPrefix is not null ? ".RequiredDrawPrefix.20261212.v2" : "") +
+        (Frame is not null ? ".PackedBounds.20261228.v1" : RequiredDrawPrefix is not null ? ".RequiredDrawPrefix.20261228.v3" : "") +
         (UsesDenseTiles ? compact ? ".CompactSuffixProducts.20261213.v1" : ".PairedSuffixTiles.20261213.v2" : "") +
         NumericalRevision + GpuRngRotation.Revision :
         (BonesOptimized ? "T.Gpu.BonesTracked."+(FullTarget?"TransformFirst.Carry8.AllRequired":"OpeningFirst.Generic")+".20261001.v1" :
@@ -197,6 +198,15 @@ internal sealed class TransformationAggregateGpuPlan
     }
     private void BindRequiredDrawPrefix(TransformationCountPrefix? prefix)
     {
+        var form = ScopedCountInterval ? CountLayout.Layout.Interval : ScopedJoint ? CountLayout.Layout.Joint :
+            ScopedCount ? CountLayout.Layout.Scoped : CountLayout.Layout.Ancient;
+        var counts = CountLayout.Read(Buffers, new(form, HasEventPrefix, RareRemainder, LimitTargetCopies, PartialRows));
+        if (counts != null)
+        {
+            prefix = TransformationGate.Select(counts, prefix);
+            Frame = PackedCountShader.Select(Buffers, counts, prefix);
+            if (Frame is { } packed) Buffers[0] = [..Buffers[0], ..packed.Words];
+        }
         RequiredDrawPrefix = prefix;
         if (prefix is not null) Buffers[0] = [..Buffers[0], ..prefix.Words];
     }
@@ -239,9 +249,11 @@ internal sealed class TransformationAggregateGpuPlan
                 string interval = FamilyGpuComputeUtility.LoadEmbeddedShader("TransformationScopedCountInterval.glsl");
                 ancient = ancient.Replace(scopedCount, interval.TrimEnd() + "\n" + scopedCount, StringComparison.Ordinal);
             }
-            if (RequiredDrawPrefix is { } prefix)
+            if (Frame is { } compiled)
+                ancient = compiled.Splice(ancient);
+            else if (RequiredDrawPrefix is { } prefix)
             {
-                string helper = prefix.Shader(Buffers[0].Length - prefix.Words.Length, "plan.v");
+                string helper = prefix.Shader(Buffers[0].Length - prefix.Words.Length, "plan.v", wholeFollows: true);
                 ancient = GpuIntegerNumerics.ReplaceUnique(ancient, "void main() {", helper + "\nvoid main() {", "T");
                 ancient = GpuIntegerNumerics.ReplaceUnique(ancient, "if (matches(root))",
                     "if (may_supply_prefix(root) && matches(root))", "T");

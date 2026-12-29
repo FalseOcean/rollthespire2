@@ -171,16 +171,19 @@ internal static class CombatRewardWorkEstimate
         if (g.CompactInput) ns += 17; // Existing compact root-decoding envelope.
         int openingDraws = replay.ConservativelyKeeps ? 0 : replay.ObservedOpening?.BagShuffleDrawBound ?? 0;
         ns += 8 * w.Routes * openingDraws;
+        if (replay.UsesOfferedMenu) ns += 8 * (CombatRewardNeutralWitness.MaximumIdentityDraws +
+            w.Routes * (replay.ObservedOpening!.BonesIds.Length + 2 * 18));
         if (replay.UsesNeutralWitness) ns += 8 * CombatRewardNeutralWitness.MaximumIdentityDraws;
         string workBasis = !potionPrefix && replay.CpuPotionAssignmentWork is { } work
             ? FormattableString.Invariant($"SpecificPotionAssignment;ExpectedBattlesEntered={work.Entered:G9};ExpectedCardGroups={work.CardGroups:G9};CapturedRarityAndPoolPositions;IndependentDrawApproximation;OtherPredicateSavingsExcluded")
             : "FullGenerationEnvelope";
-        return FamilyCoarsePricing.Cpu("C.CombatReward", (potionPrefix ? "C.PotionPrefix" : "C.FullReward") +
+        return FamilyCoarsePricing.Cpu("C.CombatReward", (potionPrefix ? "C.PotionPrefix" : "C.FullReward") + (replay.UsesOfferedMenu ? ".OfferedMenu" : "") +
             (replay.UsesNeutralWitness ? CombatRewardNeutralWitness.Revision : ""),
             ns, workers, g, $"C.CpuHorizon505AndH4To6_850;PotionPrefix60_330_360;" +
             $"H={w.Horizon};Routes={w.Routes};Comparisons={w.Comparisons};Assignment={w.Assignment};" +
             $"Prefix={w.Prefix};" + (replay.UsesObservedOpening ? $"ObservedOpeningShuffleDraws={openingDraws};BagShuffleDrawBound;ObservedOpeningNotMeasured;" : "") +
             (replay.UsesNeutralWitness ? $"RealNeutralWitnessIdentityDrawEnvelope={CombatRewardNeutralWitness.MaximumIdentityDraws};OnFailureReachNotMeasured;NewBodyNotMeasured;" : "") +
+            (replay.UsesOfferedMenu ? "CompleteMenuFourRouteEnvelope;UnmeasuredOpeningAndImpactMix;" : "") +
             "NoTargetOrPoolFingerprintKey;" + workBasis, capacity);
     }
 }

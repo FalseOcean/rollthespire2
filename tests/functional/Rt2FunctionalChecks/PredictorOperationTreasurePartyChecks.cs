@@ -45,6 +45,11 @@ internal static class PredictorOperationTreasurePartyChecks
             for (int j = 1; j <= fixedCount; j++) votes[(self+j)%n] = j % 2;
             var decision = new TreasureDecision(self,target,votes,keys,scene.Rng,scene.SemanticProfile);
             int actual = decision.Outcomes(default);
+            var castVotes = (int[])votes.Clone();
+            castVotes[self] = (target + 1) % n;
+            var revote = decision with { Votes = castVotes };
+            Check(decision.SameScenario(revote) && revote.Outcomes(default) == actual &&
+                castVotes[self] == (target + 1) % n, "hover replaces only my vote without writing it back");
             int expected = 0;
             void Complete(int seat)
             {

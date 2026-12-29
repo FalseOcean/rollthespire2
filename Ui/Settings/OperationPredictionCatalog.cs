@@ -59,6 +59,13 @@ internal static class OperationPredictionCatalog
         Named("extra:frond-belt", OperationPredictionCategory.RelicEffect, true);
         Named("extra:combat-potion-drop", OperationPredictionCategory.PotionResult);
         Named("extra:next-rooms", OperationPredictionCategory.TopBar);
+        Named("extra:next-monster", OperationPredictionCategory.TopBar);
+        Named("extra:next-elite", OperationPredictionCategory.TopBar);
+        Named("extra:next-unknown", OperationPredictionCategory.TopBar);
+        Named("extra:next-chest", OperationPredictionCategory.TopBar);
+        Named("extra:next-shop", OperationPredictionCategory.TopBar);
+        Named("extra:next-ancient", OperationPredictionCategory.TopBar);
+        Named("extra:next-boss", OperationPredictionCategory.TopBar);
         Named("extra:obtain-chain", OperationPredictionCategory.RelicEffect, true);
         Sources("EVENT", OperationPredictionCategory.EventOption, EventOperationForecast.InteractiveSources.ToArray());
         Named("extra:event-continuation", OperationPredictionCategory.EventOption, true);

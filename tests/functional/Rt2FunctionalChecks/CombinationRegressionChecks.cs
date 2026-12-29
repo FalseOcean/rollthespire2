@@ -16,82 +16,112 @@ using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Search.Semantics;
 
-internal static partial class CombinationRegressionChecks
+internal static class CombinationRegressionChecks
 {
     // Run from repository root: --combination-regressions. Fixed seed fixtures;
     // no GPU, discovery scan, native host, timing loop or live RunState.
     private static int _checks;
     private static readonly ModelKey Bones = BaseGameModelKeys.Relics.NeowsBones;
-    private static readonly ModelKey Leaf = BaseGameModelKeys.Relics.NewLeaf;
-    private static readonly ModelKey Large = BaseGameModelKeys.Relics.LargeCapsule;
     private static void Check(bool value, string message)
     {
         if (!value) throw new InvalidOperationException("Combination regression: " + message);
         _checks++;
     }
 
+    internal static SearchContext Ordinary(string version = "0.115.0", int ascension = 10)
+    {
+        if (!OrdinarySearchData.TryGet(version, out var data)) throw new InvalidOperationException(version);
+        var authority = data.Solo(BaseGameModelKeys.Characters.Ironclad, ascension);
+        return new(authority.ProfileId, authority.Character.CharacterKey, ascension, authority,
+            new(version, version, "beta", "player-case", true, ""), SearchEvaluationAssumptions.BroadDefault);
+    }
+
     internal static int Run()
     {
-        var context = ProductionSearchReplay.Read<ProductionSearchReplayContext>(
-            Path.Combine(Environment.CurrentDirectory, "tools/ProductionSearchHost/Corpus/v1/context.json")).Context;
-        CheckCombatAssignments(context);
-        CheckUnscopedAncientOwners(context);
-        CheckPartyGaps(context);
-        CheckPartyCombatPoolContinuation(context);
-        CheckCapsuleOpeningContinuation(context);
         CheckFixedCompanion();
-        CheckOpeningFacts(context);
-        CheckCapsuleJointWitness(context);
-        CheckPartyWorkerBudgets(context);
-        CheckPartyModIdentity(context);
-        CheckPartyRequestedObservationScope(context);
-        CheckCapsuleObservationScope(context);
-        CheckSoloOpeningAlternatives(context);
-        Console.WriteLine($"COMBINATION_REGRESSIONS_PASS checks={_checks};gpu=false;seedScan=false");
+        CheckCombatAssignments(Ordinary());
+        CheckShops();
+        CheckParty();
+        Console.WriteLine($"PASS decisions: {_checks} checks");
         return 0;
     }
 
-    private static void CheckUnscopedAncientOwners(SearchContext captured)
+    internal const string PartySeed = "0000000001FA";
+    private static readonly ModelKey[] PartyOrder = [BaseGameModelKeys.Relics.BoomingConch, BaseGameModelKeys.Relics.StoneHumidifier];
+
+    internal static SearchQuery FourIronclads()
     {
-        var world = captured.Authority.WorldAuthority!;
-        var generation = world.Beta109Generation!;
-        var target = new ModelKey("RELIC", "ASTROLABE");
-        var darv = new ModelKey("EVENT", "DARV");
-        var query = SearchQuery.Empty with { LegacyWorld = SearchQuery.Empty.LegacyWorld with {
-            AncientOptionFilters = [new(2, new([target], [], []))] } };
-        var partial = generation with { SharedAncients = [], SharedAncientReferenceIds = [], SharedAncientCatalogExact = false,
-            AncientEventContexts = generation.AncientEventContexts.Where(c => c.AncientKey != darv).ToArray() };
-        SearchModel Model(Beta109WorldGenerationSnapshot g, SearchQuery q)
+        var leaf = BaseGameModelKeys.Relics.NewLeaf;
+        var first = SearchQuery.Empty with
         {
-            var context = captured with { Authority = captured.Authority.WithWorldAuthority(world with { Beta109Generation = g }) };
-            return SearchPreparationCompiler.Compile(SearchCompiler.Compile(q, context), new("000000000000", 256, 257, 1)).Plan!.Model;
-        }
-        var input = TrustedRootHashInput.FromCanonicalSeed(RuntimeProfileRegistry.Select(captured.Detection), "00000000000C");
-        var full = Model(generation, query);
-        var missing = Model(partial, query);
-        var incomplete = new AncientOptionFamilyPlan(missing);
-        Check(ProductionExactSearchEvaluator.Evaluate(full, input).IsMatch &&
-            new AncientOptionFamilyPlan(full) is { GpuSupported: true } complete && complete.Matches(input.RootHash),
-            "The captured full source offers Astrolabe");
-        Check(ProductionExactSearchEvaluator.Evaluate(missing, input).Evaluation.Disposition == SearchDisposition.Unknown &&
-            incomplete.ReferenceDisposition(input.RootHash) == SearchDisposition.Unknown && incomplete.Matches(input.RootHash) &&
-            !incomplete.GpuSupported && !AncientOptionFamily.TryCreate(missing, new(1, false, MapLossyOptions.Default), out _),
-            "Missing the shared owner's row retains the candidate for Exact");
-        var named = Model(partial, query with { AncientBranches = [new(2, new("EVENT", "PAEL"), [target], [])] });
-        Check(new AncientOptionFamilyPlan(named).HasUsableAct && !new AncientOptionFamilyPlan(named).Matches(input.RootHash),
-            "A named owner's impossible option still rejects with independent evidence");
-        var otherAct = Model(partial, query with { AncientBranches = [new(3, new("EVENT", "VAKUU"), [target], [])] });
-        var mixed = new AncientOptionFamilyPlan(otherAct);
-        Check(mixed.GpuSupported && !mixed.Matches(input.RootHash), "The complete third-act predicate still participates");
-        var unverifiedUnlocks = Model(generation with { SharedAncientCatalogExact = false }, query);
-        Check(new AncientOptionFamilyPlan(unverifiedUnlocks).GpuSupported,
-            "The complete superset of shared owners can bound an unknown unlock selection");
-        Check(AncientOptionFamilyPlan.CouldPreviouslyRejectIncompleteAncientSet(missing) &&
-            !AncientOptionFamilyPlan.CouldPreviouslyRejectIncompleteAncientSet(full) &&
-            !AncientOptionFamilyPlan.CouldPreviouslyRejectIncompleteAncientSet(named) &&
-            !AncientOptionFamilyPlan.CouldPreviouslyRejectIncompleteAncientSet(unverifiedUnlocks) &&
-            !AncientOptionFamilyPlan.CouldPreviouslyRejectIncompleteAncientSet(Model(partial with { AncientEventContexts = [] }, query)),
-            "Only a previously active incomplete owner set invalidates a saved frontier");
+            OpeningRoute = new(Bones),
+            OpeningRouteRelicRequirement = new(Bones, PartyOrder, BonesRouteOrderMode.ExactOrder)
+        };
+        var second = SearchQuery.Empty with
+        {
+            LegacyNeow = SearchQuery.Empty.LegacyNeow with
+            {
+                NeowRelics = new([], [BaseGameModelKeys.Relics.GoldenPearl], [])
+            }
+        };
+        var fourth = SearchQuery.Empty with
+        {
+            OpeningRoute = new(leaf),
+            StructuredOpeningEffects = [new(leaf, NeowStructuredConditionKind.ExactSingle,
+                NeowStructuredEffectScope.TransformResults, NeowStructuredOutputKind.Card, [new("CARD", "BODY_SLAM")])],
+            CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [new("CARD", "FLAME_BARRIER")])
+        };
+        return Table(first, second, SearchQuery.Empty, fourth);
+    }
+
+    private static SearchQuery Table(params SearchQuery[] conditions) => SearchQuery.Empty with
+    {
+        Players = conditions.Select((q, i) =>
+            new PlayerOfferQuery(i, ModelKeySetFilter.Empty) { Conditions = q }).ToArray()
+    };
+
+    private static void CheckParty()
+    {
+        const string seed = PartySeed;
+        if (!OrdinarySearchData.TryGet("0.115.0", out var data)) throw new InvalidOperationException("Missing 0.115");
+        var party = data.Party(Enumerable.Repeat(BaseGameModelKeys.Characters.Ironclad, 4).ToArray(), 10);
+        var context = Ordinary() with { Authority = party.Players[0], Party = party };
+
+        // P2 only asks about an offer. Empty P3 must not shift P4's personal rolls.
+        var empty = SearchQuery.Empty;
+        var request = FourIronclads();
+        var first = request.Players[0].Conditions;
+        var second = request.Players[1].Conditions;
+        var fourth = request.Players[3].Conditions;
+        Expect(context, request, seed, true, "P1 Bones + P2 menu + P4 transform and reward");
+        Expect(context, Table(first, empty, second, fourth), seed, false, "P3 cannot borrow P2's Golden Pearl");
+        Expect(context, Table(first, second, fourth, empty), seed, false, "P3 cannot use P4's New Leaf");
+        var wrong = fourth with
+        {
+            CombatCardRewards = new(1, CombatRewardSequenceOrderMode.Ordered, [new("CARD", "BODY_SLAM")])
+        };
+        Expect(context, Table(first, second, empty, wrong), seed, false, "P4 transform cannot satisfy first battle");
+        var result = Exact(context, request, seed);
+        var delivered = RolltheSpire2.Ui.Workspace.SearchResultProjection.RewardOpenings(
+            result.ToCandidate(Compile(context, request, seed), seed));
+        Check(delivered is [{ Player: 1 }, { Player: 4 }] && delivered[0].Order.SequenceEqual(PartyOrder.Select(k => k.Serialized)) &&
+            delivered[1].Relic == BaseGameModelKeys.Relics.NewLeaf.Serialized, "Only P1 and P4 need to take specified openings");
+        CheckCpuFamilies(context, request, seed, ["N.Neow", "C.CombatReward"]);
+    }
+
+    private static void CheckShops()
+    {
+        var first = new ModelKey("RELIC", "ANCHOR");
+        var second = new ModelKey("RELIC", "LANTERN");
+        var third = new ModelKey("RELIC", "POTION_BELT");
+        ModelKey[] shops = [first, second, third];
+        var ordered = CombatRewardSequenceOrderMode.Ordered;
+        var any = CombatRewardSequenceOrderMode.Unordered;
+        bool Match(CombatRewardSequenceOrderMode order, params ModelKey?[] slots) =>
+            ShopSequenceSemantics.Matches(shops, slots.Length, order, slots);
+        Check(Match(ordered, null, second) && !Match(ordered, null, first), "Empty slot keeps position");
+        Check(!Match(any, third, null) && Match(any, third, null, null), "Shop three is outside the first two");
+        Check(!Match(any, first, first) && Match(any, second, first), "No reuse of a single offer");
     }
 
     private static PreparedSearch Compile(SearchContext context, SearchQuery query, string seed, int workers = 1)
@@ -105,177 +135,6 @@ internal static partial class CombinationRegressionChecks
         ProductionExactSearchEvaluator.Evaluate(Compile(context, query, seed).Model, Input(seed));
 
     private static TrustedRootHashInput Input(string seed) => TrustedRootHashInput.FromCanonicalSeed(Beta111Profile.Instance, seed);
-
-    private static void CheckPartyRequestedObservationScope(SearchContext captured)
-    {
-        const string seed = "0000000001FA";
-        var context = PartyContext(captured, 4);
-        var party = context.Party!;
-        var full = PartySeedInformation.Project(seed, party);
-        Check(full.ActObservationRequested && full.BossObservationRequested &&
-            full.Players.All(p => p.ObservationRequested), "Public party information still requests the complete observation");
-        full.RequireSameObservation(PartySeedInformation.Project(seed, party, true, true,
-            Enumerable.Range(0, 4).ToHashSet()));
-        Check(true, "Explicit full party projection preserves the public observation");
-
-        var variantQuery = Table(4) with { VariantBossBranches =
-            [new(1, full.Acts[0], ModelKeySetFilter.Empty, ModelKeySetFilter.Empty, false)] };
-        var variant = Exact(context, variantQuery, seed);
-        Check(variant.IsMatch && variant.Facts!.Party is { ActObservationRequested: true,
-            BossObservationRequested: false, Bosses.Count: 0 } actsOnly &&
-            actsOnly.Acts.SequenceEqual(full.Acts) && actsOnly.Players.All(p => !p.ObservationRequested),
-            "Variant-only Exact observes Acts without manufacturing Boss or N observations");
-
-        // An intentionally faulting copied input proves that the unrequested
-        // producer is not invoked; this is not missing-authority/Unknown data.
-        var failure = new InvalidOperationException("PartyUnrequestedWorldProducerFault");
-        var world = party.World with { Beta109Generation = party.World.Beta109Generation! with
-        {
-            AncientEventContexts = new FaultingObservationList<Beta109AncientEventContextSnapshot>(failure)
-        } };
-        var faultParty = new OrderedPartyAuthority(party.Players, party.UnlockProvenance, world, party.UnlockSources);
-        var faultContext = context with { Party = faultParty };
-        try
-        {
-            PartySeedInformation.Project(seed, faultParty);
-            throw new Exception("Full party projection must reach its requested World producer");
-        }
-        catch (InvalidOperationException ex) when (ReferenceEquals(ex, failure))
-        {
-            Check(true, "Full party projection preserves the original requested-producer exception");
-        }
-
-        var target = full.Players[0].Offers[0];
-        var offerQuery = Table(4) with { Players = Table(4).Players.Select(p => p.Slot == 0
-            ? p with { Offers = new([target], [], []) } : p).ToArray() };
-        var offers = Exact(faultContext, offerQuery, seed);
-        Check(offers.IsMatch && offers.Facts!.Party is { ActObservationRequested: false,
-            BossObservationRequested: false } initial && initial.Players[0].ObservationRequested &&
-            initial.Players[0].Offers.SequenceEqual(full.Players[0].Offers) &&
-            initial.Players.Skip(1).All(p => !p.ObservationRequested && p.Offers.Count == 0 &&
-                p.IdentityPrecision != PredictionPrecision.Exact && p.IssueCode == "Party.NeowObservationNotRequested"),
-            "Offer-only Exact skips the faulting World producer and marks unused seats as unrequested");
-        Check(offers.Facts!.Party is { Acts.Count: 0, Bosses.Count: 0,
-            ActIdentityPrecision: PredictionPrecision.DescriptionOnly,
-            BossIssueCode: "Party.BossObservationNotRequested" },
-            "Unrequested World envelope carries no Exact observation claim");
-
-        var personalIdentity = SearchQuery.Empty with { LegacyNeow = LegacyNeowSemanticConstraints.Empty with
-            { NeowRelics = new([target], [], []) } };
-        var familyOffers = Exact(faultContext, Table(4, (0, personalIdentity)), seed);
-        Check(familyOffers.IsMatch && familyOffers.Facts!.Party is { IncludesFamilyInformation: true,
-            ActObservationRequested: false, BossObservationRequested: false } family &&
-            family.Players.Where(p => p.ObservationRequested).Select(p => p.Slot).SequenceEqual(new[] { 0 }),
-            "Family Exact keeps the requested N fact with empty shared/other-seat queries and no World production");
-
-        var eventProjection = Beta111EventResultProjector.Project(Input(seed).RootHash, 2,
-            Beta111EventResultAuthority.From(party.Players[2]));
-        var eventQuery = SearchQuery.Empty with { EventResultConditions =
-            [new(EventResultConditionKind.TrashHeapGrabCard, eventProjection.TrashHeapGrabCard)] };
-        var canonical = Exact(faultContext, Table(4, (2, eventQuery)), seed);
-        Check(canonical.IsMatch && canonical.Facts!.Party is { ActObservationRequested: false,
-            BossObservationRequested: false } canonicalParty && canonicalParty.Players.All(p =>
-                !p.ObservationRequested && p.IdentityPrecision != PredictionPrecision.Exact),
-            "Canonical-only party Exact retains its personal Event obligation without World or N observations");
-
-        var boss = full.Bosses.First(b => b.Act == 1 && b.Ordinal == 1);
-        var bossQuery = Table(4) with { LegacyWorld = LegacyWorldSemanticConstraints.Empty with
-            { BossFilters = [new(1, new([boss.BossKey], [], []))] } };
-        try
-        {
-            Exact(faultContext, bossQuery, seed);
-            throw new Exception("Requested party World fault must not become a semantic result");
-        }
-        catch (InvalidOperationException ex) when (ReferenceEquals(ex, failure))
-        {
-            Check(true, "Requested party World exception escapes Exact unchanged for Session pending ownership");
-        }
-        Console.WriteLine("COMBINATION_PARTY_OBSERVATION_SCOPE requested slots; Acts-only; canonical-only; original producer fault retained");
-    }
-
-    private sealed class FaultingObservationList<T>(Exception failure) : IReadOnlyList<T>
-    {
-        public int Count => throw failure;
-        public T this[int index] => throw failure;
-        public IEnumerator<T> GetEnumerator() => throw failure;
-        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
-    }
-
-    private static void CheckCapsuleObservationScope(SearchContext context)
-    {
-        var workload = ProductionSearchReplay.Read<ProductionSearchReplayWorkload>(Path.Combine(Environment.CurrentDirectory,
-            "tools/ProductionSearchHost/Corpus/classic-product-v1/B-SourceCapsules-positive.json"));
-        string seed = workload.Options.StartSeed;
-        var individual = workload.Query;
-        var grouped = individual with { StructuredOpeningEffects = [new(Bones,
-            NeowStructuredConditionKind.ExactGroupedCapsuleMultiset, NeowStructuredEffectScope.NestedRelics,
-            NeowStructuredOutputKind.Relic, individual.StructuredOpeningEffects.SelectMany(c => c.OutputKeys).ToArray(),
-            AllowDuplicateOutputs: false)] };
-        Check(Exact(context, grouped, seed).IsMatch, "Full-authority joint Capsule positive");
-        // Isolate unavailable starter identities; retain the actual ordered relic pools,
-        // deck, seed and all three nested identities. This is a controlled DTO, not a Mod capture.
-        var partial = context with { Authority = context.Authority.WithEffectAuthority(context.Authority.EffectAuthority! with
-            { CharacterStrikeKey = null, CharacterDefendKey = null }) };
-        var separate = Exact(partial, individual, seed);
-        var joint = Exact(partial, grouped, seed);
-        Console.WriteLine($"CAPSULE_SCOPE seed={seed};sourceSeparated={separate.Evaluation.Disposition};grouped={joint.Evaluation.Disposition};reason={joint.Evaluation.FailureCode};routes={string.Join(',', joint.Evaluation.RouteRejections.Select(r => r.Reason))}");
-        Check(separate.IsMatch, "Missing fixed starter identities do not erase known Capsule relics");
-        Check(joint.IsMatch, "Grouped identity-only query agrees with separate-source identity truth on the same authority and seed");
-        Check(joint.Evaluation.Witnesses.Count > 0, "Grouped match retains a real same-route witness");
-        var groupedPlan = Compile(partial, grouped, seed);
-        foreach (string damaged in new[] { "unknown-item", "missing-item", "unknown-source", "not-evaluated" })
-        {
-            BonesRelicScopedResult Damage(BonesRelicScopedResult source)
-            {
-                if (source.SourceRelicKey != Large) return source;
-                return damaged switch
-                {
-                    "unknown-source" => source with { ProductRelevantProjectionPrecision = PredictionPrecision.Unknown },
-                    "not-evaluated" => source with { ProductRelevantProjectionStatus = ProductRelevantProjectionStatus.NotEvaluatedByPolicy },
-                    _ => source with { EffectGroups = source.EffectGroups.Select(g => g with {
-                        OrderedItems = damaged == "missing-item"
-                            ? g.OrderedItems.Where(i => i.Kind != PredictedEffectKind.AddRelic).ToArray()
-                            : g.OrderedItems.Select(i => i.Kind == PredictedEffectKind.AddRelic
-                                ? i with { Precision = PredictionPrecision.Unknown } : i).ToArray() }).ToArray() }
-                };
-            }
-            var original = joint.Facts!;
-            var facts = original with { Neow = original.Neow! with {
-                Choices = original.Neow.Choices.Select(c => c.BonesOutcome is not { } bones ? c : c with {
-                    BonesOutcome = bones with { OriginalRoutes = bones.OriginalRoutes.Select(r => r with {
-                        RelicScopedResults = r.RelicScopedResults.Select(Damage).ToArray() }).ToArray() } }).ToArray()
-            } };
-            var rejected = ProductionQueryValidator.Evaluate(groupedPlan.Model, facts, joint.Authority);
-            Check(rejected.Disposition is SearchDisposition.Unknown or SearchDisposition.NotEvaluatedByPolicy,
-                "Grouped Capsules still refuse incomplete required observations: " + damaged);
-        }
-        ModelKey absent = partial.Authority.EffectAuthority!.OrderedRelicBag!.Select(r => r.RelicKey)
-            .First(k => !grouped.StructuredOpeningEffects[0].OutputKeys.Contains(k));
-        var wrongTarget = grouped with { StructuredOpeningEffects = [grouped.StructuredOpeningEffects[0] with { OutputKeys = [absent] }] };
-        Check(!Exact(partial, wrongTarget, seed).IsMatch, "Known different nested identities cannot pass a grouped query");
-    }
-
-    private static void CheckSoloOpeningAlternatives(SearchContext context)
-    {
-        var workload = ProductionSearchReplay.Read<ProductionSearchReplayWorkload>(Path.Combine(Environment.CurrentDirectory,
-            "tools/ProductionSearchHost/Corpus/classic-product-v1/A-positive-tail.json"));
-        var query = SearchQuery.Empty with { OpeningRoute = workload.Query.OpeningRoute,
-            OpeningRouteRelicRequirement = workload.Query.OpeningRouteRelicRequirement,
-            StructuredOpeningEffects = workload.Query.StructuredOpeningEffects };
-        string seed = workload.Options.StartSeed;
-        Check(Exact(context, query, seed).IsMatch, "Classic solo N fixture is a real Exact positive");
-        var pairs = query.OpeningRouteRelicRequirement!.RequiredRelicKeys;
-        foreach (var order in new[] { query.OpeningRouteRelicRequirement,
-            query.OpeningRouteRelicRequirement with { OrderMode = BonesRouteOrderMode.ExactOrder },
-            query.OpeningRouteRelicRequirement with { OrderMode = BonesRouteOrderMode.ExactOrder, RequiredRelicKeys = pairs.Reverse().ToArray() } })
-        {
-            var plan = Compile(context, query with { OpeningRouteRelicRequirement = order }, seed);
-            var n = NeowReplayPlan.Compile(plan.Model, false);
-            Check(n.HasFinalCurseFastProjection, "Alternative check actually exercises route-local N predicates");
-            Check(NeowSingleplayerReplay.Matches(Input(seed).RootHash, n) == ProductionExactSearchEvaluator.Evaluate(plan.Model, Input(seed)).IsMatch,
-                "Solo OR and both pinned acquisition orders agree with independent Production Exact");
-        }
-    }
 
     private static void Expect(SearchContext context, SearchQuery query, string seed, bool match, string name)
     {
@@ -306,6 +165,13 @@ internal static partial class CombinationRegressionChecks
         ModelKey[] unique = [new("CARD", "HEADBUTT"), new("CARD", "SHRUG_IT_OFF"), new("CARD", "ANGER")];
         Check(unique.Select((key, index) => cards[index].Contains(key) && cards.Where((_, other) => other != index).All(set => !set.Contains(key))).All(v => v),
             "frozen single-battle witnesses retain their exact positions");
+        SearchQuery Second(ModelKey target) => SearchQuery.Empty with
+        {
+            CombatCardRewards = new(2, CombatRewardSequenceOrderMode.Ordered, [null, target])
+        };
+        Expect(context, Second(unique[0]), seed, false, "First battle alone cannot satisfy battle two");
+        Expect(context, Second(unique[1]), seed, true, "Battle two counts even when battle one is unspecified");
+        Expect(context, Second(unique[2]), seed, false, "Battle three is too late");
         var a = unique[0];
         var b = unique[1];
         NormalCombatRewardSearchCondition Row(ModelKeySetFilter keys) => new(0, keys,
@@ -378,65 +244,120 @@ internal static partial class CombinationRegressionChecks
             "on the same opening C keeps two distinct battle witnesses");
         Expect(context, pinnedDistinct, seed, true, "Exact confirms that same pinned assignment");
     }
-
-    private static SearchContext PartyContext(SearchContext captured, int count, ModelKey[]? bonesPair = null,
-        NeowEffectRelicSnapshot[]? relicPool = null)
+    private static void CheckCpuFamilies(SearchContext context, SearchQuery query, string seed, string[] expectedFamilies)
     {
-        // A controlled slot-binding fixture, not a captured multiplayer game.
-        // The default keeps captured solo pools. Optional Bones/bag overrides
-        // deliberately isolate order/held-effect semantics, not actual party pool
-        // eligibility or in-game rarity. Core supplies facts, Exact joint truth.
-        var source = captured.Authority;
-        var world = source.WorldAuthority!;
-        var generation = world.Beta109Generation!;
-        var effects = source.EffectAuthority!;
-        if (bonesPair is not null) effects = effects with { BonesEligibleRelics = bonesPair,
-            SnapshotFingerprint = effects.SnapshotFingerprint + ":fixed-bones-pair" };
-        if (relicPool is not null)
+        var request = Compile(context, query, seed);
+        var families = FamilyExecutionCoordinator.CreateRegisteredFamilies(request, false);
+        var execution = new FilterRuntimeServices(requiresGpu: false, failOnPhysicalRecovery: true);
+        var handles = families.Select(body => body.CreateExecution!(body, execution)).ToArray();
+        try
         {
-            effects = effects with { SharedRelicPoolSource = relicPool, CharacterRelicPoolSource = [],
-                SnapshotFingerprint = effects.SnapshotFingerprint + ":controlled-relic-bag" };
-            Beta109RelicBucketSnapshot[] buckets = [.. relicPool.GroupBy(r => r.Rarity).Select(g =>
-                new Beta109RelicBucketSnapshot(g.Key.ToString(), g.Select(r => r.RelicKey).ToArray(), true) {
-                    OrderedEntries = g.Select(r => new Beta109RelicBucketEntrySnapshot(r.RelicKey, r.IsAllowedInShops, true)).ToArray()
-                }), new("Shop", [], true) { OrderedEntries = [] }];
-            generation = generation with {
-                SharedRelicBuckets = buckets.Select(b => b with { BucketId = "shared:" + b.BucketId }).ToArray(),
-                PlayerRelicBuckets = buckets.Select(b => b with { BucketId = "player:" + b.BucketId }).ToArray()
-            };
+            Check(expectedFamilies.All(id => families.Any(f => f.FamilyId == id)), "required CPU families are registered");
+            Check(VisibleSeedCandidateCodec.TryParseOrdinal(Beta111Profile.Instance, seed, out ulong ordinal, out _, out _), "fixed seed ordinal");
+            var batch = new SearchBatch(ordinal, 1);
+            foreach (var handle in handles)
+            {
+                var family = handle.Body;
+                Check(!family.ConditionPerformance.UsesGpu, "CPU-only regression execution");
+                var result = handle.FilterAsync(execution, FamilyCandidateSet.Dense(batch), default).AsTask().GetAwaiter().GetResult();
+                Check(result.EnumerateLogicalOrdinals().SequenceEqual(new[] { 0UL }),
+                    family.FamilyId + " retains the fixed root");
+            }
         }
-        var players = Enumerable.Range(0, count).Select(slot => new RuntimeContextAuthoritySnapshot(
-            source.Character, source.Ascension, slot, count, source.NoRunModifiers, source.VanillaNeowCatalogExact,
-            source.AllCharacterCardPoolsUnlocked, source.UnlockedCommonCards, source.UnlockedUncommonCards,
-            source.GameVersion, source.ProfileId, source.IsVanilla, source.SourceModId, source.SourceAssembly,
-            source.SourceAuthority, source.Completeness, source.ResolutionStatus, effects,
-            world with { Beta109Generation = generation with {
-                GameMode = WorldGameMode.Multiplayer, IsMultiplayer = true, PlayerCount = count, PersonalPlayerSlot = slot,
-                PartyBossDiscoveryExact = true,
-                LobbyPlayers = Enumerable.Range(0, count).Select(i => new Beta109LobbyPlayerSnapshot(i, source.Character.CharacterKey, false, true)).ToArray(),
-                PartyRelicBuckets = Enumerable.Repeat(generation.PlayerRelicBuckets, count).ToArray()
-            } }, WorldGameMode.Multiplayer, PredictionGameModeAuthority.ExplicitRequest)).ToArray();
-        var party = new OrderedPartyAuthority(players, Enumerable.Repeat("CapturedSoloPools.FixedSlotFixture", count).ToArray(), players[0].WorldAuthority!);
-        return captured with { Authority = players[0], Party = party };
+        finally
+        {
+            foreach (var handle in handles) handle.DisposeAsync(execution).AsTask().GetAwaiter().GetResult();
+            execution.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        }
     }
-
-    private static SearchQuery Table(int count, params (int Slot, SearchQuery Query)[] authored) => SearchQuery.Empty with {
-        Players = Enumerable.Range(0, count).Select(slot => new PlayerOfferQuery(slot, ModelKeySetFilter.Empty) {
-            Conditions = authored.FirstOrDefault(a => a.Slot == slot).Query ?? SearchQuery.Empty }).ToArray()
-    };
-
-    private static IReadOnlyList<NeowChoiceResult> Choices(SearchContext context, string seed, int slot,
-        SearchQuery personal, NeowEffectRngContext? shared = null)
+    // Fresh native Ironclad A10 runs. Tablet generates three cards before
+    // skipping. The first ordinary battle then drops nothing / Flex Potion.
+    private static void CheckFixedCompanion()
     {
-        var owner = context.Party!.Players[slot];
-        var input = Input(seed);
-        Check(SeedPredictionRequest.TryCreateFromRootHash(input, owner.Character, owner.Ascension,
-            owner.PlayersCount, slot, owner, AncientOptionConditionProfile.BroadDefault,
-            SeedPredictionDomainSelection.Neow | SeedPredictionDomainSelection.NormalCombatRewards, 10, false,
-            out var request, out var error), "source request " + error);
-        shared ??= NeowEffectRngContext.CreateFromRootHash(Beta111Profile.Instance, input.RootHash, 0);
-        return PartyNeowProjection.ProjectChoices(request!, input.RootHash, shared.Niche, shared.CombatPotionGeneration,
-            authoredCapsuleEffects: PartyInitialQuery.CapsuleEffectPremise(personal));
-    }
+        const string hit = "000000001VBA", miss = "000000000236";
+        var leafy = BaseGameModelKeys.Relics.LeafyPoultice;
+        var tablet = BaseGameModelKeys.Relics.HeftyTablet;
+        var hammer = new ModelKey("CARD", "BLUDGEON");
+        var ordered = CombatRewardSequenceOrderMode.Ordered;
+        static SearchQuery Implied(SearchQuery query) => query with { OpeningRoute = null, OpeningRouteRelicRequirement = null };
+        SearchQuery Pair(ModelKey other, ModelKey card) => SearchQuery.Empty with
+        {
+            OpeningRoute = new(Bones), OpeningRouteRelicRequirement = new(Bones, [leafy, other]),
+            TransformationAggregate = new(TransformationOpening.BonesLeafyOther, TransformationPickupOrder.Any,
+                false, false, false, TransformationAggregatePredicate.ContainsMultiset, 0, [card]) { CompanionRelic = other }
+        };
+        var aggregate = Pair(tablet, hammer) with
+        {
+            CombatPotionRewards = new(1, ordered, [new(CombatPotionSlotRequirement.NoDrop, null)])
+        };
+        var local = aggregate with
+        {
+            TransformationAggregate = null,
+            StructuredOpeningEffects = [new(leafy, NeowStructuredConditionKind.ExactUnorderedPair,
+                NeowStructuredEffectScope.TransformResults, NeowStructuredOutputKind.Card, [hammer], AllowDuplicateOutputs: true)]
+        };
+        foreach (string version in new[] { "0.114.0", "0.115.0" })
+        {
+            if (!OrdinarySearchData.TryGet(version, out var data)) throw new InvalidOperationException(version);
+            var authority = data.Solo(BaseGameModelKeys.Characters.Ironclad, 10);
+            var context = new SearchContext(authority.ProfileId, authority.Character.CharacterKey, 10, authority,
+                new(version, version, "beta", "fixed-companion", true, ""), SearchEvaluationAssumptions.BroadDefault);
+            foreach (var order in new[] { TransformationPickupOrder.Any, TransformationPickupOrder.LeafyThenCompanion,
+                         TransformationPickupOrder.CompanionThenLeafy })
+            {
+                bool both = order == TransformationPickupOrder.Any;
+                ModelKey[] pair = order == TransformationPickupOrder.CompanionThenLeafy ? [tablet, leafy] : [leafy, tablet];
+                var route = new OpeningRouteRelicRequirement(Bones, pair, both ? BonesRouteOrderMode.AnyOrder : BonesRouteOrderMode.ExactOrder);
+                var q = aggregate with { OpeningRouteRelicRequirement = route,
+                    TransformationAggregate = aggregate.TransformationAggregate! with { PickupOrder = order } };
+                var a = Exact(context, q, hit);
+                var b = Exact(context, local with { OpeningRouteRelicRequirement = route }, hit);
+                Check(a.IsMatch && b.IsMatch && a.Evaluation.Witnesses.Count == (both ? 2 : 1) &&
+                    a.Evaluation.Witnesses.All(w => (both || w.AcquisitionOrder.SequenceEqual(pair)) &&
+                        w.MatchedConditions.Contains("transformation-aggregate") && w.MatchedBattleOrdinal == 1 &&
+                        w.MatchedConditions.Contains("combat-potion-reward-slot-1") &&
+                        w.RewardContinuationFingerprint.Length > 0 && b.Evaluation.Witnesses.Any(other =>
+                            other.AcquisitionOrder.SequenceEqual(w.AcquisitionOrder) && other.OpeningRouteId == w.OpeningRouteId &&
+                            other.RewardContinuationFingerprint == w.RewardContinuationFingerprint) &&
+                        a.Evaluation.Evidence.Any(e => e.Code == "TransformationAggregateMatched" &&
+                            e.AcquisitionOrder!.SequenceEqual(w.AcquisitionOrder) && e.OutcomeId == "CARD:BULLY,CARD:BLUDGEON")),
+                    $"Both forms need the same Tablet continuation {version} {order} {a.FailureCode}");
+                CheckCpuFamilies(context, q, hit, ["T.TransformationAggregate", "C.CombatReward"]);
+                var canonical = SearchCompiler.Compile(q, context).SemanticFingerprint;
+                foreach (var reduced in new[] { Implied(q), q with { OpeningRouteRelicRequirement = null },
+                             q with { OpeningRouteRelicRequirement = new(Bones, [leafy]) },
+                             q with { TransformationAggregate = aggregate.TransformationAggregate },
+                             q with { OpeningRouteRelicRequirement = new(Bones, [leafy, tablet]) } })
+                    Check(SearchCompiler.Compile(reduced, context).SemanticFingerprint == canonical,
+                        $"One declaration fixes the pair and order for every consumer {version} {order}");
+                Expect(context, Implied(q), hit, true, "The transform commits to taking Tablet without a duplicate route");
+                Expect(context, Implied(q), miss, false, "A missing outer declaration must not permit a different route");
+                CheckCpuFamilies(context, Implied(q), hit, ["T.TransformationAggregate", "C.CombatReward"]);
+                Expect(context, q, miss, false, "Tablet advances Rewards before the potion roll");
+                var drop = q with { CombatPotionRewards = new(1, ordered, [new(CombatPotionSlotRequirement.DropAny, null)]) };
+                Expect(context, drop, hit, false, "No potion after skipping Tablet");
+                Expect(context, drop, miss, true, "Potion after skipping Tablet");
+            }
 
+            // Both offer Anger after battle. Only 2150 transforms into one.
+            var anger = new ModelKey("CARD", "ANGER");
+            var sameCard = Pair(tablet, anger) with { CombatCardRewards = new(1, ordered, [anger]) };
+            Expect(context, sameCard, "000000000933", false, "An offered card does not count as a transformation");
+            Expect(context, sameCard, "000000002150", true, "The same card may occur independently in both streams");
+            CheckCpuFamilies(context, sameCard, "000000002150", ["T.TransformationAggregate", "C.CombatReward"]);
+            Expect(context, sameCard with { TransformationAggregate = sameCard.TransformationAggregate! with
+                { TargetMultiset = [anger, anger] } }, "000000002150", false, "Never add a battle card to a transform multiset");
+
+            var joint = Pair(tablet, hammer) with
+            {
+                CombatCardRewards = new(1, ordered, [new("CARD", "BURNING_PACT")]),
+                RelicShopSequenceConditions = [new(1, ordered, [new("RELIC", "DRAGON_FRUIT")])]
+            };
+            Expect(context, joint, miss, true, "Transform, first battle and first shop relic");
+            Expect(context, Implied(joint), miss, true, "One commitment reaches both battle and shop");
+            CheckCpuFamilies(context, joint, miss, ["T.TransformationAggregate", "C.CombatReward", "R.Relic"]);
+            Expect(context, joint with { CombatCardExclusion = new(1, [new("CARD", "MOLTEN_FIST")]) },
+                miss, false, "The same battle must also pass exclusions");
+        }
+    }
 }

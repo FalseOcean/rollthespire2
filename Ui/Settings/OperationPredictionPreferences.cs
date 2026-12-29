@@ -34,7 +34,8 @@ internal sealed record OperationPredictionPreferences
     {
         // These observations require entering a different room, winning a fight
         // (which creates a new checkpoint), or spending resources in a later room.
-        if (FairOnly && id is "extra:next-rooms" or "extra:combat-potion-drop" or "extra:event-combat" or
+        if (FairOnly && id.StartsWith("extra:next-", StringComparison.Ordinal)) return OperationPredictionMode.Off;
+        if (FairOnly && id is "extra:combat-potion-drop" or "extra:event-combat" or
             "extra:frond-belt" or "extra:brew-route") return OperationPredictionMode.Off;
         return Entries.TryGetValue(id, out var mode) ? mode : OperationPredictionMode.Auto;
     }

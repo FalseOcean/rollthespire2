@@ -2,6 +2,11 @@
 
 # Current Search source map
 
+> Use [current validation commands](../BUILDING.md#validation) and the
+> [replay guide](../tools/ProductionSearchHost/README.md). Older experiment flags
+> below describe their original investigations. For a retired runner, refer to
+> its source at `c8aadf23`.
+
 The advanced GPU batch setting controls the number of original seeds in a search window. A positive value sets a cap after the coordinator selects physical implementations. Zero starts at ordinary capacity. On eligible long searches, `AdaptiveGpuRootWindow` compares adjacent sizes on successive, disjoint ranges. It measures time through ordered delivery to the Exact queue, including backpressure. Both members of a paired submission must reach the queue before the window can change. Short searches and searches near their target can finish at ordinary capacity. The same policy uses the current solo or party plan's physical limits.
 
 `GpuRootWindow` checks the dense producer and every compact consumer of a private chain. Standalone executors keep their public parity checks. When adding a GPU implementation, check ordinal addressing, dispatch dimensions, append bounds, temporary storage and transfer limits for each role it can occupy. Consumers with expensive per-candidate scratch may keep processing the compact population in smaller groups.
@@ -226,17 +231,15 @@ Use this bounded route when a game update or a concrete counterexample changes p
 
 5. **Preserve the contracts while repairing rules.** Prediction works on captured/detached values; do not advance real `RunState`/RNG, and keep Godot/capture/UI work on the main thread. Public ABI1 remains ordered batch-local `LogicalOrdinal[]`. [ProductionExactSearchEvaluator](Runtime/ProductionExactSearchEvaluator.cs) retains final Query evaluation and the required common witness; Fast success alone cannot confirm a result. Keep missing observations local, preserve authored intent and unverified provenance, and retain real execution faults as faults. See the request/failure handbook (internal record omitted).
 
-6. **Select existing checks for the changed meaning.** Inspect [functional Program.cs](../tests/functional/Rt2FunctionalChecks/Program.cs) before running; its early-return dispatch normally selects one relevant flag per invocation. Use `dotnet run --project tests/functional/Rt2FunctionalChecks -c Release -- <flag>` from the repository root. The pure RNG runner is separate; no `--seed-rng` functional flag is implied.
+6. **Select checks by player consequence.** [Managed checks](../tests/functional/Rt2FunctionalChecks/Program.cs) and [native checks](../tests/functional/Rt2FunctionalChecks/NativeChecks.cs) each take one case per process.
 
-   | Change | Existing check entry |
+   | Change | Current evidence |
    | --- | --- |
-   | Seed/hash/state/draw vectors and version-resolution fixtures | `dotnet run --project tests/seed-vectors -c Release`; [vector authority](../Core/Verification/SeedRngVectorVerifier.cs) |
-   | Runtime detection, profile availability and request support scope | `--runtime-version-profile` |
-   | Bounded observations and final disposition/fault boundaries | `--predictor-closure`, `--exact-boundary` |
-   | Opening acquisition order, obtain effects or common N/T/R/C witness | `--silken-tress-order`, `--capsule-obtain-policy`, `--wwp-commitment`, `--transformation-relic`, `--combination-regressions`, as affected |
-   | Family numerical/physical implementation | The affected `--family-neow`, `--family-combat`, `--family-world` or `--family-ae` path, plus relevant existing GPU/native parity when GPU rules change |
-   | Stateful continuation, capture or partial knowledge | The affected `--predictor-runtime-*` flag or `--predictor-partial-knowledge` |
+   | Seed, hash, state and draw rules | `dotnet run --project tests/seed-vectors -c Release` |
+   | Openings, combinations, battle and shop windows, party ownership | `--combination-regressions` |
+   | Interrupted delivery and restart | `--search-failure-continuation` |
+   | Map evidence and edited conditions | `--map-estimates` and native `paired-map-workbench` |
+   | A filter could miss a valid seed | Replay the affected input with `-CheckExact`. For GPU claims require observed GPU inputs. |
+   | Captured decisions and effects | Native `player-choices`, `next-room-victory`, and the affected scene. Verify novel rules against the game. |
 
 7. **Record what the evidence proves.** After code changes, run the required Release build and relevant checks under AGENTS (internal record omitted), review the diff, and follow the assigned delivery boundary. For validation without deployment use `dotnet build -c Release -p:Rt2ModsDir=`. Retain seed/Query, declared context/operations, binary/profile identity, expected versus observed outputs and stream/cursor facts in existing diagnostics/evidence. Golden vectors establish their sampled primitives; managed/native parity, installed binary identity and actual gameplay acceptance are separate facts. Update the affected canonical facts and decision rationale when they change; a version bump or passing old vectors alone does not establish new game compatibility.
-
-This navigation was source-checked at `main@85c6d8a` with existing work on 2026-10-13; no build, check, gameplay run or deployment was performed for this documentation addition.

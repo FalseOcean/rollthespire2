@@ -41,10 +41,10 @@ internal sealed record PredictorNextRoom(PredictorContext Context, PredictorStat
         return preview.CurrentCombatDrops(room, Health);
     }
 
-    internal ImmutableArray<PredictorReward> Combat(bool elite, PredictorState start)
+    internal ImmutableArray<PredictorReward> Combat(PredictorCombatKind kind, PredictorState start)
     {
         var preview = new PredictorRun(Context, start) { AutomaticRewardPickup = false };
-        return preview.NextCombatDrops(elite, Health, Blitz, NextMonsterWeak);
+        return preview.NextCombatDrops(kind, Health, Blitz, NextMonsterWeak);
     }
 
     // Blitz replaces the originals, before room extras and reward modifiers.
@@ -68,11 +68,12 @@ internal sealed class NextRoomTables
     // A chest badge may need the current victory of several players. Only
     // start the shelf and future fights for a panel that actually reads them.
     private Task<ImmutableArray<PredictorShopOffer>>? _shop;
-    private Task<ImmutableArray<PredictorReward>>? _monster, _elite;
+    private Task<ImmutableArray<PredictorReward>>? _monster, _elite, _boss;
     internal Task<ImmutableArray<PredictorShopOffer>> Shop => _shop ??= Source.Blitz
         ? Task.FromResult(ImmutableArray<PredictorShopOffer>.Empty) : Observe(Task.Run(Source.Shop));
-    internal Task<ImmutableArray<PredictorReward>> Monster => _monster ??= Observe(Next(false));
-    internal Task<ImmutableArray<PredictorReward>> Elite => _elite ??= Observe(Next(true));
+    internal Task<ImmutableArray<PredictorReward>> Monster => _monster ??= Observe(Next(PredictorCombatKind.Monster));
+    internal Task<ImmutableArray<PredictorReward>> Elite => _elite ??= Observe(Next(PredictorCombatKind.Elite));
+    internal Task<ImmutableArray<PredictorReward>> Boss => _boss ??= Observe(Next(PredictorCombatKind.Boss));
     internal bool AutomaticPurchases { get; }
 
     internal NextRoomTables(PredictorNextRoom source)
@@ -82,12 +83,12 @@ internal sealed class NextRoomTables
         if (source.Current is { } room) Current = Observe(Task.Run(() => source.Victory(room)));
     }
 
-    private async Task<ImmutableArray<PredictorReward>> Next(bool elite)
+    private async Task<ImmutableArray<PredictorReward>> Next(PredictorCombatKind kind)
     {
         if (Source.WaitingForRewards) return [];
         var start = Current == null ? Source.State : (await Current.ConfigureAwait(false)).After;
         if (start == null) return [];
-        return await Task.Run(() => Source.Combat(elite, start)).ConfigureAwait(false);
+        return await Task.Run(() => Source.Combat(kind, start)).ConfigureAwait(false);
     }
 
     private static Task<T> Observe<T>(Task<T> job)
@@ -132,17 +133,22 @@ internal sealed partial class PredictorRun
         return new(rewards, Working);
     }
 
-    internal ImmutableArray<PredictorReward> NextCombatDrops(bool elite, PredictorEventHealthFact health, bool blitz, bool weak)
+    internal ImmutableArray<PredictorReward> NextCombatDrops(PredictorCombatKind kind, PredictorEventHealthFact health, bool blitz, bool weak)
     {
         int act = Working.Position.Act, floor = Working.Position.Floor + 1;
-        var room = elite ? PredictorRoomKind.Elite : PredictorRoomKind.Monster;
+        var (room, point) = kind switch
+        {
+            PredictorCombatKind.Boss => (PredictorRoomKind.Boss, MapPointType.Boss),
+            PredictorCombatKind.Elite => (PredictorRoomKind.Elite, MapPointType.Elite),
+            _ => (PredictorRoomKind.Monster, MapPointType.Monster)
+        };
         // No chosen map point. In particular, do not inherit the previous
         // location's Fur Coat / Planisphere effects.
         Working = Working with { Visits = Working.Visits.Add(new(act, new(-1, -1),
-            elite ? MapPointType.Elite : MapPointType.Monster, room, null, floor)) };
+            point, room, null, floor)) };
         AfterRouteRoomEntered(room);
-        var entry = PrepareCombatEntry(elite ? PredictorCombatKind.Elite : PredictorCombatKind.Monster, act, floor, default);
-        if (blitz) entry = entry with { ReplacementRewards = PredictorNextRoom.BlitzOriginals(elite, weak, act) };
+        var entry = PrepareCombatEntry(kind, act, floor, default);
+        if (blitz) entry = entry with { ReplacementRewards = PredictorNextRoom.BlitzOriginals(kind == PredictorCombatKind.Elite, weak, act) };
         SettleCombat(entry, 1f, VictoryFacts(health), default);
         return Rewards;
     }

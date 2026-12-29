@@ -20,6 +20,7 @@ internal sealed partial class CombatRewardReplay
     private readonly bool _authoredNicheUnbound;
     private readonly CombatRewardCardSelection _cardSelection;
     private readonly CombatRewardCpuAssignmentEarlyPlan? _assignmentEarly;
+    private readonly CombatRewardCpuWindow? _cpuWindow;
     internal Beta110FastEffectCatalog Catalog { get; }
     internal Beta110CombatRewardFastPlan Plan { get; }
     internal CombatRewardObservedOpening? ObservedOpening { get; }
@@ -35,6 +36,7 @@ internal sealed partial class CombatRewardReplay
     internal string CpuAssignmentRevision => !UsesCpuAssignmentEarly ? "" : ".StreamingAssignmentEarly.20261031.v1" +
         (Plan.PotionAssignmentTargets.Length > 0 ? ".PotionAssignmentBeforeCards.v1" : "");
     internal string CpuRevision => "C.CombatReward.Cpu.AuthoredPrefix.20261013.v2" +
+        (UsesOfferedMenu ? ".OfferedMenu.20261222.v2" : NeutralMenuRevision) + (_cpuWindow?.Revision ?? "") +
         (UsesNeutralWitness ? CombatRewardNeutralWitness.Revision : "") +
         (UsesObservedOpening ? CombatRewardObservedOpening.Revision : "") +
         (ObservedOpening is { UsesLazyCapsuleBag: true } ? CombatRewardObservedOpening.LazyCapsuleBagRevision : "") +
@@ -55,7 +57,7 @@ internal sealed partial class CombatRewardReplay
         TryCompile(request, out catalog, out plan, out issue, requireCapturedPools: true);
 
     private static bool TryCompile(SearchModel request, out Beta110FastEffectCatalog catalog,
-        out Beta110CombatRewardFastPlan plan, out string issue, bool requireCapturedPools)
+        out Beta110CombatRewardFastPlan plan, out string issue, bool requireCapturedPools, bool forOfferedMenu = false)
     {
         var effects = request.Authority.EffectAuthority;
         var keys = request.Evaluation.NormalCombatRewardConditions.SelectMany(c => c.Cards.Any.Concat(c.Cards.All)
@@ -63,7 +65,7 @@ internal sealed partial class CombatRewardReplay
         if (request.Evaluation.CombatCardExclusion is { IsEmpty: false } collection) keys = keys.Concat(collection.CardKeys);
         catalog = Beta110FastEffectCatalogCompiler.Compile(effects, keys);
         if (request.Authority.PlayersCount > 1) catalog = CombatRewardPartyCatalog.Project(request, catalog);
-        plan = Beta110CombatRewardFastPlanCompiler.CompileForFamily(request, catalog);
+        plan = Beta110CombatRewardFastPlanCompiler.CompileForFamily(request, catalog, forOfferedMenu);
         issue = plan.DisableReason;
         if (!plan.Enabled) return false;
 
@@ -105,7 +107,8 @@ internal sealed partial class CombatRewardReplay
 
     internal CombatRewardReplay(SearchModel request, int? precedingNicheDraws = 0,
         Beta110FastEffectCatalog? catalog = null, Beta110CombatRewardFastPlan? plan = null,
-        bool? cpuAssignmentEarly = null)
+        bool? cpuAssignmentEarly = null, NeowReplayPlan? offeredMenu = null,
+        NeowReplayPlan? partyNeutral = null)
     {
         if (precedingNicheDraws < 0) throw new ArgumentOutOfRangeException(nameof(precedingNicheDraws));
         PrecedingNicheDraws = precedingNicheDraws;
@@ -119,6 +122,11 @@ internal sealed partial class CombatRewardReplay
                 ExplicitContext = Beta110CombatRewardExplicitContext.Empty(request.ProfileId),
                 Fingerprint = Plan.Fingerprint + ":PartyNeutralOpening" };
         if (!Plan.Enabled) throw new InvalidOperationException("C.CombatReward.CompilationFailure:" + Plan.DisableReason);
+        if (partyNeutral is not null)
+        {
+            _neutralMenu = partyNeutral with { Bones = true };
+            _possiblyNeutral = MayRemainNeutral(request, partyNeutral);
+        }
         // A solo card sequence on an unchanged reward stream has the same rolls after
         // every qualifying opening. A numerical miss rules out the request even before
         // identifying an offer. Exact must still find a real opening for every hit.
@@ -127,9 +135,12 @@ internal sealed partial class CombatRewardReplay
             request.Authority.EffectAuthority is { Completeness: SnapshotCompleteness.Complete, UsesBestEffortModel: false,
                 HasExactCharacterRewardPool: true, HasExactPotions: true, CardRewardHooksNoOpExact: true } rewardAuthority &&
             rewardAuthority.CapturedProfileId == request.ProfileId;
-        if (request.CombatRewardRoutePolicy.IsUnpinned && !unchangedSoloCards &&
+        if (request.CombatRewardRoutePolicy.IsUnpinned && partyNeutral is null && !unchangedSoloCards &&
             request.CompiledSearch.Context.AppliedCustomRun?.ReplacesNeow != true)
             NeutralWitness = new(request, Catalog);
+        _offeredMenu = offeredMenu;
+        if (UsesOfferedMenu != (Plan.RoutePolicy == CombatRewardFastRoutePolicy.DeferRealRoutesToExact))
+            throw new InvalidOperationException("C.OpeningMenuPolicyMismatch");
         _playerSlot = request.Authority.PlayerSlotIndex;
         _players = request.Authority.PlayersCount;
         if (_players == 1 && (cpuAssignmentEarly ?? CaptureCpuAssignmentEarly()))
@@ -137,6 +148,8 @@ internal sealed partial class CombatRewardReplay
         if (_players == 1 && (_playerSlot != 0 || precedingNicheDraws != 0))
             throw new InvalidOperationException("C.SingleplayerContainsPartyContinuation");
         _ascension = request.Ascension;
+        if ((UsesOfferedMenu || partyNeutral is not null) && UsesChildShuffle)
+            _cpuWindow = CombatRewardCpuWindow.TryPrepare(Plan, Catalog, _ascension);
         _defect = request.CharacterKey == BaseGameModelKeys.Characters.Defect;
         // Only the shuffle's draw count is needed; no actual pair observation.
         _bonesPoolCount = request.Authority.EffectAuthority?.BonesEligibleRelics?
@@ -213,17 +226,17 @@ internal sealed partial class CombatRewardReplay
             };
             if (!ready) ConservativeOpeningReason = "OpeningConsumptionAuthorityUnavailable:Source" + source;
         }
-        if (CombatRewardObservedOpening.Needed(Plan.OpeningConsumption))
+        if (UsesOfferedMenu || CombatRewardObservedOpening.Needed(Plan.OpeningConsumption))
         {
-            ObservedOpening = new(request, upgrades);
+            ObservedOpening = new(request, upgrades, UsesOfferedMenu);
             if (!ObservedOpening.Available) ConservativeOpeningReason = ObservedOpening.Issue;
-            if (ObservedOpening.DynamicBones) RouteCount = 2;
+            if (ObservedOpening.DynamicBones) RouteCount = UsesOfferedMenu ? 4 : 2;
             UsesQueryLiteralPartyOpening = false;
         }
-        CanUsePotionPrefix = request.Authority.CanUseCurrentModel && request.Authority.PlayersCount == 1 &&
+        CanUsePotionPrefix = !UsesOfferedMenu && request.Authority.CanUseCurrentModel && request.Authority.PlayersCount == 1 &&
             request.ProfileId == Compatibility.RuntimeProfileId.Beta111 && Plan.CardPoolAuthorityExact && Plan.PotionPoolAuthorityExact &&
             !Plan.CollectionFilterRequested && Plan.Predicates.Length > 0 && Plan.Predicates.All(p => !p.IsAnyBattle && !p.HasCardPredicate);
-        CpuPotionAssignmentWork = FamilyAuxiliaryEvidence.Read<(double, double)?>("C.CombatReward", "CpuPotionAssignmentWork",
+        CpuPotionAssignmentWork = UsesOfferedMenu ? null : FamilyAuxiliaryEvidence.Read<(double, double)?>("C.CombatReward", "CpuPotionAssignmentWork",
             () => CombatRewardWorkEstimate.PotionAssignmentWork(this), null, request.SnapshotFingerprint);
     }
 
@@ -242,6 +255,11 @@ internal sealed partial class CombatRewardReplay
     {
         if (ConservativelyKeeps) throw new InvalidOperationException("C.CombatReward.OpeningUnresolved:" + ConservativeOpeningReason);
         if ((uint)route >= (uint)RouteCount) throw new ArgumentOutOfRangeException(nameof(route));
+        if (_offeredMenu is { } offered)
+        {
+            var o = NeowFamilyReplay.Observe(root, offered);
+            return ReplayOffered(root, o, route, out nicheState);
+        }
         if (UsesObservedOpening)
             return ObservedOpening!.Replay(root, route, this, _playerSlot, _ascension, _defect,
                 PrecedingNicheDraws, out nicheState);
@@ -305,9 +323,19 @@ internal sealed partial class CombatRewardReplay
 
     private bool MatchesCore(ulong root, bool potionPrefix, bool useAssignmentEarly = true, bool observedHotOnly = false)
     {
-        if (ConservativelyKeeps) return true;
+        if (ConservativelyKeeps || (PendingPrefix.Length != 0 && UnknownMayPrecede(root))) return true;
+        if (_offeredMenu is { } offered)
+            return MatchesOfferedMenu(root, offered, useAssignmentEarly, observedHotOnly);
+        if (useAssignmentEarly && _neutralMenu is not null && !potionPrefix && _cpuWindow is not null)
+        {
+            // Certified neutral. The personal stream includes the actual seat.
+            // Niche and NonCombat are not consumed by this numerical test.
+            // Keep the general opening replay as an independent reference.
+            return _cpuWindow.MatchesInitial(unchecked(root + (ulong)_playerSlot + RewardsHash)) && HasPossibleNeutralOffer(root);
+        }
         var first = Opening(root, 0);
         bool firstPass = Evaluate(first, potionPrefix, useAssignmentEarly, observedHotOnly);
+        if (_neutralMenu is not null) return firstPass && HasPossibleNeutralOffer(root);
         if (RouteCount == 1) return firstPass || NeutralWitness is { } singleProof && !singleProof.AllowsRejection(root);
         var second = Opening(root, 1);
         // Evaluate every distinct authored predecessor, including error checking.
@@ -328,11 +356,14 @@ internal sealed partial class CombatRewardReplay
             Beta110CombatRewardInfluenceFlags.DeterministicEnchantmentOnly)) == 0 &&
         opening.PotionOdds == .4f && opening.CardRarityOffset == -.05f && opening.LastingCandyCounter == 0;
 
-    private bool Evaluate(Beta110OpeningRewardState opening, bool potionPrefix, bool useAssignmentEarly, bool observedHotOnly = false) =>
-        !opening.ExactProjectionAuthority ||
-        observedHotOnly && !HasObservedHotShape(opening) ||
-        (potionPrefix ? Beta110CombatRewardFastStage.EvaluatePotionPrefixForFamily(opening, Plan, Catalog, _ascension, _cardSelection) :
+    private bool Evaluate(Beta110OpeningRewardState opening, bool potionPrefix, bool useAssignmentEarly, bool observedHotOnly = false)
+    {
+        if (!opening.ExactProjectionAuthority || observedHotOnly && !HasObservedHotShape(opening)) return true;
+        if (useAssignmentEarly && !potionPrefix && _cpuWindow is not null && opening.AdditionalCardRewardCount == 0 &&
+            (opening.InfluenceFlags & ~Beta110CombatRewardFastStage.OrdinaryThreeCardFlags) == 0)
+            return _cpuWindow.Matches(opening);
+        return (potionPrefix ? Beta110CombatRewardFastStage.EvaluatePotionPrefixForFamily(opening, Plan, Catalog, _ascension, _cardSelection) :
             Beta110CombatRewardFastStage.EvaluateForFamily(opening, Plan, Catalog, _ascension, _cardSelection,
-                useAssignmentEarly ? _assignmentEarly : null)).Status ==
-            Beta110CombatRewardRouteProjectionStatus.ExactProjection;
+                useAssignmentEarly ? _assignmentEarly : null)).Status == Beta110CombatRewardRouteProjectionStatus.ExactProjection;
+    }
 }

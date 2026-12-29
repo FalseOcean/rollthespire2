@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using RolltheSpire2.Ui.Workspace;
 using RolltheSpire2.Infrastructure.DeveloperNotes;
 using RolltheSpire2.Presentation.DeveloperNotes;
 using RolltheSpire2.Presentation.Localization;
@@ -70,11 +73,25 @@ internal static class DeveloperNotesArchiveChecks
                         $"{language}/{article.Id} needs a version and topic for {block.ReleaseVersion}");
                 }
             }
-            var contributors = result.Document.Chapters.Single(chapter => chapter.Id == DeveloperNotesChapterIds.Contributors);
-            Check(contributors.Blocks.Any(block => block.Text?.Contains(
-                    "https://github.com/shion0528/rollthespire2/releases/tag/v1.3.5-resource.17",
-                    StringComparison.Ordinal) == true),
-                $"The {language} contributor's valid historical-version source link remains available");
+        }
+
+        // Both published languages must present the same controls with the required values.
+        // The language registry also allows partially translated future languages to fall back.
+        foreach (var file in new[] { "legacy", "workbench" })
+        {
+            Dictionary<string, string> Read(string code)
+            {
+                string key = $"RolltheSpire2.Texts.{code}.UI.{file}.json";
+                using var stream = assembly.GetManifestResourceStream(key) ?? throw new InvalidDataException(key);
+                return JsonSerializer.Deserialize<Dictionary<string, string>>(stream)!;
+            }
+            static IEnumerable<string> Slots(string value) =>
+                Regex.Matches(value, @"(?<!\{)\{(\d+)").Select(m => m.Groups[1].Value).Distinct().Order();
+            var en = Read("en");
+            var zh = Read("zh");
+            Check(en.Count != 0 && en.Keys.ToHashSet().SetEquals(zh.Keys), $"Missing {file} keys");
+            foreach (var key in en.Keys)
+                if (!Slots(en[key]).SequenceEqual(Slots(zh[key]))) throw new InvalidDataException($"Template: {file}.{key}");
         }
 
         var history = new DeveloperNotesChapter("release", "Updates", null,
@@ -100,6 +117,12 @@ internal static class DeveloperNotesArchiveChecks
         Check(positioning.AcknowledgementBlockIndex("1.9.9") == positioning.Blocks.Count &&
                 positioning.NeedsAcknowledgement("1.11.0"),
             "Other chapters keep their own explicit revision and article-end confirmation");
+        using var profile = new TestProfile();
+        var store = SearchWorkspace.Open(profile.Folder);
+        Check(store.NeedsNotesAcknowledgement(history), "New update must be visible");
+        store.AcknowledgeNotesChapter(history);
+        Check(!SearchWorkspace.Open(profile.Folder).NeedsNotesAcknowledgement(history), "Read receipt survives reopening");
+
         Console.WriteLine($"NOTES_ARCHIVE_PASS checks={checks}");
         return 0;
     }

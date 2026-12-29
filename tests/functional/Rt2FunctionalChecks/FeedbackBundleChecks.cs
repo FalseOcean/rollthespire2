@@ -10,7 +10,8 @@ internal static class FeedbackBundleChecks
         int checks = 0;
         void Check(bool value, string name)
         { if (!value) throw new InvalidOperationException("Feedback: " + name); checks++; }
-        string root = Path.GetFullPath(".build-evidence/feedback-20260928/files-" + Guid.NewGuid().ToString("N"));
+        using var temporaryProfile = new TestProfile();
+        string root = temporaryProfile.Folder;
         string rt2 = Path.Combine(root, "rt2"), godot = Path.Combine(root, "godot");
         Directory.CreateDirectory(rt2); Directory.CreateDirectory(godot);
         string home = @"C:\Users\FeedbackTest";
@@ -207,7 +208,7 @@ internal static class FeedbackBundleChecks
         }
         CheckArchiveRecovery(root, request, Check);
         CheckIssueLedger(Check);
-        Console.WriteLine($"FEEDBACK_EXPORT_PASS checks={checks};evidence={root}");
+        Console.WriteLine($"FEEDBACK_EXPORT_PASS checks={checks}");
         return 0;
     }
 

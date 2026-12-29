@@ -10,7 +10,13 @@ internal sealed record PredictorLiveContext(int OriginAct, bool CanLeaveCurrentN
 {
     // Native history retains room facts across Acts, but not their map coords.
     public ImmutableArray<PredictorVisitFact> PreviousVisits { get; init; } = [];
+    internal LiveRouteParty? Party { get; init; }
 }
+
+// Teammates can change the shared room roll without owning the local deck or
+// reward streams. Dowsing blocks combat on exactly its fourth question mark.
+internal sealed record LiveRouteParty(int Slot, int NumberOfRuns, bool TeammateJuzu, bool TeammateForcesEvent,
+    int PriorUnknowns, ImmutableArray<int> TeammateDowsing);
 
 internal sealed record PredictorVisitFact(MapPointType PointType, PredictorRoomKind Room,
     ImmutableArray<PredictorCombatKind> CombatKinds);

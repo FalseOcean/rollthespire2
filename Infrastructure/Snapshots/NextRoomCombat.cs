@@ -30,7 +30,8 @@ internal readonly record struct NextRoomCombat(CombatRoom? Room, bool Waiting = 
     {
         if (run.CurrentRoom is not CombatRoom room || !room.Encounter.ShouldGiveRewards ||
             room.IsPreFinished && Offered.TryGetValue(room, out var seats) && seats.Contains(player.NetId)) return default;
-        if (!room.IsPreFinished && room.ParentEventId == null && room.RoomType is RoomType.Monster or RoomType.Elite &&
+        if (!room.IsPreFinished && room.ParentEventId == null && (room.RoomType is RoomType.Monster or RoomType.Elite ||
+            room.RoomType == RoomType.Boss && run.GameMode.ToString() != "Blitz" && run.CurrentActIndex + 1 < run.Acts.Count) &&
             CombatManager.Instance.IsInProgress && !CombatManager.Instance.IsAboutToLose &&
             CombatManager.Instance.DebugOnlyGetState() == room.CombatState &&
             (player.Creature.IsAlive || run.Players.Count > 1)) return new(room);
@@ -66,10 +67,11 @@ internal readonly record struct NextRoomCombat(CombatRoom? Room, bool Waiting = 
     internal CurrentRoomVictory? Capture(Player player, Func<CardModel, long> returnedCard, bool blitz, int act)
     {
         if (Room is not { } room) return null;
+        bool boss = room.RoomType == RoomType.Boss;
         bool elite = room.RoomType == RoomType.Elite;
         var encounter = room.Encounter;
         var definition = new PredictorEncounterDefinition(Key(encounter), encounter.MinGoldReward, encounter.MaxGoldReward)
-            { IsMonsterEncounter = !elite };
+            { IsMonsterEncounter = !elite && !boss };
         var extras = ImmutableArray.CreateBuilder<PredictorRewardPlan>();
         bool complete = true;
         if (room.ExtraRewards.TryGetValue(player, out var rewards))
@@ -114,12 +116,12 @@ internal readonly record struct NextRoomCombat(CombatRoom? Room, bool Waiting = 
             if (power is ForbiddenGrimoirePower)
                 for (int i = 0; i < power.Amount; i++) extras.Add(new(PredictorRewardKind.RemoveCard));
         }
-        var entry = new PredictorCombatEntry(elite ? PredictorCombatKind.Elite : PredictorCombatKind.Monster, definition, [])
+        var entry = new PredictorCombatEntry(boss ? PredictorCombatKind.Boss : elite ? PredictorCombatKind.Elite : PredictorCombatKind.Monster, definition, [])
         {
             ExtraRewards = extras.ToImmutable(),
             ReplacementRewards = blitz ? PredictorNextRoom.BlitzOriginals(elite, encounter.IsWeak, act) : null
         };
-        float proportion = elite || room.CombatState.EscapedCreatures.Count == 0 ? 1f :
+        float proportion = boss || elite || room.CombatState.EscapedCreatures.Count == 0 ? 1f :
             encounter.CalculateGoldProportion(room.CombatState);
         var lamps = player.Relics.OfType<LavaLamp>().Where(r => !r.IsMelted)
             .Select(r => new PredictorCombatRelicEffect(Id(r), !r.TookDamageThisCombat)).ToImmutableArray();

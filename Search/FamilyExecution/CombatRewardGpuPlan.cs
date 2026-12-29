@@ -76,6 +76,7 @@ internal sealed record CombatRewardGpuPlan(uint[] Meta, uint[] Pools, uint[] Ids
         bool? unobservedFixedGold = null, bool? genericDirectCardPool = null, bool? openingReplayCrop = null,
         bool? unobservedCardBurn = null)
     {
+        if (replay.UsesOfferedMenu) { issue = "OfferedCombatRewardMenuIsCpuOnly"; return null; }
         issue = "";
         var reward = replay.Plan;
         // Physical bounds of the retained donor, not Search admission gates.

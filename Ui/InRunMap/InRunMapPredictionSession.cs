@@ -19,6 +19,7 @@ internal sealed partial class InRunMapPredictionSession
         ImmutableArray<MapPosition> Selected, ImmutableArray<MapPosition> ReadyPrefix);
     private sealed record RedrawUndo(string DraftFingerprint, ImmutableDictionary<string, PredictorPlannedNode> Plans);
     private RunState? _native;
+    private ulong? _localSeat;
     private ImmutableArray<ModelKey?> _currentPotionSlots;
     private string? _version, _draftFingerprint;
     private ImmutableDictionary<int, DraftSnapshot> _drafts = ImmutableDictionary<int, DraftSnapshot>.Empty;
@@ -34,6 +35,7 @@ internal sealed partial class InRunMapPredictionSession
     internal ImmutableDictionary<(int ActIndex, MapPosition Point), PredictorRouteTerminalBoundary> TerminalBoundaries { get; private set; }
         = ImmutableDictionary<(int, MapPosition), PredictorRouteTerminalBoundary>.Empty;
     internal bool WaitingForBoundary { get; private set; }
+    internal bool WaitingForSeat { get; private set; }
     internal bool WaitingForRoomChoice { get; private set; }
     internal bool RoomChoiceInterrupted { get; private set; }
     internal bool IsCurrentNodeReplay => Snapshot?.EntryPoint != null;
@@ -79,21 +81,27 @@ internal sealed partial class InRunMapPredictionSession
         ArgumentNullException.ThrowIfNull(drafts);
         if (runState is not RunState native) throw new NotSupportedException("PredictorLiveConcreteRunRequired");
         if (string.IsNullOrWhiteSpace(version)) throw new ArgumentException("PredictorLiveVersionMissing", nameof(version));
-        bool newRun = _native != null && !ReferenceEquals(_native, native);
-        if (newRun) ResetForRun();
+        bool party = native.Players.Count > 1;
+        var seat = party ? LocalContext.GetMe(native.Players)?.NetId : null;
+        // A missing local identity during reconnect suspends the forecast.
+        // Retire authored choices only when a different seat is established.
+        if (_native != null && (!ReferenceEquals(_native, native) ||
+            _localSeat != null && (!party || seat != null && seat != _localSeat))) ResetForRun();
         _native = native;
+        if (seat != null) _localSeat = seat;
+        WaitingForSeat = party && seat == null;
         // Capture can reuse canonical vanilla level definitions by reference.
         // Inventory, unlocks, pools, map and RNG are always observed afresh.
         var previous = _version == version ? Snapshot : null;
         var progress = PredictorLiveRunCapture.RoomProgress(native);
-        var entry = PredictorLiveRunCapture.CurrentNodeEntry(native, version, progress);
+        var entry = party ? null : PredictorLiveRunCapture.CurrentNodeEntry(native, version, progress);
         // An accepted event choice can still be awaiting an actual child picker.
         // On its final page the completed handler, independent of map animation,
         // supplies a fresh departure basis with the player's actual outcomes.
         bool couldCapture = progress == LiveRoomProgress.Settled ||
-            progress == LiveRoomProgress.Unobserved && canLeaveCurrentNode;
+            progress == LiveRoomProgress.Unobserved && canLeaveCurrentNode && !WaitingForSeat;
         bool lostEntry = Snapshot != null && (Snapshot.EntryPoint != null && entry == null ||
-            progress is LiveRoomProgress.Resolving or LiveRoomProgress.Interrupted);
+            party && !couldCapture || progress is LiveRoomProgress.Resolving or LiveRoomProgress.Interrupted);
         if (lostEntry) ClearLiveCapture();
         bool waiting = !couldCapture && entry == null;
         bool waitingForRoom = progress == LiveRoomProgress.Resolving;
@@ -152,9 +160,9 @@ internal sealed partial class InRunMapPredictionSession
 
     private void ResetForRun()
     {
-        Snapshot = null; Forecast = null;
-        Nodes = ImmutableDictionary<(int, MapPosition), PredictorRouteNodeKnowledge>.Empty;
-        TerminalBoundaries = ImmutableDictionary<(int, MapPosition), PredictorRouteTerminalBoundary>.Empty;
+        ClearLiveCapture();
+        _localSeat = null;
+        _currentPotionSlots = default;
         _plans = ImmutableDictionary<string, PredictorPlannedNode>.Empty;
         _history.Clear();
         _drafts = ImmutableDictionary<int, DraftSnapshot>.Empty;

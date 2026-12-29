@@ -11,12 +11,19 @@ internal sealed record TreasureDecision(int Self, int Target, int[] Votes, strin
     PredictorOperationEventRng Cursor, RngSemanticProfileId Profile)
 {
     internal const int Pending = -1;
+
+    // Hover replaces the local ballot, including an unacknowledged change.
+    internal bool SameScenario(TreasureDecision other) =>
+        Self == other.Self && Target == other.Target && Cursor == other.Cursor && Profile == other.Profile &&
+        Keys.SequenceEqual(other.Keys) && Votes.Length == other.Votes.Length &&
+        !Votes.Where((vote, seat) => seat != Self && vote != other.Votes[seat]).Any();
+
     internal int Outcomes(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         int n = Votes.Length;
         if (n is < 2 or > 8 || Keys.Length != n || Self < 0 || Self >= n || Target < 0 || Target >= n ||
-            Votes[Self] != Pending || Votes.Any(v => v < Pending || v >= n) ||
+            Votes.Any(v => v < Pending || v >= n) ||
             (Cursor.S0 | Cursor.S1 | Cursor.S2 | Cursor.S3) == 0)
             throw new ArgumentException("Invalid ordinary treasure vote");
         int me = 1 << Self, target = 1 << Target, pending = 0, upper = (1 << n) - 1;

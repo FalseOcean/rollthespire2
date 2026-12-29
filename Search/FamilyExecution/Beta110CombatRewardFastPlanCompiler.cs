@@ -9,10 +9,10 @@ internal static class Beta110CombatRewardFastPlanCompiler
 {
 
     internal static Beta110CombatRewardFastPlan CompileForFamily(
-        SearchModel request, Beta110FastEffectCatalog catalog)
+        SearchModel request, Beta110FastEffectCatalog catalog, bool forOfferedMenu = false)
     {
         // A baseline reward roll cannot rule out a different actual opening's rewards.
-        if (request.CombatRewardRoutePolicy.FastPolicy == CombatRewardFastRoutePolicy.DeferRealRoutesToExact)
+        if (!forOfferedMenu && request.CombatRewardRoutePolicy.FastPolicy == CombatRewardFastRoutePolicy.DeferRealRoutesToExact)
             return Beta110CombatRewardFastPlan.Disabled("AnyRealCombatRewardOpeningRequiresExact", "any-real-opening");
         var cards = request.Evaluation.CombatCardRewardSequence;
         var potions = request.Evaluation.CombatPotionRewardSequence;
@@ -27,7 +27,7 @@ internal static class Beta110CombatRewardFastPlanCompiler
             .Concat(collectionRows.Select(c => c.BattleOrdinal == 0 ? collection!.BattleCount : c.BattleOrdinal)).ToArray();
         var plan = CompileCore(
             request.Evaluation.NormalCombatRewardConditions.Where(c => !c.IsEmpty).Concat(collectionRows).ToArray(), windows,
-            CombatRewardFastRoutePolicy.UnpinnedAssumeUnperturbed,
+            forOfferedMenu ? CombatRewardFastRoutePolicy.DeferRealRoutesToExact : CombatRewardFastRoutePolicy.UnpinnedAssumeUnperturbed,
             Beta110CombatRewardExplicitContextProjector.Project(request.CompiledSearch),
             Beta110CombatRewardOpeningConsumptionProjector.Project(request.CompiledSearch), catalog, false,
             Math.Max(collectionRows.Length == 0 ? 0 : collection!.BattleCount, Math.Max(cards?.Count ?? 0, potions?.Count ?? 0)));

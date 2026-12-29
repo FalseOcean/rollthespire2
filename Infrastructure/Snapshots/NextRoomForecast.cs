@@ -208,12 +208,12 @@ internal sealed partial class NextRoomForecast(RunState run, Player player, stri
         return new(snapshot);
     }
 
-    internal ModelKey? Potion(bool elite, bool current)
+    internal ModelKey? Potion(bool elite, bool current, bool boss = false)
     {
         // Never attach an unspent current draw to the next encounter.
         if (Combat.Waiting || current != (Combat.Room != null)) return null;
         var drops = CombatPotionDropForecast.Capture(run, player, Combat.Room);
-        return (elite ? drops.Elite : drops.Monster) is { } p ? Key(p) : null;
+        return (boss ? drops.Boss : elite ? drops.Elite : drops.Monster) is { } p ? Key(p) : null;
     }
 
     internal static UnknownRoomCursor UnknownCursor(IRunState run)

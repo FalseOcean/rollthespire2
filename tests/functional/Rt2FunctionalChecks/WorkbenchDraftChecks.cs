@@ -3,13 +3,17 @@ using Godot;
 using HarmonyLib;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Identity;
+using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Relics;
 using RolltheSpire2.Core.World;
 using RolltheSpire2.Core.World.Snapshots;
 using RolltheSpire2.Infrastructure.ContentNames;
 using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Presentation.ContentNames;
+using RolltheSpire2.Search.Compilation;
 using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Search.FamilyExecution;
+using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Pages.Search;
 using RolltheSpire2.Ui.Pages.Search.Editors;
@@ -33,7 +37,8 @@ internal static class WorkbenchDraftChecks
         var tree = (SceneTree)Engine.GetMainLoop();
         var scene = new Control { Size = new(1600, 900) };
         tree.CurrentScene.AddChild(scene);
-        string directory = Path.GetFullPath(Path.Combine(".build-evidence", "draft-checks", Guid.NewGuid().ToString("N")));
+        using var temporaryProfile = new TestProfile();
+        string directory = temporaryProfile.Folder;
         var store = SearchWorkspace.Open(directory);
         store.SetLanguageOverride("en");
         store.SetWorkbenchSearchMode("CPU");
@@ -90,6 +95,17 @@ internal static class WorkbenchDraftChecks
             await Settle();
         }
         Task Click(string name) => Press(Visible<Button>(name));
+
+        async Task Preview(string code)
+        {
+            await Press((Button)AccessTools.Field(typeof(WorkspaceShell), "_seeds").GetValue(shell)!);
+            var library = (SeedLibraryCanvas)AccessTools.Field(typeof(WorkspaceShell), "_seedLibrary").GetValue(shell)!;
+            library.ShowSection(SeedLibraryCanvas.LibrarySection.Presets);
+            library.PreviewSharedPreset(code);
+            await Settle();
+            for (int i = 0; i < 60 && !library.IsPresentationReady; i++) await Settle();
+            Check(!Visible<Button>("UseLibraryPreset").Disabled, "preview has apply action");
+        }
 
         async Task Resize(int count)
         {
@@ -207,9 +223,58 @@ internal static class WorkbenchDraftChecks
             Check(map.ExportQuery(SearchQuery.Empty).StandardMaps.SequenceEqual(Table(count).Query.StandardMaps), "shared map");
         }
 
+        async Task RepeatShare(WorkbenchSearchDraft source, string seed)
+        {
+            const int count = 32;
+            PreparedSearch Plan(WorkbenchSearchDraft draft)
+            {
+                var compiled = draft.ForNewSearch().Compile(runtime, out _);
+                var result = SearchPreparationCompiler.Compile(compiled, new(seed, count, count, 1));
+                return result.Plan ?? throw new InvalidOperationException(result.Issue);
+            }
+            var before = Plan(source);
+            var code = SearchPresetShare.WithSeed(seed, source);
+            Check(SearchPresetShare.ReadClipboard(code, "en").Seed == seed, "shared seed line");
+            await Apply(Table(2));
+            await Preview(code);
+            await Click("UseLibraryPreset");
+            var after = Plan(frame.CaptureDraft());
+            Check(before.Model.CompiledSearch.SemanticFingerprint == after.Model.CompiledSearch.SemanticFingerprint,
+                "shared search changed conditions or seats");
+
+            // Compare what the recipient actually receives with every root of the sender's request.
+            Check(VisibleSeedCandidateCodec.TryParseOrdinal(runtime.Profile, seed, out var start, out _, out _), "share start");
+            var expected = new HashSet<string>();
+            for (ulong i = 0; i < count; i++)
+            {
+                var key = VisibleSeedCandidateCodec.FormatOrdinal(runtime.Profile, start + i);
+                var input = TrustedRootHashInput.FromCanonicalSeed(runtime.Profile, key);
+                var truth = ProductionExactSearchEvaluator.Evaluate(before.Model, input);
+                Check(truth.Evaluation.Disposition is SearchDisposition.Match or SearchDisposition.NoMatch, "undecided " + key);
+                if (truth.IsMatch) expected.Add(key);
+            }
+            Check(expected.Contains(seed) && expected.Count < count, "share needs a positive and a negative");
+            await using var search = await FamilyExecutionCoordinator.StartVerifiedAsync(after, CancellationToken.None,
+                failOnPhysicalRecovery: true, gpuAvailable: false);
+            await search.Completion.WaitAsync(TimeSpan.FromSeconds(15));
+            var hits = new List<string>();
+            while (search.TryReadCandidate(out var candidate))
+            {
+                Check(candidate!.ValidationDisposition == SearchDisposition.Match, "unverified shared result");
+                hits.Add(candidate.Seed);
+                search.AcknowledgeCandidate(candidate.Seed);
+            }
+            Check(search.GetProgress() is { State: SearchRunState.Completed, ScannedCount: count, PendingCandidateCount: 0 }
+                && hits.Count == expected.Count && expected.SetEquals(hits), "recipient did not reproduce the sender's seeds");
+            Console.WriteLine($"SHARED_SEARCH roots={count} hits={string.Join(',', hits)}");
+        }
+
         try
         {
             await Press((Button)AccessTools.Field(typeof(WorkspaceShell), "_search").GetValue(shell)!);
+            await Case("share a four-player seed and repeat the search", () => RepeatShare(
+                Table(4) with { Ascension = 10, Query = CombinationRegressionChecks.FourIronclads() },
+                CombinationRegressionChecks.PartySeed));
             foreach (int count in new[] { 2, 4 })
             {
                 int last = count - 1;
@@ -405,27 +470,18 @@ internal static class WorkbenchDraftChecks
             await Case("preview, apply from solo, history", async () =>
             {
                 var preset = QueryHistoryEntry.SavedConditions("pair", "Two", Table(2), DateTimeOffset.UnixEpoch);
-                async Task Preview()
-                {
-                    await Press((Button)AccessTools.Field(typeof(WorkspaceShell), "_seeds").GetValue(shell)!);
-                    var library = (SeedLibraryCanvas)AccessTools.Field(typeof(WorkspaceShell), "_seedLibrary").GetValue(shell)!;
-                    library.ShowSection(SeedLibraryCanvas.LibrarySection.Presets);
-                    library.PreviewSharedPreset(SearchPresetShare.Encode(preset));
-                    await Settle();
-                    for (int i = 0; i < 60 && !library.IsPresentationReady; i++) await Settle();
-                    Check(!Visible<Button>("UseLibraryPreset").Disabled, "preview has apply action");
-                }
+                var code = SearchPresetShare.Encode(preset);
                 await Apply(Table(3, 2));
                 await TakeOver(2);
                 await AddCard(replacement);
                 await Resize(2);
-                await Preview();
+                await Preview(code);
                 await Press((Button)AccessTools.Field(typeof(WorkspaceShell), "_search").GetValue(shell)!);
                 await Resize(3);
                 Check(Relic(2) == shops[2] && Combination(2)?.Cards.SequenceEqual([replacement]) == true, "preview keeps P3");
                 await Resize(2);
                 await Click("SearchMode0");
-                await Preview();
+                await Preview(code);
                 await Click("UseLibraryPreset");
                 Check(frame.IsVisibleInTree() && frame.CaptureDraft().Players.Count == 2, "apply pair from library");
                 await Resize(3);
@@ -461,6 +517,7 @@ internal static class WorkbenchDraftChecks
                 Check(QueryHistoryIdentity.Key(restored) == QueryHistoryIdentity.Key(saved) &&
                     restored.Query.TransformationAggregate?.CompanionRelic == tablet,
                     "the same cards on the opening page would resume a different search");
+                await RepeatShare(restored, "000000001VBA");
             });
             await Case("legacy P2 offer", async () =>
             {

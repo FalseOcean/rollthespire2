@@ -46,12 +46,13 @@ internal static class AnalysisEnvironmentChecks
         string version = runtime.Detection.NormalizedVersion;
         if (!OrdinarySearchData.TryGet(version, out var data)) throw new InvalidOperationException(version);
         var tree = (SceneTree)Engine.GetMainLoop();
+        tree.Root.Size = new(1600, 900);
         var scene = new Control { Size = new(1600, 900) };
         tree.CurrentScene.AddChild(scene);
         string directory = Path.Combine(OS.GetUserDataDir(), Guid.NewGuid().ToString("N"));
         var store = SearchWorkspace.Open(directory);
         store.SetLanguageOverride("en");
-        store.SetProfessionalInterface(true);
+        store.SetProfessionalInterface(true, fromIntro: true);
         store.SetSearchEnvironment(Ordinary);
         store.SetDisplayRange(RecordDisplayPage.Results, RecordDisplayRange.All);
         var shell = new WorkspaceShell();
@@ -143,6 +144,7 @@ internal static class AnalysisEnvironmentChecks
             CheckP3("row");
             Check(_liveReads == 0, "opening an ordinary row queried live Neow");
             await Settle();
+            await CheckScroll();
             Check(page.EnvironmentPicker.IsVisibleInTree() && page.EnvironmentPicker.Size.X > 100, "visible source control");
             Named<Button>("PredictorPartyConfiguration").EmitSignal(BaseButton.SignalName.Pressed);
             await Settle();
@@ -214,6 +216,66 @@ internal static class AnalysisEnvironmentChecks
             hooks.Unpatch(getter, HarmonyPatchType.Prefix, hooks.Id);
             shell.CleanupForTopLevelClose();
             scene.Free();
+        }
+
+        async Task CheckScroll()
+        {
+            var viewport = scene.GetViewport();
+            viewport.NotifyMouseEntered();
+            var tabs = Named<HBoxContainer>("PredictorPages");
+            foreach (int tab in new[] { 1, 2, 0, 2, 1 })
+                tabs.GetChild<Button>(tab).EmitSignal(BaseButton.SignalName.Pressed);
+            await Settle();
+            var map = Named<Control>("Act2OverviewMap");
+            for (int i = 0; i < 30 && !map.GetChildren().OfType<TextureRect>().Any(); i++) await Settle();
+            await Settle();
+            var scroll = Named<ScrollContainer>("PredictorMainScroll");
+            var bar = scroll.GetVScrollBar();
+            foreach (string detail in new[] { "UnknownSequenceToggle", "EventQueueExpand" })
+            {
+                if (bar.MaxValue > bar.Page + 1) break;
+                if (shell.FindChild(detail, owned: false) is Button button && button.IsVisibleInTree())
+                {
+                    button.EmitSignal(BaseButton.SignalName.Pressed);
+                    await Settle();
+                }
+            }
+            Console.WriteLine($"SCROLL_LAYOUT map={map.IsVisibleInTree()} bar={bar.IsVisibleInTree()} offset={scroll.ScrollVertical} range={bar.MaxValue - bar.Page} window={tree.Root.Size}");
+            Check(map.IsVisibleInTree() && bar.IsVisibleInTree() && bar.MaxValue > bar.Page + 1 &&
+                scroll.ScrollVertical == 0, "second act needs a scrollable report at the top");
+            var room = map.GetChildren().OfType<TextureRect>().First(c => c.IsVisibleInTree());
+            var mapRect = map.GetGlobalRect();
+            var roomRect = room.GetGlobalRect();
+            async Task Wheel(Vector2 point, MouseButton direction)
+            {
+                viewport.PushInput(new InputEventMouseMotion { Position = point }, true);
+                foreach (bool down in new[] { true, false })
+                    viewport.PushInput(new InputEventMouseButton { Position = point,
+                        ButtonIndex = direction, Pressed = down, Factor = 1 }, true);
+                await Settle();
+            }
+            await Wheel(mapRect.GetCenter(), MouseButton.WheelDown);
+            await Wheel(roomRect.GetCenter(), MouseButton.WheelDown);
+            Check(scroll.ScrollVertical == 0 && mapRect.IsEqualApprox(map.GetGlobalRect()) &&
+                roomRect.IsEqualApprox(room.GetGlobalRect()), "wheel over map or room moved the report or map");
+
+            var track = bar.GetGlobalRect();
+            var from = track.Position + new Vector2(track.Size.X / 2, 9 * shell.Scale.Y);
+            var to = new Vector2(from.X, track.End.Y - 1);
+            viewport.PushInput(new InputEventMouseMotion { Position = from }, true);
+            viewport.PushInput(new InputEventMouseButton { Position = from, ButtonIndex = MouseButton.Left, Pressed = true, ButtonMask = MouseButtonMask.Left }, true);
+            viewport.PushInput(new InputEventMouseMotion { Position = to, Relative = to - from, ButtonMask = MouseButtonMask.Left }, true);
+            viewport.PushInput(new InputEventMouseButton { Position = to, ButtonIndex = MouseButton.Left, Pressed = false }, true);
+            await Settle();
+            Console.WriteLine($"SCROLL_ACT2 drag={bar.Value}/{bar.MaxValue - bar.Page} map={mapRect} track={track}");
+            var last = Named<Control>("UnknownSequenceCard");
+            Check(bar.Value >= bar.MaxValue - bar.Page - 1 && last.IsVisibleInTree() &&
+                last.GetGlobalRect().End.Y <= scroll.GetGlobalRect().End.Y + 1,
+                "cannot drag to the end of the report after rapid act switches");
+            double bottom = bar.Value;
+            await Wheel(scroll.GetGlobalRect().GetCenter(), MouseButton.WheelUp);
+            Check(bar.Value < bottom && roomRect.IsEqualApprox(room.GetGlobalRect()),
+                "wheel should move the report and leave the map still");
         }
 
         async Task CheckUnavailable()

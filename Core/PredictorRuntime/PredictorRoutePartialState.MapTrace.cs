@@ -46,13 +46,15 @@ internal sealed partial class PredictorRun
 
             internal void ReadTutorial(int priorUnknowns)
             {
-                Read("numberOfRuns", _run.Context.NumberOfRuns);
+                Read("numberOfRuns", _run.UnknownRoomRuns);
                 Read("priorUnknownRoomCount", priorUnknowns);
             }
 
             internal void ReadForced(bool forced)
             {
                 var inputs = ImmutableArray.CreateBuilder<PredictorKnowledgeFactId>();
+                if (_run.Context.Live?.Party is { } party)
+                    inputs.Add(Read("party.teammateForcesEvent", party.TeammateForcesEvent));
                 bool lantern = _act == 3 && _run.Working.Deck.Any(id => _run.Working.Card(id).Key.Entry == "LANTERN_KEY");
                 if (_act == 3)
                     inputs.Add(Read("cards.LANTERN_KEY.membership", lantern, PredictorRouteCauseEvidence.Normalize(

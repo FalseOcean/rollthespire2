@@ -112,6 +112,16 @@ internal sealed partial class PredictorRun
                     nodes.Count == 0 && Context.Live != null ? PredictorKnowledgeOrigin.Captured : PredictorKnowledgeOrigin.Derived);
                 var visit = scratch.Working.Visits.LastOrDefault();
                 var room = visit?.Room ?? PredictorRoomKind.Event;
+                if (scratch.NeedsPartyOutcome(room))
+                {
+                    var pending = PredictorRouteCauseEvidence.CreateExplicit("LivePartyOutcome", position.NodeId,
+                        PredictorCombatDomain.Continuation, PredictorPendingReasonKind.ImplementationGap,
+                        "Party event choices and chest allocation require the actual room outcome.", []);
+                    AddDependency(dependencies, new(pending));
+                    nodes.Add(new(position, room, null, scratch.Phase, [], [], [], [], [pending]));
+                    partial.RecordConsumption(position.NodeId, enteringStreams);
+                    break;
+                }
                 var plan = plans.SingleOrDefault(p => p.NodeId == position.NodeId) ?? new(position.NodeId);
                 var local = entryCauses;
                 var potionBoundaries = ImmutableArray.CreateBuilder<PredictorRoutePotionBoundaryKnowledge>();
@@ -513,7 +523,8 @@ internal sealed partial class PredictorRun
                 return false;
             }
         }
-        if (includeShopsAndAncients && target.Type == RolltheSpire2.Core.Prediction.Maps.MapPointType.Unknown)
+        if (includeShopsAndAncients && target.Type == RolltheSpire2.Core.Prediction.Maps.MapPointType.Unknown &&
+            run.Context.Live?.Party?.TeammateForcesEvent != true)
         {
             // These are the actual deck readers before a ? room opens:
             // Lantern Key can change its type/identity; Dowsing advances a
@@ -548,7 +559,7 @@ internal sealed partial class PredictorRun
                 return false;
             }
             // Tutorial room outputs precede every random/odds/relic read.
-            bool tutorialRoom = run.Context.NumberOfRuns == 0 &&
+            bool tutorialRoom = run.UnknownRoomRuns == 0 &&
                 run.RoomHistory.Count(v => v.PointType == RolltheSpire2.Core.Prediction.Maps.MapPointType.Unknown) <= 2;
             var juzuReads = RouteRelicMembershipCauses(run, dependencies, "JUZU_BRACELET");
             var compassReads = RouteRelicMembershipCauses(run, dependencies, "GOLDEN_COMPASS")

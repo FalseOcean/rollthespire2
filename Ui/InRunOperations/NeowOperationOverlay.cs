@@ -1,5 +1,6 @@
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Settings;
+using RolltheSpire2.Ui.Theme;
 using System.Collections.Immutable;
 using Godot;
 using MegaCrit.Sts2.Core.Localization;
@@ -775,6 +776,24 @@ internal sealed partial class NeowOperationOverlay : Control
     }
     private static string JoinCaption(string left, string right) => left.Length == 0 ? right : right.Length == 0 ? left : left + " · " + right;
     private static string BranchNumber(int index) => index == 0 ? "①" : index == 1 ? "②" : (index + 1).ToString();
+    // Only prepare text known before prediction. In particular, never walk
+    // the potion pool or roll the contents of an ancient's gift here.
+    internal static IEnumerable<(Font Font, string Character, int Size)> OptionGlyphs(ModelKey source)
+    {
+        if (OperationDisplayPolicy.ForSource(source).Text == OperationTextMode.None) yield break;
+        foreach (var rune in NameOf(source).EnumerateRunes())
+            yield return (MainPanelTheme.Medium, rune.ToString(), 22);
+
+        string body = source.Entry switch
+        {
+            "PHIAL_HOLSTER" => ActionName(OperationPreviewAction.GeneratePotion) + UiText.Get("operation.potions"),
+            "SMALL_CAPSULE" or "LARGE_CAPSULE" or "NEOWS_BONES" => ActionName(OperationPreviewAction.ObtainRelic),
+            _ => ""
+        };
+        foreach (var rune in body.EnumerateRunes())
+            yield return (MainPanelTheme.Regular, rune.ToString(), 20);
+    }
+
     private static string ActionName(OperationPreviewAction action) => action switch
     {
         OperationPreviewAction.Restock => UiText.Get("operation.restock"),

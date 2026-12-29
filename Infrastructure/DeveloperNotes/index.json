@@ -1,12 +1,12 @@
 {
   "SchemaVersion": 2,
-  "ContentVersion": "1.6.1",
-  "TargetModVersion": "1.6.1",
-  "UpdatedAt": "2026-12-20",
+  "ContentVersion": "1.6.2",
+  "TargetModVersion": "1.6.2",
+  "UpdatedAt": "2026-12-30",
   "Chapters": [
     {
       "Id": "release",
-      "AcknowledgementVersion": "1.6.1",
+      "AcknowledgementVersion": "1.6.2",
       "RequiresAcknowledgement": true
     },
     {

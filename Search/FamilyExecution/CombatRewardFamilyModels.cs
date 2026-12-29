@@ -17,7 +17,9 @@ internal sealed class CombatRewardFamilyModels
         var plan = replay.Plan;
         var estimate = FamilyAuxiliaryEvidence.Read(Id, "InitialSurvival", () => CombatRewardSieveProbability.Estimate(request, replay),
             SearchSelectivityEstimate.Unpriced("AuxiliarySurvivalFailed", "Combat probability is unavailable."), request.SnapshotFingerprint);
-        Survival = replay.ConservativelyKeeps
+        Survival = replay.UsesOfferedMenu
+            ? FamilySurvivalProjection.Unresolved(Id, "C.OfferedMenu.RealRouteUnionUnpriced")
+            : replay.ConservativelyKeeps
             ? FamilySurvivalProjection.Resolved(Id, 1d,
                 "C.ConservativeOpeningKeepsAll;PositivePredicatesRemainExact;Cause=" + replay.ConservativeOpeningReason)
             : estimate.PricingClass == SearchSelectivityPricingClass.ExactPriced && estimate.Probability is double p
@@ -34,6 +36,11 @@ internal sealed class CombatRewardFamilyModels
         void Add(string name, FamilyAnalyticalOperation operation, double units) =>
             segments.Add(new(name, operation, units, 1d));
         Add("Root", FamilyAnalyticalOperation.CandidateReconstruction, 1);
+        if (replay.UsesOfferedMenu)
+            Add("Opening.Menu", FamilyAnalyticalOperation.PredicateProbe, CombatRewardNeutralWitness.MaximumIdentityDraws);
+        if (replay.NeutralMenuRevision.Length > 0)
+            Add("Opening.RealNeutralMenu.IdentityOnSuccessEnvelope", FamilyAnalyticalOperation.PredicateProbe,
+                CombatRewardNeutralWitness.MaximumIdentityDraws + (request.Authority.EffectAuthority!.BonesEligibleRelics?.Count ?? 0));
         if (replay.UsesNeutralWitness)
             Add("Opening.RealNeutralWitness.IdentityOnFailureEnvelope", FamilyAnalyticalOperation.PredicateProbe,
                 CombatRewardNeutralWitness.MaximumIdentityDraws);
@@ -67,16 +74,20 @@ internal sealed class CombatRewardFamilyModels
                 _ => 0
             };
         }
+        if (replay.UsesOfferedMenu)
+            prefix += replay.ObservedOpening!.BonesIds.Length + 2 * (1 + 6 * openingCard +
+                2 * catalog.OtherCharacterPools.Length + 2 * catalog.PotionPool.TotalCount);
         Add("AuthoredPrefix.FullRoutes", FamilyAnalyticalOperation.PredicateProbe, replay.RouteCount * (2 + prefix));
         bool wbs = (plan.ExplicitContext.InfluenceFlags & Beta110CombatRewardInfluenceFlags.ForcePotionReward) != 0;
-        bool candy = (plan.ExplicitContext.InfluenceFlags & Beta110CombatRewardInfluenceFlags.LastingCandyPowerCard) != 0;
-        int maximumCards = 3 * (1 + plan.ExplicitContext.AdditionalCardRewardCount) + (candy ? 1 : 0);
+        bool candy = replay.UsesOfferedMenu || (plan.ExplicitContext.InfluenceFlags & Beta110CombatRewardInfluenceFlags.LastingCandyPowerCard) != 0;
+        int groups = replay.UsesOfferedMenu ? 2 : 1 + plan.ExplicitContext.AdditionalCardRewardCount;
+        int maximumCards = 3 * groups + (candy ? 1 : 0);
         for (int battle = 1; battle <= plan.MaximumBattleOrdinal; battle++)
         {
             // Potion decision (unless WBS), gold, at most one potion rarity/id,
             // and observation writes. Potion-drop probability is not guessed.
             double work = (wbs ? 0 : 1) + 1 + 2 + 3;
-            work += 3 * (1 + plan.ExplicitContext.AdditionalCardRewardCount) * Card(catalog.CombatRewardCardPool, 3);
+            work += 3 * groups * Card(catalog.CombatRewardCardPool, 3);
             if (candy && battle % 2 == 0) work += Card(catalog.CombatRewardPowerPool, maximumCards);
             if (candy) work += 1; // Candy counter
             Add($"Combat{battle}.FullGeneration", FamilyAnalyticalOperation.ObservationWrite, replay.RouteCount * work);

@@ -125,7 +125,9 @@ def main():
         drift = copy_fixture("old-text")
         changelog = drift / "release-notes" / f"workshop-{version}.zh-CN.txt"
         replace_once(changelog, "优化部分界面的显示和滚动。", "改进了筛选条件的编辑体验。")
-        verify(tool, drift, args.receipt, failures=("Workshop changelog zh-CN: Bullet 5",))
+        verify(tool, drift, args.receipt, failures=(
+            "Workshop changelog zh-CN: Missing or out-of-order text for workshopChangelog.zh: 优化部分界面的显示和滚动。",
+        ))
         approved = fixtures / "approved-channel-copy.json"
         notes = changelog.read_text(encoding="utf-8")
         write_json(approved, {"workshopChangelog.zh": [
@@ -204,10 +206,13 @@ def main():
         verify(tool, different_payload, altered_receipt, failures=(
             "Embedded resource RolltheSpire2.Texts.zh.DeveloperNotes.release.json: ",
             "Embedded resource RolltheSpire2.Texts.en.DeveloperNotes.release.json: ",
-            "Public source notes zh: Bullet count", "Public source notes en: Bullet count",
-            "GitHub copy zh: Bullet count", "GitHub copy en: Bullet count",
-            "Workshop changelog zh-CN: Bullet count", "Workshop changelog en-US: Bullet count",
-            "Workshop homepage zh-CN: Bullet count", "Workshop homepage en-US: Bullet count",
+            "Public source notes zh: Release text count", "Public source notes en: Release text count",
+            "GitHub copy zh: Missing or out-of-order text for github.zh:",
+            "GitHub copy en: Missing or out-of-order text for github.en:",
+            "Workshop changelog zh-CN: Missing or out-of-order text for workshopChangelog.zh:",
+            "Workshop changelog en-US: Missing or out-of-order text for workshopChangelog.en:",
+            "Workshop homepage zh-CN: Missing or out-of-order text for workshopHome.zh:",
+            "Workshop homepage en-US: Missing or out-of-order text for workshopHome.en:",
         ))
         print("PASS matching hashes still expose stale embedded copy in both languages", flush=True)
 

@@ -43,19 +43,16 @@ tests/tools and the minimal v1 Corpus. It never reads uncommitted source changes
 Internal task, audit, experiment and coordination documents are omitted, as are
 private synchronization tooling and documentation-assertion checks that require
 those records. Necessary public development descriptions remain self-contained.
-The retained authored-Morphic JSON under `docs/source_audits` is a functional-test
-input consumed directly by current checks, not an included audit document.
+The historical authored-Morphic JSON is retained as reference data.
 
 The minimal [Corpus](tools/ProductionSearchHost/Corpus/README.md) preserves requests,
-expected results and provenance. Its full captured runtime context is internal,
-so the frozen full benchmark cannot run from this subset. Many functional modes
-(including predictor closure, Exact boundary and Family checks) read those contexts
-and additional workloads directly; their source compiles but requires the matching
-dataset to execute. The managed `--compatibility-reference` smoke, pure seed-vector
-runner and source/package safety checks need no full captured Corpus. Native/game checks also
-need a compatible local Godot .NET editor, game assemblies and sometimes matching
-game resources; distribution includes none of those binaries. Use capture/replay
-tools for a separate local dataset rather than replacing hash-pinned inputs.
+expected results and provenance. Its complete captured context is internal.
+For a fresh replay, capture matching inputs from your own game. The managed
+[combination checks](tests/functional/Rt2FunctionalChecks/CombinationRegressionChecks.cs)
+use embedded ordinary data. They and the seed vectors run without a captured
+Corpus. See [BUILDING](BUILDING.md#validation) for the managed commands and the
+separate Godot .NET editor requirements. Game binaries and resources come from
+the local installation.
 
 The public main branch carries current development source. Tags and Releases
 identify stable snapshots; a main checkout is not itself a released or accepted

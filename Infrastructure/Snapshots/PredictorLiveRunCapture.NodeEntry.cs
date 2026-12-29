@@ -170,6 +170,10 @@ internal static partial class PredictorLiveRunCapture
         if (run.VisitedMapCoords.Contains(target)) return null; // Native duplicate entry is a no-op.
         NodeEntries.TryGetValue(run, out var previous);
         NodeEntries.Remove(run);
+        // Multiplayer dispatch and voting can still change each seat's
+        // outcome. Rebase from actual travel readiness instead of replaying
+        // the local player as the sole participant in the current room.
+        if (run.Players.Count > 1) return null;
         var basis = previous?.Snapshot.Context.GameVersion == version ? previous.Snapshot : null;
         bool opening = run.CurrentActIndex == 0 && run.TotalFloor == 0 && run.ExtraFields.StartedWithNeow &&
             run.Map.GetPoint(target) is { PointType: MegaCrit.Sts2.Core.Map.MapPointType.Ancient };

@@ -188,24 +188,57 @@ internal static class NextRoomVictoryChecks
             }
             string initialRelics = Badge();
             int? initialGold = forecast.TreasureGold;
+            string? earlyBoss = null;
+            if (kind == RoomType.Boss)
+            {
+                Check(forecast.HasBoss == (!blitz && act < 3), "boss reward availability");
+                var beforeBoss = NativeState(run);
+                if (forecast.HasBoss)
+                {
+                    earlyBoss = Signature(forecast.Details().Boss.Result);
+                }
+                Check(beforeBoss == NativeState(run), "pre-boss preview changed live state");
+            }
             var room = Enter(kind, escape);
             if (chest) foreach (var seat in run.Players) room.CombatState.AddPlayer(seat);
             Fight(room);
             if (kind == RoomType.Boss)
             {
-                // The combat tables intentionally wait during a Boss fight.
-                // Its active potion marker remains available until victory.
+                Refresh();
+                string? activeBoss = earlyBoss == null ? null : Signature(forecast.Details().Current!.Result.Rewards);
                 string boss = belt.Read(kind, kind);
                 Fight(null);
                 room.MarkPreFinished();
                 belt.ExpectHidden();
                 var rewards = RewardsCmd.GenerateForRoomEnd(me, room).GetAwaiter().GetResult();
+                if (earlyBoss != null)
+                {
+                    Check(earlyBoss == NativeRewards(rewards) && activeBoss == earlyBoss,
+                        $"boss before={earlyBoss} active={activeBoss} native={NativeRewards(rewards)}");
+                    Console.WriteLine($"BOSS_REWARDS act={act} party={party} {earlyBoss}");
+                }
                 Check(boss == Bottle(rewards) && (boss == "-") == (act == 3), $"Boss potion {boss} vs {Bottle(rewards)}");
                 Offer(rewards);
-                belt.CheckSettings();
+                if (!party) belt.CheckSettings();
                 string nextBoss = belt.Read(null, kind);
                 Console.WriteLine($"BELT_BOSS mode={mode} act={act} active={boss} pending=hidden after={nextBoss}");
                 run.PopCurrentRoom();
+                if (earlyBoss != null)
+                    for (int future = forecast.NextAct; future <= forecast.LastAct; future++)
+                    {
+                        var menuState = NativeState(run);
+                        var predicted = forecast.Gifts(future).Select(k => k.Entry).ToArray();
+                        Check(menuState == NativeState(run), "ancient preview changed live state");
+                        var native = forecast.Ancient(future).ToMutable();
+                        // Darv filters four pools by the act in which the event actually opens.
+                        run.CurrentActIndex = future - 1;
+                        native.BeginEvent(me, null, false).GetAwaiter().GetResult();
+                        run.CurrentActIndex = act - 1;
+                        var actualGifts = native.CurrentOptions.Select(o => o.Relic?.Id.Entry).ToArray();
+                        Check(predicted.Length > 0 && predicted.SequenceEqual(actualGifts),
+                            $"act {future} {native.Id} {string.Join(",", predicted)} vs {string.Join(",", actualGifts)}");
+                        Console.WriteLine($"ANCIENT_MENU act={future} seat={run.GetPlayerSlotIndex(me)} {native.Id} {string.Join(",", predicted)}");
+                    }
                 return;
             }
             if (party && !chest) room.AddExtraReward(run.Players[0], new GoldReward(999, run.Players[0]));
@@ -556,6 +589,7 @@ internal static class NextRoomVictoryChecks
             Compare(RoomType.Boss, RoomType.Monster, 3);
             Compare(RoomType.Monster, RoomType.Elite, tutorial: true, chest: true);
             Compare(RoomType.Elite, RoomType.Monster, 2, level: 10, party: true, seed: "000000000033", chest: true);
+            Compare(RoomType.Boss, RoomType.Monster, 1, party: true);
             Compare(RoomType.Elite, RoomType.Monster, 3, level: 10, party: true, seed: "000000000033", chest: true, late: true);
             Compare(RoomType.Monster, RoomType.Elite, 2, level: 10, party: true, seed: "000000000004", chest: true, ticket: true);
             Compare(RoomType.Monster, RoomType.Elite, 2, chest: true, extra: true, reroll: true, seed: "000000000033");
@@ -666,6 +700,8 @@ internal static class NextRoomVictoryChecks
                 var modes = InRunFeaturePreferences.CaptureOperationModes();
                 _check(modes.FairOnly && modes.Get("shop:restock") == OperationPredictionMode.Auto &&
                     modes.Get("extra:next-rooms") == OperationPredictionMode.Off &&
+                    modes.Get("extra:next-boss") == OperationPredictionMode.Off &&
+                    modes.Get("extra:next-ancient") == OperationPredictionMode.Off &&
                     modes.Get(Mode) == OperationPredictionMode.Off, "party fair only previews retryable actions");
                 // These services supply just the Type discriminator. No network is started.
                 foreach (var type in new[] { typeof(NetHostGameService), typeof(NetClientGameService) })
@@ -776,14 +812,16 @@ internal static class NextRoomVictoryChecks
             var labels = panel.FindChildren("*", "Label", true, false).Cast<Godot.Label>().Select(l => l.Text).ToArray();
             if (forecast.ChestVoting)
             {
-                check(labels.Length == 2 && labels.Contains(T("chestVoting")), "wait for party allocation");
+                check(labels.Contains(T("chestVoting")) && labels.Contains(T("personal")) && labels.Contains(T("shared"))
+                    && forecast.RelicQueue(true, "Common") != null && !labels.Contains(T("choice")),
+                    "show remaining queues while waiting for party allocation");
                 return;
             }
             string condition = forecast.Combat.Waiting ? "settling" : forecast.Combat.Room == null ? "now" : "chestAfter";
             check(labels.Contains(T(condition)) && labels.Contains(T("chest")), "chest premise " + string.Join("/", labels));
             if (forecast.Combat.Waiting) { check(labels.Length == 2, "only pending text"); return; }
             foreach (string key in new[] { "personal", "shared", "queue.Rare" })
-                check(labels.Contains(T(key)) == !forecast.PartyChest, "only solo chest displays queues: " + key);
+                check(labels.Contains(T(key)), "solo and party chest display queues: " + key);
             check(labels.Contains(T("missing")) == !forecast.TreasureKnown &&
                 labels.Contains(T("empty")) == (forecast.TreasureKnown && forecast.Treasure.Count == 0) &&
                 labels.Contains(T("choice")) == (forecast.Treasure.Count > 1), "candidate status");

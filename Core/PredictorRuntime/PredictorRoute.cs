@@ -24,6 +24,9 @@ internal sealed partial class PredictorRun
     private PredictorRoute? _liveMapPreviewRoute;
 
     private bool UsesLiveMapTravel(int act) => _preview.Settings.LiveMapRouteAct == act;
+    private bool NeedsPartyOutcome(PredictorRoomKind room) => Context.Live?.Party != null &&
+        room is PredictorRoomKind.Event or PredictorRoomKind.Treasure or PredictorRoomKind.Opening or PredictorRoomKind.Ancient;
+    private int UnknownRoomRuns => Context.Live?.Party?.NumberOfRuns ?? Context.NumberOfRuns;
     // A saved route is the player's commitment. A later inventory or map
     // change can make its unvisited suffix illegal without corrupting the
     // checkpoint; the UI must ask for a replacement before travel.
@@ -219,6 +222,9 @@ internal sealed partial class PredictorRun
         Working = Working with { Position = position, CurrentRoomIsCombat = false, Maps = Working.Maps.SetItem(mapIndex, map with { Visited = map.Visited.Add(point.Position) }),
             Visits = Working.Visits.Add(new(act, point.Position, point.Type, room, null, position.Floor)) };
         _routeNode = position;
+        // The type (including a rolled '?') is known. Do not generate a solo
+        // chest, event or Ancient and advance the local inventory through it.
+        if (NeedsPartyOutcome(room)) return;
         // An Ancient is an EventRoom at the base of the room stack. Vanilla
         // MarkRoomVisited advances the ordinary event cursor for this too.
         if (room is PredictorRoomKind.Opening or PredictorRoomKind.Ancient)
@@ -326,7 +332,7 @@ internal sealed partial class PredictorRun
         }, "typed map point");
         int unknowns = RoomHistory.Count(v => v.PointType == MapPointType.Unknown);
         trace?.ReadTutorial(unknowns);
-        if (Context.NumberOfRuns == 0 && unknowns <= 2) return Done(unknowns < 2 ? PredictorRoomKind.Event : PredictorRoomKind.Monster, "tutorial fixed room");
+        if (UnknownRoomRuns == 0 && unknowns <= 2) return Done(unknowns < 2 ? PredictorRoomKind.Event : PredictorRoomKind.Monster, "tutorial fixed room");
         bool forcedEvent = UnknownRoomMustBeEvent(map.Act);
         trace?.ReadForced(forcedEvent);
         if (forcedEvent)
@@ -339,9 +345,11 @@ internal sealed partial class PredictorRun
         }
         bool blockShop = Working.Visits.LastOrDefault()?.Room == PredictorRoomKind.Shop ||
             point.Children.Count > 0 && point.Children.All(c => map.Map.Points.Single(p => p.Position == c).Type == MapPointType.Shop);
-        bool juzu = PredictorSettlementEffects.Has(Working, "JUZU_BRACELET");
+        var party = Context.Live?.Party;
+        bool juzu = party?.TeammateJuzu == true || PredictorSettlementEffects.Has(Working, "JUZU_BRACELET");
         bool dowsing = Context.UsesNonCombatGeneration &&
-            Working.Deck.Select(Working.Card).Any(c => c.Key.Entry == "DOWSING" && c.RoomsEntered >= 3);
+            (Working.Deck.Select(Working.Card).Any(c => c.Key.Entry == "DOWSING" && c.RoomsEntered >= 3) ||
+             party != null && party.TeammateDowsing.Contains(3 - (unknowns - party.PriorUnknowns)));
         bool blockMonster = juzu || dowsing;
         bool blockElite = Context.UsesNonCombatGeneration && blockMonster;
         var odds = Working.UnknownOdds;

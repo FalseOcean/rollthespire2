@@ -32,8 +32,43 @@ internal sealed partial class NeowOperationHoverController
             if (!combat && OperationPreviewEligibility.OnlyCombatPreview(ev.Id.Entry, key)) return;
             if (ev is not AncientEventModel && modes.Get("event:" + ev.Id.Entry) == OperationPredictionMode.Off) return;
             PredictorOperationCapture.PrepareHoverMetadata();
+            if (ev is AncientEventModel && option.Relic is { } relic &&
+                modes.Get(OperationPredictionPolicy.SourceFeature(PredictorLiveRunCapture.Key(relic))) != OperationPredictionMode.Off &&
+                OperationSurfaceHoverCapture.MayDisplayRelicObtain(relic))
+                PrepareOptionText(button, relic);
         }
         catch (Exception error) { RuntimeLog.WarnException("operationOptionDisplayPreparationFailed=true", error); }
+    }
+
+    // EnableButton runs for several choices together. Share one glyph per
+    // process frame, and yield to a live hover before doing any font work.
+    private static ulong _lastOptionTextFrame;
+    private static readonly ConditionalWeakTable<NEventOptionButton, RelicModel> PreparedOptions = new();
+
+    private static async void PrepareOptionText(NEventOptionButton button, RelicModel relic)
+    {
+        try
+        {
+            if (!button.IsInsideTree() || PreparedOptions.TryGetValue(button, out var prior) && prior == relic) return;
+            PreparedOptions.AddOrUpdate(button, relic);
+            var tree = button.GetTree();
+            using var glyphs = NeowOperationOverlay.OptionGlyphs(PredictorLiveRunCapture.Key(relic)).GetEnumerator();
+            while (true)
+            {
+                await tree.ToSignal(tree, SceneTree.SignalName.ProcessFrame);
+                if (!IsInstanceValid(button) || !button.IsInsideTree() || button.IsQueuedForDeletion() ||
+                    !button.IsVisibleInTree() || button.Option?.Relic != relic ||
+                    !InRunFeaturePreferences.OperationPredictionEnabled) return;
+                ulong frame = Engine.GetProcessFrames();
+                if (_active?._owner is not null) return;
+                if (frame == _lastOptionTextFrame) continue;
+                _lastOptionTextFrame = frame;
+                if (!glyphs.MoveNext()) return;
+                var (font, character, size) = glyphs.Current;
+                font.GetStringSize(character, fontSize: size);
+            }
+        }
+        catch (Exception error) { RuntimeLog.WarnException("operationOptionTextPreparationFailed=true", error); }
     }
 
     internal static async void QueueEventHoverPreparation(Control owner)

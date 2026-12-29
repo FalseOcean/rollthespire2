@@ -25,6 +25,11 @@ public static partial class FamilyExecutionCoordinator
             gpuPlanFactory: gpu && !gpuFloat64 ? NeowFamilyGpuPlan.TryCreateIntegerUnitFloat : null) && neow is not null)
             result.Add(neow);
         var children = model.CompiledSearch.PlayerSearches.Select(p => SearchPreparationCompiler.ForPlayer(model, p)).ToArray();
+        // The ordinary GPU reward body cannot replay the full unpinned menu.
+        // For a reward-only party use the seat-aware CPU filter on either device.
+        // Missing proofs still go to the whole-party evaluator.
+        if (!custom && !preferences.SkipExactValidation && CombatRewardFamily.PlainPartyRewards(model))
+            return CombatRewardFamily.PartyRewardFilters(model, children, preferences);
         Add(CreateShop);
         Add(CreateOrdinaryShelf);
         Add(CreatePotions);

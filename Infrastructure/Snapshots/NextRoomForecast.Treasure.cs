@@ -23,7 +23,8 @@ internal sealed partial class NextRoomForecast
     // silently borrow from a different queue when there are fewer than three.
     internal ModelKey[]? RelicQueue(bool shared, string rarity)
     {
-        var bag = shared ? _beforeChest : Personal();
+        // The active chest already drew its offers. Peek at the remaining bag without rolling another chest.
+        var bag = shared ? (ChestVoting ? _shared : _beforeChest) : Personal();
         if (bag == null) return null;
         if (rarity == "Shop" && (shared || IsBlitz)) return [];
         return ReadQueue(bag, rarity, Allowed, 3);

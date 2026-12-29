@@ -20,7 +20,7 @@ internal static partial class CombatRewardFamily
         string revision = potionPrefix ? "C.CombatReward.Cpu.PotionPrefix.20261013.v2" +
             (replay.UsesObservedOpening ? CombatRewardObservedOpening.Revision : "") +
             (replay.ObservedOpening is { UsesLazyCapsuleBag: true } ? CombatRewardObservedOpening.LazyCapsuleBagRevision : "") +
-            (replay.UsesNeutralWitness ? CombatRewardNeutralWitness.Revision : "") + replay.RuleRevision : replay.CpuRevision;
+            (replay.UsesNeutralWitness ? CombatRewardNeutralWitness.Revision : "") + replay.NeutralMenuRevision + replay.RuleRevision : replay.CpuRevision;
         if (replay.UsesChildShuffle && System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported)
             revision += ".CardPositionMasks.v1";
         bool numericalRoots = profile.ProfileId == RuntimeProfileId.Beta111;
