@@ -74,7 +74,7 @@ internal static partial class ProductionExactSearchEvaluator
         {
             string stage = replay is null ? "SearchReplayPreparation" : "SearchReplayEvaluation";
             string issue = stage + "Failed:" + exception;
-            RuntimeLog.TryBackgroundWarning($"searchReplayFailed=true;stage={stage};seed={input.CanonicalSeed};" +
+            RuntimeLog.TryBackgroundWarning($"searchReplayFailed=true;stage={stage};seed={input.SeedIdentity};" +
                 $"query={plan.CompiledSearch.SemanticFingerprint};causeJson=" + RuntimeLog.SafeJson(issue));
             estimate = new(SearchDisposition.Unknown, replay?.Assumptions ?? "", issue, [], []);
         }
@@ -131,7 +131,7 @@ internal static partial class ProductionExactSearchEvaluator
                 !partyEvaluation.Evidence.Any(e => e.Code == StandardMapExactEvaluator.RouteEvidenceCode))
             {
                 partyEvaluation = CombineIndependentEvaluations(partyEvaluation,
-                    StandardMapExactEvaluator.Evaluate(plan, input.SeedIdentity, cancellationToken));
+                    StandardMapExactEvaluator.Evaluate(plan, input, cancellationToken));
             }
             return partyResult with { Authority = plan.Authority,
                 Evaluation = partyEvaluation, FailureCode = partyEvaluation.FailureCode };
@@ -199,7 +199,7 @@ internal static partial class ProductionExactSearchEvaluator
                     _ => SearchQueryEvaluation.Unknown(projectionIssue)
                 };
                 var independent = CombineIndependentEvaluations(projectionFailure,
-                    StandardMapExactEvaluator.Evaluate(plan, input.SeedIdentity, cancellationToken));
+                    StandardMapExactEvaluator.Evaluate(plan, input, cancellationToken));
                 return new ProductionExactSearchResult(null, null, plan.Authority, independent, independent.FailureCode);
             }
         }
@@ -231,7 +231,7 @@ internal static partial class ProductionExactSearchEvaluator
                 canonicalEvaluation.FailureCode);
         }
 
-        var mapEvaluation = StandardMapExactEvaluator.Evaluate(plan, input.SeedIdentity, cancellationToken);
+        var mapEvaluation = StandardMapExactEvaluator.Evaluate(plan, input, cancellationToken);
         if (mapEvaluation.Disposition == SearchDisposition.NoMatch)
             return new(null,null,authority,mapEvaluation,mapEvaluation.FailureCode);
         canonicalEvaluation = CombineIndependentEvaluations(canonicalEvaluation, mapEvaluation, drawEvaluation, continuationEvaluation);
@@ -246,7 +246,7 @@ internal static partial class ProductionExactSearchEvaluator
         {
             canonicalEvaluation = CombineIndependentEvaluations(canonicalEvaluation,
                 ProductionQueryValidator.EvaluateInitialRoomBaseline(plan,null,input.RootHash));
-            var evaluated=AttachCanonicalGlobalWitness(canonicalEvaluation,input.CanonicalSeed);
+            var evaluated=AttachCanonicalGlobalWitness(canonicalEvaluation,input.SeedIdentity);
             return new(null,null,authority,evaluated,evaluated.FailureCode);
         }
 
@@ -774,7 +774,7 @@ internal static partial class ProductionExactSearchEvaluator
 
     private static PartySeedInformation ProjectPartyObservations(TrustedRootHashInput input,
         OrderedPartyAuthority party, Semantics.SearchQuery query, bool includeWorld) =>
-        PartySeedInformation.Project(input.CanonicalSeed, party,
+        PartySeedInformation.Project(input, party,
             includeActs: includeWorld && query.VariantBossBranches.Count > 0,
             includeBosses: includeWorld && RequiresPartyBosses(query),
             query.Players.Where(RequiresPartyInitialOffers).Select(p => p.Slot).ToHashSet());
@@ -788,7 +788,7 @@ internal static partial class ProductionExactSearchEvaluator
         Context = PredictionContext.FromRequest(request, plan.Detection.DisplayVersion, plan.ProfileId),
         PredictorId = party is null ? "Beta111CanonicalEventShopSearchEvaluator" : "Beta111PartyInitialInformation",
         OriginalSeed = request.OriginalSeed,
-        CanonicalSeed = input.CanonicalSeed,
+        CanonicalSeed = input.SeedIdentity,
         Warnings = Array.Empty<PredictionWarning>(),
         Diagnostics = Array.Empty<PredictionDiagnostic>(),
         InputStatus = SeedPredictionInputStatus.Ready

@@ -2,7 +2,6 @@ using RolltheSpire2.Presentation.Localization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace RolltheSpire2.Infrastructure.Diagnostics;
 
@@ -19,6 +18,10 @@ internal sealed record FeedbackBundleRequest(string OutputDirectory, string Rt2D
     internal string? GameLogText { get; init; }
     internal bool? GodotFileLoggingEnabled { get; init; }
     internal IReadOnlyList<FeedbackInputAttachment> PredictionInputs { get; init; } = [];
+    internal string Description { get; init; } = "";
+    internal FeedbackFocus? Focus { get; init; }
+    internal string? ComparisonJson { get; init; }
+    internal Func<FeedbackHistory>? History { get; init; }
 }
 internal sealed record FeedbackBundleResult(string Path, long Bytes, int Logs, int Warnings, bool Oversized,
     FeedbackIssueText ChineseIssue, FeedbackIssueText EnglishIssue)
@@ -38,8 +41,6 @@ internal static class FeedbackBundle
 {
     internal const long AttachmentLimit = 25_000_000;
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
-    private static readonly Regex SteamAccount = new(@"\b7656119\d{10}\b", RegexOptions.CultureInvariant,
-        TimeSpan.FromSeconds(1));
     private sealed record LogSource(string Kind, string Path, bool Current);
     private sealed record Receipt(string Entry, bool Current, long SnapshotBytes, long ReadBytes,
         DateTime? LastWriteUtc, string Status);
@@ -66,34 +67,42 @@ internal static class FeedbackBundle
                     Path.GetFileNameWithoutExtension(request.GodotLog), Path.GetExtension(request.GodotLog), request.GodotLog);
             else warnings.Add("Godot log path unavailable.");
         }
-        var substitutions = request.PrivatePaths.Where(p => !string.IsNullOrWhiteSpace(p.Key))
-            .SelectMany(p => new[] { p, new KeyValuePair<string, string>(p.Key.Replace('\\', '/'), p.Value),
-                new KeyValuePair<string, string>(JsonSerializer.Serialize(p.Key)[1..^1], p.Value) })
-            .OrderByDescending(p => p.Key.Length).ToArray();
-        string RedactPaths(string value)
-        {
-            foreach (var p in substitutions) value = value.Replace(p.Key, p.Value, StringComparison.OrdinalIgnoreCase);
-            return value;
-        }
-        string Redact(string value) => SteamAccount.Replace(RedactPaths(value), "0");
+        var privacy = new FeedbackPrivacy(request.PrivatePaths);
+        string Redact(string value) => privacy.Text(value);
+        FeedbackHistory? history = null;
+        try { history = request.History?.Invoke(); }
+        catch (Exception error) { warnings.Add("OperationHistory: " + error); }
+        string kind = request.Focus is null ? "General" : "SearchResultMismatch";
+        string? play = request.Focus is null ? request.PlayEvidenceJson : history?.CorrelatedPlay;
         try
         {
             using (var output = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             using (var zip = new ZipArchive(output, ZipArchiveMode.Create))
             {
-                void Write(string name, string text, bool predictionInput = false)
+                string Write(string name, string text, bool predictionInput = false)
                 {
+                    var safe = name.EndsWith(".json", StringComparison.Ordinal)
+                        ? privacy.Json(text, predictionInput) : Redact(text);
                     using var writer = new StreamWriter(zip.CreateEntry(name, CompressionLevel.Optimal).Open(), new UTF8Encoding(false));
-                    // The structured inputs carry model keys, seeds and RNG values. They
-                    // contain no account IDs; matching those values as log text changes the request.
-                    writer.Write(predictionInput ? RedactPaths(text) : Redact(text));
+                    writer.Write(safe);
+                    return safe;
                 }
-                Write("environment.json", request.EnvironmentJson);
-                if (request.EditorJson is not null) Write("current-editor.json", request.EditorJson);
+                Write("report.json", JsonSerializer.Serialize(new
+                {
+                    SchemaVersion = 1, ReportId = token, Kind = kind, request.Description, request.Focus,
+                    Comparison = request.ComparisonJson is null ? null : "result-comparison.json",
+                    GameplayLink = request.Focus is null ? null : play is null
+                        ? "NoCorrelatedRunObservation" : "NewRunAfterResultCopy",
+                    Operations = history is null ? null : "operations.json"
+                }, Json));
+                if (request.ComparisonJson is not null) Write("result-comparison.json", request.ComparisonJson);
+                if (history is not null) Write("operations.json", history.Json);
+                string environment = Write("environment.json", request.EnvironmentJson);
+                string? editor = request.EditorJson is not null ? Write("current-editor.json", request.EditorJson) : null;
                 if (request.SearchEvidenceJson is not null) Write("search-evidence.json", request.SearchEvidenceJson);
                 if (request.SeedCheckEvidenceJson is not null) Write("seed-check-evidence.json", request.SeedCheckEvidenceJson);
                 if (request.AnalysisEvidenceJson is not null) Write("analysis-evidence.json", request.AnalysisEvidenceJson);
-                if (request.PlayEvidenceJson is not null) Write("play-evidence.json", request.PlayEvidenceJson);
+                if (play is not null) Write("play-evidence.json", play);
                 if (request.UsesGameLogApi)
                 {
                     const string entry = "godot/current.log";
@@ -110,7 +119,7 @@ internal static class FeedbackBundle
                     }
                 }
                 var inputReceipts = new Dictionary<string, object>();
-                foreach (FeedbackInputAttachment attachment in request.PredictionInputs)
+                foreach (FeedbackInputAttachment attachment in request.PredictionInputs.Concat(history?.Inputs ?? []))
                 {
                     FeedbackInputRead input;
                     try { input = attachment.Read(); }
@@ -133,7 +142,8 @@ internal static class FeedbackBundle
                     if (inputMissing || input.Json is not null && input.Reason is not null)
                         warnings.Add(attachment.Entry + ": " + (input.Reason ?? input.Status));
                     inputReceipts[attachment.Entry] = new { input.Status, input.CorrelationId, input.Reason,
-                        Selection = attachment.ExpectedId is null ? "last-recorded" : "matching-request" };
+                        attachment.ExpectedId, Selection = attachment.ExpectedId is not null ? "matching-request" :
+                            request.Focus is not null || input.Reason == "NoInputsForAttempt" ? "unlinked" : "last-recorded" };
                 }
                 foreach (LogSource source in sources)
                 {
@@ -144,6 +154,7 @@ internal static class FeedbackBundle
                     FileStream file;
                     try
                     {
+                        FeedbackRetention.CheckLocal(source.Path);
                         file = new FileStream(source.Path, FileMode.Open, FileAccess.Read,
                             FileShare.ReadWrite | FileShare.Delete);
                     }
@@ -196,24 +207,30 @@ internal static class FeedbackBundle
                 }
                 int rt2Logs = receipts.Count(r => r.Status == "complete" && r.Entry.StartsWith("rt2/", StringComparison.Ordinal));
                 int godotLogs = receipts.Count(r => r.Status == "complete" && r.Entry.StartsWith("godot/", StringComparison.Ordinal));
-                chineseIssue = FeedbackIssueTemplate.Create("zh", Redact(request.EnvironmentJson),
-                    request.EditorJson is null ? null : Redact(request.EditorJson), Path.GetFileName(path), rt2Logs, godotLogs, warnings.Count, currentLogSeed);
-                englishIssue = FeedbackIssueTemplate.Create("en", Redact(request.EnvironmentJson),
-                    request.EditorJson is null ? null : Redact(request.EditorJson), Path.GetFileName(path), rt2Logs, godotLogs, warnings.Count, currentLogSeed);
+                FeedbackIssueText Template(string language) => FeedbackIssueTemplate.Create(language, environment, editor,
+                    Path.GetFileName(path), rt2Logs, godotLogs, warnings.Count,
+                    request.Focus is null && currentLogSeed is not null ? Redact(currentLogSeed) : null);
+                chineseIssue = Template("zh");
+                englishIssue = Template("en");
                 // Keep the portable ZIP contract. Additional languages are for the current copy action only.
                 foreach (var language in UiLanguages.All)
                     if (language.Code is not ("en" or "zh"))
-                        (additional ??= new())[language.Code] = FeedbackIssueTemplate.Create(language.Code, Redact(request.EnvironmentJson),
-                            request.EditorJson is null ? null : Redact(request.EditorJson), Path.GetFileName(path), rt2Logs, godotLogs, warnings.Count, currentLogSeed);
+                        (additional ??= new())[language.Code] = Template(language.Code);
                 Write("issue-zh.md", chineseIssue.Body);
                 Write("issue-en.md", englishIssue.Body);
                 Write("README.txt", """
                     RT2 feedback bundle / 问题反馈包
 
                     This bundle was exported locally. Nothing has been uploaded.
-                    该压缩包仅保存在本地，尚未上传。请自行附到 GitHub Issue 或邮件中。
-                    Describe your steps, expected result and actual result; add screenshots when useful.
-                    请说明操作步骤、预期结果与实际现象，界面问题请附截图。
+                    该压缩包仅保存在本地，尚未上传。含私人描述和诊断资料，建议用邮件私下发送。
+                    This ZIP may include a private description. Prefer sending it privately by email.
+
+                    Start at report.json. The player's optional description is only in this file.
+                    result-comparison.json separates the delivered row, any present-day recheck and the selected analysis.
+                    operations.json groups attempts by launch and action. NoTerminalBeforeRestart is not proof of a crash.
+                    An input link targets a request ID, never a seed alone. Read the manifest for missing or partial inputs.
+                    先看 report.json。专用反馈按结果行、复核和分析分别保留证据，缺失的批次不能用同种子补配。
+                    operations.json 含前后操作和早先的问题。重启前未看到结束记录不能证明闪退。
 
                     environment.json: environment at export time; RT2 hash captured when the mod loaded.
                     search-evidence.json: bounded search results actually received by RT2, with their query and session.
@@ -225,7 +242,12 @@ internal static class FeedbackBundle
                     prediction-inputs/search.json and analysis.json contain the archived inputs for the indicated batch or prediction request.
                     Match CorrelationId to BatchId or RequestId. Each seat keeps its observed and derived data, including ordered pools.
                     筛种按批次、分析按预测请求关联实际输入。各席的原始卡池保留顺序和重复项，缺失原因见 Missing 和原始捕获状态。
-                    play-evidence.json: available observations from gameplay. Compare matching seed, act and player seat.
+                    play-evidence.json: observed facts of a run. Equal seeds alone do not link it to a result.
+                    NewRunAfterResultCopy compares a new game after RT2 copied that row. Check SearchSetup and Actual.
+                    CustomLobbyWithoutModifiers allows the game's seed field in a custom lobby with the same base mode.
+                    Clipboard use, player intent and equivalent unlocks are not established. Compare each RunId and seat separately.
+                    复制该行后新开的局仅供对照。游戏的种子输入框在自定义模式，同基础模式无修改器也会记录此差异。
+                    无法确认玩家粘贴、解锁相同或手动选择，按局、席位和领取顺序分别查看。
                     可用时分别保存搜索实收候选、种子分析的预测、游戏里观察到的选项与奖励；请按种子、幕和座位对照。
                     未观察到的现场不会补算。相应文件的收集状态见 manifest.json。
                     current-editor.json: editor at export time, NOT necessarily the failed search.
@@ -238,24 +260,26 @@ internal static class FeedbackBundle
                     RT2 is flushed before capture. Current RT2 logs are included first, then up to four recent logs.
                     On newer game versions, the game supplies a sanitized current log tail of up to 8 MiB.
                     On older game versions, up to five game logs are read from disk, starting with the current one.
-                    Logs read from disk are bounded at open time; later records are excluded.
-                    新版游戏提供已脱敏的本次游戏日志末尾，最多 8 MiB；旧版从磁盘收集最近最多 5 份。
+                    Logs read from disk stop at the length observed on open. They may cover other runs.
+                    新版游戏提供已脱敏的本次游戏日志末尾，最多 8 MiB。旧版从磁盘收集最近最多 5 份。日志可能涉及其他局。
 
-                    No save files are collected. Known local user paths and Steam account numbers are masked;
-                    third-party logs may contain other personal information. Review before sharing publicly.
-                    不收集存档；已遮盖已知用户路径和 Steam 账号数字，但无法保证第三方日志没有其他个人信息。
-                    GitHub attachments on public issues are public. Review the ZIP before attaching it.
-                    ZIPs above GitHub's attachment limit are kept intact; no logs are silently removed.
+                    No save files are collected. Known local paths and account identifiers are masked where recognized.
+                    Third-party logs may still contain personal information. Public GitHub issues are visible to everyone.
+                    不收集存档。会遮盖已知用户路径和能识别的账号数字。第三方日志仍可能含有个人信息，请私下发送。
+                    ZIPs over 25 MB are kept intact. Use a private channel that can handle the file size.
                     """);
                 string Availability(string name, string? payload) => payload is not null ? "included" :
                     warnings.Any(w => w.StartsWith(name + ": ", StringComparison.Ordinal)) ? "capture-failed" : "not-observed";
                 Write("manifest.json", JsonSerializer.Serialize(new { SchemaVersion = 2, ExportedUtc = DateTime.UtcNow,
+                    Report = new { Entry = "report.json", SchemaVersion = 1, ReportId = token, Kind = kind,
+                        Comparison = Availability("ResultComparison", request.ComparisonJson),
+                        Operations = Availability("OperationHistory", history?.Json) },
                     Evidence = new Dictionary<string,string>
                     {
                         ["search-evidence.json"] = Availability("SearchEvidence", request.SearchEvidenceJson),
                         ["seed-check-evidence.json"] = Availability("SeedCheckEvidence", request.SeedCheckEvidenceJson),
                         ["analysis-evidence.json"] = Availability("AnalysisEvidence", request.AnalysisEvidenceJson),
-                        ["play-evidence.json"] = Availability("PlayEvidence", request.PlayEvidenceJson)
+                        ["play-evidence.json"] = Availability("PlayEvidence", play)
                     },
                     Selection = request.UsesGameLogApi ? "At most 5 RT2 logs and the sanitized current game log tail from ModHelper.GetLogText"
                         : "Current log first, then newest; at most 5 RT2 + 5 Godot logs",
@@ -288,9 +312,11 @@ internal static class FeedbackBundle
             {
                 // Godot uses '/', while FileInfo.FullName uses native separators on Windows.
                 string currentFull = string.IsNullOrWhiteSpace(current) ? "" : Path.GetFullPath(current);
+                FeedbackRetention.CheckLocal(directory);
                 var files = Directory.EnumerateFiles(directory).Select(p => new FileInfo(p))
                     .Where(f => f.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-                        f.Name.EndsWith(extension, StringComparison.OrdinalIgnoreCase))
+                        f.Name.EndsWith(extension, StringComparison.OrdinalIgnoreCase) &&
+                        !f.Attributes.HasFlag(FileAttributes.ReparsePoint))
                     .OrderByDescending(f => f.LastWriteTimeUtc).ThenBy(f => f.Name, StringComparer.Ordinal).Select(f => f.FullName).ToList();
                 if (currentFull.Length > 0)
                 {

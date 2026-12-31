@@ -30,31 +30,8 @@ layout(set = 0, binding = 7, std430) restrict buffer BlockCountBuffer { uint val
 shared uint stable_invocation_counts[64];
 #endif
 
-uint64_t s0;
-uint64_t s1;
-uint64_t s2;
-uint64_t s3;
+/*__RNG__*/
 
-/*__RT2_XOSHIRO_ROTATE45__*/
-uint64_t make_u64(uint low, uint high) { return uint64_t(low) | (uint64_t(high) << 32u); }
-uint64_t rotl64(uint64_t value, uint amount) { return (value << amount) | (value >> (64u - amount)); }
-uint64_t splitmix_next(inout uint64_t state) {
-    state += make_u64(0x7f4a7c15u, 0x9e3779b9u);
-    uint64_t value = state;
-    value = (value ^ (value >> 30u)) * make_u64(0x1ce4e5b9u, 0xbf58476du);
-    value = (value ^ (value >> 27u)) * make_u64(0x133111ebu, 0x94d049bbu);
-    return value ^ (value >> 31u);
-}
-void rng_initialize(uint64_t seed) {
-    uint64_t state = seed;
-    s0 = splitmix_next(state); s1 = splitmix_next(state); s2 = splitmix_next(state); s3 = splitmix_next(state);
-}
-uint64_t next_u64() {
-    uint64_t result = rotl64(s1 * uint64_t(5u), 7u) * uint64_t(9u);
-    uint64_t temporary = s1 << 17u;
-    s2 ^= s0; s3 ^= s1; s1 ^= s2; s0 ^= s3; s2 ^= temporary; s3 = rt2_rotate_left45_split32(s3);
-    return result;
-}
 void consume_rng() {
     uint64_t temporary = s1 << 17u;
     s2 ^= s0; s3 ^= s1; s1 ^= s2; s0 ^= s3; s2 ^= temporary; s3 = rt2_rotate_left45_split32(s3);
@@ -75,18 +52,6 @@ void consume_observation_gap(uint gap) {
     if ((gap & 1u) != 0u) consume_rng();
 }
 #endif
-uint next_int(uint bound) {
-    // Owner-approved Family Fast primitive: floor((NextUInt64 >> 11) * bound / 2^53).
-    // Production Exact remains responsible for the game's binary64 round-to-nearest behavior.
-    uint64_t mantissa = next_u64() >> 11u;
-    uint mantissa_low = uint(mantissa);
-    uint mantissa_high = uint(mantissa >> 32u);
-    uint64_t low_product = uint64_t(mantissa_low) * uint64_t(bound);
-    uint64_t upper_limb = uint64_t(mantissa_high) * uint64_t(bound) + (low_product >> 32u);
-    return uint(upper_limb >> 21u);
-}
-
-/*__RT2_VISIBLE_SEED_ROOT_HASH__*/
 
 #ifdef RT2_S_ABSOLUTE_OBSERVATIONS
 // Header: observation count, player slot and Shops hash. Each observation
@@ -333,7 +298,11 @@ void main() {
         for (uint offset = 0u; offset < SEEDS_PER_INVOCATION; ++offset) {
             uint input_index = first_input + offset;
             if (input_index >= batch_meta.values[3u] || uint64_t(input_index) >= uint64_t(batch_meta.values[2u])) break;
+#ifdef RT2_MAPPED_SOURCE
+            if (evaluate_merchant_colorless(rt2_root(global_ordinal + uint64_t(offset))))
+#else
             if (evaluate_merchant_colorless(root_hash_for_seed12_packed(seed_first8, seed_tail4)))
+#endif
                 keep_mask |= 1u << offset;
             if (offset + 1u < SEEDS_PER_INVOCATION) advance_seed12_packed(seed_first8, seed_tail4);
         }
@@ -360,7 +329,11 @@ void main() {
         for (uint offset = 0u; offset < SEEDS_PER_INVOCATION; ++offset) {
             uint input_index = first_input + offset;
             if (input_index >= batch_meta.values[3u] || uint64_t(input_index) >= uint64_t(batch_meta.values[2u])) break;
+#ifdef RT2_MAPPED_SOURCE
+            if (evaluate_merchant_colorless(rt2_root(global_ordinal + uint64_t(offset))))
+#else
             if (evaluate_merchant_colorless(root_hash_for_seed12_packed(seed_first8, seed_tail4)))
+#endif
                 append_output(uint64_t(input_index));
             if (offset + 1u < SEEDS_PER_INVOCATION) advance_seed12_packed(seed_first8, seed_tail4);
         }

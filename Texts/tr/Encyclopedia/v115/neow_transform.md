@@ -1,0 +1,7 @@
+# {{relic:NEW_LEAF}} ile dönüştürülebilen kartlar ve başlangıç kartı varsayımı
+
+Oyunda {{relic-icon:NEW_LEAF}} ile başlangıç kartları dışındaki kartları da dönüştürebilirsin. {{relic-icon:NEOWS_BONES}} ile önce diğer kalıntıdan gelen kartları, sonra Yeni Yaprak’ı alırsan seçeneklerin çoğalır. Kendi karakterinin başlangıç destesi dışındaki kartlarını, {{relic-icon:KALEIDOSCOPE}} ile aldığın diğer karakterlerin kartlarını, {{relic-icon:LEAD_PAPERWEIGHT}} ile gelen renksiz kartları ve {{relic-icon:NEOWS_TORMENT}} ile gelen {{card:NEOWS_FURY}} kartını dönüştürebilirsin.
+
+Hatta {{relic-icon:HEFTY_TABLET}} ile gelen {{card:INJURY}} kartını bile dönüştürebilirsin. Yaralanma bir Lanet kartıdır ve dönüştürdüğünde başka bir Lanet alırsın. Oyuna belirli bir Lanet ile başlamanın görece kolay bir yolu bu olabilir. Önce Ağır Tablet’i alıp ardından Yeni Yaprak ile Yaralanma’yı dönüştürdüğünde istediğin Laneti veren bir seed ara.
+
+Ancak tüm bunları aramaya dahil etmek için hangi kartı dönüştüreceğini de tek tek girmen gerekir. Şimdilik hesaplamayı kolaylaştırmak ve girmen gereken bilgi miktarını azaltmak için RT2’nin Yeni Yaprak filtresi **varsayılan olarak karaktere özel olanlar dahil başlangıç kartlarını dönüştürür. Henüz dilediğin kartı dönüştürme hedefi olarak giremezsin.** Yukarıdaki örnekler oyunda yapabileceklerini anlatıyor. Şu anki filtre bu hedefleri kapsamıyor. Zarların alma sırası için bkz. [[neow-offer]]. Zarların lanetini doğrudan filtreleme örneği için bkz. [[neow-bones-curse]].

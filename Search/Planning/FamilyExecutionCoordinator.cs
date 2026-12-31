@@ -104,8 +104,16 @@ public static partial class FamilyExecutionCoordinator
         FamilyExecutionPlan selected;
         var rules = Compilation.SearchRuleRemainders.For(plan.Model.CompiledSearch);
         var execution = plan with { Model = Compilation.SearchRuleRemainders.ForExecution(plan.Model, rules) };
-        if (plan.Model.CompiledSearch.Context.Party is not null) selected = PlanParty(execution, registered);
-        else selected = PlanSingleplayer(execution, registered, soloNeow, gpu, allowFloat64Allocations: !numericRestriction);
+        // Remove only complete numerical predicates implied by every word
+        // in this enumeration. Retain their obligations and Exact remainders.
+        FilterBodyDescription[] supplied = plan.IsMapped && !HasExplicitPhysicalControl()
+            ? registered.Where(plan.CandidateSource.SuppliesBody).ToArray() : [];
+        var active = supplied.Length == 0 ? registered : registered.Where(body => !supplied.Contains(body)).ToArray();
+        if (plan.Model.CompiledSearch.Context.Party is not null) selected = PlanParty(execution, active);
+        else selected = PlanSingleplayer(execution, active, soloNeow, gpu, allowFloat64Allocations: !numericRestriction);
+        if (supplied.Length != 0)
+            selected = selected with { DecisionEvidence = [..selected.DecisionEvidence,
+                "SuppliedByCandidateSource=" + string.Join('+', supplied.Select(b => b.FamilyId))] };
         selected = WithGpuRootBatchSize(selected, plan.RunOptions.GpuRootBatchSize);
         if (numericRestriction && selected.OrderedFamilies.Any(f => !RunsWith(f, unavailable)))
             throw new InvalidOperationException("GpuNumericRequirementsViolation:RestrictedPlannerSelectedUnavailableBody");
@@ -116,13 +124,13 @@ public static partial class FamilyExecutionCoordinator
                 $"selectedGpu={string.Join(',', selected.OrderedFamilies.Where(f => f.ConditionPerformance.UsesGpu).Select(f => f.FamilyId))};" +
                 $"selectedCpu={string.Join(',', selected.OrderedFamilies.Where(f => !f.ConditionPerformance.UsesGpu).Select(f => f.FamilyId))};" +
                 (plan.RunOptions.SkipExactValidation ? "remainingQueryOwner=UnverifiedOutput;FinalValidationSkipped=true" : "remainingQueryOwner=ProductionExact")] };
-        bool unfiltered = selected.Stages.Count == 0 && FamilyExactTimingDomains.HasQueryWork(plan.Model.CompiledSearch.NormalizedQuery);
+        bool unfiltered = selected.Stages.Count == 0 && supplied.Length == 0 && FamilyExactTimingDomains.HasQueryWork(plan.Model.CompiledSearch.NormalizedQuery);
         return selected with
         {
             AllConditionsUnfiltered = unfiltered,
             FinalValidationSkipped = plan.RunOptions.SkipExactValidation,
             GpuPreparationFallbacks = SelectedPreparationFallbacks(registered, selected),
-            FilterRemainders = DescribeFilterRemainders(plan, selected, registered),
+            FilterRemainders = DescribeFilterRemainders(plan, selected, supplied),
             DecisionEvidence = [..selected.DecisionEvidence,
                 $"AllConditionsUnfiltered={unfiltered};SelectedFilterCount={selected.Stages.Count};FinalValidation={(plan.RunOptions.SkipExactValidation ? "Skipped" : "ProductionExact")}"]
         };
@@ -161,8 +169,8 @@ public static partial class FamilyExecutionCoordinator
                 .Any(name => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(name)));
     }
 
-    internal static IReadOnlyList<string> DescribeFilterRemainders(PreparedSearch request,
-        FamilyExecutionPlan selected, IReadOnlyList<FilterBodyDescription> registered)
+    private static IReadOnlyList<string> DescribeFilterRemainders(PreparedSearch request,
+        FamilyExecutionPlan selected, FilterBodyDescription[] supplied)
     {
         var model = request.Model;
         bool party = model.CompiledSearch.Context.Party is not null;
@@ -229,7 +237,7 @@ public static partial class FamilyExecutionCoordinator
         Need(query.StandardMaps.Count > 0 || query.StandardMapRoutes.Count > 0, "M.StandardMap");
         Need(query.ElitePrefixResearch is not null, "ElitePrefixResearch");
         Need(query.FishingRodDrawResearch, Semantics.FishingRodDrawResearch.Id);
-        var bodies = selected.OrderedFamilies;
+        var bodies = supplied.Length == 0 ? selected.OrderedFamilies : [..selected.OrderedFamilies, ..supplied];
         var covered = bodies.SelectMany(body => body.Preparation.EffectiveObligations).ToArray();
         bool Covers(FilterObligation obligation) => covered.Any(c => c.Domain == obligation.Domain &&
             (!party || c.PlayerSlot == obligation.PlayerSlot) &&
@@ -309,7 +317,7 @@ public static partial class FamilyExecutionCoordinator
                 $"coverage={string.Join(',', body.Coverage)};slots={string.Join(',', body.Preparation.Obligations.Select(o => o.PlayerSlot).Where(slot => slot.HasValue).Distinct())};replacement=CpuExistingFilter;remainingQueryOwner=ProductionExact", issue.Detail)))
             .Distinct().ToArray();
     }
-    private static bool GpuAvailability(bool? requested)
+    internal static bool GpuAvailability(bool? requested)
     {
         if (requested.HasValue) return requested.Value;
         var snapshot = FamilyDeviceProfileFoundation.Initialization.Capture();
@@ -527,7 +535,7 @@ public static partial class FamilyExecutionCoordinator
         var preview = gpu && gpuFloat64Available is null && gpuInt64Available is null ? FamilyGpuNumerics.Preview() : null;
         bool float64 = !gpu || (gpuFloat64Available ?? preview?.Float64 ?? false);
         bool int64 = gpuInt64Available ?? preview?.Int64 ?? true;
-        var preferences = FilterExecutionPreferences.From(plan.RunOptions);
+        var preferences = FilterExecutionPreferences.From(plan);
         var model = Compilation.SearchRuleRemainders.ForExecution(plan.Model, Compilation.SearchRuleRemainders.For(plan.Model.CompiledSearch));
         bool custom = Semantics.CustomRunPredicates.RequiresCustomFilters(model.CompiledSearch.NormalizedQuery);
         bool reuseCustom = custom && Semantics.CustomWorldRules.CanReuseVanillaFamilies(model.CompiledSearch.Context);

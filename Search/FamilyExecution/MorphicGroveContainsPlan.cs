@@ -37,6 +37,24 @@ internal sealed class MorphicGroveContainsPlan
         EventResultTransformSemantics.ClosedPool(condition) is { } pool
             ? new(pool.Select(c => (c.CardKey == condition.TargetKey ? 1u : 0u) |
                 (c.CardKey == condition.MorphicGroveSecondCard ? 2u : 0u)).ToArray(), condition) : null;
+    internal FamilyFirstDraw? FirstDraw()
+    {
+        // Whisper consumes gold and Trial consumes a case. A single
+        // target among two draws can be supplied entirely by draw two.
+        if (Prefix != 0 || DrawCount != 1 && !RequiresPair) return null;
+        return FamilyFirstDraw.Compile("InitialBasicTransform", EventSeedOffset, TargetPositions.Length,
+            rank => TargetPositions[rank] != 0);
+    }
+
+    internal SearchCandidateSource.DrawPair[]? Pairs()
+    {
+        if (Prefix != 0 || DrawCount != 2 || !RequiresPair) return null;
+        var a = SearchCandidateSource.Draws.Ranks(TargetPositions.Length, i => (TargetPositions[i] & 1) != 0);
+        var b = SearchCandidateSource.Draws.Ranks(TargetPositions.Length, i => (TargetPositions[i] & 2) != 0);
+        if (a.Length != 1 || b.Length != 1) return null;
+        return a[0] == b[0] ? [new(a[0], b[0])] : [new(a[0], b[0]), new(b[0], a[0])];
+    }
+
     internal bool Matches(ulong root)
     {
         var rng = new Beta110FastRng(unchecked(root + EventSeedOffset));

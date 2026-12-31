@@ -8,7 +8,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
-    <Version>1.6.2</Version>
+    <Version>1.7.0</Version>
     <InformationalVersion>$(Version)+$(Configuration)</InformationalVersion>
     <NoWarn>$(NoWarn);MSB3270;STS002</NoWarn>
   </PropertyGroup>
@@ -35,12 +35,12 @@
     <Compile Remove=".build-evidence\**\*.cs" />
     <None Include="RolltheSpire2.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="project.godot" />
-    <EmbeddedResource Include="Texts\**\*.json" WithCulture="false" />
+    <_Rt2Text Include="Texts\**\*.json" />
     <_Rt2CostReference Include="Search\FamilyExecution\FamilyPrivateCompleteCallCostReference.json"
                        LogicalName="RolltheSpire2.Search.FamilyExecution.FamilyPrivateCompleteCallCostReference.json.gz" />
     <_Rt2CostReference Include="Search\FamilyExecution\CanonicalCostReference.json"
                        LogicalName="RolltheSpire2.Search.FamilyExecution.CanonicalCostReference.json.gz" />
-    <EmbeddedResource Include="Texts\**\*.md" WithCulture="false" />
+    <_Rt2Text Include="Texts\**\*.md" />
     <EmbeddedResource Include="Assets\Icons\Rt2Launcher.png"
                       LogicalName="RolltheSpire2.Assets.Icons.Rt2Launcher.png" />
     <EmbeddedResource Include="Assets\Icons\Rt2Header.png"

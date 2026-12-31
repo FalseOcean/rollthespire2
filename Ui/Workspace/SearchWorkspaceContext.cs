@@ -14,7 +14,7 @@ internal sealed record SearchStartContext(WorkbenchSearchDraft Draft, PreparedSe
     SearchWorkspace.SearchStartResolution Resolution)
 {
     internal ulong? ScanStartOrdinal { get; } =
-        Beta110SeedCodec.TryParseOrdinal(Plan.CanonicalStartSeed, out ulong start, out _, out _) ? start : null;
+        !Plan.IsMapped && Beta110SeedCodec.TryParseOrdinal(Plan.CanonicalStartSeed, out ulong start, out _, out _) ? start : null;
 }
 
 internal sealed record SearchLiveResult(SearchCandidate Candidate, SearchStartContext Start, PersistedSearchResult Observation);
@@ -61,11 +61,13 @@ internal sealed class SearchResultBatch
 }
 
 // The order and membership belong to the source list the player opened.
-internal sealed record SearchResultBrowse<T>(T Selected, int Index, IReadOnlyList<string> Seeds);
+internal sealed record SearchResultBrowse<T>(T Selected, int Index, IReadOnlyList<string> Seeds,
+    IReadOnlyList<SearchResultFeedback>? Sources = null);
 
 // An action transports the original row and its source, rather than looking up
 // today's active history, editor or batch after the button is pressed.
 internal sealed record SearchResultAction(string BatchId, string HistoryId, PersistedSearchResult Result,
     WorkbenchSearchDraft? Draft, SeedLibraryContext? Context, SeedQueryAssociation? Association,
     SeedLibraryResultProvenance Provenance, SearchLiveResult? Live = null,
-    SearchPendingCandidate? Pending = null, PreparedSearch? ValidationPlan = null);
+    SearchPendingCandidate? Pending = null, PreparedSearch? ValidationPlan = null,
+    SearchResultFeedback? Feedback = null);

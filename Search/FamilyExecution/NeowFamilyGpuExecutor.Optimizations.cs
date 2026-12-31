@@ -62,8 +62,7 @@ internal sealed partial class NeowFamilyGpuExecutor
 
     internal static NeowStaticDrawGateCompiler.Gate? CompileOfferInterval(NeowFamilyGpuPlan plan) =>
         plan.Meta[39] is > 0 and <= 10 && NeowStaticDrawGateCompiler.TryCompileRanks((int)plan.Meta[39],
-            i => (plan.Meta[69] & (1u << i)) == 0 && plan.Meta[71 + i] != uint.MaxValue, 2, out var gate,
-            binary64: plan.UsesChildShuffle) ? gate : null;
+            i => (plan.Meta[69] & (1u << i)) == 0 && plan.Meta[71 + i] != uint.MaxValue, 2, out var gate) ? gate : null;
 
     internal sealed record LeafyIntervals(NeowStaticDrawGateCompiler.Gate Strike0, NeowStaticDrawGateCompiler.Gate Strike1,
         NeowStaticDrawGateCompiler.Gate Defend0, NeowStaticDrawGateCompiler.Gate Defend1)
@@ -122,8 +121,10 @@ internal sealed partial class NeowFamilyGpuExecutor
                 root = "        uint64_t root = prefix ^ (upperProduct + (suffix_product(lowPair) << 16u));\n        root = rotl64(root, 23u) * prime2() + prime3();";
             }
             if (directSuffix && _plan.TransformCountPrefix is { } prefix)
-                body = "#define N_TRANSFORM_COUNT_PREFIX\n" +
+                body = "#define N_TRANSFORM_COUNT_PREFIX\n#define N_DENSE_FOLLOW_UP may_supply_prefix\n" +
                     prefix.Shader(_plan.Meta.Length, "plan_meta.values") + "\n" + body;
+            else if (directSuffix && _plan.SharedDraws is not null)
+                body = "#define N_DENSE_FOLLOW_UP shared_event_matches\n" + body;
             string candidate = FamilyGpuComputeUtility.LoadEmbeddedShader("NeowSuffixCandidate.glsl")
                 .Replace("__RT2_SUFFIX_ROOT__", root, StringComparison.Ordinal);
             body = body
@@ -154,8 +155,7 @@ internal sealed partial class NeowFamilyGpuExecutor
             .Replace(helper, helperSource, StringComparison.Ordinal);
     }
 
-    // Modern solo curse draws use game binary64. Leafy and historical curse
-    // draws retain the integer map consumed by their corresponding replay.
+    // Compile the same rank boundaries as the corresponding replay.
     internal static string ApplyDrawIntervals(string source, int stage, NeowFamilyGpuPlan plan, int? leafyCheckpointStage = null)
     {
         if (plan.IsMultiplayer || stage is not (0 or 3) && stage != leafyCheckpointStage) return source;
@@ -184,13 +184,41 @@ internal sealed partial class NeowFamilyGpuExecutor
         }
         else if (pair is not null)
         {
-            helpers.Append(leafyHeader);
-            helpers.Append(" uint64_t first,second;\n#if RT2_N_LEAFY_LAZY\n uint64_t mix=seed+make_u64(0x7f4a7c15u,0x9e3779b9u); uint64_t initial_s1=splitmix_next(mix);\n")
-                .Append(" first=(rotl64(initial_s1*uint64_t(5u),7u)*uint64_t(9u))>>11u;\n#else\n RngState r=rng_initialize(seed); first=next_u64(r)>>11u;\n#endif\n")
-                .Append(" bool a=").Append(pair.Strike0.GlslExpression("first")).Append(", b=").Append(pair.Strike1.GlslExpression("first")).Append("; if(!a&&!b)return false;\n")
-                .Append("#if RT2_N_LEAFY_LAZY\n mix=seed; uint64_t initial_s0=splitmix_next(mix); mix+=make_u64(0x7f4a7c15u,0x9e3779b9u); uint64_t initial_s2=splitmix_next(mix);\n")
-                .Append(" second=(rotl64((initial_s1^initial_s2^initial_s0)*uint64_t(5u),7u)*uint64_t(9u))>>11u;\n#else\n second=next_u64(r)>>11u;\n#endif\n")
-                .Append(" return (a&&(").Append(pair.Defend1.GlslExpression("second")).Append("))||(b&&(").Append(pair.Defend0.GlslExpression("second")).Append("));\n}\n");
+            // The mapping already decoded the Transformations output and s1.
+            // Consume them here, before either the staged offer or the full N
+            // predicate. A checkpoint still gets the root-only entry below.
+            if (plan.TransformConditioned && !checkpoint && plan.JointTransformMetaOffset < 0)
+                helpers.AppendLine("#if defined(RT2_INPUT_HAS_FIRST) && RT2_N_LEAFY_LAZY\n#define RT2_N_INPUT_LEAFY\n#endif");
+            helpers.AppendLine($$"""
+                #ifdef RT2_N_INPUT_LEAFY
+                bool rt2_interval_input(uint64_t i, out uint64_t root) {
+                    uint64_t word, initial_s1;
+                    root = rt2_input(i, word, initial_s1);
+                    uint64_t seed = root + plan_u64(37u);
+                    uint64_t first = word >> 11u;
+                #else
+                bool rt2_interval_leafy(uint64_t root) {
+                    uint64_t seed = root + plan_u64(37u);
+                #if RT2_N_LEAFY_LAZY
+                    uint64_t mix = seed + make_u64(0x7f4a7c15u,0x9e3779b9u);
+                    uint64_t initial_s1 = splitmix_next(mix);
+                    uint64_t first = (rotl64(initial_s1*uint64_t(5u),7u)*uint64_t(9u)) >> 11u;
+                #else
+                    RngState r = rng_initialize(seed);
+                    uint64_t first = next_u64(r) >> 11u;
+                #endif
+                #endif
+                    bool a = {{pair.Strike0.GlslExpression("first")}}, b = {{pair.Strike1.GlslExpression("first")}};
+                    if (!a && !b) return false;
+                #if RT2_N_LEAFY_LAZY
+                    uint64_t second = rt2_second_word(seed, initial_s1) >> 11u;
+                #else
+                    uint64_t second = next_u64(r) >> 11u;
+                #endif
+                    return (a && ({{pair.Defend1.GlslExpression("second")}})) ||
+                           (b && ({{pair.Defend0.GlslExpression("second")}}));
+                }
+                """);
         }
         if (checkpoint || pair is not null)
         {

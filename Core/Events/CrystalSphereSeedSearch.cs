@@ -122,6 +122,11 @@ internal static class CrystalSphereSeedSearch
     internal static bool IsPotion(PredictorCrystalItemKind kind) =>
         kind is PredictorCrystalItemKind.CommonPotion or PredictorCrystalItemKind.RarePotion;
 
+    // Maximum contribution of one subscription to the menu offset,
+    // including a possible extra card menu and one deferred potion roll.
+    internal static int MaximumCalls(PredictorCrystalItemKind kind, bool driftwood) =>
+        IsPotion(kind) ? 1 : PopulationCalls(kind) + (driftwood && CardKind(kind) != 0 ? 6 : 0);
+
     internal static int PopulationCalls(PredictorCrystalItemKind kind) => kind switch
     {
         PredictorCrystalItemKind.CommonCard or PredictorCrystalItemKind.UncommonCard or PredictorCrystalItemKind.RareCard => 6,

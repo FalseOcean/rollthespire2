@@ -38,6 +38,17 @@ internal static class RelicWorkEstimate
         }
         double offer = gpu.NeedsPositiveOffer ? 1.10 : NeowWorkEstimate.DirectGpuDrawNanoseconds;
         double pair = gpu.HasBones ? .02 * Math.Max(0d, m[25] - 1d) : 0;
+        double tail = CapsuleTail(gpu);
+        double ns = entry + reach * (offer + pair + tail);
+        string shape = gpu.UsesShopFirstDraw && gpu.UsesTrackedRanks ? "R.ModernShopFirstTrackedCapsule" :
+            gpu.UsesTrackedRanks ? "R.ModernCapsuleTracked" : "R.ModernCapsuleFullLanes";
+        return FamilyCoarsePricing.Gpu(RelicFamily.Id, shape, ns, RelicFamilyGpuExecutor.Capacity, geometry,
+            FormattableString.Invariant($"CapsuleOnly={gpu.CapsuleOnly};ShopActive32={reach:G9};CapsuleTailOnce={tail:G9};MaximumRouteDraws={m[7]};EligibleLanesUpperEnvelope;SharedRootDecodeWithinR;ExistingRShuffleAndTrackedAnchors;NumericalVariant={gpu.NumericalVariant};NoHostTransport"));
+    }
+
+    internal static double CapsuleTail(ModernCapsuleGpuPlan gpu)
+    {
+        uint[] m = gpu.Metadata;
         int orders = gpu.HasBones && m[3] == byte.MaxValue ? 2 : 1;
         double heads = 0;
         for (int lane = 0; lane < 3; lane++)
@@ -49,11 +60,7 @@ internal static class RelicWorkEstimate
             // Once a route reaches a lane, the other pickup order shares its heads.
             heads += draws * (gpu.UsesTrackedRanks ? CompactShuffleDraw + CompactTrackedUpdate * (1 + tracked) : .008);
         }
-        double ns = entry + reach * (offer + pair + CompactShuffleDraw * (m[6] + 1) + heads + orders * ShopDraw * m[7]);
-        string shape = gpu.UsesShopFirstDraw && gpu.UsesTrackedRanks ? "R.ModernShopFirstTrackedCapsule" :
-            gpu.UsesTrackedRanks ? "R.ModernCapsuleTracked" : "R.ModernCapsuleFullLanes";
-        return FamilyCoarsePricing.Gpu(RelicFamily.Id, shape, ns, RelicFamilyGpuExecutor.Capacity, geometry,
-            FormattableString.Invariant($"CapsuleOnly={gpu.CapsuleOnly};ShopActive32={reach:G9};HeadWorkOnce={heads:G9};MaximumRouteDraws={m[7]};Orders={orders};EligibleLanesUpperEnvelope;SharedRootDecodeWithinR;ExistingRShuffleAndTrackedAnchors;NumericalVariant={gpu.NumericalVariant};NoHostTransport"));
+        return CompactShuffleDraw * (m[6] + 1) + heads + orders * ShopDraw * m[7];
     }
 
     // Probability that at least one of the issued lanes still needs each draw.
@@ -73,7 +80,7 @@ internal static class RelicWorkEstimate
 
     internal static FamilyPhysicalQuote? Ordinary(RelicFamilyPlan plan,
         FamilyPhysicalQuoteRequest geometry, FamilyExpectedFilteringCostProjection? expected,
-        bool cpu, int workers = 1, bool referenceMatcher = false, int? preparedOrderedShop = null,
+        bool cpu, int workers = 1, bool referenceMatcher = false,
         RelicShopPosition? shopPosition = null)
     {
         double shuffle = 0, tracked = 0, activeOrdinarySteps = 0;
@@ -117,17 +124,15 @@ internal static class RelicWorkEstimate
         string basis = FormattableString.Invariant($"R.FamilyCostClosure.20260913;Shuffle={shuffle:G9};TrackedUpdates={tracked:G9};ShopDraws={shopDraws:G9};Probes={probes:G9};RuntimeBucketLengths;OneSharedTraversal;FullPathGpuEnvelope;ReferenceMatcher={referenceMatcher};AlwaysReject={plan.AlwaysReject}");
         if (cpu) return FamilyCoarsePricing.Cpu("R.Relic", workClass, ns, workers, geometry, basis);
         uint mask = plan.RequiredPrefixMask();
-        int shopDrawCount = preparedOrderedShop ?? plan.CompileOrderedShopDraws()?.Length ?? 0;
-        bool directShop = shopDrawCount > 0;
-        if (mask != 0 || directShop)
+        if (mask != 0)
         {
             int length = plan.Pool.BucketLengths[last];
-            int limit = directShop ? Math.Min(length - 1, shopDrawCount) : length - plan.Predicates[0].RangeValue;
-            double issued = PrefixDraws(length, limit, System.Numerics.BitOperations.PopCount(mask), directShop, 32);
+            double issued = PrefixDraws(length, length - plan.Predicates[0].RangeValue,
+                System.Numerics.BitOperations.PopCount(mask), false, 32);
             // One child fork, then a scalar selected-index or mask test per
             // live draw. Keep the existing independent compact-root decode.
             ns = (geometry.CompactInput ? CompactTrackedBase : .09) + .006 * (last + 1) + .018 * issued;
-            workClass = directShop ? "R.OrderedShopDraws" : "R.RequiredPrefixMask";
+            workClass = "R.RequiredPrefixMask";
             basis = FormattableString.Invariant($"ParentDraws={last + 1};ChildForks=1;IssuedPrefixDraws32={issued:G9};NoPerEntryPermutation;Reference=ModernPrefix4060");
         }
         else if (shopPosition is not null)
@@ -142,9 +147,12 @@ internal static class RelicWorkEstimate
                     System.Numerics.BitOperations.PopCount(prefix.Mask), false, 32, shopPosition.Survival);
                 ordinaryNs = .018 * issued;
             }
-            ns = (geometry.CompactInput ? CompactTrackedBase : .09) + .006 * parentDraws + .018 * shopPosition.Depth + ordinaryNs;
-            workClass = shopPosition.Prefix is null ? "R.SingleShopPosition" : "R.ShopPositionAndRequiredPrefix";
-            basis = FormattableString.Invariant($"ParentDraws={parentDraws};ShopPositionDraws={shopPosition.Depth};OrdinaryWaveReach={waveReach:G9};Reference=ModernPrefix4060");
+            double shopSteps = shopPosition.OrderedDraws is null ? shopPosition.Depth :
+                PrefixDraws(shopPosition.Length, Math.Min(shopPosition.Length - 1, shopPosition.Depth), 0, true, 32);
+            ns = (geometry.CompactInput ? CompactTrackedBase : .09) + .006 * parentDraws + .018 * shopSteps + ordinaryNs;
+            workClass = shopPosition.OrderedDraws is null ? "R.SingleShopPosition" : "R.OrderedShopDraws";
+            if (shopPosition.Prefix is not null) workClass += ".WithRequiredPrefix";
+            basis = FormattableString.Invariant($"ParentDraws={parentDraws};ShopPositionDraws={shopSteps:G9};OrdinaryWaveReach={waveReach:G9};Reference=ModernPrefix4060");
         }
         var quote = FamilyCoarsePricing.Gpu("R.Relic", workClass, ns, RelicFamilyGpuExecutor.Capacity, geometry, basis, 390);
         // Retain the existing compact underfill envelope separately from the

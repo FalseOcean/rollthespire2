@@ -88,8 +88,7 @@ internal sealed class GpuFilterExecution<TResource> : IFilterExecution where TRe
             {
                 var sample=FamilyCandidateSet.FromSortedAbi1(input.Batch,input.EnumerateLogicalOrdinals().Take(_paritySample).ToArray());
                 var actual=await services.ExecuteGpuAsync(_=>_run(_resource,sample,token),token).ConfigureAwait(false);
-                var expected=sample.EnumerateLogicalOrdinals().Where(i=>_reference(_profile.ComputeRootSeed(
-                    VisibleSeedCandidateCodec.FormatOrdinal(_profile,input.Batch.GlobalCandidate(i)))));
+                var expected=sample.EnumerateLogicalOrdinals().Where(i=>_reference(input.Batch.Root(_profile, i)));
                 if(!actual.Output.EnumerateLogicalOrdinals().SequenceEqual(expected))
                     throw new InvalidDataException(Body.FamilyId+".CanonicalReferenceParityMismatch");
                 _parity=true;

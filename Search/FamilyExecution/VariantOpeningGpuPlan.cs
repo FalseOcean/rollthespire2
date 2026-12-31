@@ -48,19 +48,10 @@ internal sealed class VariantOpeningGpuPlan
         GpuRngRotation.Revision;
     internal string ShaderSource()
     {
-        // The same numerical donor and compatibility adapter as InitialRooms:
-        // one RNG implementation, historical binary64 NextInt, float recurrence.
-        string donor = FamilyGpuComputeUtility.LoadEmbeddedShader("Beta111GpuEventResult.comp.glsl");
         string source = FamilyGpuComputeUtility.LoadEmbeddedShader("VariantOpeningFamily.comp.glsl");
-        string rngAndHash = donor[donor.IndexOf("uint64_t s0;", StringComparison.Ordinal)..
-            donor.IndexOf(DenseCarry8 ? "uint64_t prime1()" : "bool evaluate_event_results", StringComparison.Ordinal)];
         if (DenseCarry8)
-        {
-            rngAndHash += FamilyGpuComputeUtility.LoadEmbeddedShader("VisibleSeedRootHashCommon.glsl");
             source = source.Replace("#define RT2_V_DENSE_CARRY8 0", "#define RT2_V_DENSE_CARRY8 1", StringComparison.Ordinal);
-        }
-        source = source.Replace("/*__RNG_HASH__*/", rngAndHash, StringComparison.Ordinal);
         if (_unknownMonster) source = UnknownRoomPrefixGpuSource.RequireMonster(source, 7);
-        return NumericalVariant == GpuNumericalVariant.NativeFloat64 ? source : InitialRoomsGpuNumericalSource.Adapt(source);
+        return GpuIntegerNumerics.BindRootDraws(source, NumericalVariant, "V", unitFloat: true);
     }
 }

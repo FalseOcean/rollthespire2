@@ -42,7 +42,7 @@ internal sealed partial class NeowFamily
                 {
                     // Every later seat and local effect runs only after this actual first
                     // gate. Its survivors replay the scalar gate even on the four-lane path.
-                    bool vector = !compact && _program.FourWay is { Enabled: true };
+                    bool vector = !compact && _program.FourWay is not null;
                     ns = (vector ? 18 + 33 * reach : 33) + reach * ns;
                     basis += FormattableString.Invariant($";FirstSlotCurseReach={reach:G9};FirstSlotFourWay={vector};FirstDrawAnchors=33,18ns;FullRemainingOfferAndEffectEnvelope");
                 }

@@ -84,50 +84,9 @@ internal static class NeowSingleplayerGpuPlan
         meta[8] = (uint)a.BonesEligibleRelicIds.Length; meta[9] = (uint)c.OtherCharacterPools.Length;
         meta[12] = plan.First; meta[13] = plan.Second;
         meta[NeowCapsuleRarityGate.GpuMetadataIndex] = plan.HasCapsuleRarityGate ? 1u : 0u;
-        // Adopt P9's immutable first-draw proof. A top-only acceptance skips
-        // positives, never the independent Bones/local continuation below it.
-        var topGate = NeowNumericCompilation.BuildCurseFirstDrawGateP9(a,
-            plan.TopAny, plan.TopAll, plan.TopBan, plan.Selected == 255 ? 0 : Beta110FastRelicCatalog.Bit(plan.Selected),
-            plan.RequireBones || plan.Bones, false, false);
-        meta[68] = topGate.AcceptedCurseOrdinalMask; meta[69] = topGate.RejectedCurseOrdinalMask;
-        // P2 tracks the two required identities instead of a complete Bones array.
-        // A proved pair also supplies both local continuation sources.
-        ulong requiredPair = plan.BonesAll;
-        if (plan.First != 255 && plan.Second != 255)
-            requiredPair |= Beta110FastRelicCatalog.Bit(plan.First) | Beta110FastRelicCatalog.Bit(plan.Second);
-        byte[] tracked = a.BonesEligibleRelicIds.Where(id => (requiredPair & Beta110FastRelicCatalog.Bit(id)) != 0).ToArray();
-        int bonesOrdinal = Array.IndexOf(a.EligibleCurseRelicIds, Beta110FastRelicCatalog.NeowsBones);
-        bool bonesFirstDraw = bonesOrdinal >= 0 && topGate.AcceptedCurseOrdinalMask == (1u << bonesOrdinal) &&
-            (topGate.AcceptedCurseOrdinalMask | topGate.RejectedCurseOrdinalMask) == (1u << a.EligibleCurseRelicIds.Length) - 1u;
-        if (plan.Bones && System.Numerics.BitOperations.PopCount(requiredPair) == 2 && tracked.Length == 2)
-        {
-            meta[67] = 1;
-            meta[25] = (uint)Array.IndexOf(a.BonesEligibleRelicIds, tracked[0]);
-            meta[26] = (uint)Array.IndexOf(a.BonesEligibleRelicIds, tracked[1]);
-            meta[27] = tracked[0]; meta[28] = tracked[1];
-            // Tiny synthetic/unusual pools are dense at the pair checkpoint;
-            // use the full-capacity fused physical instead of predictable overflow.
-            if (a.BonesEligibleRelicIds.Length >= 16 && bonesFirstDraw)
-                meta[66] = 1;
-        }
-        // A single required identity proves no partner. Compact references to the
-        // Bones entry checkpoint, then replay its actual pair only for survivors.
-        ulong singleRequired = plan.BonesAll != 0 ? plan.BonesAll : plan.BonesAny;
-        if (plan.Bones && bonesFirstDraw && a.UsesChildShuffle && plan.AuditedModern113IdentityReplay &&
-            a.BonesEligibleRelicIds.Length >= 2 && a.EligibleCurseRelicIds.Length >= 5 &&
-            System.Numerics.BitOperations.PopCount(singleRequired) == 1 &&
-            (plan.BonesAny == 0 || (plan.BonesAny & singleRequired) != 0) && plan.BonesBan == 0 &&
-            plan.First == 255 && plan.Second == 255 &&
-            (!plan.HasFinalCurseFastProjection || plan.EnabledDomains == Beta110FastDomain.FinalCurse && plan.StructuredConditions.Length == 0))
-        {
-            int id = System.Numerics.BitOperations.TrailingZeroCount(singleRequired);
-            int pos = Array.IndexOf(a.BonesEligibleRelicIds, (byte)id);
-            if (pos >= 0 && Array.LastIndexOf(a.BonesEligibleRelicIds, (byte)id) == pos)
-            {
-                meta[66] = 2;
-                meta[25] = (uint)pos;
-            }
-        }
+        var targets = NeowFamilyGpuPlan.PackIdentities(plan, meta, out bool trackSingle);
+        byte[] tracked = targets is { IsPair: true } pair
+            ? [a.BonesEligibleRelicIds[pair.First], a.BonesEligibleRelicIds[pair.Second]] : [];
         void U64(int at, ulong value) { meta[at] = (uint)value; meta[at + 1] = (uint)(value >> 32); }
         U64(31, XxHash64.Hash("NEOW"u8, 0)); U64(33, NeowSingleplayerReplay.RewardsHash);
         U64(35, XxHash64.Hash("niche"u8, 0)); U64(37, XxHash64.Hash("transformations"u8, 0));
@@ -156,7 +115,7 @@ internal static class NeowSingleplayerGpuPlan
             plan.Second != Beta110FastRelicCatalog.InvalidId && plan.Second != plan.First;
         ulong leafyGolden = Beta110FastRelicCatalog.Bit(Beta110FastRelicCatalog.LeafyPoultice) |
             Beta110FastRelicCatalog.Bit(Beta110FastRelicCatalog.GoldenPearl);
-        bool exactLeafyGoldenPair = plan.Bones && requiredPair == leafyGolden;
+        bool exactLeafyGoldenPair = targets?.Required == leafyGolden;
         bool routeSafe = !plan.Bones
             ? plan.Selected == Beta110FastRelicCatalog.LeafyPoultice
             : plan.LeafyBonesInitialTransformInvariant || fixedLeafyFirst || exactLeafyGoldenPair;
@@ -210,6 +169,7 @@ internal static class NeowSingleplayerGpuPlan
                     (plan.BonesAny | plan.BonesAll | plan.BonesBan) == 0 && plan.Filter.RequiredBonesAcquisitionOrder.Count == 0 &&
                     plan.First == Beta110FastRelicCatalog.InvalidId && plan.Second == Beta110FastRelicCatalog.InvalidId &&
                     plan.EnabledDomains == Beta110FastDomain.None && plan.StructuredConditions.Length == 0 && plan.FilterRemainders.Length == 0,
+                TrackSingle = trackSingle, TransformConditioned = plan.TransformConditioned,
                 SingleBonesArrivalOffset = companionOffset,
                 HasAuthoredUpgrades = plan.AuthoredUpgrades is not null,
                 ReuseBonesOrder = shareOrder,

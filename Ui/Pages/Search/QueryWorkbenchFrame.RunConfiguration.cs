@@ -4,7 +4,6 @@ using MegaCrit.Sts2.Core.Models.Modifiers;
 using MegaCrit.Sts2.Core.Runs;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Shell;
-using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Ui.Pages.Search;
 
@@ -104,15 +103,6 @@ internal sealed partial class QueryWorkbenchFrame
         if (mode.Selected == -1) mode.Text = _text.Get("query.context.base_mode.Blitz");
         mode.ItemSelected += index => ChangeSearchConfiguration(current with { BaseMode = modes[(int)index] });
         body.AddChild(mode);
-        if (dread)
-        {
-            var progress = DreadSearchText.Progress(_text, _multiplayer ? _partyUnlockSources.Take(_playerCount).ToArray()
-                : SoloFullUnlocks && _soloLobbyUnlocks == null ? ["AssumedFullyUnlocked"] : []);
-            var scope = _p.Label(_text.Get("query.dread.scope") + progress, 14, secondary: true);
-            scope.Name = "DreadSearchScope";
-            scope.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-            body.AddChild(scope);
-        }
 
         var modifierList = new ScrollContainer
         {

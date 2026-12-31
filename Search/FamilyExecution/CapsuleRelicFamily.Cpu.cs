@@ -19,7 +19,6 @@ internal static partial class CapsuleRelicFamily
             conditions.Any(c => !c.IsEmpty && !NeowReplayPlan.IsCapsule(c)) ? null : plan?.DirectPricingBand;
         double? meanInput = band is null ? null : band == "SmallC" ? 65536d / 17 : 65536d / 10;
         int players = model.Authority.PlayersCount;
-        bool numericalRoots = profile.ProfileId == RuntimeProfileId.Beta111;
         var costs = FamilyAuxiliaryEvidence.Read<CpuCostSnapshot?>(Id, "CpuCostSnapshot", CpuCostCalibration.Capture, null);
         FamilyPhysicalQuote? Raw(FamilyPhysicalQuoteRequest geometry) => RelicWorkEstimate.Capsule(evaluation, route, replay.Pool,
             gpu, geometry, cpu: true, workers: workers, compiledMatcher: plan is not null);
@@ -28,7 +27,7 @@ internal static partial class CapsuleRelicFamily
             SmallTailCpuMatcher = matches,
             InputIdentity = identity, PlayersCount = players,
             WindowCapacity = 65536, CpuChunkCapacity = CpuFilterExecution.Capacity, CpuWorkers = workers,
-            PerformanceProjection = compact => CpuFilterExecution.Describe(Id, revision, workers, 65536, numericalRoots, false, compact),
+            PerformanceProjection = compact => CpuFilterExecution.Describe(Id, revision, workers, 65536, profile.ProfileId, compact),
             Cost = new() {
                 CalibrationRequiredPassedCoverage = meanInput.HasValue ? new HashSet<string>(["N.Neow"], StringComparer.Ordinal) : null,
                 CanonicalScope = players == 1,
@@ -38,7 +37,7 @@ internal static partial class CapsuleRelicFamily
                         selected.ResolveConditionPerformance(geometry.CompactInput).PhysicalImplementationRevision, workers, geometry.CompactInput) ?? raw : null)
             },
             CreateExecution = (selected, _) => new CpuFilterExecution(selected, profile,
-                matches, numericalRoots) { CalibrationMeanInput = meanInput }
+                matches) { CalibrationMeanInput = meanInput }
         };
     }
 }

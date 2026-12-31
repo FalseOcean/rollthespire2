@@ -141,9 +141,13 @@ function Read-AssemblyRelease([byte[]]$Bytes) {
             $blob = $resources.GetReader($offset, $directory.Size - $offset)
             $data = $blob.ReadBytes($blob.ReadInt32())
             if (-not $info.Resources.TryAdd($name, $data)) { throw "Duplicate DLL resource: $name" }
-            if ($name -cmatch '^RolltheSpire2\.Texts\.(en|zh)\.DeveloperNotes\.release\.json$') {
+            if ($name -cmatch '^RolltheSpire2\.Texts\.(en|zh)\.DeveloperNotes\.release\.json(\.gz)?$') {
                 $language = $Matches[1]
-                $info[$language] = [Text.UTF8Encoding]::new($false, $true).GetString($data).TrimStart([char]0xfeff)
+                $payload = [IO.MemoryStream]::new($data, $false)
+                if ($Matches[2]) { $payload = [IO.Compression.GZipStream]::new($payload, [IO.Compression.CompressionMode]::Decompress) }
+                $reader = [IO.StreamReader]::new($payload, [Text.UTF8Encoding]::new($false, $true), $false)
+                try { $info[$language] = $reader.ReadToEnd().TrimStart([char]0xfeff) }
+                finally { $reader.Dispose() }
             }
         }
         foreach ($handle in $metadata.TypeDefinitions) {
@@ -165,7 +169,7 @@ function Read-AssemblyRelease([byte[]]$Bytes) {
     }
 }
 
-# Interpret only RT2's literal paths, directory globs and known cost-table transform.
+# Interpret only RT2's literal paths, directory globs and known gzip transforms.
 # Never load MSBuild, resolve imports or run code supplied by the source archive.
 function Get-DeclaredResources($Archive, [string]$Root) {
     $xml = Read-ZipText $Archive "$($Root)RolltheSpire2.csproj"
@@ -189,10 +193,10 @@ function Get-DeclaredResources($Archive, [string]$Root) {
         if (-not $files.TryAdd($path, $entry)) { throw "Duplicate source ZIP entry: $path" }
     }
     $expected = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
-    foreach ($item in $project.SelectNodes('//EmbeddedResource | //_Rt2CostReference')) {
+    foreach ($item in $project.SelectNodes('//EmbeddedResource | //_Rt2CostReference | //_Rt2Text')) {
         $include = $item.GetAttribute('Include').Replace('\', '/')
         $logical = $item.GetAttribute('LogicalName')
-        $gzip = $item.LocalName -ceq '_Rt2CostReference'
+        $gzip = $item.LocalName -cin '_Rt2CostReference', '_Rt2Text'
         if ($item.ParentNode.ParentNode -ne $project.DocumentElement -or $item.ParentNode.LocalName -cne 'ItemGroup' -or
             $item.ParentNode.HasAttribute('Condition') -or $item.HasChildNodes -or
             $item.SelectSingleNode('@*[name()!="Include" and name()!="LogicalName" and name()!="WithCulture"]') -or
@@ -210,6 +214,10 @@ function Get-DeclaredResources($Archive, [string]$Root) {
         foreach ($path in $paths) {
             $entry = $files[$path]
             $name = if ($logical) { $logical.Replace('%(Filename)%(Extension)', $entry.Name) }
+                    elseif ($item.LocalName -ceq '_Rt2Text') {
+                        $folder = $path.Substring(0, $path.Length - $entry.Name.Length).Replace('/', '.').Replace('-', '_')
+                        "$namespace.$folder$($entry.Name).gz"
+                    }
                     else { "$namespace." + $path.Replace('/', '.') }
             if (-not $expected.TryAdd($name, @{ Entry = $entry; Gzip = $gzip })) {
                 throw "Duplicate declared resource: $name"
@@ -229,7 +237,7 @@ function Test-EmbeddedResources($Archive, [string]$Root, $Actual) {
             $sourceStream = $item.Entry.Open()
             $embedded = [IO.MemoryStream]::new($Actual[$name], $false)
             try {
-                # CompressCostReferences.targets stores source JSON as gzip. Already packed
+                # The build compresses cost tables and localized texts. Already packed
                 # inputs (.br, .hist.gz, .signatures.gz) are embedded byte for byte.
                 if ($item.Gzip) { $embedded = [IO.Compression.GZipStream]::new($embedded, [IO.Compression.CompressionMode]::Decompress) }
                 $sourceHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($sourceStream))

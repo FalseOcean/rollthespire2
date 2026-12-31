@@ -1,5 +1,6 @@
 using RolltheSpire2.Presentation.Localization;
 using Godot;
+using MegaCrit.Sts2.Core.Localization;
 
 namespace RolltheSpire2.Ui.Settings;
 
@@ -10,5 +11,5 @@ internal static class UiLanguagePreferences
     internal static string LanguageCode => Resolve(InRunFeaturePreferences.LanguageOverride);
 
     internal static string Resolve(string? languageOverride) => UiLanguages.Resolve(languageOverride,
-        TranslationServer.GetLocale());
+        LocManager.Instance?.Language ?? TranslationServer.GetLocale());
 }

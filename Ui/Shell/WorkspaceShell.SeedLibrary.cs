@@ -142,9 +142,9 @@ internal sealed partial class WorkspaceShell
             };
         }
         _seedLibrary.HistoryResultsOpenRequested += (browse, source, checkedEnvironment) =>
-            OpenResultList(browse, result => OpenSavedSearchResult(result, null, source,
+            OpenResultList(browse, (result, feedback) => OpenSavedSearchResult(result, null, source,
                 checkedEnvironment is null ? null : SeedLibraryResultProvenance.From(result, result.SourceAssociation)
-                    with { RecordedEnvironment = checkedEnvironment }));
+                    with { RecordedEnvironment = checkedEnvironment }, feedback));
         _seedLibrary.OpenRecheckedFavoriteRequested += (entry, result) =>
         {
             try { OpenSavedSearchResult(result, entry, _seedLibrary.RecheckedQuery(result)); }

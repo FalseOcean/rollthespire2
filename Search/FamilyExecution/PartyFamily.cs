@@ -256,7 +256,8 @@ internal sealed class PartyFamily
             (NeedsCompleteMatching ? ";CompleteCombatMatchingBody;NoHistoricalMatchingQuote" : "") +
             (NeedsLiteralOpening ? ";PartyQueryLiteralOpeningBody;NoHistoricalOpeningQuote" : "") +
             (UsesGpu && CapacityRevision.Length != 0 && FamilyId == "R.Relic"
-                ? ";CurrentRelicBagCapacityBody;HistoricalGpuCoefficientsRemainCoarseReference;NotCurrentBodyCalibration" : ""), UsesGpu);
+                ? ";CurrentRelicBagCapacityBody;HistoricalGpuCoefficientsRemainCoarseReference;NotCurrentBodyCalibration" : ""), UsesGpu)
+            { ScansDenseRoots = !compact && _dense[0].Body.ConditionPerformance.ScansDenseRoots };
     }
 }
 

@@ -5,10 +5,10 @@ namespace RolltheSpire2.Search.FamilyExecution;
 internal static partial class RelicFamily
 {
     private static FilterBodyDescription PrepareCpu(PreparedFilter preparation, RelicFamilyPlan plan,
-        RelicReferencePlan reference, FilterPricingAuthority authority, IRuntimeProfile profile, string identity, int workers)
+        RelicReferencePlan reference, FilterPricingAuthority authority, IRuntimeProfile profile, string identity, int workers,
+        RelicShopCpuPlan? shop)
     {
         var ordinary = RelicCpuPlan.TryCompile(plan);
-        var shop = RelicShopCpuPlan.TryCompile(plan);
         bool referencePool = !plan.Pool.UsesChildShuffle && authority.PlayersCount == 1 && plan.Pool.BucketLengths.SequenceEqual(new[] { 30, 25, 35, 25, 1, 2, 32, 26, 38, 26 });
         bool common = referencePool && ordinary is not null && plan.Predicates is [{ Lane: 0, RangeMode: 0, RangeValue: 3, AnyCount: 0, AllCount: 3, BanCount: 0 }] &&
             plan.LastRequiredBucket == 7 && plan.TrackedInitialPositions.Length == 3;
@@ -17,17 +17,16 @@ internal static partial class RelicFamily
         string revision = shop is not null ? "R.Relic.Cpu.ShopBackPrefix.20261016.v2" : ordinary is not null
             ? "R.Relic.Cpu.TrackedPositions.20261016.v3" : "R.Relic.Cpu.Reference.20260912.v1";
         if (plan.Pool.UsesChildShuffle) revision += ".Modern113";
-        string prefixRevision = shop?.UsesDirectShop == true ? ".OrderedShopDraws.v1" :
-            shop?.TargetPosition is not null ? RelicShopPosition.Revision :
-            plan.RequiredPrefixMask() != 0 ? ".RequiredPrefixMask.v1" : "";
+        string prefixRevision = shop?.TargetPosition?.Revision ??
+            (plan.RequiredPrefixMask() != 0 ? ".RequiredPrefixMask.v1" : "");
         revision += prefixRevision;
         if (shop?.FirstRawRejectProbability > 0) revision += ".OrderedFirstRaw.v1";
         bool numericalRoots = profile.ProfileId == RuntimeProfileId.Beta111;
-        FamilyConditionPerformanceProjection Condition(bool compact) => CpuFilterExecution.Describe(Id, revision, workers, 65536, numericalRoots, false, compact);
+        FamilyConditionPerformanceProjection Condition(bool compact) => CpuFilterExecution.Describe(Id, revision, workers, 65536, profile.ProfileId, compact);
         var costs = FamilyAuxiliaryEvidence.Read<CpuCostSnapshot?>(Id, "CpuCostSnapshot", CpuCostCalibration.Capture, null);
         var numericalWork = numericalRoots && (ordinary is not null || shop is not null)
             ? RelicCpuWorkEstimate.Describe(plan, ordinary?.NextBucket ?? shop!.OrdinaryBucketCount,
-                shop?.Bucket, preparation.ExpectedFilteringCost, shop?.FirstRawRejectProbability ?? 0, shop?.TargetPosition) : null;
+                shop, preparation.ExpectedFilteringCost) : null;
         FamilyPhysicalQuote? Raw(FamilyPhysicalQuoteRequest geometry) =>
             (common && workers == 1 ? FamilyCpuReferenceCost.Quote(authority, geometry, Id, "R.CommonFirst3All3", 1, "254.912-257.253",
                 cpuPhysicalRevision: Condition(geometry.CompactInput).PhysicalImplementationRevision, cpuWindowCapacity: 65536) :
@@ -51,7 +50,7 @@ internal static partial class RelicFamily
                         selected.ResolveConditionPerformance(geometry.CompactInput).PhysicalImplementationRevision, workers, geometry.CompactInput) ?? raw : null)
             },
             CreateExecution = (selected, _) => new CpuFilterExecution(selected, profile,
-                shop is not null ? shop.Matches : ordinary is not null ? ordinary.Matches : CreateReferenceMatcher(reference), numericalRoots)
+                shop is not null ? shop.Matches : ordinary is not null ? ordinary.Matches : CreateReferenceMatcher(reference))
         };
     }
 }

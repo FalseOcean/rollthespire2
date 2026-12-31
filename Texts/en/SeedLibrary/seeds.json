@@ -3,5 +3,15 @@
     "title": "Two Ironclads: Dark Embrace, Stoke & Feel No Pain",
     "description": "A recent discovery: on this seed, both Ironclads can transform starter cards at Morphic Grove into the same Dark Embrace and Feel No Pain.",
     "instructions": "Two Ironclads, Ascension 10. Both players choose Leafy Poultice for Stoke.\nThe first question-mark room contains Morphic Grove. Transform starter cards for Dark Embrace and Feel No Pain.\nThis seed does not require a particular pickup order between the two players.\nListed for game 0.111.0 with full unlocks."
+  },
+  "developer:camp-on-wheels": {
+    "title": "Camp on Wheels",
+    "description": "I went looking for a seed with as many campfire options as possible and got a Dream Catcher as a bonus. Some options rule each other out, so this is as many as I could fit. Estimated odds are 1 in 37.58T.",
+    "instructions": "The Ironclad, Ascension 10. Take Large Capsule from Neow for Shovel and Girya. Look for Miniature Tent at your first shop. At Trash Heap, choose Dive In for Dream Catcher.\nTake Pumpkin Candle from Tezcatara in Act 2 and Meat Cleaver from Tanx in Act 3.\nListed for 0.115.0 with full unlocks."
+  },
+  "developer:eight-big-bangs": {
+    "title": "Eight Big Bangs",
+    "description": "Darv’s Pandora’s Box in Act 2 gives you 8 copies of Big Bang. Estimated odds are about 1 in 59,000T.",
+    "instructions": "The Regent, Ascension 10. Keep your starting Strikes and Defends. Take Pandora’s Box from Darv in Act 2 to get 8 copies of Big Bang.\nListed for 0.115.0 with full unlocks."
   }
 }

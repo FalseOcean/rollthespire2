@@ -4,6 +4,25 @@
   "Blocks": [
     {
       "Type": "Heading",
+      "ReleaseVersion": "1.7.0",
+      "Text": "RT2 1.7.0 · More Seeds and Languages"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Happy New Year! May your next random run bring you the miracle you’ve been hoping for.",
+        "Improved seed search performance, with much faster searches for certain transformations and combinations of filters. RT2 searches for 12-character seeds the game can generate at random by default. Pro mode also offers extended seeds.",
+        "Search now shows the equivalent search speed, equivalent number of seeds scanned, and estimated time per result.",
+        "The interface and the latest Encyclopedia now support 16 languages and can follow the game language.",
+        "Added Camp on Wheels and Eight Big Bangs to Developer Picks.",
+        "Open a seed from search results or search history in Analysis to report a mismatch with your filters.",
+        "Fixed an issue in Dread where Pandora’s Box allowed too few targets and another where favorites lost the run settings.",
+        "Before a run, the RT2 die appears only on the main menu and in Custom Run lobbies. During a run, it hides while the map is open.",
+        "Fixed several issues with seed searches, predictions, and the interface."
+      ]
+    },
+    {
+      "Type": "Heading",
       "ReleaseVersion": "1.6.2",
       "Text": "RT2 1.6.2 · Search Performance and Multiplayer Map Fix"
     },

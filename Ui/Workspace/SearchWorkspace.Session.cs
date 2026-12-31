@@ -76,6 +76,15 @@ internal sealed partial class SearchWorkspace
             else MarkWorkspaceDirty();
         }
         if (continuation is not null) SetResultContinuation(continuation, targetHistory, targetBatch);
+        if (targetBatch?.Start?.Plan is { IsMapped: true } mapped)
+        {
+            if (safeNext is { } cursor && (cursor < mapped.OrdinalLimit || wrap))
+            {
+                (_cursor.MappedCursors ??= new())[mapped.SourceIdentity] = wrap ? 0 : cursor;
+                MarkCursorDirty();
+            }
+            return;
+        }
         if (safeNext is { } next && next < Beta110SeedCodec.SpaceSize) ObserveSafeNextCursor(next);
         else if (wrap) CommitEndOfSpaceWrap();
     }
@@ -136,15 +145,32 @@ internal sealed partial class SearchWorkspace
         InitializeWorkbenchCursor();
         ulong entrance = CurrentNextCursorOrdinal;
         string start = CurrentNextCursorSeed;
-        if (plan.CanonicalStartSeed != start)
+        string explicitOrigin = _cursor.PendingOriginChangeId ?? "";
+        var history = explicitOrigin.Length == 0 ? FindCurrentQuery(keys) : null;
+        if (history is not null)
+            plan = SearchContinuationIdentity.ForOutstandingWork(plan, Continuations(history));
+        if (plan.IsMapped)
+        {
+            var cursors = _cursor.MappedCursors ??= new();
+            entrance = cursors.TryGetValue(plan.SourceIdentity, out var stored) && stored < plan.OrdinalLimit
+                ? stored : plan.MappedStartOrdinal;
+            if (entrance != plan.MappedStartOrdinal)
+            {
+                var resumed = SearchPreparationCompiler.Compile(plan.Model.CompiledSearch,
+                    plan.RunOptions with { MappedStartOrdinal = entrance });
+                if (resumed.Plan is not { } prepared || prepared.SourceIdentity != plan.SourceIdentity)
+                    throw new InvalidOperationException("MappedCursorSourceMismatch:" + resumed.Issue);
+                plan = prepared;
+            }
+        }
+        else if (plan.CanonicalStartSeed != start)
         {
             var execution = SearchPreparationCompiler.Compile(plan.Model.CompiledSearch,
                 plan.RunOptions with { StartSeed = start });
             if (!execution.Success || execution.Plan is null) throw new InvalidOperationException(execution.Issue);
             plan = execution.Plan;
         }
-        string explicitOrigin = _cursor.PendingOriginChangeId ?? "";
-        var saved = explicitOrigin.Length == 0 ? MatchingContinuation(FindCurrentQuery(keys), plan) : null;
+        var saved = MatchingContinuation(history, plan);
         // A parallel worker can publish beyond the first unfinished ordinal.
         // Retain only receipts still ahead of this scan. Manual rescans start clean.
         var recovery = saved is null ? null : saved with
@@ -159,6 +185,7 @@ internal sealed partial class SearchWorkspace
         var initial = recovery ?? new SearchContinuationSnapshot(plan.Model.CompiledSearch.SemanticFingerprint,
             plan.SnapshotFingerprint, entrance, [], [])
         {
+            CandidateSourceIdentity = plan.SourceIdentity,
             ContinuationFingerprint = SearchContinuationIdentity.For(plan), UnreceivedOrdinals = []
         };
         var version = GameVersionIdentity.From(plan.Model.Detection.NormalizedVersion);
@@ -173,9 +200,13 @@ internal sealed partial class SearchWorkspace
     {
         if (history is null) return null;
         string fingerprint = SearchContinuationIdentity.For(plan);
-        return (history.Continuation is { } current ? new[] { current } : [])
-            .Concat(history.RetainedContinuations)
-            .FirstOrDefault(continuation => SearchContinuationIdentity.Matches(continuation, plan, fingerprint));
+        return Continuations(history).FirstOrDefault(continuation => SearchContinuationIdentity.Matches(continuation, plan, fingerprint));
+    }
+
+    private static IEnumerable<SearchContinuationSnapshot> Continuations(QueryHistoryEntry history)
+    {
+        if (history.Continuation is { } current) yield return current;
+        foreach (var scan in history.RetainedContinuations) yield return scan;
     }
 
     internal IReadOnlyList<SearchPendingCandidate> DisplayPendingCandidates => ActiveHistory is { } history

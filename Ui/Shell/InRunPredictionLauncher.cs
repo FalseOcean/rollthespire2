@@ -24,6 +24,7 @@ internal sealed partial class InRunPredictionLauncher : Button
     private IRunState _run = null!;
     private ModRuntimeSnapshot _runtime = null!;
     private double _poll;
+    private bool _mapOpen;
     private bool _opening;
     private bool _enabledByPreference;
     private RunPredictionOverlay? _surface;
@@ -68,7 +69,7 @@ internal sealed partial class InRunPredictionLauncher : Button
         RuntimeSnapshotThreadGuard.BindCurrentThread();
         string language = RolltheSpire2.Ui.Settings.UiLanguagePreferences.Resolve(preferences.LanguageOverride);
         var entry = new InRunPredictionLauncher { Name = name, Text = "", _run = run, _runtime = runtime,
-            _enabledByPreference = preferences.ShowPrediction, Visible = preferences.ShowPrediction,
+            _enabledByPreference = preferences.ShowPrediction, Visible = preferences.ShowPrediction && NMapScreen.Instance?.IsOpen != true,
             _debugInfo = globalUi?.DebugInfo,
             TooltipText = "",
             CustomMinimumSize = new Vector2(56, 56), Size = new Vector2(56, 56), FocusMode = FocusModeEnum.None };
@@ -104,9 +105,13 @@ internal sealed partial class InRunPredictionLauncher : Button
             : new Vector2(Math.Max(0, parent.Size.X - Size.X - 16), 190);
     }
 
-    public override void _Process(double delta)
+    public override void _Process(double delta) => RefreshEntry(delta, NMapScreen.Instance?.IsOpen == true);
+
+    internal void RefreshEntry(double delta, bool mapOpen)
     {
         if (!_enabledByPreference) { Hide(); return; }
+        // Don't wait for the slower room poll on either edge of a map toggle.
+        if (_mapOpen != mapOpen) { _mapOpen = mapOpen; _poll = 0; }
         _poll -= delta;
         if (_poll > 0) return;
         _poll = .2;
@@ -115,15 +120,16 @@ internal sealed partial class InRunPredictionLauncher : Button
             !_surface.Matches(_run, _runtime, NOverlayStack.Instance, currentEvent))) DiscardSurface();
         AlignBelowRunInformation();
         bool predictionOpen = _surface?.IsOpen == true;
-        Visible = !predictionOpen;
-        Disabled = !sceneReady || _opening || predictionOpen ||
-            NOverlayStack.Instance is null || NMapScreen.Instance?.IsOpen == true ||
+        Visible = !predictionOpen && !mapOpen;
+        Disabled = !sceneReady || _opening || predictionOpen || mapOpen ||
+            NOverlayStack.Instance is null ||
             NCapstoneContainer.Instance?.InUse == true || NModalContainer.Instance?.OpenModal is not null;
     }
 
     private void OpenPrediction()
     {
-        if (!_enabledByPreference || Disabled || _opening || NOverlayStack.Instance is not { } stack) return;
+        if (!_enabledByPreference || Disabled || _opening || NMapScreen.Instance?.IsOpen == true ||
+            NOverlayStack.Instance is not { } stack) return;
         InRunLauncherNotice.Clear(this);
         _opening = true;
         try

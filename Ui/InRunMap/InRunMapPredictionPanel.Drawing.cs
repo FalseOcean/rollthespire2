@@ -74,14 +74,18 @@ internal sealed partial class InRunMapPredictionPanel
         var hits = _hits.ToArray(); var mode = _strokeMode;
         CancelStroke();
         var draft = DisplayedDraft;
-        bool changed = draft != null && hits.Length != 0 &&
-            draft.ApplyNativeStroke(hits, mode) == PredictorMapDraftEditResult.Changed;
+        var before = draft?.Selected;
+        var result = draft != null && hits.Length != 0
+            ? draft.ApplyNativeStroke(hits, mode) : (PredictorMapDraftEditResult?)null;
+        bool changed = result == PredictorMapDraftEditResult.Changed;
         if (draft != null && (changed || _routeSaveNotice is not null))
             SaveNativeDrawing(RouteBookKey.ForRun(_run), draft);
         // A second pass over the same ink can retry a failed save without
         // discarding the current forecast or rebuilding its controls.
         bool retry = _predictionFault != null || _nodeInformationFailures.Count > 0 || _message == "predictor.map.unavailable";
         _message = _bootsExhausted ? "predictor.map.boots_exhausted" : null;
+        RecordMapEdit("Stroke", new { Mode = mode.ToString(), Hits = hits, Before = before, After = draft?.Selected,
+            Result = result?.ToString(), BootsExhausted = _bootsExhausted, SaveNotice = _routeSaveNotice, Retry = retry });
         if (changed || retry) UpdateStatus();
         else UpdateStatusText();
     }
@@ -97,10 +101,12 @@ internal sealed partial class InRunMapPredictionPanel
         if (!_featureEnabled) return;
         CancelStroke(); CloseInformation();
         bool hadPlan = DisplayedDraft?.Selected.Length > 0 || _routeSaveNotice is not null;
+        var before = _drafts.Select(d => new { Act = d.Key + 1, d.Value.Selected }).ToArray();
         foreach (var draft in _drafts.Values) draft.Reset();
         bool saved = Persistence.MapRouteNotebook.Local().Edit(Persistence.RouteBookKey.ForRun(_run), b => b.ClearNativeDrawing(_actIndex));
         _routeSaveNotice = !saved && hadPlan ? "predictor.map.clear_unsaved" : null;
         _prediction.ClearPlans();
+        RecordMapEdit("Clear", new { Before = before, Saved = saved });
         _presenter = new(_prediction, _names, _text);
         ClearAnnotations(); _message = null;
         if (_pinnedCards != null || _previousPin != null) RefreshComparison(TrackedCards(), []);

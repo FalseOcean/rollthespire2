@@ -1,4 +1,5 @@
 using RolltheSpire2.Compatibility;
+using RolltheSpire2.Core.Prediction;
 using RolltheSpire2.Core.Prediction.Maps;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.FamilyExecution;
@@ -11,7 +12,7 @@ internal static class StandardMapExactEvaluator
     internal const string FlightTravelPolicy = "MapTravel.Flight";
     internal const string RouteEvidenceCode = "StandardActMap.RouteSequence.Final";
 
-    internal static SearchQueryEvaluation Evaluate(SearchModel request, string seed, CancellationToken token = default)
+    internal static SearchQueryEvaluation Evaluate(SearchModel request, TrustedRootHashInput input, CancellationToken token = default)
     {
         token.ThrowIfCancellationRequested();
         var conditions = request.CompiledSearch.NormalizedQuery.StandardMaps;
@@ -23,11 +24,11 @@ internal static class StandardMapExactEvaluator
         var config = request.CompiledSearch.Context.AppliedCustomRun;
         bool bigGame = config?.Has("BIG_GAME_HUNTER") == true;
         bool flight = config?.Has("FLIGHT") == true;
-        var map = new StandardMapObservation(seed, request.Ascension, request.Authority.PlayersCount,
+        var map = new StandardMapObservation(input, request.Ascension, request.Authority.PlayersCount,
             request.Authority.VersionResolution.SemanticProfileId, bigGame, flight, token);
         int required = StandardMapFamily.RequiredActs(request.CompiledSearch.NormalizedQuery);
         int missing = required & ~StandardMapLayout.ForSeed(request.Authority.WorldAuthority?.Beta109Generation,
-            request.Authority.PlayersCount > 1, required, seed);
+            request.Authority.PlayersCount > 1, required, input);
         foreach (var c in conditions)
             if ((missing & StandardMapLayout.Scope(c.Scope)) == 0 &&
                 !StandardMapFamily.Accepts(c, StandardMapFamily.Measure(c, map.Scalars)))
@@ -72,16 +73,21 @@ internal static class StandardMapExactEvaluator
 // A per-seed view of the initial search graphs. Route counts, same-path
 // groups and universal prefixes all use the same travel rules. These graphs
 // never refer to a played map or to a route the player has drawn in Analysis.
-internal sealed class StandardMapObservation(string seed, int ascension, int players, RngSemanticProfileId semantics,
+internal sealed class StandardMapObservation(TrustedRootHashInput input, int ascension, int players, RngSemanticProfileId semantics,
     bool bigGame, bool flight, CancellationToken token)
 {
+    internal StandardMapObservation(string canonicalSeed, int ascension, int players, RngSemanticProfileId semantics,
+        bool bigGame, bool flight, CancellationToken token)
+        : this(TrustedRootHashInput.FromCanonicalSeed(Beta111Profile.Instance, canonicalSeed),
+            ascension, players, semantics, bigGame, flight, token) { }
+
     private readonly Dictionary<int, MapOutcomeSignature> _values = [];
     private readonly Dictionary<int, (MapNode Start, MapNode Boss)> _travel = [];
 
     private (MapNode Start, MapNode Boss) Travel(int act)
     {
         if (_travel.TryGetValue(act, out var graph)) return graph;
-        var map = Beta111StandardMapGenerator.GenerateSearchMap(seed, StandardMapFamily.Context(act, ascension, semantics)
+        var map = Beta111StandardMapGenerator.GenerateSearchMap(input, StandardMapFamily.Context(act, ascension, semantics)
             with { IsMultiplayer = players > 1 }, bigGame, token);
         graph = map.TravelGraph(flight);
         _travel.Add(act, graph);

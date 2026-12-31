@@ -1,0 +1,17 @@
+{
+  "developer:two-ironclads-stoke": {
+    "title": "Dua Ironclad: Pelukan Gelap, Kobarkan & Kebal Kesakitan",
+    "description": "Baru ketemu! Di benih ini, kedua Ironclad bisa mentransformasi kartu awal di Hutan Siluman dan sama-sama mendapat Pelukan Gelap serta Kebal Kesakitan.",
+    "instructions": "Dua Ironclad, Angkatan 10. Keduanya memilih Tuam Daun untuk mendapat Kobarkan.\nRuang tanda tanya pertama berisi Hutan Siluman. Transformasikan kartu awal untuk mendapat Pelukan Gelap dan Kebal Kesakitan.\nKedua pemain bebas menentukan siapa yang mengambil lebih dulu.\nDicatat untuk game 0.111.0 dengan semua konten terbuka."
+  },
+  "developer:camp-on-wheels": {
+    "title": "Perkemahan Berjalan",
+    "description": "Aku mencari benih dengan pilihan sebanyak mungkin di api unggun. Bonusnya, aku juga mendapat Penangkap Mimpi. Beberapa pilihan saling meniadakan, jadi tak bisa kutambah lagi. Perkiraan peluang: 1 dari 37,58T.",
+    "instructions": "Sang Ironclad, Angkatan 10. Pilih Kapsul Besar dari Neow untuk mendapatkan Sekop dan Girya. Cari Tenda Mini di toko pertama. Di Gunungan Sampah, pilih Lompat Ke Dalam untuk mendapatkan Penangkap Mimpi.\nAmbil Lilin Labu dari Tezcatara di Babak 2 dan Pisau Daging dari Tanx di Babak 3.\nDicatat untuk versi 0.115.0 dengan semua konten terbuka."
+  },
+  "developer:eight-big-bangs": {
+    "title": "Delapan Big Bang",
+    "description": "Kotak Pandora dari Darv di Babak 2 memberi 8 kartu Big Bang. Perkiraan peluangnya sekitar 1 dari 59 000T.",
+    "instructions": "Sang Regent, Angkatan 10. Simpan kartu Tebas dan Tahan awal. Ambil Kotak Pandora dari Darv di Babak 2 untuk mendapatkan 8 kartu Big Bang.\nDicatat untuk versi 0.115.0 dengan semua konten terbuka."
+  }
+}

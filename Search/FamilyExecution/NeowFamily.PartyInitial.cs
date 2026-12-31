@@ -53,10 +53,13 @@ internal sealed partial class NeowFamily
         private bool UsesCompatibilityGpu => _gpuStages.Any(s => s.Gpu?.NumericalVariant == NeowGpuNumericalVariant.IntegerUnitFloat);
         private bool UsesPrivate => _optimize && _gpuStages.Count > 1 && _gpuStages.All(s => s.Family.CanBindPrivateSerial);
         private bool UsesFused => _optimize && _fuse != false && _gpuStages.Count > 1 &&
-            _gpuStages.All(s => s.Gpu?.NumericalVariant == NeowGpuNumericalVariant.NativeFloat64) && (_fuse == true || PreferFused());
+            NeowPartyGpuPacking.CanPack(_gpuStages.Select(s => s.Gpu)) && (_fuse == true || PreferFused());
         private bool HasOrderedKBody => _gpuStages.Any(s => s.Replay.StructuredConditions.Any(c => c.OrderedKaleidoscope));
         private bool PreferFused()
         {
+            // Each complete direct predicate has its own seat streams and
+            // constants. Only the general replay loop needs similar bodies.
+            if (_gpuStages.All(s => s.Gpu?.PartyDirectDraw is not null)) return true;
             var first = _gpuStages[0].Gpu!;
             return first.Meta[82] is 0 or 4 && (first.Meta[56] & 2) == 0 &&
                 _gpuStages.All(s => s.Gpu is { } plan && plan.Meta[82] == first.Meta[82] &&
@@ -164,15 +167,18 @@ internal sealed partial class NeowFamily
                     _cpuPlayers.Add(new(request.CompiledSearch.Context.Party!.Players[player.Slot], gates,
                         new ModelKey?[] { player.SelectedOption?.Option, player.Conditions.OpeningRoute?.RouteRelicKey }
                             .Where(key => key.HasValue).Select(key => key!.Value).ToArray(),
-                        IdentityOnly(effectPlan) with { Bones = false }, parts, numerical ? masks.ToArray() : null));
+                        IdentityOnly(effectPlan).ForCandidates(preferences.Source) with { Bones = false }, parts, numerical ? masks.ToArray() : null));
                 }
             }
             if (_cpuPlans.Any(plan => plan.CapsulesWithKnownZeroNonCombatAdvance != 0))
                 _rulesRevision += NeowCapsuleNonCombatContinuation.Revision;
             // All realizations execute the prepared predicates. Other seats may
             // have independent non-N conditions which never enter this stage.
-            _survival = PartyStageSurvival.ProjectNeow(request, _remainders.Count == 0 ? _cpuPlans : []);
-            _program = new(_cpuPlayers.ToArray(), _cpuPlans.ToArray(), optimize);
+            _survival = PartyStageSurvival.ProjectNeow(request, _cpuPlayers);
+            _program = new(_cpuPlayers.ToArray(), _cpuPlans.ToArray(), optimize)
+            {
+                OpeningPair = optimize ? preferences.Source.OpeningPair : null
+            };
             if (preferGpu) PrepareGpuStages(request, preferences, preparations, gpuPlanFactory);
         }
         private void PrepareGpuStages(SearchModel request, FilterExecutionPreferences preferences, IReadOnlyList<PlayerPreparation> preparations, GpuPlanFactory? gpuPlanFactory)
@@ -185,6 +191,7 @@ internal sealed partial class NeowFamily
             }
             bool Add(SearchModel child, NeowReplayPlan plan)
             {
+                plan = plan.ForCandidates(preferences.Source);
                 var family = new NeowFamily(child, plan, gpuPlanFactory: gpuPlanFactory);
                 if (family.GpuPreparationFailed)
                 {
@@ -418,12 +425,13 @@ internal sealed partial class NeowFamily
                 (string.Equals(Environment.GetEnvironmentVariable("RT2_N_OBSERVE_LOCAL"), "off", StringComparison.OrdinalIgnoreCase) ? "" : ".PartyLocalObservations.20261114.v1") +
                 (UsesCompatibilityGpu ? ".IntegerUnitFloat.Rne.20261025.v1" : "") + NeowIdentityOfferFacts.Revision + GpuRngRotation.Revision + _rulesRevision,
                 "OrderedSlotInitialOffers", 1, "InitialOffersAndResolvedEffects;SharedArrival=AuthoredDrawUnion;Remainder=WholeTableExact;" +
-                    (UsesCompatibilityGpu ? "GpuNumericalVariant=IntegerUnitFloat;PhysicalQuoteUnavailable=UnmeasuredVariant" : "BoundedLocalPhysicalQuote"),
+                    (UsesCompatibilityGpu ? "GpuNumericalVariant=IntegerUnitFloat;WorkEstimateOnly" : "BoundedLocalPhysicalQuote"),
                 usesGpu: _gpuStages.Any(s => s.Family.ConditionPerformance.UsesGpu));
         private FamilyConditionPerformanceProjection CpuCondition(bool compact) =>
             CpuFilterExecution.Describe(FamilyId, CpuRevision + _rulesRevision + (_program.UsesCurseGate ? ".RequiredCurseFirst.v1" : "") +
-                (_program.CurseOnlySlots != 0 ? ".CurseOnlyOffers.v1" : ""),
-                _workers, CpuCapacity, true, _program.FourWay is not null, compact, _program.FourWay is { Enabled: true } gate ? gate : null);
+                (_program.CurseOnlySlots != 0 ? ".CurseOnlyOffers.v1" : "") +
+                (_program.OpeningPair is null ? "" : ".RequiredPair.v1"),
+                _workers, CpuCapacity, _profile.ProfileId, compact, _program.FourWay);
         public FamilySurvivalProjection Survival => _survival;
         internal bool MatchesInitialOffers(ulong root) => _program.MatchesInitialOffers(root);
         internal bool MatchesInitialOffersReference(ulong root) => _program.MatchesInitialOffersReference(root);
@@ -489,8 +497,8 @@ internal sealed partial class NeowFamily
         private static Func<FilterBodyDescription, FilterRuntimeServices, IFilterExecution> RuntimeFactory(
             NeowPartyProgram program, NeowPartyStage[] stages, bool fused, bool privateEdges,
             bool skipExact, IRuntimeProfile profile) => (body, services) => stages.Length == 0
-                ? new CpuFilterExecution(body, profile, program.Matches, numericalRoots: true, packedSeedRoots: program.FourWay is not null,
-                    gate: program.FourWay is { Enabled: true } gate ? gate : null)
+                ? new CpuFilterExecution(body, profile, program.CpuMatcher,
+                    gate: program.FourWay)
                 : new NeowPartyFilterExecution(body, stages, fused, privateEdges, skipExact, services);
     }
 }

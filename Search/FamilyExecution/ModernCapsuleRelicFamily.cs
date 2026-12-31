@@ -74,8 +74,8 @@ internal static partial class ModernCapsuleRelicFamily
             Cost = new() { PartyChild = new(AllowsHistoricalEnvelope: false),
                 Quote = (_, geometry, _) => plan.QuoteCpu(workers, window, geometry) },
             PerformanceProjection = compact => CpuFilterExecution.Describe(RelicFamily.Id, Revision,
-                workers, window, true, false, compact),
-            CreateExecution = (self, _) => new CpuFilterExecution(self, profile, plan.Matches, numericalRoots: true)
+                workers, window, profile.ProfileId, compact),
+            CreateExecution = (self, _) => new CpuFilterExecution(self, profile, plan.Matches)
         };
         RelicPreparation? ordinary = null;
         if (includeOrdinary) RelicFamily.TryPrepare(model, preferences, out ordinary, preferGpu, numericalVariant);
@@ -97,7 +97,7 @@ internal static partial class ModernCapsuleRelicFamily
         bool native = gpu.NumericalVariant == GpuNumericalVariant.NativeFloat64;
         return new(cpu.Preparation, gpu.Revision(false), profile.ProfileId)
         {
-            UsesGpu = true,
+            UsesGpu = true, CapsuleSource = plan,
             NumericRequirements = GpuIntegerNumerics.Requirements(gpu.NumericalVariant),
             WindowCapacity = RelicFamilyGpuExecutor.Capacity,
             PreferredRootWindowSize = RelicFamilyGpuExecutor.Capacity,

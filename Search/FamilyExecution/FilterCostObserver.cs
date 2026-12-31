@@ -6,6 +6,8 @@ namespace RolltheSpire2.Search.FamilyExecution;
 // never read these counters or same-run peaks.
 internal sealed class FilterCostObserver
 {
+    // Keep observed live rates, but never teach mapped work to the text cost atlas.
+    internal bool Mapped { get; set; }
     private sealed class Totals
     {
         internal int Batches, SteadyBatches, ComparableBatches, SampleBatches;
@@ -50,6 +52,7 @@ internal sealed class FilterCostObserver
                         }
                     }
                 }
+                if (Mapped) return true;
                 if (body.UsesGpu)
                 {
                     var samples = GpuSamples(body);
@@ -142,6 +145,7 @@ internal sealed class FilterCostObserver
         int inputs, int outputs, double dispatchMs, double canonicalMs, double readbackMs, long readbackBytes,
         bool verification = false)
     {
+        if (Mapped) return;
         lock (_sync) GpuSamples(body).Observe(body, geometry, inputs, dispatchMs, verification, outputs, canonicalMs, readbackMs, readbackBytes);
     }
 

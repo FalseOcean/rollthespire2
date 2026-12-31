@@ -1,4 +1,18 @@
 [
-  { "Code": "zh", "Locale": "zh-CN", "Name": "简体中文", "Compact": true },
-  { "Code": "en", "Locale": "en-US", "Name": "English" }
+  {"Code": "zh", "Locale": "zh-CN", "GameCode": "zhs", "Name": "简体中文", "Compact": true},
+  {"Code": "en", "Locale": "en-US", "GameCode": "eng", "Name": "English"},
+  {"Code": "zh-Hant", "Locale": "zh-TW", "GameCode": "zht", "Name": "繁體中文", "Compact": true},
+  {"Code": "de", "Locale": "de-DE", "GameCode": "deu", "Name": "Deutsch"},
+  {"Code": "es-419", "Locale": "es-419", "GameCode": "esp", "Name": "Español (Latinoamérica)"},
+  {"Code": "fr", "Locale": "fr-FR", "GameCode": "fra", "Name": "Français"},
+  {"Code": "id", "Locale": "id-ID", "GameCode": "ind", "Name": "Bahasa Indonesia"},
+  {"Code": "it", "Locale": "it-IT", "GameCode": "ita", "Name": "Italiano"},
+  {"Code": "ja", "Locale": "ja-JP", "GameCode": "jpn", "Name": "日本語", "Compact": true},
+  {"Code": "ko", "Locale": "ko-KR", "GameCode": "kor", "Name": "한국어"},
+  {"Code": "pl", "Locale": "pl-PL", "GameCode": "pol", "Name": "Polski"},
+  {"Code": "pt-BR", "Locale": "pt-BR", "GameCode": "ptb", "Name": "Português Brasileiro"},
+  {"Code": "ru", "Locale": "ru-RU", "GameCode": "rus", "Name": "Русский"},
+  {"Code": "es-ES", "Locale": "es-ES", "GameCode": "spa", "Name": "Español (Castellano)"},
+  {"Code": "th", "Locale": "th-TH", "GameCode": "tha", "Name": "ไทย"},
+  {"Code": "tr", "Locale": "tr-TR", "GameCode": "tur", "Name": "Türkçe"}
 ]

@@ -1270,7 +1270,7 @@ internal static class Beta110WorldFastStage
             {
                 while (true)
                 {
-                    int candidateIndex = (int)(rng.NextDouble() * count);
+                    int candidateIndex = rng.NextInt(count);
                     drawCalls++;
                     WorldFastEncounterEntry candidate = source[bag[candidateIndex]];
                     if (!previous.HasValue || DoesNotRepeat(candidate, previous.Value, conflicts))
@@ -1337,7 +1337,7 @@ internal static class Beta110WorldFastStage
             {
                 while (true)
                 {
-                    int candidateIndex = (int)(rng.NextDouble() * count);
+                    int candidateIndex = rng.NextInt(count);
                     drawCalls++;
                     WorldFastEncounterEntry candidate = source[bag[candidateIndex]];
                     if (!previous.HasValue || DoesNotRepeat(candidate, previous.Value, conflicts))

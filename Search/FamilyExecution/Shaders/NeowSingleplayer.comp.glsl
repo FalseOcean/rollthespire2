@@ -65,6 +65,7 @@ uint64_t plan_u64(uint i) { return uint64_t(plan_value(i)) | (uint64_t(plan_valu
 /*__RT2_N_JOINT_TRANSFORMS__*/
 /*__RT2_CAPSULE_COMPOSITE__*/
 
+/*__SECOND_WORD__*/
 #if N_DIRECT_NESTED == 101
 bool bones_kaleidoscope_rarity_gate(RngState arrival, uint targets) {
     uint slot;
@@ -145,14 +146,7 @@ bool leafy_lazy_pre_gate(uint64_t seed, uint target0, uint target1) {
     uint64_t first = rotl64(initial_s1 * uint64_t(5u), 7u) * uint64_t(9u);
     uint strike = leafy_strike.ids[next_int_current_shortcut_from_mantissa(first >> 11u, strike_count)];
     if (strike != target0 && strike != target1) return false;
-    // First transition sets s1 = initial_s1 ^ initial_s2 ^ initial_s0.
-    // Initial s3 contributes to neither of the first two observed words.
-    mix_state = seed;
-    uint64_t initial_s0 = splitmix_next(mix_state);
-    mix_state += make_u64(0x7f4a7c15u, 0x9e3779b9u);
-    uint64_t initial_s2 = splitmix_next(mix_state);
-    uint64_t second_s1 = initial_s1 ^ initial_s2 ^ initial_s0;
-    uint64_t second = rotl64(second_s1 * uint64_t(5u), 7u) * uint64_t(9u);
+    uint64_t second = rt2_second_word(seed, initial_s1);
     uint defend = leafy_defend.ids[next_int_current_shortcut_from_mantissa(second >> 11u, defend_count)];
     return (strike == target0 && defend == target1) || (strike == target1 && defend == target0);
 }
@@ -309,7 +303,7 @@ bool route(uint64_t root, RngState rewards, uint a, uint b) {
 }
 
 #endif
-#if N_STAGE == 1 && N_SINGLE_BONES_CHECKPOINT
+#if (N_STAGE == 1 || N_STAGE == 3) && N_SINGLE_BONES_CHECKPOINT
 bool single_bones_identity(uint64_t root) {
     RngState parent = non_combat_rng(root);
     RngState shuffle_rng = rng_initialize(next_u64(parent));
@@ -327,6 +321,9 @@ bool pair_identity(uint64_t root, inout RngState rewards, out uint a, out uint b
     a = plan_value(81u); b = 255u;
     bool has_bones = (plan_value(56u) & 2u) != 0u;
     if (has_bones) {
+#if N_STAGE == 3 && N_SINGLE_BONES_CHECKPOINT
+        if (!single_bones_identity(root)) return false;
+#endif
         bool child_shuffle = uses_child_shuffle();
         RngState shuffle_rng = rewards;
         if (child_shuffle) {
@@ -539,7 +536,7 @@ bool matches(uint64_t root) {
     if (!kaleidoscope_rare_prefix(prefix_rewards,prefix_slot)) return false;
 #endif
 #endif
-#if N_LEAFY_PRE_GATE || N_TRANSFORM_META_OFFSET >= 0 || N_MODERN_TRANSFORM_GATE
+#if (N_LEAFY_PRE_GATE || N_TRANSFORM_META_OFFSET >= 0 || N_MODERN_TRANSFORM_GATE) && !defined(RT2_N_INPUT_LEAFY)
     if (!leafy_pre_gate(root)) return false;
 #endif
     uint route_mask, curse, curse_ordinal;
@@ -746,6 +743,7 @@ void main() {
     uint first=gl_GlobalInvocationID.x*8u;
     uint count=batch.values[3u];
     uint64_t base=uint64_t(batch.values[0u])|(uint64_t(batch.values[1u])<<32u);
+#ifndef RT2_MAPPED_SOURCE
     uint64_t seed_first8; uint tail;
 #if (RT2_PREFIX_HASH_CACHE && N_STAGE == 0) || N_DENSE_PREFIX_TABLE
     uint prefix_row, suffix_ordinal;
@@ -762,6 +760,7 @@ void main() {
     uint64_t local_prefix_hash=uint64_t(0u);
     if(batch.values[4u]==0u && first<count) local_prefix_hash=xxhash64_seed12_prefix(seed_first8);
 #endif
+#endif
 #if N_DENSE_PREFIX_TABLE && N_STAGE == 3 && N_SMALL_CAPSULE_RARE && N_DIRECT_NESTED == 0 && !NR_CAPSULE
 #define RT2_N_CACHE_RARE_ROOTS
     // The already-proven rarity prerequisite reads the first Rewards draw.
@@ -773,6 +772,12 @@ void main() {
     if (first==0u) header.values[4u]=count;
     for (uint lane=0u;lane<8u && first+lane<count;lane++) {
         uint ordinal=batch.values[4u]==0u ? first+lane : input_ordinals.values[first+lane];
+#ifdef RT2_N_INPUT_LEAFY
+        uint64_t root;
+        if (!rt2_interval_input(base+uint64_t(ordinal),root)) continue;
+#elif defined(RT2_MAPPED_SOURCE)
+        uint64_t root=rt2_root(base+uint64_t(ordinal));
+#else
 #if (RT2_PREFIX_HASH_CACHE && N_STAGE == 0) || N_DENSE_PREFIX_TABLE
         uint64_t root=batch.values[4u]==0u ? xxhash64_seed12_from_prefix(prefix_hash,tail) : root_hash_for_ordinal(base+uint64_t(ordinal));
 #elif RT2_N_LEAFY_LOCAL_PREFIX && N_STAGE == 3
@@ -780,9 +785,10 @@ void main() {
 #else
         uint64_t root=batch.values[4u]==0u ? xxhash64_seed12_packed(seed_first8,tail) : root_hash_for_ordinal(base+uint64_t(ordinal));
 #endif
+#endif
 #if N_STAGE == 0
         RngState event_rng; uint curse_ordinal,curse;
-#if N_LEAFY_PRE_GATE || N_TRANSFORM_META_OFFSET >= 0 || N_MODERN_TRANSFORM_GATE
+#if (N_LEAFY_PRE_GATE || N_TRANSFORM_META_OFFSET >= 0 || N_MODERN_TRANSFORM_GATE) && !defined(RT2_N_INPUT_LEAFY)
         if (leafy_pre_gate(root) && draw_neow_curse(root,event_rng,curse_ordinal,curse) && (plan_value(69u)&(1u<<curse_ordinal))==0u) {
 #else
         if (draw_neow_curse(root,event_rng,curse_ordinal,curse) && (plan_value(69u)&(1u<<curse_ordinal))==0u) {
@@ -805,6 +811,7 @@ void main() {
         if (matches(root)) append_ordinal(ordinal);
 #endif
 #endif
+#ifndef RT2_MAPPED_SOURCE
         if(batch.values[4u]==0u && lane<7u) {
 #if (RT2_PREFIX_HASH_CACHE && N_STAGE == 0) || N_DENSE_PREFIX_TABLE
             if(first+lane+1u<count && !prefix_hash_cache_advance(prefix_row,suffix_ordinal,tail,prefix_hash)) {
@@ -821,6 +828,7 @@ void main() {
 #endif
 #endif
         }
+#endif
     }
 #ifdef RT2_N_CACHE_RARE_ROOTS
     while (pending != 0u) {

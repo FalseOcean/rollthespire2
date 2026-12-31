@@ -54,6 +54,43 @@ internal sealed record PredictorCrystalBoard(ImmutableArray<PredictorCrystalBoar
             .Where(origin => (origin.Item3 & InitialFog) == origin.Item3).ToArray())
         .ToArray();
 
+
+    // If all earlier placements together cannot block all origins of
+    // the next item, the retry loop is unreachable. Count the boundary
+    // corners twice: 76 plain 2x2 origins would give an inconclusive
+    // upper bound of 77. With 16 extra units the worst bound is 87/92.
+    // This proof is computed only by the optional seed filter.
+    internal static PredictorCrystalItemKind[]? ProveSinglePass()
+    {
+        for (int i = 0; i < Shapes.Length; i++)
+        {
+            var origins = Origins[i];
+            var starts = origins.Select(o => (o.X, o.Y)).ToHashSet();
+            int Weight(int x, int y)
+            {
+                int edges = (starts.Contains((x + 1, y)) ? 0 : 1) + (starts.Contains((x - 1, y)) ? 0 : 1) +
+                    (starts.Contains((x, y + 1)) ? 0 : 1) + (starts.Contains((x, y - 1)) ? 0 : 1);
+                return edges >= 2 ? 2 : 1;
+            }
+            var weights = origins.Select(o => Weight(o.X, o.Y)).ToArray();
+            int available = weights.Sum();
+            for (int j = 0; j < i; j++)
+            {
+                int maximum = 0;
+                foreach (var placed in Origins[j])
+                {
+                    int blocked = 0;
+                    for (int k = 0; k < origins.Length; k++)
+                        if ((origins[k].Cells & placed.Cells) != 0) blocked += weights[k];
+                    maximum = Math.Max(maximum, blocked);
+                }
+                available -= maximum;
+            }
+            if (available <= 0) return null;
+        }
+        return Shapes.Select(s => s.Kind).ToArray();
+    }
+
     // Matches native PopulateItems, including short-circuiting placement
     // after a failure and retaining placed items and subscriptions on retry.
     internal static PredictorCrystalBoard Generate(Xoshiro256StarStar rng)

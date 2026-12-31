@@ -34,9 +34,9 @@ internal sealed partial class NeowPartyFilterExecution : IFilterExecution, IDens
         bool fused, bool privateEdges, bool skipExact, FilterRuntimeServices services)
     {
         Body = body; _gpuStages = stages; UsesFused = fused; UsesPrivate = privateEdges; _skipExactValidation = skipExact;
-        // Integer N has one public shader per stage. Keep the shared-arrival
-        // program and the complete stage order even when the first dispatch grows.
-        _widePublic = body.WindowCapacity > PrivateOrdinalBuffer.Capacity &&
+        // Non-fused integer N retains the full public stage order even
+        // when the root window grows.
+        _widePublic = !fused && body.WindowCapacity > PrivateOrdinalBuffer.Capacity &&
             stages.Any(stage => stage.Gpu?.NumericalVariant == NeowGpuNumericalVariant.IntegerUnitFloat);
         var passed = services.CoverageFor(body);
         _executions = stages.Select((stage, index) =>

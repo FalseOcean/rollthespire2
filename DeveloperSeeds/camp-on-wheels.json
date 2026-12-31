@@ -1,0 +1,538 @@
+{
+  "SchemaVersion": 2,
+  "Id": "developer:camp-on-wheels",
+  "Seed": "8JEDU9W6QZ5Z",
+  "Context": {
+    "GameVersion": "0.115.0",
+    "Profile": 4,
+    "Mode": 0,
+    "Ascension": 10,
+    "Players": [
+      {
+        "Slot": 0,
+        "Character": "CHARACTER:IRONCLAD",
+        "Unlocks": {
+          "unlocked_epochs": [
+            "ACT2_B_EPOCH",
+            "ACT3_B_EPOCH",
+            "BLITZ_EPOCH",
+            "COLORLESS1_EPOCH",
+            "COLORLESS2_EPOCH",
+            "COLORLESS3_EPOCH",
+            "COLORLESS4_EPOCH",
+            "COLORLESS5_EPOCH",
+            "CUSTOM_AND_SEEDS_EPOCH",
+            "DAILY_RUN_EPOCH",
+            "DARV_EPOCH",
+            "DEFECT1_EPOCH",
+            "DEFECT2_EPOCH",
+            "DEFECT3_EPOCH",
+            "DEFECT4_EPOCH",
+            "DEFECT5_EPOCH",
+            "DEFECT6_EPOCH",
+            "DEFECT7_EPOCH",
+            "EVENT1_EPOCH",
+            "EVENT2_EPOCH",
+            "EVENT3_EPOCH",
+            "DREAD_EPOCH",
+            "FOOL1_EPOCH",
+            "FOOL2_EPOCH",
+            "FOOL3_EPOCH",
+            "FOOL4_EPOCH",
+            "FOOL5_EPOCH",
+            "FOOL6_EPOCH",
+            "FOOL7_EPOCH",
+            "IRONCLAD2_EPOCH",
+            "IRONCLAD3_EPOCH",
+            "IRONCLAD4_EPOCH",
+            "IRONCLAD5_EPOCH",
+            "IRONCLAD6_EPOCH",
+            "IRONCLAD7_EPOCH",
+            "NECROBINDER1_EPOCH",
+            "NECROBINDER2_EPOCH",
+            "NECROBINDER3_EPOCH",
+            "NECROBINDER4_EPOCH",
+            "NECROBINDER5_EPOCH",
+            "NECROBINDER6_EPOCH",
+            "NECROBINDER7_EPOCH",
+            "NEOW_EPOCH",
+            "OROBAS_EPOCH",
+            "POTION1_EPOCH",
+            "POTION2_EPOCH",
+            "REGENT1_EPOCH",
+            "REGENT2_EPOCH",
+            "REGENT3_EPOCH",
+            "REGENT4_EPOCH",
+            "REGENT5_EPOCH",
+            "REGENT6_EPOCH",
+            "REGENT7_EPOCH",
+            "RELIC1_EPOCH",
+            "RELIC2_EPOCH",
+            "RELIC3_EPOCH",
+            "RELIC4_EPOCH",
+            "RELIC5_EPOCH",
+            "SILENT1_EPOCH",
+            "SILENT2_EPOCH",
+            "SILENT3_EPOCH",
+            "SILENT4_EPOCH",
+            "SILENT5_EPOCH",
+            "SILENT6_EPOCH",
+            "SILENT7_EPOCH",
+            "UNDERDOCKS_EPOCH"
+          ],
+          "encounters_seen": [
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "BYGONE_EFFIGY_ELITE"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "BYRDONIS_ELITE"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "CEREMONIAL_BEAST_BOSS"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "CUBEX_CONSTRUCT_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "FLYCONID_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "FOGMOG_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "FUZZY_WURM_CRAWLER_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "INKLETS_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "MAWLER_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "NIBBITS_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "NIBBITS_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "OVERGROWTH_CRAWLERS"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "PHROG_PARASITE_ELITE"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "RUBY_RAIDERS_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SHRINKER_BEETLE_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SLIMES_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SLIMES_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SLITHERING_STRANGLER_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SNAPPING_JAXFRUIT_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "THE_KIN_BOSS"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "VANTOM_BOSS"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "VINE_SHAMBLER_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "CORPSE_SLUGS_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "CORPSE_SLUGS_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "CULTISTS_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "FOSSIL_STALKER_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "GREMLIN_MERC_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "HAUNTED_SHIP_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "LAGAVULIN_MATRIARCH_BOSS"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "LIVING_FOG_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "PHANTASMAL_GARDENERS_ELITE"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "PUNCH_CONSTRUCT_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SEAPUNK_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SEAPUNK_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SEWER_CLAM_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SKULKING_COLONY_ELITE"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SLUDGE_SPINNER_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SOUL_FYSH_BOSS"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "TERROR_EEL_ELITE"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "TOADPOLES_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "TWO_TAILED_RATS_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "WATERFALL_GIANT_BOSS"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "BOWLBUGS_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "BOWLBUGS_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "CHOMPERS_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "DECIMILLIPEDE_ELITE"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "ENTOMANCER_ELITE"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "EXOSKELETONS_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "EXOSKELETONS_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "HUNTER_KILLER_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "KAISER_CRAB_BOSS"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "INFESTED_PRISMS_ELITE"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "KNOWLEDGE_DEMON_BOSS"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "LOUSE_PROGENITOR_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "MYTES_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "OVICOPTER_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SLUMBERING_BEETLE_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SPINY_TOAD_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "THE_INSATIABLE_BOSS"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "THE_OBSCURA_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "THIEVING_HOPPER_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "TUNNELER_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "AXEBOTS_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "CONSTRUCT_MENAGERIE_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "DEVOTED_SCULPTOR_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "AEONGLASS_BOSS"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "FABRICATOR_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "FROG_KNIGHT_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "GLOBE_HEAD_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "KNIGHTS_ELITE"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "MECHA_KNIGHT_ELITE"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "OWL_MAGISTRATE_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "QUEEN_BOSS"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SCROLLS_OF_BITING_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SCROLLS_OF_BITING_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SLIMED_BERSERKER_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "SOUL_NEXUS_ELITE"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "TEST_SUBJECT_BOSS"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "THE_LOST_AND_FORGOTTEN_NORMAL"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "TURRET_OPERATOR_WEAK"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "FAKE_MERCHANT_EVENT_ENCOUNTER"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "MYSTERIOUS_KNIGHT_EVENT_ENCOUNTER"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "BATTLEWORN_DUMMY_EVENT_V1_ENCOUNTER"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "BATTLEWORN_DUMMY_EVENT_V2_ENCOUNTER"
+            },
+            {
+              "Category": "ENCOUNTER",
+              "Entry": "BATTLEWORN_DUMMY_EVENT_V3_ENCOUNTER"
+            }
+          ],
+          "number_of_runs": 999999999,
+          "wongo_points": null
+        },
+        "UnlockSource": "AssumedFullyUnlocked",
+        "AncientPremises": {
+          "TezcataraHasBasicStrike": true,
+          "NonupeipeSwiftEnchantableAtLeast4": true,
+          "TanxInstinctEnchantableAtLeast3": true,
+          "PaelGoopyDefendCardsAtLeast3": true,
+          "PaelAllowLegionNoEventPet": true,
+          "PaelRemovableCardsAtLeast5": true,
+          "OrobasArchaicToothConditionMet": true,
+          "OrobasTouchOfOrobasConditionMet": true,
+          "DarvAllowPandorasBoxRelicSet": true,
+          "IsBroadDefault": true,
+          "Fingerprint": "1:1:1:1:1:1:1:1:1"
+        },
+        "OpeningPremise": {
+          "OpeningRoute": {
+            "RouteRelicKey": "RELIC:LARGE_CAPSULE",
+            "IsValid": true
+          },
+          "OpeningRouteRelicRequirement": null,
+          "StructuredOpeningEffects": [],
+          "VariantBossBranches": [],
+          "AncientBranches": [],
+          "RelicSequenceConstraints": [],
+          "EventSequenceConstraints": [],
+          "LegacyCombatRewardConstraints": [],
+          "LegacyNeow": {
+            "NeowRelics": {
+              "Any": [],
+              "All": [],
+              "Ban": [],
+              "IsEmpty": true
+            },
+            "RequireNeowsBones": false,
+            "BonesRelics": {
+              "Any": [],
+              "All": [],
+              "Ban": [],
+              "IsEmpty": true
+            },
+            "RequiredBonesCombination": [],
+            "RequireSmallCapsule": false,
+            "RequireLargeCapsule": false,
+            "CapsuleContainedRelics": {
+              "Any": [],
+              "All": [],
+              "Ban": [],
+              "IsEmpty": true
+            },
+            "RequireWhetstone": false,
+            "RequireWarPaint": false,
+            "RequiredFinalCurse": null,
+            "BannedFinalCurses": [],
+            "Preset": 0,
+            "RequiredBonesAcquisitionOrder": [],
+            "EffectOutputConditions": []
+          },
+          "LegacyWorld": {
+            "BossFilters": [],
+            "BossOrdinalFilters": [],
+            "AncientIdentityFilters": [],
+            "AncientOptionFilters": [],
+            "AncientSeaGlassTargetFilters": []
+          },
+          "EncounterQueues": [],
+          "Players": [],
+          "TreasureRelics": null,
+          "FirstActUnknownEventPrefixCount": 0,
+          "StandardMaps": [],
+          "StandardMapRoutes": [],
+          "CombatCardRewards": null,
+          "CombatCardExclusion": null,
+          "TransformationAggregate": null,
+          "CombatPotionRewards": null,
+          "EventResultConditions": [],
+          "MerchantRelicConditions": [],
+          "MerchantColorlessConditions": [],
+          "MerchantColorlessSequenceConditions": [],
+          "RelicShopSequenceConditions": [],
+          "HasCombatRewardConstraints": false
+        },
+        "Selection": {
+          "ChoiceSlot": 3,
+          "Route": "opening.direct.RELIC:LARGE_CAPSULE",
+          "Explicit": true
+        }
+      }
+    ],
+    "SelectedSlot": 0,
+    "SearchEnvironment": 0
+  },
+  "SavedAtUtc": "2026-11-29T07:46:19+00:00",
+  "QueryKeys": [],
+  "QueryAssociations": [],
+  "DeveloperDetails": {
+    "Icons": [
+      {
+        "Kind": "Relic",
+        "StableContentIdentity": "RELIC:SHOVEL"
+      },
+      {
+        "Kind": "Relic",
+        "StableContentIdentity": "RELIC:GIRYA"
+      },
+      {
+        "Kind": "Relic",
+        "StableContentIdentity": "RELIC:MINIATURE_TENT"
+      }
+    ]
+  }
+}

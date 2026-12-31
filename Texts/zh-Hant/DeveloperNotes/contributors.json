@@ -1,0 +1,39 @@
+{
+  "Id": "contributors",
+  "Title": "貢獻者與致謝",
+  "Summary": "感謝各位把自己的研究、程式碼和測試結果分享給我。",
+  "Blocks": [
+    {
+      "Type": "Heading",
+      "Text": "James Zhou"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "[font_size=18]@JamesZhou233[/font_size]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "James 把他最佳化 GPU 運算和資料傳輸的程式碼、思路與對比結果分享給了我。借鑑他的做法，RT2 改進了批次提交和緩衝區複用，減少了傳遞候選種子時的開銷。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "[url=https://github.com/FalseOcean/rollthespire2/pull/4]最佳化方案與提交[/url]"
+    },
+    {
+      "Type": "Heading",
+      "Text": "Egoistic今宵"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "[font_size=18]@shion0528[/font_size]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "今宵分享了他最佳化 CPU、GPU 篩選和開局模擬的程式碼與測試結果。這些工作幫助 RT2 改進了 CPU 批次預篩和獎勵池準備，也讓後續篩選能複用之前算好的開局結果和候選狀態。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "[url=https://github.com/shion0528/rollthespire2/releases/tag/v1.3.5-resource.17]研究版本與實現[/url]"
+    }
+  ]
+}

@@ -2,7 +2,8 @@
 
 Settings offers two persistent choices: `game-sans` (default, C: the game’s
 NotoSansMonoCJKsc-Regular) and `game-serif` (B: SourceHanSerifSC-Medium/Bold).
-Both load existing `res://fonts/zhs/` resources; RT2 redistributes no font files.
+Both use the game's CJK variations with Kreon and CS Chat Thai UI as fallback
+fonts for extended Latin and Thai. RT2 redistributes no font files.
 Missing, invalid and legacy `source-han` selections migrate to `game-sans`.
 An explicit `game-serif` preference is retained. Color reset does not change fonts.
 

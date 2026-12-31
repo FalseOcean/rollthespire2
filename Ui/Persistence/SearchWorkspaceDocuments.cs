@@ -43,6 +43,9 @@ internal sealed class UserPreferencesDocument
     public string SearchMode { get; set; } = "Auto";
     public int? SearchWorkerBudget { get; set; }
     public int GpuRootBatchSize { get; set; }
+    public bool ShowBlockedSeeds { get; set; }
+    public SearchSeedRange SeedRange { get; set; }
+    public int ProfessionalSearchTarget { get; set; } = SearchWorkspace.DefaultSearchTarget;
     public bool UseCompatibleSeedHash { get; set; }
     public bool LowerSearchFrameRate { get; set; }
     public int QueryHistoryLimit { get; set; } = 30;
@@ -169,6 +172,19 @@ internal sealed record CombatRewardOpeningChoice(int? Player, string Relic, stri
 
 internal sealed class PersistedSearchResult
 {
+    // Optional for old rows. The enclosing query accumulates multiple runs and
+    // cannot identify which request actually produced this observation.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SearchRowReceipt? Delivery { get; set; }
+
+    internal PersistedSearchResult WithoutDelivery()
+    {
+        var copy = (PersistedSearchResult)MemberwiseClone();
+        copy.Delivery = null;
+        return copy;
+    }
+    // A visible recheck has no durable history of its own.
+    [JsonIgnore] internal SearchQueryEvaluation? RecheckEvaluation { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? SearchStartedAtUtc { get; set; }
     public SearchReplayEstimate? ReplayEstimate { get; set; }
@@ -225,6 +241,7 @@ internal sealed class SearchCursorDocument
     public ulong PersistentOrigin { get; set; }
     public ulong NextCursor { get; set; }
     public long WrapCount { get; set; }
+    public Dictionary<string, ulong> MappedCursors { get; set; } = new();
     public string PendingOriginChangeId { get; set; } = "";
     public string GameVersionIdentity { get; set; } = "";
     public string RngRuleIdentity { get; set; } = "";

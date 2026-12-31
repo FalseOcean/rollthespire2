@@ -31,7 +31,6 @@ public sealed record Beta111EventResultAuthority(
     public bool IsBeta111 => RuntimeProfilePolicies.SupportsEventResultModel(ProfileId);
     public RngSemanticProfileId RngSemantics { get; init; } = RngSemanticProfileId.Modern110;
     internal bool UsesChildShuffle => RuntimeProfilePolicies.UsesChildStreamShuffle(RngSemantics);
-    internal IReadOnlyList<ModelKey> ColorfulOrder => Beta111EventResultCatalog.ColorfulOrder(RngSemantics);
 
     public static Beta111EventResultAuthority From(
         RuntimeContextAuthoritySnapshot authority)

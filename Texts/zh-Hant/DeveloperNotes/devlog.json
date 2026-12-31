@@ -1,0 +1,803 @@
+{
+  "Id": "devlog",
+  "Title": "開發隨筆",
+  "Summary": "從一個涅奧之骨種子開始，紀錄 RolltheSpire2 在 1.0.0 發布之前一路走來的故事。",
+  "Blocks": [
+    {
+      "Type": "Heading",
+      "Text": "RolltheSpire2 1.0.0 開發隨筆"
+    },
+    {
+      "Type": "Heading",
+      "Text": "從一個涅奧之骨種子開始"
+    },
+    {
+      "Type": "Callout",
+      "Text": "這不是一份完整的技術日誌，也不是更新說明。只是想趁著 1.0.0，把 RolltheSpire2 在這次發布之前一路走來的故事記下來。"
+    },
+    {
+      "Type": "Heading",
+      "Text": "第一章：起源"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "故事大概起源於 [b]6 月 8 日的晚上[/b]。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "那天我又回去玩了《殺戮尖塔 1》，然後突然發現，學習農神 RO 種居然是一件很美妙的事情。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "於是我開始手動 Roll 種。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "然後 Roll 了一晚上。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "我當時想找一個帶著[b]愧疚[/b]的涅奧之骨種子。這個過程基本就是不斷開局、看結果、離開、再來一次。到了最後，我真的感覺自己的手都快斷了，才終於把那個種子 Roll 出來。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "很遺憾，它最後其實還是個毒種（笑）。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "但現在回頭看，這個晚上大概才是 RolltheSpire2 真正的起點。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "因為那時候我腦子裡第一次很自然地冒出了一個問題："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]既然這些結果本來就是由種子決定的，那為什麼我要坐在這裡一個一個手動 Roll？[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "於是我開始上網找有沒有已經能用的工具。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "我很快找到了 [b]SeedRoller[/b]，作者是 BenChao1998。我下載下來試了一下，但當時它最後一次更新停在了 4 月 13 日，對那時 `0.107.0` 版本裡涅奧之骨的具體結果預測也還不算完整。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "另外還有清野的網頁 Roll 種器，不過需要私聊獲取，對我來說多少有點麻煩。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "於是一個非常危險的念頭出現了："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]要不，我自己做一個吧？[/b]"
+    },
+    {
+      "Type": "Heading",
+      "Text": "第二章：一個很簡單的篩種器"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "是的，當時《殺戮尖塔 2》還沒有開放工作坊，所以做 Mod 暫時並不在我的考慮範圍裡。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "我最開始做的，其實只是一個很簡單的外部工具：手動輸入一個種子，然後讓程式把我關心的結果預測出來。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "而當種子已經可以自動輸入、結果也可以自動輸出的時候，下一步其實就變得非常自然了："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]那就讓它自己不斷換種子，直到找到符合條件的結果。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "於是，一個很簡單的篩種器就這樣完成了。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "一開始，我其實只是想找帶涅奧之骨的種子。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "但繼續研究以後，我才發現：原來這個遊戲裡能被種子提前確定的東西，比我一開始想象得多得多。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "事件可以預測，商店裡的遺物順序可以預測，遠古之民也可以預測。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "甚至像那個很經典的——[b]用佩爾的增生組織去再製一張完美打擊[/b]——也是可以提前找到的。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "我最開始的問題只是："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]「能不能幫我找一個帶涅奧之骨的種子？」[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "但很快，它開始變成："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]「一個種子，到底還能告訴我多少東西？」[/b]"
+    },
+    {
+      "Type": "Heading",
+      "Text": "第三章：從工具到 Mod"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "在經過一段漫長的開發之後，我們來到了《殺戮尖塔 2》的 `0.107.1`。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "這是一個對我來說非常重要的版本。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "一方面，遊戲的 RNG 工作方式發生了更新。開局涅奧之骨的詛咒終於變得更加隨機，而不是天天給我發債務。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "另一方面，工作坊也終於得到了支援。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "到了這個時候，我手裡的外部篩種器其實已經能找到很多挺有意思的種子了。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "比如[b]三張宇宙大爆炸開局[/b]，或者[b]三張吊掛開局[/b]。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "如果只是為了我自己玩，到這裡其實已經夠用了。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "但我慢慢開始不滿足於這一點。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "因為外部工具終究還是一個外部工具。你需要知道它是什麼，下載它，理解怎麼使用它，再把找到的種子帶回遊戲。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "而我真正開始想的是："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]能不能讓每個人都直接在遊戲裡，快速找到自己想要的種子？[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "既然工作坊已經開放了，那這件事突然有了一個非常直接的答案。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "於是，我們開始了 RolltheSpire2 Mod 的開發。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "從外部工具遷移到 Mod 的時候，我們其實沒有考慮太多。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "開發推進得也很快。大概兩週之後，第一個 RolltheSpire2 工作坊版本就發布了。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "那個時候的 Mod 還很簡單，但核心功能已經能夠正常工作：選擇自己想要的條件，然後直接在遊戲裡搜尋對應的種子。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "在這之後的一段時間裡，更新也基本比較平靜。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "補一些功能，修一些問題，再順手做一點 UI 最佳化。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "至少在當時，我覺得事情大概就會這樣繼續下去。"
+    },
+    {
+      "Type": "Heading",
+      "Text": "第四章：第一次看到另一個數量級"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "當時，我的 Roll 種器在自己電腦上的速度，大概是 [b]300K/s[/b]。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "完全依靠 CPU。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "說實話，那時候我其實沒有特別認真地考慮過「搜尋空間」這件事。工具能找到種子，速度看起來也還能接受，我也就沒有繼續深究。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "直到後來，我在 Reddit 上看到了一篇帖子。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "作者介紹了自己的網頁篩種器——[b]Search the Spire[/b]。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "我點進去看了一下，然後看到了它的搜尋速度。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "[b]100M/s 以上。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "我當時真的被驚到了。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "因為我的工具還停留在大約 `300K/s`。這已經不是「他的程式碼比我最佳化得好一點」的差距了，而是完全不同的數量級。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "於是我開始研究它為什麼能這麼快。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "我讓 AI 幫我分析過它的實現思路。當時得到的一個推測是：它可能並不是像我的程式一樣，從每一個正常種子出發，完整走一遍相同的計算過程；而是更加直接地在種子的根 Hash 空間裡進行計算，先尋找滿足條件的 Hash，再反推出對應的種子。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "這是不是它完整、準確的實現方式，當時的我其實也不能完全確認。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "但這件事本身給了我很大的啟發。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "我第一次真正意識到："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]篩種的速度，並不只取決於「把現在的程式碼寫得更快」。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "同一個問題，可以換一種表示方式，可以少算很多根本不需要知道的東西，也可以從完全不同的方向去尋找答案。"
+    },
+    {
+      "Type": "Heading",
+      "Text": "第五章：原來整個空間這麼小"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "而且回頭看，當時我的計算方式也確實非常原始。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "我幾乎沒有認真考慮過很多效能改善的問題。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "比如一個種子最終會不會被篩掉，我可能會先算出一大堆東西，再去判斷它是否符合條件。但實際上，對於大量明顯不符合要求的種子，可能只需要幾次非常簡單的位運算，就已經可以直接把它拒絕掉了。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "換句話說，我當時做的是："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]先把很多東西算出來，再問它是不是我要的。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "而真正高效的篩種，更應該是："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]能多早知道它不是，就多早把它扔掉。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "繼續研究之後，我們又發現了一件更讓我意外的事情。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "在當時的 `0.107` 版本裡，雖然遊戲裡的種子看起來有 10 位，但它們最終轉換出來的根 Hash 實際上只有 [b]32 位[/b]。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "也就是說，真正需要搜尋的空間其實只有："
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "[b]2³²。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "如果一個篩種器能夠達到大約 `100M/s` 的速度，那麼遍歷整個空間也只需要四十多秒。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "換句話說，你甚至可以在不到一分鐘的時間裡，把整個可能空間掃完，然後非常確定地告訴自己："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]這個條件的種子到底存不存在。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "這對我當時的衝擊其實很大。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "因為在這之前，我把篩種理解成一種「不斷隨機嘗試，直到碰到答案」的過程。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "但到了這裡，我第一次開始把它看成一個有限的搜尋問題。"
+    },
+    {
+      "Type": "Heading",
+      "Text": "第六章：FastSearch"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "有了前面的思路之後，最佳化其實推進得很快。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "到了 [b]7 月 15 日[/b]，我已經完成了第一版 `FastSearch`。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "它的效能放到今天看當然談不上有多快，但在當時已經足夠讓我在大約一分鐘內把 `0.107` 的整個搜尋空間遍歷一遍。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "這件事帶來的感覺和以前完全不一樣。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "以前篩種更像是在問："
+    },
+    {
+      "Type": "Callout",
+      "Text": "「我能不能碰巧找到一個滿足條件的種子？」"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "而現在，我第一次可以直接去問："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]「這個條件在整個種子空間裡，到底存不存在？」[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "也就是在那個時候，我找到了 `0.107` 版本裡唯一能夠[b]三蛋開[/b]的 Hash。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "對應我當時紀錄下來的種子是："
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "`A0P0005H83`"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "當然，嚴格來說「種子唯一」並不準確。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "不同的種子字串可能對映到同一個 Hash，真正唯一的是那個 [b]32 位根 Hash[/b]。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "但對當時的我來說，這並不重要。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "重要的是，我第一次真的把整個空間掃完，然後從裡面撈出了一個此前只能靠運氣去想象的極端結果。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "FastSearch 對我意義最大的一點，也不只是讓篩種「快了一點」。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "它開始讓一些原本很難回答的問題變成："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]算一遍，就知道答案。[/b]"
+    },
+    {
+      "Type": "Heading",
+      "Text": "第七章：回來以後，世界變了"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "不過做到這裡以後，項目反而暫時擱置了一段時間。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "原因倒不是什麼技術瓶頸。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "只是因為我發現——[b]整合戰略真的很好玩。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "所以我跑去玩黑流樹海了。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "等我玩爽了，再回來看看《殺戮尖塔 2》的時候，遊戲已經來到了 `0.109`。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "然後我發現，事情好像有點不對。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "`0.109` 對 RNG 做了一次非常徹底的更新。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "原本 `0.107` 裡只有 [b]32 位[/b]的種子根 Hash，變成了 [b]64 位[/b]。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "也就是說，我剛剛才建立起來的那套認知："
+    },
+    {
+      "Type": "Callout",
+      "Text": "「整個空間也就 `2^32`，跑快一點，一分鐘左右就能全部掃完。」"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "突然失效了。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "因為現在擺在面前的，已經不再是 `2^32`。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "而是："
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "[b]2⁶⁴。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "從四十多億，一下變成了一千八百多億億。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "我出去玩了幾天遊戲。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "回來以後，搜尋空間膨脹了 [b]2³² 倍[/b]。"
+    },
+    {
+      "Type": "Heading",
+      "Text": "第八章：效能開始決定能不能找到"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "從那之後，[b]效能第一次真正變成了 RolltheSpire2 的核心指標之一。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "在 `0.107` 的時代，只要整個搜尋空間足夠小，我們總有機會把它全部掃完。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "那時候最重要的問題還是："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]這個種子到底存不存在？[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "但到了 `0.109`，64 位 Hash 讓搜尋空間大到不可能完整遍歷。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "於是問題發生了變化。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "決定我們能不能找到一個種子的，往往已經不再只是："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]「它是否存在？」[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "而是："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]「在我願意等待的時間裡，我能不能搜到它？」[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "一個稀有度極低的種子當然可能存在。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "但如果篩種器每秒只能檢查幾十萬個種子，那麼它和「不存在」在實際使用體驗上可能沒有太大區別。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "反過來，如果每秒能夠搜尋幾億、幾十億個種子，那麼原本幾乎沒有實際尋找價值的條件，也可能突然變得可用。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "從這個版本開始，我對「篩種器」的理解也慢慢發生了變化。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "[b]機率、搜尋空間和效能一起，決定了一個篩種需求究竟有沒有實際意義。[/b]"
+    },
+    {
+      "Type": "Heading",
+      "Text": "第九章：既然他可以，那我們也可以"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "不過到了這裡，[b]Search the Spire 又一次給了我很大的啟發。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "它使用了 GPU 來加速篩種。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "既然它可以，那我們當然也可以試試。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "於是我們開始給 RolltheSpire2 加入 GPU 搜尋適配。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "最開始的實現當然還遠遠談不上完善，支援的條件也有限，但第一次真正跑起來的時候，速度已經讓我非常滿意："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]1B/s 以上。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "也就是每秒十億級的種子搜尋速度。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "從以前 CPU 上大約 `300K/s`，到後來 FastSearch 能在一分鐘左右掃完整個 `0.107` 空間，再到 `0.109` 時代第一次看到 `1B/s` 以上的 GPU 搜尋，這種變化其實非常直觀。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "但更重要的是，GPU 不只是把原來的程式「加速很多倍」。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "它重新改變了我對什麼條件值得做成篩種功能的判斷。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "以前一個極其稀有的組合，我可能會覺得："
+    },
+    {
+      "Type": "Callout",
+      "Text": "「理論上能預測，但是實際根本找不到，做了也沒什麼意義。」"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "而當搜尋速度進入十億級之後，一部分這樣的條件突然開始變得現實。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "所以從這裡開始，我越來越習慣同時考慮三件事："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]這個結果能不能預測？[/b]"
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]它有多稀有？[/b]"
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]我們的搜尋速度夠不夠快？[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "只有這三件事放在一起，才能真正回答："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]這個條件適不適合成為一個好用的篩種條件？[/b]"
+    },
+    {
+      "Type": "Heading",
+      "Text": "第十章：越來越強，也越來越難用"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "也是從那個階段開始，我慢慢發現，RolltheSpire2 已經不再是一個「開啟就知道該怎麼用」的簡單工具了。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "它開始變得複雜。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "一方面，是 UI 本身不夠直觀。篩選條件越來越多，很多東西如果只是堆在介面上，玩家很難一眼理解它們之間到底是什麼關係。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "另一方面，還有一個更難解決的問題："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]玩家其實很難憑感覺判斷一個種子到底有多稀有。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "一個條件看起來可能只是「多選了兩個東西」，但實際機率可能已經低了幾個數量級。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "而這種判斷以前基本只能靠經驗。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "所以我開始嘗試做各種 UI 最佳化，希望至少讓篩選條件本身更容易理解。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "不過這顯然不是我的強項。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "我最開始其實完全沒打算認真設計一個多好看的 UI，我只是想做個篩種器。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "但做都做了……"
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]不如全包了。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "於是後來連 UI 也開始一點一點重做。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "與此同時，我還加入了一套機率模型。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "它會根據目前篩選條件去估計目標結果的稀有度，讓玩家不再只能靠經驗猜："
+    },
+    {
+      "Type": "Callout",
+      "Text": "「這個條件到底是 1/100 萬，還是 1/100 億？」"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "到了這裡，RolltheSpire2 開始不只是幫玩家「找種子」。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "它還開始嘗試回答："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]你現在想找的這個東西，到底有多難找？[/b]"
+    },
+    {
+      "Type": "Heading",
+      "Text": "第十一章：玩家開始幫我測試"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "隨著更新不斷發布，回報也開始越來越多。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "有些是功能建議，有些是 UI 問題，也有些是非常具體、只有真實玩家真的去篩某種奇怪組合時才會撞出來的 Bug。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "所以後來的開發逐漸變成了一種循環："
+    },
+    {
+      "Type": "Callout",
+      "Text": "加新功能"
+    },
+    {
+      "Type": "Callout",
+      "Text": "→ 玩家開始使用"
+    },
+    {
+      "Type": "Callout",
+      "Text": "→ 暴露出新的邊界問題"
+    },
+    {
+      "Type": "Callout",
+      "Text": "→ 回頭修復"
+    },
+    {
+      "Type": "Callout",
+      "Text": "→ 再繼續往前做"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "這其實是一件很健康的事情。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "因為無論我自己做多少測試，都不可能靠一個人覆蓋現在這麼大的功能組合空間。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "尤其 RolltheSpire2 後來已經同時涉及開局效果、遺物、事件、戰鬥獎勵、遠古、商店、機率、CPU/GPU 路徑、不同角色、不同版本，甚至 Mod 內容。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "很多問題並不是「這個功能完全壞了」，而是："
+    },
+    {
+      "Type": "Callout",
+      "Text": "[b]某個非常具體的組合，在某條很少走到的路徑上出問題了。[/b]"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "這種東西靠我自己很難全部提前想到。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "反而是越來越多玩家真的拿它去找自己想要的種子之後，這些邊界才會一個個浮出來。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "所以現在回頭看，很多後來的修復和完善，其實都不是我一個人「規劃出來」的。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "它們是這個工具真正被使用之後，慢慢長出來的。"
+    },
+    {
+      "Type": "Paragraph",
+      "Text": "[i]到這裡，基本就是這次 1.0.0 更新之前，RolltheSpire2 一路走來的故事。[/i]"
+    }
+  ]
+}

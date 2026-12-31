@@ -247,7 +247,7 @@ internal sealed partial class QueryWorkbenchFrame
 
     private PandoraRewardOpening PandoraOpeningForSeat(int seat)
     {
-        if (_neowEditor.HasSelectedOpening(seat) || ActiveCustomRun?.ChangesRules == true) return default;
+        if (_neowEditor.HasSelectedOpening(seat)) return default;
         var personal = _ancientEditor.NeowOfferConditions(seat) with
         {
             CombatCardRewards = _multiplayer ? _combatEditor.ExportPartyCondition(seat) : _combatEditor.ExportCondition(),

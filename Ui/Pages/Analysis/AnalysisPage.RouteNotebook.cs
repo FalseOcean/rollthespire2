@@ -64,7 +64,9 @@ internal sealed partial class AnalysisPage
         if (unavailable is not null || !ReferenceEquals(previousRoute, route) &&
             (previousRoute is null || route is null || !previousRoute.Coordinates.SequenceEqual(route.Coordinates)))
             _overviewRouteUndo[act] = (previousRoute, previousMetric, unavailable);
-        StoreDrawnRoute(act);
+        bool saved = StoreDrawnRoute(act);
+        ObserveAction("EditMapRoute", new { Act = act, Before = previousRoute?.Coordinates,
+            After = route?.Coordinates, Saved = saved });
     }
 
     private bool StoreDrawnRoute(int act, SavedPlayedRoute? unavailable = null)

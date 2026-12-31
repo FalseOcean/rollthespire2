@@ -98,7 +98,7 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
     private readonly bool _smallOutput;
     private readonly int _privatePrefixWords;
     private readonly bool _terminalPair;
-    private readonly bool _pairMask;
+    private readonly bool _pairMask, _trackSingle;
     private readonly bool _rootOnlyPair;
     private bool UsesBonesKaleidoscopeDrawGate => _rootOnlyPair && _plan.Meta[NeowKaleidoscopeDrawGate.OffsetIndex] != 0;
     private readonly NeowStaticDrawGateCompiler.Gate? _directFirstDrawGate;
@@ -138,6 +138,7 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
              jointTransformMetaOffset >= 0 && (!childShuffle || multiplayer || directNestedMode != 0)))
             throw new InvalidOperationException("N.IntegerUnitFloat.OrdinarySourceOnly");
         string source = FamilyGpuComputeUtility.LoadEmbeddedShader(multiplayer ? "NeowParty.comp.glsl" : "NeowSingleplayer.comp.glsl")
+        .Replace("/*__SECOND_WORD__*/", FamilyGpuComputeUtility.LoadEmbeddedShader("XoshiroSecondWord.glsl"), StringComparison.Ordinal)
         .Replace("__RT2_N_ENTRY_META_OFFSET__", entryIdentityMetaOffset.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
         .Replace("__RT2_N_ENTRY_TARGET__", entryIdentityTarget.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
         .Replace("#define RT2_N_LEAFY_LAZY 0", leafyLazy && leafyPreGate && !multiplayer
@@ -194,7 +195,7 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
     {
         if (plan.NumericalVariant != NeowGpuNumericalVariant.NativeFloat64 &&
             (plan.JointTransformMetaOffset >= 0 && (!plan.UsesChildShuffle || plan.IsMultiplayer || plan.DirectNestedMode != 0) || composite is not null ||
-             privateInput is not null || privateOutput is not null || capsulePhysicalMode != 0 || bonesKMode != 0 || partyPlans is not null))
+             privateInput is not null || privateOutput is not null || capsulePhysicalMode != 0 || bonesKMode != 0))
             throw new InvalidOperationException("N.IntegerUnitFloat.PublicOrdinaryOnly");
         string? partySource = null;
         if (partyPlans is not null)
@@ -223,15 +224,17 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
         _optimizations = ordinaryScope && plan.DirectNestedMode == 103 ? _optimizations.ForStagedSharedPhial(plan, _privateInput) :
             _optimizations.Applicable(plan, false, ordinaryScope && plan.DirectNestedMode == 0);
         if (modernLocalCapsule is not null)
-            _optimizations = _optimizations with { CurseFirst = false, LeafyStrikeCheckpoint = false, FourSuffixTiles = false };
+            _optimizations = _optimizations.ForLocalCapsule(plan);
         _requestedOptimizations = _optimizations;
         UsesLeafyLazy = SupportsLeafyLazy(plan) && partySource is null &&
             _optimizations.LeafyLazy;
         _curseFirstPlan = _optimizations.CurseFirst ? NeowInternalFilterOrder.Compile(plan) :
             new(false, [], true, "OptimizationOff");
-        bool ordinaryPair = ordinaryScope && !_privateInput && modernLocalCapsule is null && bonesHiddenUpgrades is null;
+        bool standalone = ordinaryScope && modernLocalCapsule is null && bonesHiddenUpgrades is null;
+        bool ordinaryPair = standalone && !_privateInput;
         _terminalPair = plan.UseTerminalPair && ordinaryPair;
-        _pairMask = plan.UsePairMask && ordinaryPair;
+        _pairMask = plan.UsePairMask && (standalone || modernLocalCapsule is not null);
+        _trackSingle = plan.TrackSingle && standalone;
         _rootOnlyPair = ordinaryPair && plan.UsesStagedDense && plan.UsesIndependentBonesOrder(2);
         if (ordinaryPair && plan.DirectFirstDrawRequested && plan.TryCompileTerminalCurseGate(out var terminal))
             _directFirstDrawGate = terminal;
@@ -244,7 +247,7 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
             ? GpuRootStorageBudget.Current?.RootCapacity ?? Math.Max(Capacity, largestPort)
             : largestPort;
         _outputCapacity = privateOutput?.ElementCapacity ?? _rootCapacity;
-        _privatePrefixWords = _privateOutput && !_privateInput && plan.UsesStagedDense && plan.EventFirstDraw is not null && !_smallOutput
+        _privatePrefixWords = _privateOutput && !_privateInput && plan.UsesStagedDense && plan.SharedDraws is not null && !_smallOutput
             ? Math.Min(_outputCapacity, SmallCandidateExactPolicy.MaximumCpuTail) : 0;
         // BonesK mode 1 stores its route in bits 24..31 of the ordinal.
         if (_rootCapacity > Capacity && bonesKMode == 1)
@@ -277,7 +280,7 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
             _input = privateInput?.Buffer ?? Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd, inputBytes, "N.Input"));
             _output = privateOutput?.Buffer ?? Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd, _rootCapacity * sizeof(uint), "N.Output"));
             uint[] planWords = plan.TransformCountPrefix is { } prefix
-                ? [..plan.Meta, ..prefix.Words] : plan.EventFirstDraw?.AppendTo(plan.Meta) ?? plan.Meta;
+                ? [..plan.Meta, ..prefix.Words] : plan.SharedDraws?.AppendTo(plan.Meta) ?? plan.Meta;
             _buffers = [_meta, Buffer(planWords, "N.Plan"), Buffer(plan.PoolMeta, "N.Pools"), Buffer(plan.Cards, "N.Cards"), Buffer(plan.Strike, "N.Strike"),
                 Buffer(plan.Defend, "N.Defend"), _header, _output, Buffer(plan.Bones, "N.Bones"), Buffer(plan.Conditions, "N.Conditions"), _input];
             if (bonesKMode == 2 || composite is not null)
@@ -302,7 +305,7 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
     }
     private Rid Add(Rid rid) { _owned.Add(rid); return rid; }
     private bool SamePlanRole(NeowFamilyGpuExecutor other) => _privateOutput == other._privateOutput &&
-        _densePrefixTable == other._densePrefixTable && _requestedOptimizations == other._requestedOptimizations && _terminalPair == other._terminalPair && _pairMask == other._pairMask &&
+        _densePrefixTable == other._densePrefixTable && _requestedOptimizations == other._requestedOptimizations && _terminalPair == other._terminalPair && _pairMask == other._pairMask && _trackSingle == other._trackSingle &&
         _rootOnlyPair == other._rootOnlyPair && UsesLeafyLazy == other.UsesLeafyLazy &&
         _smallOutput == other._smallOutput && _partySource == other._partySource && _plan.PartyDirectDraw == other._plan.PartyDirectDraw &&
         _plan.NumericalVariant == other._plan.NumericalVariant && _plan.HasAuthoredUpgrades == other._plan.HasAuthoredUpgrades &&
@@ -311,7 +314,7 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
         _plan.FinalCurseFootprintsOffset == other._plan.FinalCurseFootprintsOffset &&
         _plan.ReuseBonesOrder == other._plan.ReuseBonesOrder && _plan.ModernTransformGate == other._plan.ModernTransformGate &&
         _plan.DirectFirstDrawRequested == other._plan.DirectFirstDrawRequested && _plan.BonesDrawUnobserved == other._plan.BonesDrawUnobserved &&
-        _plan.EventFirstDraw == other._plan.EventFirstDraw && _plan.TransformCountPrefix == other._plan.TransformCountPrefix &&
+        _plan.SharedDraws == other._plan.SharedDraws && _plan.TransformCountPrefix == other._plan.TransformCountPrefix &&
         _plan.EntryIdentityMode == other._plan.EntryIdentityMode && _plan.EntryIdentityTarget == other._plan.EntryIdentityTarget &&
         _plan.EntryIdentityMetaOffset == other._plan.EntryIdentityMetaOffset &&
         _plan.Meta.AsSpan().SequenceEqual(other._plan.Meta) && _plan.PoolMeta.AsSpan().SequenceEqual(other._plan.PoolMeta) &&
@@ -350,13 +353,13 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
                 "#define PARTY_FIXED_PICKUP " + _plan.Meta[81].ToString(System.Globalization.CultureInfo.InvariantCulture),
                 StringComparison.Ordinal);
         }
-        if (stage is 1 or 2 && _plan.UsesSingleBonesCheckpoint)
+        if (stage is 1 or 2 && _plan.UsesSingleBonesCheckpoint || stage == 3 && _trackSingle)
             source = source.Replace("#define N_SINGLE_BONES_CHECKPOINT 0", "#define N_SINGLE_BONES_CHECKPOINT 1", StringComparison.Ordinal);
         if (stage == 1 && _terminalPair)
             source = source.Replace("#define N_TERMINAL_PAIR 0", "#define N_TERMINAL_PAIR 1", StringComparison.Ordinal);
         if (stage is 1 or 2 && _rootOnlyPair)
             source = source.Replace("#define N_PAIR_ROOT_ONLY 0", "#define N_PAIR_ROOT_ONLY 1", StringComparison.Ordinal);
-        if (stage == 1 && _pairMask)
+        if (stage is 1 or 3 && _pairMask)
             source = source.Replace("#define N_PAIR_MASK 0", "#define N_PAIR_MASK 1", StringComparison.Ordinal);
         if (stage == 1 && UsesBonesKaleidoscopeDrawGate)
         {
@@ -422,7 +425,7 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
             source = source.Replace("#define N_DENSE_PREFIX_TABLE 0", "#define N_DENSE_PREFIX_TABLE 1", StringComparison.Ordinal);
         if (stage == 3 && specializedDense && _directFirstDrawGate is { } gate)
             source = ApplyTerminalCurseGate(source, _plan, gate);
-        if ((stage == 3 || stage == (_terminalPair ? 1 : CurseFirstEnabled ? 4 : 2)) && _plan.EventFirstDraw is { } eventDraw)
+        if ((stage == 3 || stage == (_terminalPair ? 1 : CurseFirstEnabled ? 4 : 2)) && _plan.SharedDraws is { } eventDraw)
             source = eventDraw.Apply(source, _plan.Meta.Length);
         if (_smallOutput)
         {
@@ -514,6 +517,8 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
             else
             {
                 string localRevision = UsesLocalSources(3) ? _plan.LocalSourceRevision(3) : "";
+                if (_pairMask) localRevision += NeowFamilyGpuPlan.PairMaskRevision;
+                if (_trackSingle) localRevision += NeowFamilyGpuPlan.SinglePositionRevision;
                 if (_optimizations != default || localRevision.Length != 0 || specializedDense)
                     RolltheSpire2.Bootstrap.RuntimeLog.TryBackgroundInfo($"nOptimizationModule=true;stage=3;revision={OptimizationRevisionFor(!specializedDense)}{localRevision};numeric={_plan.NumericalVariant};privateInput={_privateInput};privateOutput={_privateOutput};leafyLocalPrefix={specializedDense && _optimizations.LeafyLocalPrefix};dispatches=1");
                 if (specializedDense && DirectSuffix && _sharedDenseScratch is null)
@@ -647,11 +652,11 @@ internal sealed partial class NeowFamilyGpuExecutor : IDisposable
             // Every 34^4 consecutive suffixes share the first eight seed characters.
             // Send the affected prefix hashes with this slot's batch in the same upload.
             if (dense && _densePrefixTable && !DirectSuffix)
-                metadata = [.. metadata, .. NeowPrefixHashCache.BuildTable(input.Batch.BatchBase, inputCount, _rootCapacity)];
+                metadata = [.. metadata, .. NeowPrefixHashCache.BuildTable(input.Batch, inputCount, _rootCapacity)];
             FamilyGpuComputeUtility.Update(_rd, _meta, metadata, "NFamilyBatch");
             FamilyGpuComputeUtility.Update(_rd, _header, prepared.InitialHeader, "NFamilyHeader");
             if (staged && _optimizations.GpuPrefix || specializedDense && DirectSuffix)
-                FamilyGpuComputeUtility.Update(_rd, _prefixHashTable, NeowPrefixHashCache.BuildTable(input.Batch.BatchBase, inputCount, _rootCapacity), "N.PrefixHash");
+                FamilyGpuComputeUtility.Update(_rd, _prefixHashTable, NeowPrefixHashCache.BuildTable(input.Batch, inputCount, _rootCapacity), "N.PrefixHash");
             if (staged && CurseFirstEnabled)
                 FamilyGpuComputeUtility.Update(_rd, _output, [0u], "N.FinalCurseCounter");
             if (!input.IsDense && !_privateInput) FamilyGpuComputeUtility.UpdateBytes(_rd, _input,

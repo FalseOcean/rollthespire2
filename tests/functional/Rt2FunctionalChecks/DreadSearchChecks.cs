@@ -16,6 +16,7 @@ using MegaCrit.Sts2.Core.Runs;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.TestSupport;
 using MegaCrit.Sts2.Core.Unlocks;
+using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Authority;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Merchant;
@@ -94,6 +95,7 @@ internal static class DreadSearchChecks
             .ThenBy(p => p.Position.Column).Select(p => $"{p.Position},{p.Type},{p.CanBeModified}>" +
                 string.Join(",", p.Children.OrderBy(c => c.Row).ThenBy(c => c.Column))));
         string firstWeak = "", firstEvent = "";
+        var liveCases = new List<(SeedLibraryContext Context, LiveRunPredictionPremises Premises)>();
         async Task<string> Native(bool party, bool hunter = false)
         {
             var roster = characters.Take(party ? 2 : 1).Select((key, i) => Player.CreateForNewRun(
@@ -104,7 +106,7 @@ internal static class DreadSearchChecks
                 ? [ModelDb.Modifier<MegaCrit.Sts2.Core.Models.Modifiers.Flight>().ToMutable(),
                    ModelDb.Modifier<MegaCrit.Sts2.Core.Models.Modifiers.BigGameHunter>().ToMutable()] : [];
             var run = (RunState)typeof(RunState).GetMethod(nameof(RunState.CreateForNewRun))!.Invoke(null,
-                [roster, acts, modifiers, mode, true, 10, seed])!;
+                [roster, acts, modifiers, mode, hunter, 10, seed])!;
             var manager = RunManager.Instance;
             TestMode.IsOn = true;
             manager.SetUpTest(run, new NetSingleplayerGameService(), shouldSave: false);
@@ -113,6 +115,9 @@ internal static class DreadSearchChecks
                 TestMode.IsOn = false;
                 Check(!manager.ShouldApplyTutorialModifications(), "Dread custom skips tutorial room substitutions");
                 manager.GenerateRooms();
+                var context = WorkspaceShell.CaptureRunPredictionContext(run, version, runtime.Profile.ProfileId,
+                    roster[^1].NetId, new PredictorContextDocument());
+                liveCases.Add((context, LiveRunPredictionPremises.Capture(run)));
                 TestMode.IsOn = true;
                 if (!party && !hunter)
                 {
@@ -149,8 +154,25 @@ internal static class DreadSearchChecks
         var soloMap = await Native(false);
         var duoMap = await Native(true);
         var (soloPlan, _) = Evaluate(solo, true);
-        Check(DreadSearchRules.CheckSetup(solo.Query.CustomRun!, "0.111.1", 10, [soloPlan.Model.Authority])
+        Check(DreadSearchRules.CheckSetup(solo.Query.CustomRun!,
+            RuntimeVersionCompatibility.Resolve("0.111.1").SemanticProfileId, 10, [soloPlan.Model.Authority])
             ?.FailureCode == "query.dread.version", "legacy games cannot confirm Dread");
+        // Only the detected version changes. The same seed, roster and predicates still need a full match.
+        const string provisional = "0.115.1";
+        var fallback = runtime with
+        {
+            Detection = runtime.Detection with { RawVersion = provisional, NormalizedVersion = provisional },
+            Compatibility = RuntimeVersionCompatibility.Resolve(provisional)
+        };
+        foreach (var draft in new[] { solo, duo })
+        {
+            var compiled = (draft with { GameVersion = provisional }).Compile(fallback, out _);
+            var prepared = SearchPreparationCompiler.Compile(compiled, new(seed, 1, 1, 1));
+            Check(prepared.Plan is { } plan && DreadSearchRules.IsDread(compiled.NormalizedQuery.CustomRun) &&
+                ProductionExactSearchEvaluator.EvaluateCandidate(plan.Model,
+                    TrustedRootHashInput.FromCanonicalSeed(runtime.Profile, seed)).Evaluation.Disposition == SearchDisposition.Match,
+                $"provisional Dread {draft.Mode} {prepared.Issue}");
+        }
         Evaluate(duo, true);
         Evaluate(Draft(true, "QUEEN_BOSS"), false);
         Evaluate(Draft(false, "AEONGLASS_BOSS"), false);
@@ -295,6 +317,8 @@ internal static class DreadSearchChecks
         string directory = Path.Combine(OS.GetUserDataDir(), Guid.NewGuid().ToString("N"));
         var store = SearchWorkspace.Open(directory);
         store.SetLanguageOverride("en");
+        // The one-result target below is a Pro control in 1.7.
+        store.SetProfessionalInterface(true);
         store.SetSearchEnvironment(SeedSearchEnvironment.Compatible);
         store.SetWorkbenchSearchMode("CPU");
         store.SetSearchWorkerBudget(1);
@@ -347,7 +371,8 @@ internal static class DreadSearchChecks
         {
             var page = Field<AnalysisPage>("_predictor");
             var scope = Named<Label>("LiveRunPredictionScope");
-            Check(scope.IsVisibleInTree() && scope.Text.Contains("Dread A10") &&
+            Check(scope.IsVisibleInTree() && (modifiedMap is null ? scope.Text == "Dread" :
+                scope.Text.StartsWith("Dread · ") && !scope.Text.Contains("Dominion")) &&
                 page.OpeningConfiguration is { BaseMode: "Dread" } config &&
                 (modifiedMap is null ? config.Modifiers.Length == 0 : config.Has("BIG_GAME_HUNTER") && config.Has("FLIGHT")),
                 origin + " scope " + scope.Text);
@@ -398,7 +423,22 @@ internal static class DreadSearchChecks
             Select("SearchCustomBaseMode", Enumerable.Range(0, modeChoice.ItemCount).Single(i => modeChoice.GetItemText(i) == "Dread"));
             Check(frame.CaptureDraft() is { Ascension: 10, Query.CustomRun.BaseMode: "Dread" } &&
                 Named<OptionButton>("SearchAscension").Disabled, "manual Dread selects fixed A10");
+            Check(shell.FindChild("DreadSearchScope", true, false) is null, "no repeated Dread explanation");
             Press("CloseSearchRunConfiguration");
+            var freeOpening = SearchQuery.Empty with
+            { CombatPotionRewards = rewardHit.Query.CombatPotionRewards, AllowAnyCombatRewardOpening = true };
+            foreach (var draft in new[] { standard, solo, duo })
+            {
+                bool party = draft.Players.Count > 0;
+                var query = party ? SearchQuery.Empty with
+                { Players = draft.Query.Players.Select(p => new PlayerOfferQuery(p.Slot, ModelKeySetFilter.Empty)
+                    { Conditions = p.Slot == 1 ? freeOpening : SearchQuery.Empty }).ToArray() } : freeOpening;
+                Restore(draft with { Query = query with { CustomRun = draft.Query.CustomRun } });
+                var opening = (PandoraRewardOpening)AccessTools.Method(typeof(QueryWorkbenchFrame), "PandoraOpeningForSeat")
+                    .Invoke(frame, [party ? 1 : 0])!;
+                Check(opening.Varies && opening.Capacity(9) == 11, "Large Capsule remains available for " +
+                    draft.Query.CustomRun!.BaseMode + (party ? " P2" : " solo"));
+            }
             Restore(oldLevel);
             Check(frame.CaptureDraft().Ascension == 7 && !Named<OptionButton>("SearchAscension").Disabled, "old level kept");
             var stale = store.Presets.SaveUserPreset("Dread at wrong level", "", [], frame.CapturePreset(frame.CaptureDraft()));
@@ -428,6 +468,10 @@ internal static class DreadSearchChecks
             analyze.EmitSignal(BaseButton.SignalName.Pressed);
             await Settle();
             await Overview(false, "result");
+            var delivered = Field<AnalysisPage>("_predictor").FeedbackSource;
+            Check(delivered is { EntryPoint: "SearchResults", VerifiedBatchId: not null } &&
+                delivered.Row.Delivery?.RowId == row.Result.Delivery?.RowId &&
+                Named<Button>("ReportSearchMismatch").IsVisibleInTree(), "Dread result retains its delivered row");
             Navigate("_search");
             Check(frame.IsVisibleInTree() && analyze.IsVisibleInTree(), "back to search");
             var library = new SeedLibraryStore(PlayerDataFiles.StateDirectory(directory), []);
@@ -441,11 +485,17 @@ internal static class DreadSearchChecks
                 .Single(b => b.Name == "AnalyzeHistorySeed" + seed && !b.Disabled).EmitSignal(BaseButton.SignalName.Pressed);
             await Settle();
             await Overview(false, "history");
+            var historic = Field<AnalysisPage>("_predictor").FeedbackSource;
+            Check(historic is { EntryPoint: "LibraryHistory", VerifiedBatchId: not null } &&
+                historic.Row.Delivery?.RowId == delivered!.Row.Delivery?.RowId &&
+                Named<Button>("ReportSearchMismatch").IsVisibleInTree(), "same Dread row in history");
             await Library(SeedLibraryCanvas.LibrarySection.History, row.HistoryId, true);
             store.Workspace.QueryHistory.RemoveAll(h => h.Id == row.HistoryId);
             await Library(SeedLibraryCanvas.LibrarySection.Favorites, bookmark.Id);
             Press("PredictFavorite"); await Settle();
             await Overview(false, "favorite");
+            Check(Field<AnalysisPage>("_predictor").FeedbackSource is null &&
+                !Named<Button>("ReportSearchMismatch").IsVisibleInTree(), "equal favorite seed does not inherit the result");
             await Library(SeedLibraryCanvas.LibrarySection.Favorites, bookmark.Id, true);
             Navigate("_search"); await Settle();
             Restore(duo);
@@ -469,12 +519,13 @@ internal static class DreadSearchChecks
             Check(controller.ReadCustomOpeningLobby(lobby), "native Dread lobby");
             await Settle();
             await Overview(true, "lobby");
-            Check(page.LastRequest?.PlayerSlotIndex == 1 && !Named<Label>("LiveRunPredictionScope").Text.Contains("Assumes"),
+            Check(page.LastRequest?.PlayerSlotIndex == 1 &&
+                controller.CaptureSeedLibraryContext().Players.All(p => p.UnlockSource == "CapturedLobbySlot"),
                 "lobby progress and local seat");
             Check(controller.ReadCustomOpeningLobby(null), "leave lobby");
             await Settle();
             Check(page.OpeningConfiguration?.BaseMode == "Dread" && page.LastRequest?.PlayerSlotIndex == 1 &&
-                Named<Label>("LiveRunPredictionScope").Text.Contains("Assumes"), "previous saved party restored");
+                controller.CaptureSeedLibraryContext().Players.All(p => p.UnlockSource == "AssumedFullyUnlocked"), "previous saved party restored");
             var ordinary = solo with { Ascension = 4, Query = SearchQuery.Empty with { StandardMapRoutes = solo.Query.StandardMapRoutes } };
             AccessTools.Method(typeof(WorkspaceShell), "OpenSearchResult").Invoke(shell, [Row(ordinary)]);
             await Settle();
@@ -524,6 +575,7 @@ internal static class DreadSearchChecks
             var screen = new PartySearchLobbyScreen();
             scene.AddChild(screen);
             AccessTools.Field(typeof(NCharacterSelectScreen), "_lobby").SetValue(screen, lobby);
+            LauncherChecks.Run(scene, screen, single, lobby, (PartySearchNetProxy)service, runtime, Check);
             shell.BindSearchLobby(lobby, null);
             await Settle();
             var assumedRequest = page.LastRequest;
@@ -559,8 +611,8 @@ internal static class DreadSearchChecks
             shell.BindSearchLobby(lobby, null);
             Navigate("_analysis");
             await Settle();
-            Check(Prepare(frame.CaptureDraft()).Plan != null && Named<Label>("LiveRunPredictionScope").Text.Contains("Dread A10") &&
-                !Named<Label>("LiveRunPredictionScope").Text.Contains("unread"), "lobby refresh uses current progress");
+            Check(Prepare(frame.CaptureDraft()).Plan != null && Named<Label>("LiveRunPredictionScope").Text == "Dread",
+                "lobby refresh uses current progress");
             RemoteProgress(null);
             shell.BindSearchLobby(lobby, null);
             Named<HBoxContainer>("PredictorModeTabs").GetChild<Button>(0).EmitSignal(BaseButton.SignalName.Pressed);
@@ -593,6 +645,29 @@ internal static class DreadSearchChecks
             await Settle();
             await Overview(false, "live Dread rules", hunterMap);
             page.SetLiveRunPredictionPremises(null);
+            foreach (var (context, premises) in liveCases)
+            {
+                controller.OpenRunPredictionContext(seed, context, premises);
+                await Settle();
+                var favorite = Named<Button>("FavoritePredictionSeed");
+                Check(favorite.IsVisibleInTree() && !favorite.Disabled && favorite.Text == text.Get("predictor.favorite_seed"),
+                    "live Dread favorite is available");
+                Press("FavoritePredictionSeed");
+                var editor = Named<SeedLibraryNoteOverlay>("SeedLibraryNoteOverlay");
+                Check(editor.IsOpen, "favorite editor opened");
+                editor.FindChildren("*", "Button", true, false).OfType<Button>()
+                    .Single(b => b.Text == text.Get("library.note.save")).EmitSignal(BaseButton.SignalName.Pressed);
+                await Settle();
+                var saved = new SeedLibraryStore(PlayerDataFiles.StateDirectory(directory), []);
+                Check(saved.TryFind(seed, controller.CaptureSeedLibraryContext(), out var entry) &&
+                    entry.Context?.CustomRun is { BaseMode: "Dread" } rules &&
+                    rules.Modifiers.Select(m => m.Id).SequenceEqual(premises.Modifiers.Select(m => m.Key.Entry)),
+                    "live Dread favorite keeps its mode and ordered modifiers");
+                controller.OpenSeedLibraryEntry(entry);
+                await Settle();
+                Check(page.LastRequest?.PlayerSlotIndex == context.Players.Count - 1, "favorite preserves local seat");
+                await Overview(context.Players.Count > 1, "reopened live favorite", premises.Modifiers.IsEmpty ? null : hunterMap);
+            }
         }
         finally { shell.CleanupForTopLevelClose(); scene.Free(); }
         Console.WriteLine($"DREAD_SEARCH_PASS checks={checks} game={version}");

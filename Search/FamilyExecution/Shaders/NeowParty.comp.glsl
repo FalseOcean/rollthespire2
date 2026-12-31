@@ -424,6 +424,7 @@ void main() {
     uint first=gl_GlobalInvocationID.x*8u;
     uint count=batch.values[3u];
     uint64_t base=uint64_t(batch.values[0u])|(uint64_t(batch.values[1u])<<32u);
+#ifndef RT2_MAPPED_SOURCE
     uint64_t seed_first8; uint tail;
 #if N_DENSE_PREFIX_TABLE
     uint prefix_row, suffix_ordinal;
@@ -439,16 +440,21 @@ void main() {
     if (batch.values[4u]==0u && first<count) prefix_hash = party_seed12_prefix(seed_first8);
 #endif
 #endif
+#endif
     // Donor dispatch accounting: no globally contended atomic per eight roots.
     if (first==0u) header.values[4u]=count;
     for (uint lane=0u;lane<8u && first+lane<count;lane++) {
         uint ordinal=batch.values[4u]==0u ? first+lane : input_ordinals.values[first+lane];
+#ifdef RT2_MAPPED_SOURCE
+        uint64_t root=rt2_root(base+uint64_t(ordinal));
+#else
 #if N_DENSE_PREFIX_TABLE
         uint64_t root=party_seed12_tail(prefix_hash,tail);
 #elif N_PARTY_DIRECT_DRAW
         uint64_t root=batch.values[4u]==0u ? party_seed12_tail(prefix_hash,tail) : root_hash_for_ordinal(base+uint64_t(ordinal));
 #else
         uint64_t root=batch.values[4u]==0u ? xxhash64_seed12_packed(seed_first8,tail) : root_hash_for_ordinal(base+uint64_t(ordinal));
+#endif
 #endif
 #if N_STAGE == 0
         RngState event_rng; uint curse_ordinal,curse;
@@ -467,6 +473,7 @@ void main() {
 #else
         if (matches(root)) append_ordinal(ordinal);
 #endif
+#ifndef RT2_MAPPED_SOURCE
 #if N_DENSE_PREFIX_TABLE
         if (lane<7u && first+lane+1u<count && !prefix_hash_cache_advance(prefix_row,suffix_ordinal,tail,prefix_hash)) {
             atomicExchange(header.values[3u],1u);
@@ -482,6 +489,7 @@ void main() {
             if (carry) prefix_hash = party_seed12_prefix(seed_first8);
 #endif
         }
+#endif
 #endif
     }
 }

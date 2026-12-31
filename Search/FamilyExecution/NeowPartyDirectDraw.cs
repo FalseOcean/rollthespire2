@@ -17,7 +17,7 @@ internal sealed record NeowPartyDirectDraw(string OfferBody, string? TransformBo
         if (bound is < 1 or > 10 || accepted == 0 || rejected == 0 ||
             (accepted & rejected) != 0 || (accepted | rejected) != (1u << bound) - 1 ||
             !NeowStaticDrawGateCompiler.TryCompileRanks(bound, i => (accepted & (1u << i)) != 0,
-                bound, out var offers, binary64: true)) return null;
+                bound, out var offers)) return null;
 
         string SeatStream(int index)
         {
@@ -38,7 +38,7 @@ internal sealed record NeowPartyDirectDraw(string OfferBody, string? TransformBo
 
         static string Range(uint[] pool, int length, uint target, string variable)
         {
-            NeowStaticDrawGateCompiler.TryCompileRanks(length, i => pool[i] == target, length, out var gate, binary64: true);
+            NeowStaticDrawGateCompiler.TryCompileRanks(length, i => pool[i] == target, length, out var gate);
             return gate!.GlslExpression(variable);
         }
         string Strike(uint id) => Range(gpu.Strike, (int)gpu.Meta[58], id, "first");

@@ -38,7 +38,7 @@ internal sealed partial class NeowFamilyGpuExecutor
         string source = direct ? ModuleSource(3, specializedDense: true) : ModuleSource(0);
         Rid[] buffers = direct ? _buffers : _stagedBuffers!;
         var key = new SeedHashKey(RenderingServer.GetCurrentRenderingDriverName(), Device, _rd.GetDevicePipelineCacheUuid(),
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(FamilyGpuComputeUtility.Source.Identity + "\n" + source))));
         bool cacheable = !string.IsNullOrWhiteSpace(key.PipelineUuid);
         bool cached = false;
         string? mismatch = null;
@@ -97,6 +97,8 @@ internal sealed partial class NeowFamilyGpuExecutor
         int beforeCarry = _optimizations.FourSuffixTiles ? 4 * 34 * 34 : 69;
         int count = beforeCarry + 73;
         ulong batchBase = 0x123456789aUL * NeowPrefixHashCache.BlockSize - (uint)beforeCarry;
+        if (FamilyGpuComputeUtility.Source is { Kind: not SearchCandidateKind.Text } mapped)
+            batchBase = Math.Min(batchBase, mapped.Count / 2);
         FamilyGpuComputeUtility.Update(_rd, _meta, [(uint)batchBase, (uint)(batchBase >> 32), (uint)count,
             (uint)count, 2, (uint)_outputCapacity, (uint)count, (uint)PairCapacity], "N.HashCheckBatch");
         FamilyGpuComputeUtility.Update(_rd, _header, Header(), "N.HashCheckHeader");
@@ -124,10 +126,12 @@ internal sealed partial class NeowFamilyGpuExecutor
             uint ordinal = records[i];
             if (ordinal >= count || seen[ordinal]) return $"InvalidOrdinal:{ordinal}";
             seen[ordinal] = true;
-            string seed = VisibleSeedCandidateCodec.FormatOrdinal(profile, batchBase + ordinal);
-            ulong expected = profile.ComputeRootSeed(seed);
+            var source = FamilyGpuComputeUtility.Source;
+            ulong expected = source == SearchCandidateSource.Text
+                ? profile.ComputeRootSeed(VisibleSeedCandidateCodec.FormatOrdinal(profile, batchBase + ordinal))
+                : source.RootAt(batchBase + ordinal);
             ulong actual = records[i + 1] | ((ulong)records[i + 2] << 32);
-            if (expected != actual) return $"RootMismatch:seed={seed};cpu={expected:x16};gpu={actual:x16}";
+            if (expected != actual) return $"RootMismatch:source={source.Identity};ordinal={batchBase + ordinal};cpu={expected:x16};gpu={actual:x16}";
         }
         return null;
     }

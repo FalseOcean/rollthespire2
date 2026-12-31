@@ -27,9 +27,9 @@ internal static class FishingRodDrawResearchFilter
             CpuChunkCapacity = CpuFilterExecution.Capacity,
             CpuWorkers = workers,
             PerformanceProjection = compact => CpuFilterExecution.Describe(id, revision,
-                workers, capacity, numericalRoots: true, packedRoots: false, compact: compact),
+                workers, capacity, model.ProfileId, compact: compact),
             CreateExecution = (body, _) => new CpuFilterExecution(body, Beta111Profile.Instance,
-                CompileDraws(rows), numericalRoots: true)
+                CompileDraws(rows))
         };
     }
 

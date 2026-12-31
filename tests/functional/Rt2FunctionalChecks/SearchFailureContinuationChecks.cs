@@ -10,6 +10,7 @@ using RolltheSpire2.Infrastructure.Snapshots;
 using RolltheSpire2.Search.Compilation;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.FamilyExecution;
+using RolltheSpire2.Search.FamilyExecution.TransformationCounts;
 using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Search.Semantics;
 using RolltheSpire2.Ui.Persistence;
@@ -36,6 +37,13 @@ internal static class SearchFailureContinuationChecks
             new("000000000000", 4, 10, 1));
         Check(compiled.Success && compiled.Plan is not null, "ordinary context compiles");
         var plan = compiled.Plan!;
+        await CheckRejectionExamples(plan);
+        await CheckMappedRange(plan);
+        await CheckMappedParty();
+        await CheckJointDraws();
+        await CheckMappedRankBoundary();
+        CheckCountDraws();
+        CheckAncientFirstRanks();
         var (continuation, _) = await CheckPendingAndAcknowledgement(plan);
         await CheckResume(plan, continuation, failsAgain: false);
         await CheckResume(plan, continuation, failsAgain: true);
@@ -44,6 +52,477 @@ internal static class SearchFailureContinuationChecks
         Console.WriteLine($"PASS search recovery: {_checks} checks");
         return 0;
     }
+
+    private static async Task CheckRejectionExamples(PreparedSearch reference)
+    {
+        var plan = Recompile(reference, new("000000000000", 50, 50, 1));
+        await using var session = Start(plan, (request, input) =>
+        {
+            var ordinal = Ordinal(input.CanonicalSeed);
+            string reason = ordinal < 14 ? "ordinary" : $"distinct-{ordinal}";
+            return new(null, null, request.Authority, SearchQueryEvaluation.NoMatch(reason), reason);
+        });
+        await Finish(session);
+        var samples = session.RejectionExamples();
+        Check(samples.Length == 22 && samples.Take(6).All(s => s.GetProperty("FailureCode").GetString() == "ordinary") &&
+            samples.Skip(6).Select(s => s.GetProperty("FailureCode").GetString()).Distinct().Count() == 16 &&
+            samples.Skip(6).Any(s => s.GetProperty("seed").GetString() == Seed(14)),
+            "six early rejections plus bounded new reasons even after many identical failures");
+        var summary = session.GetDiagnosticSummary();
+        Check(summary.FailureReasonCounts.Count == 37 && summary.FailureReasonCounts["ordinary"] == 14 &&
+            summary.RepresentativeSeeds["distinct-49"] == Seed(49) && session.GetProgress().ScannedCount == 50,
+            "all counts and representative seeds remain independent of the detail limit");
+    }
+
+    private static async Task CheckMappedRankBoundary()
+    {
+        if (!OrdinarySearchData.TryGet("0.115.0", out var data)) throw new InvalidOperationException("Missing 0.115");
+        var regent = BaseGameModelKeys.Characters.Regent;
+        var context = CombinationRegressionChecks.Ordinary() with { CharacterKey = regent, Authority = data.Solo(regent, 10) };
+        var leafy = BaseGameModelKeys.Relics.LeafyPoultice;
+        var target = new ModelKey("CARD", "COSMIC_INDIFFERENCE");
+        var query = SearchQuery.Empty with
+        {
+            OpeningRoute = new(leafy),
+            StructuredOpeningEffects = [new(leafy, NeowStructuredConditionKind.ExactUnorderedPair,
+                NeowStructuredEffectScope.TransformResults, NeowStructuredOutputKind.Card, [target, target], AllowDuplicateOutputs: true)]
+        };
+        const string seed = "5CV4D0XNSBHC2";
+        var profile = Beta111Profile.Instance;
+        var search = SearchPreparationCompiler.Compile(SearchCompiler.Compile(query, context),
+            new("000000000000", 1, 1, 1, AllowMappedCandidates: true, MappedStartOrdinal: 648, SeedRange: SearchSeedRange.Extended)).Plan!;
+        Check(!ProductionSearchReplay.SerializeWorkload(search).Contains("mappedSourceIdentity", StringComparison.OrdinalIgnoreCase),
+            "the original v1 cursor still opens with the strict pre-pin reader");
+        var natural = search with { RunOptions = search.RunOptions with { SeedRange = SearchSeedRange.Natural } };
+        Check(Math.Abs(search.EquivalentScanFactor - 80) < 1e-8 &&
+            Math.Abs(natural.EquivalentScanFactor - 9.724) < .01 &&
+            (natural with { CandidateSource = SearchCandidateSource.Text }).EquivalentScanFactor == 1,
+            "same first draw, different delivery ranges, ordinary text scans remain unscaled");
+        var n = NeowReplayPlan.Compile(search.Model, false);
+        ulong root = search.CandidateSource.RootAt(648);
+        Check(root == profile.ComputeRootSeed(seed) && NeowSingleplayerReplay.Matches(root, n) &&
+            ProductionExactSearchEvaluator.Evaluate(search.Model, TrustedRootHashInput.FromCanonicalSeed(profile, seed)).IsMatch,
+            "mapped first draw at the binary64 lower endpoint is a real match");
+        var rng = new Beta110FastRng(unchecked(root + NeowSoloResultObservation.TransformationsHash));
+        ulong first = rng.NextUnit53(), second = rng.NextUnit53();
+        Check(NeowSingleplayerGpuPlan.TryCreate(n, out var gpu, out _) &&
+            NeowFamilyGpuExecutor.CompileLeafyIntervals(gpu!) is { } pair &&
+            pair.Strike0.Contains(first) && pair.Defend1.Contains(second), "GPU pair includes rank 18/80 at its first mantissa");
+        NeowStaticDrawGateCompiler.TryCompileRanks(80, r => r == 18, 1, out var accepted);
+        var draw = new FamilyFirstDraw("boundary", NeowSoloResultObservation.TransformationsHash, accepted!);
+        if (CpuFirstDrawMask.TryCompile(draw) is { } four)
+        {
+            var scalar = draw.CpuMatcher();
+            int expected = 1 | (scalar(0) ? 2 : 0) | (scalar(1) ? 4 : 0) | (scalar(ulong.MaxValue) ? 8 : 0);
+            Check(four.PassMask(root, 0, 1, ulong.MaxValue) == expected, "four-way rank boundary and lane order");
+        }
+
+        // A one-ordinal window cannot silently replace this boundary hit with a later match.
+        await using var session = await FamilyExecutionCoordinator.StartVerifiedAsync(search, default, gpuAvailable: false);
+        await Finish(session);
+        var row = Drain(session).Single();
+        Check(row.ValidationDisposition == SearchDisposition.Match && profile.ComputeRootSeed(row.Seed) == root,
+            "the lower endpoint reaches verified delivery");
+        session.AcknowledgeCandidate(row.Seed);
+    }
+
+    // A new counter needs no draw decoder. In an 80-card fixed pool,
+    // require two copies of 18 and one of 19/23/71, in any order.
+    private static void CheckCountDraws()
+    {
+        const ulong stream = 1234;
+        var ranks = new ulong[80];
+        ranks[18] = CountProjection.Unit(0);
+        ranks[19] = ranks[23] = ranks[71] = CountProjection.Unit(1);
+        var counts = Model.Create([new(2, 2), new(1, 3)], [new(stream, 0, 3, ranks)])!;
+        var offers = new List<SearchCandidateSource>();
+        TransformationGate.OfferFirstDraws(counts, new(TransformationAggregateFamily.Id, offers));
+        var source = offers.First();
+        Check(source.ScansPair && Enumerable.Range(0, 4).Select(i => Draws(source.RootAt((ulong)i)).First)
+            .SequenceEqual([18, 19, 23, 71]), "adjacent ranks take turns and separated choices retain the second draw");
+        (int First, int Second, int Third) Draws(ulong root)
+        {
+            var r = new RolltheSpire2.Core.Rng.Xoshiro256StarStar(unchecked(root + stream));
+            return (r.NextInt(80), r.NextInt(80), r.NextInt(80));
+        }
+        int matches = 0;
+        for (ulong i = 0; i < 65536; i++)
+        {
+            bool possible = source.TryPairedRoot(i, out ulong root);
+            if (root != source.RootAt(i)) throw new InvalidOperationException("pair decoder changed the ordinal");
+            var (a, b, c) = Draws(root);
+            if (ranks[a] + ranks[b] + ranks[c] != 2 * ranks[18] + ranks[19]) continue;
+            matches++;
+            Check(possible, "second draw retains every matching order");
+        }
+        Check(matches > 0, "count fixture includes matching draws");
+    }
+
+    private static async Task CheckJointDraws()
+    {
+        var context = CombinationRegressionChecks.Ordinary();
+        const TransformationAggregatePredicate contains = TransformationAggregatePredicate.ContainsMultiset;
+        var leaf = BaseGameModelKeys.Relics.NewLeaf;
+        var walls = Enumerable.Repeat(new ModelKey("CARD", "BARRICADE"), 2).ToArray();
+        SearchQuery Query(int offerings) => SearchQuery.Empty with
+        {
+            OpeningRoute = new(leaf),
+            AncientBranches = [new(2, new("EVENT", "DARV"), [new("RELIC", "ASTROLABE")], [])],
+            TransformationAggregate = new(TransformationOpening.NewLeaf, TransformationPickupOrder.Any, false,
+                false, false, contains, 0, walls)
+            {
+                AncientAct = 2, AncientSource = TransformationAncientSource.Astrolabe,
+                ResultRequirements = [new(["N.NewLeaf", "A.ASTROLABE"], contains, 0, walls),
+                    new(["A.ASTROLABE"], contains, 0, Enumerable.Repeat(new ModelKey("CARD", "OFFERING"), offerings).ToArray())]
+            }
+        };
+        var options = new SearchRunOptions("000000000000", 1, 1, 1, SeedRange: SearchSeedRange.Extended,
+            AllowMappedCandidates: true);
+        var input = SearchCompiler.Compile(Query(2), context);
+        var plan = SearchPreparationCompiler.Compile(input, options).Plan!;
+        const ulong ordinal = 76814496300264072;
+        var profile = Beta111Profile.Instance;
+        ulong wanted = profile.ComputeRootSeed("DD8F0U2M0BDP");
+        Check(plan.CandidateSource.Kind == SearchCandidateKind.FirstDraw && plan.CandidateSource.RootAt(ordinal) == wanted,
+            "two Offerings leave only one Astrolabe slot for Barricade, so New Leaf is forced");
+        Check(SearchPreparationCompiler.Compile(input, options with { MappedStartOrdinal = 0 }).Plan?.CandidateSource ==
+            SearchCandidateSource.Direct, "unversioned replay keeps its original enumeration");
+        Check(!SearchPreparationCompiler.Compile(input, options with { MappedStartOrdinal = 0,
+            MappedSourceIdentity = "unrecognized" }).Success, "a stale cursor cannot change enumeration");
+        var replay = JsonSerializer.Deserialize<ProductionSearchReplayWorkload>(
+            ProductionSearchReplay.SerializeWorkload(plan), ProductionSearchReplay.JsonOptions)!;
+        var resumed = SearchPreparationCompiler.Compile(input, replay.Options with { MappedStartOrdinal = ordinal }).Plan!;
+        Check(resumed.SourceIdentity == plan.SourceIdentity && resumed.MappedStartOrdinal == ordinal,
+            "new workload pins source and global ordinal");
+        await using var session = await FamilyExecutionCoordinator.StartVerifiedAsync(resumed, default, gpuAvailable: false);
+        await Finish(session);
+        var row = Drain(session).Single();
+        Check(row.ValidationDisposition == SearchDisposition.Match && profile.ComputeRootSeed(row.Seed) == wanted,
+            "joint first-draw source delivers canonical Exact result");
+        session.AcknowledgeCandidate(row.Seed);
+
+        // An older direct scan failed to deliver the very same root. Automatic
+        // repricing may change the decoder but must not strand this receipt.
+        var previous = SearchPreparationCompiler.Compile(input, options with { MappedStartOrdinal = wanted }).Plan!;
+        var receipt = new SearchContinuationSnapshot(input.SemanticFingerprint, previous.SnapshotFingerprint, wanted + 1, [], [])
+        {
+            CandidateSourceIdentity = previous.SourceIdentity, ContinuationFingerprint = SearchContinuationIdentity.For(previous),
+            UnreceivedOrdinals = [wanted]
+        };
+        var recovery = SearchContinuationIdentity.ForOutstandingWork(plan, [receipt]);
+        Check(recovery.CandidateSource == SearchCandidateSource.Direct &&
+            recovery.MappedStartOrdinal == profile.ComputeRootSeed(options.StartSeed) % recovery.OrdinalLimit,
+            "unreceived direct work keeps its decoder, not the archived scan location");
+        await using var retry = await FamilyExecutionCoordinator.StartVerifiedAsync(recovery, default,
+            gpuAvailable: false, continuation: receipt with { NextOrdinal = recovery.MappedStartOrdinal });
+        await Finish(retry);
+        var delivered = Drain(retry).Single();
+        Check(delivered.ValidationDisposition == SearchDisposition.Match && profile.ComputeRootSeed(delivered.Seed) == wanted,
+            "outstanding direct root reaches full Exact under its original ordinal");
+        retry.AcknowledgeCandidate(delivered.Seed);
+        Check(SearchContinuationIdentity.ForOutstandingWork(plan, [Snapshot(retry)]) == plan,
+            "settled receipts do not pin the old source");
+        Check(SearchContinuationIdentity.ForOutstandingWork(plan, [receipt with { ContinuationFingerprint = "other" }]) == plan,
+            "different request cannot select the decoder");
+
+        // With one Offering, both walls can come from Astrolabe. Here they do.
+        const string other = "1LMB3Y8JREEW";
+        var loose = SearchPreparationCompiler.Compile(SearchCompiler.Compile(Query(1), context),
+            options with { StartSeed = other }).Plan!;
+        Check(loose.CandidateSource == SearchCandidateSource.Direct &&
+            ProductionExactSearchEvaluator.Evaluate(loose.Model, TrustedRootHashInput.FromCanonicalSeed(profile, other)).IsMatch,
+            "a different first card is legal for a one-Offering request");
+        var counts = ScopedTransformationGeneralPlan.TryCreate(loose.Model, out _)!.Counts()!;
+        Check(TransformationGate.MayMatch(counts, profile.ComputeRootSeed(other)), "joint CPU counts retain that first card");
+    }
+
+    private static void CheckAncientFirstRanks()
+    {
+        if (!OrdinarySearchData.TryGet("0.115.0", out var data)) throw new InvalidOperationException("Missing 0.115");
+        var ironclad = BaseGameModelKeys.Characters.Ironclad;
+        var context = CombinationRegressionChecks.Ordinary() with { CharacterKey = ironclad, Authority = data.Solo(ironclad, 10) };
+        PreparedSearch Ancient(string card, bool restRare, bool legacy = false)
+        {
+            var target = new ModelKey("CARD", card);
+            var predicate = restRare ? TransformationAggregatePredicate.ContainsMultisetAndRemainingRare :
+                TransformationAggregatePredicate.ContainsMultiset;
+            var t = new TransformationAggregateCondition(TransformationOpening.None, TransformationPickupOrder.Any, false,
+                false, false, predicate, 0, [target, target])
+            {
+                AncientAct = 2, AncientSource = TransformationAncientSource.Astrolabe,
+                ResultRequirements = [new(["A.ASTROLABE"], predicate, 0, [target, target])]
+            };
+            if (!restRare) t = t with { ResultRequirements = [..t.ResultRequirements,
+                new(["A.ASTROLABE"], TransformationAggregatePredicate.RareCountAtLeast, 1, [])] };
+            var q = SearchQuery.Empty with
+            {
+                AncientBranches = [new(2, new("EVENT", "DARV"), [new("RELIC", "ASTROLABE")], [])],
+                TransformationAggregate = t
+            };
+            return SearchPreparationCompiler.Compile(SearchCompiler.Compile(q, context),
+                new("000000000000", 1, 3, 1, SeedRange: SearchSeedRange.Extended,
+                    AllowMappedCandidates: true, MappedStartOrdinal: legacy ? 0UL : null)).Plan!;
+        }
+        var plan = Ancient("ANGER", true);
+        var source = plan.CandidateSource;
+        Check(source.Kind == SearchCandidateKind.FirstDraw && Ancient("ANGER", false).SourceIdentity == plan.SourceIdentity,
+            "two non-rare cards plus one rare constrain all three Astrolabe draws");
+        var old = Ancient("ANGER", true, legacy: true);
+        Check(old.SourceIdentity != plan.SourceIdentity && old.OrdinalLimit == plan.OrdinalLimit,
+            "a v1 ordinal still refers to the merged ranks and the same full space");
+        var first = TransformationAncientNumericalPlan.TryCreate(plan.Model)!.RequiredFirst()!.Value;
+        var targets = Enumerable.Range(0, first.Count).Where(first.Accept).ToHashSet();
+        int Rank(ulong i) => Beta110FastRng.Rank(Beta110FastRng.FirstOutput(
+            unchecked(source.RootAt(i) + first.Offset)) >> 11, first.Count);
+        Check(Enumerable.Range(0, targets.Count).Select(i => Rank((ulong)i)).ToHashSet().SetEquals(targets) &&
+            targets.Contains(Rank(source.Count - 1)), "equal turns for adjacent ranks plus the unequal residual tail");
+        Check(Ancient("BARRICADE", false).CandidateSource == SearchCandidateSource.Direct,
+            "two rare cards already pay for the rare minimum, leaving the third rank open");
+    }
+
+    private static async Task CheckMappedParty()
+    {
+        if (!OrdinarySearchData.TryGet("0.115.0", out var data)) throw new InvalidOperationException("Missing 0.115");
+        var ironclad = BaseGameModelKeys.Characters.Ironclad;
+        var party = data.Party([ironclad, ironclad], 10);
+        var context = CombinationRegressionChecks.Ordinary() with { Party = party, Authority = party.Players[0] };
+        var capsule = BaseGameModelKeys.Relics.LargeCapsule;
+        var one = SearchQuery.Empty with
+        {
+            OpeningRoute = new(capsule),
+            StructuredOpeningEffects = [new(capsule, NeowStructuredConditionKind.ExactUnorderedPair,
+                NeowStructuredEffectScope.NestedRelics, NeowStructuredOutputKind.Relic,
+                [new("RELIC", "SHOVEL"), new("RELIC", "GIRYA")])]
+        };
+        var query = SearchQuery.Empty with { Players = Enumerable.Range(0, 2).Select(i =>
+            new PlayerOfferQuery(i, ModelKeySetFilter.Empty) { Conditions = one }).ToArray() };
+        const ulong first = 13317302482038517203UL;
+        var plan = SearchPreparationCompiler.Compile(SearchCompiler.Compile(query, context),
+            new("000000000000", 1, 1, 1, SeedRange: SearchSeedRange.Extended,
+                AllowMappedCandidates: true, MappedStartOrdinal: first)).Plan!;
+        var root = TrustedRootHashInput.RootOnly(first);
+        var spelling = GameSeedText.Find(first, SearchSeedRange.Extended, default)!;
+        var unbound = PartySeedInformation.Project(root, party, true, true, new HashSet<int> { 0, 1 });
+        var bound = PartySeedInformation.Project(spelling, party);
+        Check(unbound.HasMatchingRoot && bound.HasMatchingRoot && !(unbound with { Root = first + 1 }).HasMatchingRoot,
+            "party root identity checked before and after binding");
+        (unbound with { Seed = spelling }).RequireSameObservation(bound);
+        var exact = ProductionExactSearchEvaluator.EvaluateCandidate(plan.Model, root, default);
+        var fromText = ProductionExactSearchEvaluator.EvaluateCandidate(plan.Model,
+            TrustedRootHashInput.FromCanonicalSeed(Beta111Profile.Instance, spelling), default);
+        Check(exact.Evaluation.Disposition == SearchDisposition.NoMatch &&
+            exact.Evaluation.FailureCode == "Party.NoJointOpeningWitness" &&
+            exact.Evaluation.Disposition == fromText.Evaluation.Disposition, "same party opening for root and text");
+        await using var session = await FamilyExecutionCoordinator.StartVerifiedAsync(plan, default, gpuAvailable: false);
+        await Finish(session);
+        var rows = Drain(session);
+        Check(Snapshot(session).PendingCandidates.Count == 0 && rows.Length == 0 && session.GetSafeNextOrdinal() == first + 1,
+            "mapped party acceptance matches the text oracle");
+
+        var four = data.Party([ironclad, ironclad, ironclad, ironclad], 10);
+        var fourContext = context with { Party = four, Authority = four.Players[0] };
+        var positive = SearchPreparationCompiler.Compile(
+            SearchCompiler.Compile(CombinationRegressionChecks.FourIronclads(), fourContext),
+            new(CombinationRegressionChecks.PartySeed, 1, 1, 1)).Plan!;
+        var positiveRoot = Beta111Profile.Instance.ComputeRootSeed(CombinationRegressionChecks.PartySeed);
+        var match = ProductionExactSearchEvaluator.EvaluateCandidate(positive.Model, TrustedRootHashInput.RootOnly(positiveRoot));
+        Check(match.IsMatch && match.Facts?.Party?.Root == positiveRoot,
+            "P1 Bones, P2 Golden Pearl and P4 transformation plus combat keep their seats before binding");
+    }
+
+    private static async Task CheckRareDeliveries(PreparedSearch baseline, PreparedSearch first)
+    {
+        const double threshold = 1d / 1e10;
+        // Same natural odds on either side of an arbitrarily large change in
+        // device time and conditional delivery probability.
+        (double? Natural, double Delivery, double Ms, bool Extra)[] cases =
+        [
+            (Math.BitIncrement(threshold), 1e-14, 900_000, false),
+            (threshold, 1e-14, 900_000, true),
+            (threshold, .2, 10, true),
+            (threshold / 2, .2, 10, true),
+            (0, 1e-14, 900_000, false),
+            (null, 1e-14, 900_000, false)
+        ];
+        static ProductionSearchSession Run(PreparedSearch plan, double? natural, double delivery, double ms,
+            SearchContinuationSnapshot? resume = null)
+        {
+            var execution = FamilyPlanner.InOrder([]) with { AllConditionsUnfiltered = true };
+            var eta = FamilySearchEtaProjectorV1.Project(SearchEstimationPreparation.ForRun(plan, execution), execution)
+                with { NaturalQueryProbability = natural, AcceptedResultProbability = delivery, FirstResultSearchMeanMs = ms };
+            return new(plan, execution, eta, 1, 16, null, "", continuation: resume);
+        }
+        const string blocked = "0000000000XX";
+        var window = Recompile(baseline, new(blocked, 2, 1, 1));
+        foreach (var test in cases)
+        {
+            await using var run = Run(window, test.Natural, test.Delivery, test.Ms);
+            await Finish(run);
+            var rows = Drain(run);
+            var progress = run.GetProgress();
+            Check(rows.Length == (test.Extra ? 2 : 1) && rows[^1].Seed == Seed(Ordinal(blocked) + 1) &&
+                rows.All(r => r.ValidationDisposition == SearchDisposition.Match) &&
+                progress is { MatchCount: 1, TargetCandidateCount: 1, UnverifiedCandidateCount: 0, ScannedCount: 2 },
+                "blocked extra before full natural target");
+            if (test.Extra)
+            {
+                Check(rows[0].Seed == blocked && Snapshot(run).UnreceivedOrdinals?.Count == 2, "both receipts outstanding");
+                run.AcknowledgeCandidate(rows[1].Seed);
+                await using var restored = Run(window, null, .2, 10, Snapshot(run));
+                await Finish(restored);
+                Check(Drain(restored).Single().Seed == blocked && restored.GetProgress().MatchCount == 0,
+                    "recovery preserves an already granted extra");
+                restored.AcknowledgeCandidate(blocked);
+                Check(Snapshot(restored).UnreceivedOrdinals?.Count == 0, "extra acknowledged");
+            }
+        }
+        var profile = Beta111Profile.Instance;
+        ulong aliasRoot = profile.ComputeRootSeed("XX0000000000");
+        var natural = GameSeedText.Find(aliasRoot, SearchSeedRange.Natural, default, includeBlockedFallback: true);
+        Check(natural is not null && GameSeedText.Natural(natural) && profile.ComputeRootSeed(natural) == aliasRoot,
+            "same run prefers an eligible natural spelling");
+        var transform = Recompile(first, first.RunOptions with { MappedStartOrdinal = 3409 });
+        const string bonus = "3QPZJN5H0EX6";
+        Check(transform.CandidateSource.Kind == SearchCandidateKind.FirstDraw &&
+            transform.CandidateSource.RootAt(3409) == profile.ComputeRootSeed(bonus) &&
+            GameSeedText.Find(profile.ComputeRootSeed(bonus), SearchSeedRange.Natural, default) is null,
+            "first draw fixture has no natural alias");
+        foreach (var test in cases)
+        {
+            await using var run = Run(transform, test.Natural, test.Delivery, test.Ms);
+            await Finish(run);
+            var rows = Drain(run);
+            var progress = run.GetProgress();
+            Check(rows.Length == (test.Extra ? 1 : 0) && progress is { MatchCount: 0, TargetCandidateCount: 0,
+                UnverifiedCandidateCount: 0, PendingCandidateCount: 0, ScannedCount: 1 }, "extra never consumes a quota");
+            if (!test.Extra) continue;
+            var row = rows.Single();
+            Check(row.Seed == bonus && row.ValidationDisposition == SearchDisposition.Match &&
+                Snapshot(run).UnreceivedOrdinals is [3409], "mapped extra carries bound Exact and receipt");
+            run.AcknowledgeCandidate(row.Seed);
+            Check(Snapshot(run).UnreceivedOrdinals is [], "mapped extra acknowledged");
+        }
+    }
+
+    private static async Task CheckMappedRange(PreparedSearch baseline)
+    {
+        var profile = Beta111Profile.Instance;
+        var leaf = BaseGameModelKeys.Relics.NewLeaf;
+        var transform = SearchQuery.Empty with
+        {
+            OpeningRoute = new(leaf),
+            StructuredOpeningEffects = [new(leaf, NeowStructuredConditionKind.ExactSingle,
+                NeowStructuredEffectScope.TransformResults, NeowStructuredOutputKind.Card, [new("CARD", "BODY_SLAM")])]
+        };
+        var transformInput = SearchCompiler.Compile(transform, baseline.Model.CompiledSearch.Context);
+        var automatic = new SearchRunOptions("000000000000", 1, 1, 1, AllowMappedCandidates: true);
+        var pinned = SearchPreparationCompiler.Compile(transformInput, automatic with { MappedStartOrdinal = 0 });
+        Check(pinned.Plan is { CandidateSource.Kind: SearchCandidateKind.FirstDraw, MappedStartOrdinal: 0 },
+            "explicit mapped window keeps a first draw even for a cheap natural query");
+
+        await CheckRareDeliveries(baseline, pinned.Plan!);
+        const string natural = "SE1KRNPV2VRM";
+        Check(GameSeedText.Natural(natural) && !GameSeedText.Natural("XX0000000000"), "native natural exclusions");
+        var clean = GameSeedText.Find(profile.ComputeRootSeed(natural), SearchSeedRange.Natural, default);
+        Check(clean is not null && profile.ComputeRootSeed(clean) == profile.ComputeRootSeed(natural), "natural spelling");
+        const string blocked = "XX0000000001";
+        ulong root = profile.ComputeRootSeed(blocked);
+        var alias = GameSeedText.Find(root, SearchSeedRange.Extended, default);
+        Check(alias is { Length: > 12 } && !GameSeedText.IsBlocked(alias) &&
+            profile.ComputeRootSeed(alias) == root, "hidden 12 uses the same run");
+        Check(GameSeedText.Find(root, SearchSeedRange.Extended, default, true) == blocked, "opt-in blocked spelling");
+        var longSeed = GameSeedText.Find(204, SearchSeedRange.Extended, default);
+        Check(longSeed is { Length: 14 } && profile.ComputeRootSeed(longSeed) == 204 &&
+            SearchResultProjection.TryManualOrdinal(profile, longSeed, out ulong manual) && manual == 204,
+            "14-character run reachable for manual verification");
+        foreach (var range in new[] { SearchSeedRange.Natural, SearchSeedRange.Extended })
+        foreach (bool show in new[] { false, true })
+        {
+            var window = Recompile(baseline, new(blocked, 1, 1, 1, SeedRange: range, ShowBlockedSeeds: show));
+            await using var scan = await FamilyExecutionCoordinator.StartVerifiedAsync(window, default, gpuAvailable: false);
+            await Finish(scan);
+            var visible = Drain(scan);
+            Check(range == SearchSeedRange.Extended && show
+                ? visible.Length == 1 && visible[0].Seed == blocked && visible[0].ValidationDisposition == SearchDisposition.Match
+                : visible.Length == 0 && Snapshot(scan).UnreceivedOrdinals?.Count == 0, "blocked text window");
+        }
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        try { GameSeedText.Find(0, SearchSeedRange.Extended, cancel.Token); Check(false, "cancel"); }
+        catch (OperationCanceledException) { }
+        var options = new SearchRunOptions(natural, 4, 10, 1, SeedRange: SearchSeedRange.Extended,
+            AllowMappedCandidates: true, MappedStartOrdinal: ulong.MaxValue - 2);
+        var single = Recompile(baseline, options with { MappedStartOrdinal = 204, ScanCount = 1 });
+        await using (var failed = Start(single, (_, _) => throw new IOException("MappedExactFailure")))
+        {
+            await Finish(failed);
+            var pending = Snapshot(failed);
+            Check(pending.PendingCandidates is [{ Ordinal: 204 }] && Drain(failed).Length == 0,
+                "failed mapped root is not delivered");
+            var next = Recompile(baseline, options with { MappedStartOrdinal = 205, ScanCount = 1, TargetMatchCount = 1 });
+            await using var recovered = await FamilyExecutionCoordinator.StartVerifiedAsync(next, default,
+                gpuAvailable: false, continuation: pending);
+            await Finish(recovered);
+            var result = Drain(recovered).Single();
+            Check(result.Seed == longSeed && result.ValidationDisposition == SearchDisposition.Match,
+                "retry evaluates the original 14-character seed before newer work");
+            recovered.AcknowledgeCandidate(result.Seed);
+            Check(Snapshot(recovered).PendingCandidates.Count == 0, "mapped failure cleared on receipt");
+        }
+        var mapped = Recompile(baseline, options);
+        Check(mapped.IsMapped && mapped.ScanCount == 2 && mapped.MappedStartOrdinal == ulong.MaxValue - 2, "mapped tail");
+        var text = Recompile(baseline, options with { AllowMappedCandidates = false, MappedStartOrdinal = null });
+        Check(!text.IsMapped && text.CanonicalStartSeed == natural, "explicit text window");
+        Check(SearchContinuationIdentity.For(mapped) != SearchContinuationIdentity.For(text), "separate attempts");
+        await using var session = await FamilyExecutionCoordinator.StartVerifiedAsync(mapped, default, gpuAvailable: false);
+        await Finish(session);
+        var rows = Drain(session);
+        Check(rows.Length == 2 && rows.All(r => r.ValidationDisposition == SearchDisposition.Match), "tail exact");
+        Check(rows.Any(r => r.Seed.Length > 12), "extended candidate");
+        var unreceived = Snapshot(session);
+        Check(unreceived.UnreceivedOrdinals?.Count == 2, "delivery receipts");
+        var restored = JsonSerializer.Deserialize<SearchContinuationSnapshot>(JsonSerializer.Serialize(unreceived))!;
+        Check(SearchContinuationIdentity.ForRecordedCheck(text, restored) == restored.ContinuationFingerprint,
+            "manual check preserves source identity");
+        await using var retry = await FamilyExecutionCoordinator.StartVerifiedAsync(mapped, default,
+            gpuAvailable: false, continuation: restored);
+        await Finish(retry);
+        Check(Drain(retry).Select(r => r.Seed).Order().SequenceEqual(rows.Select(r => r.Seed).Order()),
+            "unreceived tail survives restart once");
+        foreach (var row in rows) session.AcknowledgeCandidate(row.Seed);
+        Check(Snapshot(session).NextOrdinal == ulong.MaxValue && Snapshot(session).UnreceivedOrdinals?.Count == 0, "numeric ack");
+        using var tmp = new TestProfile();
+        var store = new SearchWorkspace(tmp.Folder, false);
+        store.SetProfessionalInterface(true, fromIntro: true);
+        store.SetSeedRange(SearchSeedRange.Extended);
+        Check(store.EffectiveSeedRange == SearchSeedRange.Extended, "professional");
+        store.SetProfessionalInterface(false);
+        Check(store.EffectiveSeedRange == SearchSeedRange.Natural, "simple");
+        store.SetProfessionalInterface(true);
+        Check(store.EffectiveSeedRange == SearchSeedRange.Extended, "remember extended");
+        store.SetShowBlockedSeeds(true);
+        store.EnsureEnvironment(new SearchEnvironmentSignature { CaptureComplete = true, Fingerprint = "mapped",
+            GameVersionIdentity = baseline.Model.Authority.GameVersion });
+        var draft = new WorkbenchSearchDraft(baseline.Model.CharacterKey, baseline.Model.Ascension,
+            baseline.Model.CompiledSearch.NormalizedQuery, AncientOptionConditionProfile.BroadDefault);
+        var prepared = store.PrepareSearchStart(draft, mapped, null);
+        string originalText = store.CurrentNextCursorSeed;
+        store.BindPreparedResultWorkspace(prepared, prepared.Batch.Start!.Resolution);
+        store.SaveCheckpoint(session.GetProgress(), unreceived, unreceived.NextOrdinal, false, prepared.History, prepared.Batch);
+        store.FlushAll();
+        store = new(tmp.Folder, false);
+        var resumed = store.ResolveSearchStart(draft, Recompile(baseline, options with { MappedStartOrdinal = 0 }));
+        Check(store.Preferences.ShowBlockedSeeds && store.EffectiveSeedRange == SearchSeedRange.Extended &&
+            resumed.Plan.MappedStartOrdinal == ulong.MaxValue - 2 && store.CurrentNextCursorSeed == originalText &&
+            resumed.Continuation?.UnreceivedOrdinals?.Count == 2, "mapped cursor and missing receipts persist separately");
+        Check(store.TrySetPersistentOrigin(natural, out _, out _) && !store.AllowMappedCandidates, "manual origin");
+        var manualStart = store.PrepareSearchStart(draft, text, null);
+        Check(!manualStart.Batch.Start!.Plan.IsMapped && manualStart.Batch.Start.Resolution.Continuation is null,
+            "manual window does not inherit mapped receipts");
+        store.BindPreparedResultWorkspace(manualStart, manualStart.Batch.Start.Resolution);
+        Check(store.AllowMappedCandidates, "manual origin consumed once");
+    }
+
     private static async Task CheckLiveExactCheckpoint(PreparedSearch original)
     {
         var plan = Recompile(original, new(Seed(0), 1024, 10, 1));

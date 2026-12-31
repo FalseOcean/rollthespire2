@@ -1,0 +1,25 @@
+{
+  "Id": "release",
+  "Title": "Informacje o aktualizacji",
+  "Blocks": [
+    {
+      "Type": "Heading",
+      "ReleaseVersion": "1.7.0",
+      "Text": "RT2 1.7.0 · Więcej ziaren i języków"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Szczęśliwego Nowego Roku! Niech już kolejna losowa wyprawa przyniesie Ci wymarzony cud!",
+        "Zoptymalizowano wyszukiwanie ziaren, dzięki czemu działa ono znacznie szybciej przy niektórych przekształceniach kart i kombinacjach filtrów. Domyślnie RT2 szuka 12-znakowych ziaren, które gra może wylosować. W trybie Pro dostępny jest też zakres rozszerzony.",
+        "Ekran wyszukiwania pokazuje teraz prędkość i liczbę sprawdzonych ziaren po przeliczeniu oraz szacowany czas na jeden wynik.",
+        "Interfejs i najnowsze wydanie encyklopedii obsługują teraz 16 języków i mogą automatycznie dopasować się do języka gry.",
+        "Nowe pozycje wśród wyborów twórcy: „Obóz na kółkach” i „Osiem Wielkich Wybuchów”.",
+        "Otwórz ziarno w zakładce Analiza z wyników lub historii wyszukiwania. Jeśli wynik nie spełnia warunków, możesz to od razu zgłosić.",
+        "Naprawiono dwa błędy w Grozie. Puszka Pandory pozwalała wskazać zbyt mało kart, a dodanie do ulubionych gubiło ustawienia wyprawy.",
+        "Przed wyprawą kostka RT2 pojawia się tylko w menu głównym i lobby Trybu Dowolnego. Podczas wyprawy znika na czas otwarcia mapy.",
+        "Naprawiono kilka błędów dotyczących wyszukiwania ziaren, przewidywań i wyświetlania interfejsu."
+      ]
+    }
+  ]
+}

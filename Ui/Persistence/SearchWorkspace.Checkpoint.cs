@@ -53,7 +53,8 @@ internal sealed partial class SearchWorkspace
         // A bookmark from before a result, a new search, or an origin change
         // committed with that search cannot advance a different delivery ledger.
         if (string.IsNullOrEmpty(committed.CheckpointId) || bookmark.CheckpointId != committed.CheckpointId ||
-            bookmark.NextCursor >= Beta110SeedCodec.SpaceSize || bookmark.Position?.NextOrdinal > Beta110SeedCodec.SpaceSize)
+            bookmark.NextCursor >= Beta110SeedCodec.SpaceSize || bookmark.Position?.NextOrdinal > Beta110SeedCodec.SpaceSize &&
+            _workspace.ResultContinuation?.UsesMappedOrdinals != true)
         {
             _cursor = CopyCursor(committed);
             return;
@@ -96,7 +97,7 @@ internal sealed partial class SearchWorkspace
         if (string.IsNullOrEmpty(run.WorkspaceId) || run.HistoryId is null || run.BatchId is null ||
             run.Cursor is not { CheckpointId.Length: > 0 } || run.Cursor.NextCursor >= Beta110SeedCodec.SpaceSize ||
             run.Received is null || run.Received.Any(row => string.IsNullOrEmpty(row?.Seed)) ||
-            run.Continuation is { } saved && (saved.NextOrdinal > Beta110SeedCodec.SpaceSize ||
+            run.Continuation is { } saved && (saved.NextOrdinal > Beta110SeedCodec.SpaceSize && !saved.UsesMappedOrdinals ||
                 saved.PendingCandidates is null || saved.PublishedOrdinals is null ||
                 saved.PendingCandidates.Any(pending => pending is null)))
             throw new InvalidDataException("UnreadableSearchRunUpdate");

@@ -179,17 +179,29 @@ internal static partial class Beta111StandardMapGenerator
         MapPointType.RestSite, MapPointType.Monster, MapPointType.Unknown, MapPointType.Elite, MapPointType.Shop
     };
 
-    internal static GeneratedStandardMap GenerateStandardMap(string seed, ActContext context,
-        CancellationToken cancellationToken = default,
-        MapReplayMode mode = MapReplayMode.GraphSegmentDiscovery, MapPointTypeCounts? countsOverride = null)
+    private static TrustedRootHashInput MapInput(string seed)
     {
-        if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
-        ValidateContext(context);
         var profile = Beta111Profile.Instance;
         if (!ProfileSeedRules.TryCanonicalizePredictionSeed(profile, seed, out string canonical, out string issue))
             throw new ArgumentException(issue, nameof(seed));
+        return TrustedRootHashInput.FromCanonicalSeed(profile, canonical);
+    }
+
+    internal static GeneratedStandardMap GenerateStandardMap(string seed, ActContext context,
+        CancellationToken cancellationToken = default,
+        MapReplayMode mode = MapReplayMode.GraphSegmentDiscovery, MapPointTypeCounts? countsOverride = null) =>
+        GenerateStandardMap(MapInput(seed), context, cancellationToken, mode, countsOverride);
+
+    private static GeneratedStandardMap GenerateStandardMap(TrustedRootHashInput input, ActContext context,
+        CancellationToken cancellationToken, MapReplayMode mode = MapReplayMode.GraphSegmentDiscovery,
+        MapPointTypeCounts? countsOverride = null)
+    {
+        if (!Enum.IsDefined(mode)) throw new ArgumentOutOfRangeException(nameof(mode));
+        ValidateContext(context);
         cancellationToken.ThrowIfCancellationRequested();
-        ReferenceRng rng = new(profile.DeriveNamedStreamSeed(profile.ComputeRootSeed(canonical), $"act_{context.ActIndex + 1}_map"),
+        // A mapped candidate already carries the actual run root. Its diagnostic
+        // identity is never an input to the game's seed hash.
+        ReferenceRng rng = new(Beta111Profile.Instance.DeriveNamedStreamSeed(input.RootHash, $"act_{context.ActIndex + 1}_map"),
             cancellationToken, mode, context.RngSemantics);
         int mapLength = GetNumberOfRooms(context.Act, context.IsMultiplayer) + 1;
         MapNode?[,] grid = new MapNode?[MapWidth, mapLength];
@@ -205,15 +217,19 @@ internal static partial class Beta111StandardMapGenerator
         SpreadAdjacentMapPoints(grid);
         StraightenPaths(grid);
         cancellationToken.ThrowIfCancellationRequested();
-        return new GeneratedStandardMap(canonical, context, rng, grid, start, boss, secondBoss, startMapPoints, counts);
+        return new GeneratedStandardMap(input.SeedIdentity, context, rng, grid, start, boss, secondBoss, startMapPoints, counts);
     }
 
-    internal static GeneratedStandardMap GenerateSearchMap(string seed, ActContext context, bool bigGameHunter, CancellationToken token)
+    internal static GeneratedStandardMap GenerateSearchMap(string seed, ActContext context, bool bigGameHunter, CancellationToken token) =>
+        GenerateSearchMap(MapInput(seed), context, bigGameHunter, token);
+
+    internal static GeneratedStandardMap GenerateSearchMap(TrustedRootHashInput input, ActContext context,
+        bool bigGameHunter, CancellationToken token)
     {
-        var map = GenerateStandardMap(seed, context, token);
+        var map = GenerateStandardMap(input, context, token);
         if (!bigGameHunter) return map;
         var counts = BigGameCounts(map.AllNodes().Select(node => (node.PointType, node.CanBeModified)), context.RngSemantics);
-        return GenerateStandardMap(seed, context, token, countsOverride: counts);
+        return GenerateStandardMap(input, context, token, countsOverride: counts);
     }
 
     internal static MapPointTypeCounts BigGameCounts(IEnumerable<(MapPointType Type, bool CanBeModified)> nodes,

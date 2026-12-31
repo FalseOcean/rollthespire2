@@ -119,7 +119,7 @@ internal static class InitialRoomsInvocation
             NumericRequirements = gpu ? plan.NumericRequirements : GpuNumericRequirements.None,
             PerformanceProjection = compact => gpu ? new(owner.FamilyId, revision + ".LocalCalculation.Gpu" +
                 (compact ? ".CompactAbi1" : ".Dense") + GpuRngRotation.Revision, "InitialRooms.Local", 1, "LocalWorkOnly", true) :
-                CpuFilterExecution.Describe(owner.FamilyId, revision + ".Cpu", workers, 65536, true, false, compact),
+                CpuFilterExecution.Describe(owner.FamilyId, revision + ".Cpu", workers, 65536, profile.ProfileId, compact),
             Cost = new() { Quote = (_, geometry, passed) => InitialRoomsWorkEstimate.Local(owner.FamilyId, plan, geometry, gpu, workers) },
             CreateExecution = gpu ? (self, services) => new GpuFilterExecution<PublicOrdinalGpuExecutor>(self,
                 plan.CreateGpu, (resource, input, token) =>
@@ -128,7 +128,7 @@ internal static class InitialRoomsInvocation
                     return new(output, metrics.CanonicalMs, metrics.DispatchSyncMs, metrics.ReadbackMs, metrics.ReadbackBytes);
                 }, resource => resource.Dispose(), plan.Reference, profile,
                 resource => (resource.Device, resource.SetupMs), paritySample: 256) :
-                (self, services) => new CpuFilterExecution(self, profile, plan.Matches, numericalRoots: true)
+                (self, services) => new CpuFilterExecution(self, profile, plan.Matches)
         };
     }
 

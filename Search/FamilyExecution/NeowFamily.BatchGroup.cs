@@ -121,7 +121,7 @@ internal sealed partial class NeowFilterExecution
             ulong[] survivors = output.ExportAbi1().ToArray();
             foreach (ulong ordinal in input.EnumerateLogicalOrdinals().Take(256))
             {
-                ulong root = profile.ComputeRootSeed(VisibleSeedCandidateCodec.FormatOrdinal(profile, input.Batch.GlobalCandidate(ordinal)));
+                ulong root = input.Batch.Root(profile, ordinal);
                 if ((_cpuMatcher(root) && (_composite?.Reference.Matches(root) ?? true)) != (Array.BinarySearch(survivors, ordinal) >= 0))
                     throw new InvalidDataException("NFamilyCpuReferenceParityMismatch");
             }

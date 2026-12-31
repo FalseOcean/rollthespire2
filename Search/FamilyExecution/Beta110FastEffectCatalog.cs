@@ -1,4 +1,6 @@
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using RolltheSpire2.Search.Semantics;
 using System.Text;
 using RolltheSpire2.Core.Effects;
 using RolltheSpire2.Core.Effects.Snapshots;
@@ -117,7 +119,24 @@ internal static class Beta110FastEffectCatalogCompiler
     internal const int MaximumRelicBagEntries = 512;
     private const int MaximumOtherCharacterPools = 256;
 
-    public static Beta110FastEffectCatalog Compile(
+    // Candidate discovery, execution and fallback can ask for the same
+    // frozen seat pools. Requested keys come first in the dense numbering,
+    // so even a reordered list must rebuild. Retain just the last projection
+    // per compiled input. Concurrent preparations can safely replace it.
+    private sealed record Projection(ModelKey[] Keys, Beta110FastEffectCatalog Catalog);
+    private static readonly ConditionalWeakTable<CompiledSearch, Projection> Prepared = new();
+
+    internal static Beta110FastEffectCatalog Compile(CompiledSearch input, IEnumerable<ModelKey> requestedKeys)
+    {
+        var keys = requestedKeys.ToArray();
+        if (Prepared.TryGetValue(input, out var previous) && keys.AsSpan().SequenceEqual(previous.Keys))
+            return previous.Catalog;
+        var catalog = Build(input.Context.Authority.EffectAuthority, keys);
+        Prepared.AddOrUpdate(input, new(keys, catalog));
+        return catalog;
+    }
+
+    private static Beta110FastEffectCatalog Build(
         NeowEffectAuthoritySnapshot? authority,
         IEnumerable<ModelKey> requestedKeys)
     {

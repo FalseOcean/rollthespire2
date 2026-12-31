@@ -45,6 +45,12 @@ requires the same confirmed seeds, no duplicates, no pending or unverified
 candidates, and a completed cursor. It detects lost results even if both CPU and
 GPU share the same filter bug. It cannot independently establish the game rules.
 
+For a mapped search the interval starts at `scanStart` in the reported
+`SourceIdentity`. The reference finds a playable seed for each candidate
+before calling Exact. Start with a short window because spelling every run
+can take much longer than filtering it. Natural searches exclude blocked
+spellings from the target count even when a rare search shows extra results.
+
 With the internal [Corpus v1](Corpus/README.md) including the original context,
 check three intervals of 1024 roots each. Expect 44 hits for `NC-silken`, 2 for
 `C-cards` and 1 for `NC-silken-cards` starting at `000000000300`. The GPU checks

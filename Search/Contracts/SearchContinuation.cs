@@ -24,6 +24,9 @@ public sealed record SearchContinuationSnapshot(
     // only by NextOrdinal. New snapshots retain every delivery independently of
     // the ordinary scan frontier, including after an explicit origin change.
     public IReadOnlyList<ulong>? UnreceivedOrdinals { get; init; }
+    public string CandidateSourceIdentity { get; init; } = "";
+    internal bool UsesMappedOrdinals => !string.IsNullOrEmpty(CandidateSourceIdentity) &&
+        !CandidateSourceIdentity.EndsWith(":" + FamilyExecution.SearchCandidateSource.Text.Identity, StringComparison.Ordinal);
     public bool ModeledNonHitSampleReceived { get; init; }
     public MapSearchProvenance? MapSearch { get; init; }
 }

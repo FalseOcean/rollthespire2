@@ -266,6 +266,78 @@ def run_cases(directory):
     print("PASS invalid JSON, duplicate entries, bad CRC, unread diagnostic logs, future schema and invalid ZIP")
 
 
+def check_feedback_history(directory):
+    docs = fixture()
+    marker = "a" * 20
+    metadata = {"SchemaVersion": 1, "ReportId": marker, "Kind": "SearchResultMismatch"}
+    docs["manifest.json"]["Report"] = {**metadata, "Entry": "report.json", "Operations": "included",
+                                      "Comparison": "included"}
+    focus = {"BatchId": BATCH, "RequestId": ANALYSIS, "RowId": OTHER, "AnalysisAttemptId": "a" * 32}
+    docs["report.json"] = {**metadata, "Focus": focus, "Description": LOG_MARKER}
+    started = "2026-12-11T21:20:00Z"
+    row = {"Seed": "000000000111", "SearchStartedAtUtc": started, "ValidationDisposition": "Match",
+           "Delivery": {"RowId": OTHER, "Seed": "000000000111", "BatchId": BATCH,
+                        "OriginalDecision": {"Seed": "000000000111", "ValidationDisposition": "Match"},
+                        "SearchSubmission": {"BatchId": BATCH, "StartedAtUtc": started, "HistoryId": BATCH,
+                                             "QueryKey": "key-A", "QueryFingerprint": "fingerprint",
+                                             "Query": opening("RELIC:NEOWS_BONES")}}}
+    row.update({"QueryFingerprint": "fingerprint", "SourceAssociation": {"QueryKey": "key-A", "SearchRecordId": BATCH}})
+    docs[SEARCH] = {"SchemaVersion": 2, "Selection": "ReportedResult", "RecordedBatchId": BATCH,
+                    "ReportedRow": row, "HistoryId": BATCH}
+    docs["result-comparison.json"] = {"SchemaVersion": 1,
+        "Source": {"Row": row, "HistoryId": BATCH, "EntryPoint": "LibraryHistory", "VerifiedBatchId": BATCH,
+                   "Link": "DeliveredRow", "Recheck": {"ValidationDisposition": "NoMatch"}},
+        "Analysis": {"LastAttemptedRequestId": ANALYSIS, "AttemptId": focus["AnalysisAttemptId"]},
+        "Changes": {"Fields": [{"Field": PRIVATE_PATH}, {"Field": "Context.SelectedSlot"}]}}
+    prior = "prediction-inputs/prior-01.json"
+    docs[prior] = inputs("SeedAnalysis", OTHER, "RequestId")
+    docs["manifest.json"]["PredictionInputs"][prior] = {"CorrelationId": OTHER, "Status": "observed"}
+    docs["operations.json"] = {"SchemaVersion": 1, "CurrentLaunch": BATCH, "Gaps": {"IncompleteRecord": 1},
+        "Attempts": [{"LaunchId": OTHER, "AttemptId": ANALYSIS, "Area": "Analysis",
+                      "InputId": OTHER, "InputEntry": prior, "Status": "NoTerminalBeforeRestart",
+                      "Events": [{"Step": "InputsCaptured"}, {"Step": PRIVATE_PATH}]},
+                     {"LaunchId": BATCH, "AttemptId": OTHER, "Area": "Analysis", "Status": "Completed",
+                      "InputId": ANALYSIS, "InputEntry": ANALYSIS_INPUT}]}
+    bundle = directory / "specific.zip"
+    write_bundle(bundle, docs)
+    report = run(bundle, "--json")
+    assert report["reported_result"]["verdict"] == "Match" and report["reported_result"]["recheck"] == "NoMatch"
+    assert report["reported_result"]["premises"] == ["Context.SelectedSlot"]
+    assert report["operations"]["attention"][0]["step"] == "InputsCaptured"
+    assert report["operations"]["linked_inputs"] == 2 and report["operations"]["attention"][0]["previous_launch"]
+    assert "original" in run(bundle, "--lang", "en").lower() and "未见结束" in run(bundle)
+    focus["RowId"] = BATCH
+    write_bundle(bundle, docs)
+    assert run(bundle, "--json", expect=1)["reported_result"]["status"] == "mismatch"
+    focus["RowId"] = OTHER
+    submission = row["Delivery"]["SearchSubmission"]
+    for key in ("QueryFingerprint", "HistoryId", "QueryKey"):
+        original = submission[key]
+        submission[key] = "another"
+        write_bundle(bundle, docs)
+        assert run(bundle, "--json", expect=1)["reported_result"]["status"] == "mismatch"
+        submission[key] = original
+    docs["report.json"]["GameplayLink"] = "NewRunAfterResultCopy"
+    docs["manifest.json"]["Evidence"]["play-evidence.json"] = "included"
+    docs["play-evidence.json"] = {
+        "Selection": "NewRunAfterResultCopy", "ClipboardUseVerified": False, "RowId": OTHER, "BatchId": BATCH,
+        "Runs": [{"RunId": "c" * 32, "Start": {"RowId": OTHER, "BatchId": BATCH, "Actual": {"Seed": row["Seed"]}}}],
+        "Records": [{"Seed": row["Seed"], "RunId": "cccccccc-cccc-cccc-cccc-cccccccccccc"}]}
+    write_bundle(bundle, docs)
+    assert run(bundle, "--json")["gameplay"]["status"] == "recorded"
+    docs["play-evidence.json"]["Records"][0]["RunId"] = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+    write_bundle(bundle, docs)
+    assert run(bundle, "--json", expect=1)["gameplay"]["status"] == "mismatch"
+    docs["play-evidence.json"]["Records"] = []
+    docs[prior]["Request"]["RequestId"] = ANALYSIS
+    write_bundle(bundle, docs)
+    assert run(bundle, "--json", expect=1)["operations"]["status"] == "mismatch"
+    docs["operations.json"]["Attempts"][0]["InputEntry"] = PRIVATE_PATH
+    write_bundle(bundle, docs)
+    assert run(bundle, "--json", expect=1)["operations"]["status"] == "corrupt"
+    print("PASS linked row, recheck, prior launch, private note, swapped row, wrong nested ID, query, play run and unknown entry")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scratch", type=Path, required=True, help="directory for synthetic fixtures")
@@ -276,6 +348,7 @@ def main():
         directory = Path(temporary)
         run_cases(directory)
         check_build_evidence(directory)
+        check_feedback_history(directory)
     return 0
 
 

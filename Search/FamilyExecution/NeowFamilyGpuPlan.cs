@@ -25,7 +25,7 @@ internal sealed record NeowFamilyGpuPlan(uint[] Meta, uint[] PoolMeta, uint[] Ca
     internal bool DirectFirstDrawRequested { get; init; }
     internal bool BonesDrawUnobserved { get; init; }
     internal NeowPartyDirectDraw? PartyDirectDraw { get; init; }
-    internal NeowEventFirstDrawGate? EventFirstDraw { get; init; }
+    internal NeowSharedDraws? SharedDraws { get; init; }
     internal TransformationCountPrefix? TransformCountPrefix { get; init; }
     internal int CapsuleNicheMetaOffset { get; init; } = -1;
     internal NeowEntryIdentityMode EntryIdentityMode { get; init; }
@@ -59,9 +59,9 @@ internal sealed record NeowFamilyGpuPlan(uint[] Meta, uint[] PoolMeta, uint[] Ca
     internal bool DensePrefixRequested { get; init; } = !string.Equals(
         Environment.GetEnvironmentVariable("RT2_N_DENSE_PREFIX_TABLE"), "off", StringComparison.OrdinalIgnoreCase);
     internal bool UsePartyDensePrefix => DensePrefixRequested && IsMultiplayer && !UsesStagedDense &&
-        NumericalVariant == NeowGpuNumericalVariant.NativeFloat64;
+        (NumericalVariant == NeowGpuNumericalVariant.NativeFloat64 || PartyDirectDraw is not null);
     internal bool DenseRareCapsule => DensePrefixRequested && !IsMultiplayer && UsesChildShuffle && !UsesStagedDense &&
-        !HasBonesConstraint && DirectNestedMode == 0 && JointTransformMetaOffset < 0 && EventFirstDraw is null &&
+        !HasBonesConstraint && DirectNestedMode == 0 && JointTransformMetaOffset < 0 && SharedDraws is null &&
         Meta[NeowCapsuleRarityGate.GpuMetadataIndex] != 0;
     internal bool UseDirectFirstDraw => DirectFirstDrawRequested && TryCompileTerminalCurseGate(out _);
     private bool UsesOrdinarySoloMenuStage => !IsMultiplayer && UsesChildShuffle && !UsesStagedDense &&
@@ -88,21 +88,27 @@ internal sealed record NeowFamilyGpuPlan(uint[] Meta, uint[] PoolMeta, uint[] Ca
         if (accepted == 0 || rejected == 0 || (accepted & rejected) != 0 || (accepted | rejected) != domain)
             return false;
         return NeowStaticDrawGateCompiler.TryCompileRanks(count,
-            i => (accepted & (1u << i)) != 0 && Meta[71 + i] != uint.MaxValue, 2, out gate, binary64: true);
+            i => (accepted & (1u << i)) != 0 && Meta[71 + i] != uint.MaxValue, 2, out gate);
     }
     private readonly bool _terminalPairEnabled = !string.Equals(Environment.GetEnvironmentVariable("RT2_N_TERMINAL_PAIR"),
         "off", StringComparison.OrdinalIgnoreCase);
     private readonly bool _pairMaskEnabled = !string.Equals(Environment.GetEnvironmentVariable("RT2_N_PAIR_MASK"),
         "off", StringComparison.OrdinalIgnoreCase);
-    private bool EndsAtPairIdentity => UsesStagedDense && !IsMultiplayer && !HasLocalResults &&
+    private bool EndsAtPairIdentity => !IsMultiplayer && !HasLocalResults &&
         Meta[NeowCapsuleRarityGate.GpuMetadataIndex] == 0 && DirectNestedMode == 0 && JointTransformMetaOffset < 0;
-    internal bool UseTerminalPair => _terminalPairEnabled && EndsAtPairIdentity;
+    internal bool UseTerminalPair => _terminalPairEnabled && UsesStagedDense && EndsAtPairIdentity;
     internal const string TerminalPairRevision = ".PairIdentityTerminal.20261119.v1";
-    internal bool UsePairMask => _pairMaskEnabled && (EndsAtPairIdentity || UsesStagedDense && UsesIndependentBonesOrder(2)) && UsesChildShuffle &&
+    // Tracking membership needs two known positions and one word.
+    // For an ordered replay the shader also tracks the first position
+    // through the last swap. Only a terminal or order-free consumer can
+    // discard orientation. A child shuffle leaves the parent untouched.
+    internal bool UsePairMask => _pairMaskEnabled && !IsMultiplayer && UsesChildShuffle &&
         Meta[67] == 1 && Meta[8] is >= 2 and <= 32 && Meta[25] < Meta[8] && Meta[26] < Meta[8] &&
-        Meta[25] != Meta[26] && Meta[27] != Meta[28] && Meta[12] == 255 && Meta[13] == 255 &&
-        !HasAuthoredUpgrades && CapsuleNicheMetaOffset < 0 && ModernTransformGate is null;
-    internal const string PairMaskRevision = ".UnorderedPairMask32.20261119.v1";
+        Meta[25] != Meta[26] && Meta[27] != Meta[28];
+    internal bool TrackSingle { get; init; }
+    internal bool TransformConditioned { get; init; }
+    internal const string SinglePositionRevision = ".SinglePosition.v1";
+    internal const string PairMaskRevision = ".PairPositions32.v2";
     internal bool UsesLeafyPreGate => Meta[70] != 0;
     internal bool ReuseBonesOrder { get; init; }
     internal bool UsesIndependentBonesOrder(int stage) => ReuseBonesOrder && FixedPairLocalSourceMask >= 0 &&
@@ -161,6 +167,45 @@ internal sealed record NeowFamilyGpuPlan(uint[] Meta, uint[] PoolMeta, uint[] Ca
         102 => "BonesIndependentPairLocal",
         103 => "BonesSharedNonCombatPairLocal",
         _ => throw new InvalidOperationException("NDirectModeInvalid") };
+    internal static NeowBonesTargets? PackIdentities(NeowReplayPlan plan, uint[] meta, out bool trackSingle)
+    {
+        trackSingle = false;
+        var a = plan.Authority;
+        var top = NeowNumericCompilation.BuildCurseFirstDrawGateP9(a,
+            plan.TopAny, plan.TopAll, plan.TopBan, plan.Selected == 255 ? 0 : Beta110FastRelicCatalog.Bit(plan.Selected),
+            plan.RequireBones || plan.Bones, false, false);
+        meta[68] = top.AcceptedCurseOrdinalMask;
+        meta[69] = top.RejectedCurseOrdinalMask;
+        if (NeowBonesTargets.Find(plan) is not { } targets) return null;
+
+        // The bounded first checkpoint assumes an unconditioned, exclusive
+        // Bones offer. Full-capacity dispatch can still track the same targets.
+        int bones = Array.IndexOf(a.EligibleCurseRelicIds, Beta110FastRelicCatalog.NeowsBones);
+        bool stage = !plan.OfferConditioned && bones >= 0 && meta[68] == (1u << bones) &&
+            (meta[68] | meta[69]) == (1u << a.EligibleCurseRelicIds.Length) - 1u;
+        if (targets.IsPair)
+        {
+            meta[67] = 1;
+            meta[25] = (uint)targets.First;
+            meta[26] = (uint)targets.Second;
+            meta[27] = a.BonesEligibleRelicIds[targets.First];
+            meta[28] = a.BonesEligibleRelicIds[targets.Second];
+            if (stage && a.BonesEligibleRelicIds.Length >= 16 && (a.PlayersCount == 1 || !a.UsesChildShuffle))
+                meta[66] = 1;
+        }
+        else if (a.PlayersCount == 1 && a.UsesChildShuffle && plan.AuditedModern113IdentityReplay &&
+            a.EligibleCurseRelicIds.Length >= 5 && (plan.BonesAny == 0 || (plan.BonesAny & targets.Required) != 0) &&
+            plan.BonesBan == 0 && plan.First == 255 && plan.Second == 255 &&
+            (!plan.HasFinalCurseFastProjection || plan.EnabledDomains == Beta110FastDomain.FinalCurse && plan.StructuredConditions.Length == 0))
+        {
+            // The second identity is unknown. Stage 2 replays the actual pair.
+            if (stage) meta[66] = 2;
+            trackSingle = a.BonesEligibleRelicIds.Length >= 16;
+            meta[25] = (uint)targets.First;
+        }
+        return targets;
+    }
+
     internal const int CurseCapacity = 1 << 22;
     internal const int PairCapacity = 1 << 16;
     internal static bool TryCreate(NeowReplayPlan plan, out NeowFamilyGpuPlan? gpu, out string issue) =>

@@ -58,18 +58,19 @@ public sealed record FamilyPhysicalQuote(
         double reach = rootPopulation is int roots
             ? Predictability.SearchPredictabilityMath.ProbabilityAtLeastOne(inputFraction, roots) : 1;
         if (!(reach > 0) || !double.IsFinite(reach)) return null;
-        var price = privateReference || rootPopulation is not int rootWindow ? null :
+        bool reusePublicCall = !privateReference;
+        var price = !reusePublicCall || rootPopulation is not int rootWindow ? null :
             FamilyCanonicalMeasuredCost.TryStage(family, rootWindow, inputFraction, geometry.CompactInput,
                 rootWindow, passedCoverage);
         if (price is not null) return new(price.Milliseconds, price.SetupMilliseconds, price.Evidence)
             { Source = FamilyPerformanceEvidenceSource.Condition, Origin = FamilyUnitCostOrigin.CanonicalCompleteReference };
-        FamilyUnitCost? partyPrice = privateReference ? null : family.Cost.CompleteCallQuote?.Invoke(geometry, passedCoverage);
+        FamilyUnitCost? partyPrice = !reusePublicCall ? null : family.Cost.CompleteCallQuote?.Invoke(geometry, passedCoverage);
         if (partyPrice is not null) return partyPrice with {
             Milliseconds = partyPrice.Milliseconds * reach,
             Source = partyPrice.Evidence.Contains("PriceQuality=Estimate", StringComparison.Ordinal)
                 ? FamilyPerformanceEvidenceSource.Reference : FamilyPerformanceEvidenceSource.Condition
         };
-        var complete = privateReference ? null : FamilyAuxiliaryEvidence.Read<FamilyPhysicalQuote?>(
+        var complete = !reusePublicCall ? null : FamilyAuxiliaryEvidence.Read<FamilyPhysicalQuote?>(
             family.FamilyId, "EtaPublicQuote", () => family.QuotePhysicalWork(geometry, passedCoverage), null, correlationId);
         if (complete is { PublicTransportClass: "CompleteCanonicalAbi1" } &&
             (!FamilyCanonicalMeasuredCost.IsCanonicalQuote(complete) || rootPopulation is null))

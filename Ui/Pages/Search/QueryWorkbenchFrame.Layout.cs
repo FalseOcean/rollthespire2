@@ -84,13 +84,14 @@ internal sealed partial class QueryWorkbenchFrame
         _runConfigurationPanel = null;
         _runModifierScroll = null;
         var names = RuntimeGameContentNameResolver.Create(language);
-        const float presetWidth = (RailContentWidth - 8) / 2;
+        const float presetGap = 4;
+        const float presetWidth = (RailContentWidth - presetGap) / 2;
         var back = _p.CompactButton(_text.Get("preset.title"), AuthoringHeaderHeight); back.Name = "OpenPresets";
         Place(back, ColumnInset, PresetActionsTop, presetWidth, AuthoringHeaderHeight);
         back.Pressed += OpenPresets;
         var savePreset = _p.CompactButton(_text.Get("workbench.save"), AuthoringHeaderHeight); savePreset.Name = "SavePreset";
         UiTooltip.Set(savePreset, _text.Get("workbench.presets.save_help"));
-        Place(savePreset, ColumnInset + presetWidth + 8, PresetActionsTop, presetWidth, AuthoringHeaderHeight);
+        Place(savePreset, ColumnInset + presetWidth + presetGap, PresetActionsTop, presetWidth, AuthoringHeaderHeight);
         savePreset.Pressed += () => OpenPresetSave(Components.SearchPresetSaveIntentKind.CreateCurrentQuery, "");
 
         BuildWorkbenchSections();

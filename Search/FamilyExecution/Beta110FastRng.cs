@@ -37,7 +37,23 @@ internal struct Beta110FastRng
     public UpFrontRngCheckpoint CaptureCheckpoint() => new(_s0, _s1, _s2, _s3);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public int NextInt(int maxExclusive) => (int)(NextDouble() * maxExclusive);
+    public int NextInt(int maxExclusive) => Rank(NextUnit53(), maxExclusive);
+
+    // Same rounding rule as NextIntIntegerRne.glsl. At bound <= 2048 the
+    // 53-bit mantissa product fits in one ulong. Rounding to binary64
+    // moves it by at most 1024 product units (half an ULP below 2^64).
+    // Only the upper edge of a rank can round into its neighbor.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static int Rank(ulong mantissa, int bound)
+    {
+        if ((uint)bound <= 2048)
+        {
+            const ulong unit = 1UL << 53;
+            ulong product = mantissa * (uint)bound;
+            if ((product & (unit - 1)) < unit - 1024) return (int)(product >> 53);
+        }
+        return (int)(mantissa * DoubleUnit * bound);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool NextBool() => NextInt(2) == 0;
@@ -83,6 +99,31 @@ internal struct Beta110FastRng
         child.UnstableShuffle(values);
     }
 
+    // Fisher-Yates finalizes the last slot on its first swap. Advance
+    // the parent exactly as a full shuffle would, even on legacy streams.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal int ShuffleLast(int count, bool childShuffle)
+    {
+        if (childShuffle) return Rank(FirstOutput(NextUInt64()) >> 11, count);
+        int last = NextInt(count);
+        ConsumeUnstableShuffle(count - 1);
+        return last;
+    }
+
+    // Terminal unordered membership for at most 64 original positions.
+    // No continuation depends on the order of the kept entries. A target
+    // at the old tail moves to 'pick', and higher bits become unreachable.
+    internal static bool RetainsAll(Beta110FastRng shuffle, int count, int kept, ulong required)
+    {
+        for (int tail = count - 1; tail >= kept; tail--)
+        {
+            int pick = shuffle.NextInt(tail + 1);
+            if ((required & (1UL << pick)) != 0) return false;
+            required |= ((required >> tail) & 1) << pick;
+        }
+        return true;
+    }
+
     public Beta110FastRng ForkShuffle() => new(NextUInt64());
     public void ConsumeShuffleSeed() => _ = NextUInt64();
 
@@ -92,12 +133,33 @@ internal struct Beta110FastRng
         else ConsumeUnstableShuffle(count);
     }
 
+    // A standalone first draw (including the seed of a child shuffle)
+    // needs only s1. Callers that continue the parent must use NextUInt64.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong FirstOutput(ulong seed)
+    {
+        seed = unchecked(seed + SplitMixIncrement);
+        return Output(SplitMixNext(ref seed));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static ulong SecondOutput(ulong secondInput, ulong b)
+    {
+        // At xoshiro's second output s1 has become b ^ a ^ c. A mapped
+        // first draw already supplied b and its pre-mix input.
+        ulong first = unchecked(secondInput - 2 * SplitMixIncrement);
+        return Output(b ^ SplitMixNext(ref first) ^ SplitMixNext(ref secondInput));
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ulong Output(ulong b) => unchecked(BitOperations.RotateLeft(b * 5UL, 7) * 9UL);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ulong NextUInt64()
     {
         unchecked
         {
-            ulong result = BitOperations.RotateLeft(_s1 * 5UL, 7) * 9UL;
+            ulong result = Output(_s1);
             ulong temporary = _s1 << 17;
             _s2 ^= _s0;
             _s3 ^= _s1;

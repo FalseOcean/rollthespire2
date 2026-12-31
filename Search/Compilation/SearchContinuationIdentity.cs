@@ -99,7 +99,44 @@ internal static class SearchContinuationIdentity
 
     internal static string For(PreparedSearch plan) => For(plan, IdentityFor(plan.Model).Value, CurrentRules);
 
-    private static string For(PreparedSearch plan, ScanIdentity identity, ScanRules rules)
+    // Repricing can change the default enumeration. A failed candidate or
+    // unreceived delivery still needs its own decoder. Use today's profile
+    // cursor for that source, never the old scan extent or target progress.
+    internal static PreparedSearch ForOutstandingWork(PreparedSearch plan, IEnumerable<SearchContinuationSnapshot> history)
+    {
+        var options = plan.RunOptions;
+        if (!options.AllowMappedCandidates || options.SkipExactValidation || options.MappedStartOrdinal.HasValue)
+            return plan;
+        foreach (var saved in history)
+        {
+            if (saved.UnreceivedOrdinals is not { Count: > 0 } &&
+                !saved.PendingCandidates.Any(p => p.Stage != "ManualCandidateCheck")) continue;
+            if (Matches(saved, plan, For(plan))) return plan;
+            foreach (var source in SearchCandidateSource.Options(plan.Model))
+            {
+                if (source == SearchCandidateSource.Direct && options.SeedRange != SearchSeedRange.Extended) continue;
+                var candidate = plan with { CandidateSource = source };
+                if (candidate.SourceIdentity != (saved.CandidateSourceIdentity ?? "") ||
+                    !Matches(saved, candidate, For(candidate))) continue;
+                bool mapped = source != SearchCandidateSource.Text;
+                var restored = SearchPreparationCompiler.Compile(plan.Model.CompiledSearch, options with
+                {
+                    AllowMappedCandidates = mapped,
+                    MappedSourceIdentity = mapped ? source.Identity : null
+                });
+                if (restored.Plan is { } selected && Matches(saved, selected, For(selected))) return selected;
+            }
+        }
+        return plan;
+    }
+
+    // A manual check never enumerates the saved stream. Verify its original
+    // fingerprint without applying today's automatic source selection.
+    internal static string ForRecordedCheck(PreparedSearch plan, SearchContinuationSnapshot scan) =>
+        For(plan with { RunOptions = plan.RunOptions with { MapLossy = scan.MapSearch?.RequestedOptions } },
+            IdentityFor(plan.Model).Value, CurrentRules, scan.CandidateSourceIdentity ?? "");
+
+    private static string For(PreparedSearch plan, ScanIdentity identity, ScanRules rules, string? recordedSource = null)
     {
         string model = identity.Original;
         if (rules == ScanRules.Released && plan.Model.CompiledSearch.NormalizedQuery.TransformationAggregate?.NeedsTrialCaseRevision == true)
@@ -119,6 +156,8 @@ internal static class SearchContinuationIdentity
             model += FixedCompanionRevision;
         if (rules >= ScanRules.OpeningFacts && identity.RevisesOpeningFacts)
             model += OpeningFactsRevision;
+        string source = recordedSource ?? plan.SourceIdentity;
+        if (source.Length > 0) model += ":Source:" + source;
         // Preserve full-search identities and keep lossy frontiers in their own scope.
         return plan.MapLossy.Enabled ? model + ":MapLossy:" + plan.MapLossy.Identity : model;
     }
@@ -274,8 +313,8 @@ internal static class SearchContinuationIdentity
 
     internal static bool Matches(SearchContinuationSnapshot continuation, PreparedSearch plan,
         string fingerprint) => continuation.ContinuationFingerprint.Length > 0
-            ? continuation.ContinuationFingerprint == fingerprint
-            : !IdentityFor(plan.Model).Value.HasScanRevision && LegacyMatches(continuation, plan);
+            ? (continuation.CandidateSourceIdentity ?? "") == plan.SourceIdentity && continuation.ContinuationFingerprint == fingerprint
+            : plan.SourceIdentity.Length == 0 && !IdentityFor(plan.Model).Value.HasScanRevision && LegacyMatches(continuation, plan);
 
     private static bool LegacyMatches(SearchContinuationSnapshot continuation, PreparedSearch plan) =>
         continuation.SemanticFingerprint == plan.Model.CompiledSearch.SemanticFingerprint &&
@@ -288,7 +327,8 @@ internal static class SearchContinuationIdentity
     internal static bool SameSource(SearchContinuationSnapshot first, SearchContinuationSnapshot second) =>
         first.ContinuationFingerprint.Length > 0 && second.ContinuationFingerprint.Length > 0
             ? first.ContinuationFingerprint == second.ContinuationFingerprint
-            : !HasScanRevision(first.ContinuationFingerprint) && !HasScanRevision(second.ContinuationFingerprint) &&
+            : string.IsNullOrEmpty(first.CandidateSourceIdentity) && string.IsNullOrEmpty(second.CandidateSourceIdentity) &&
+                !HasScanRevision(first.ContinuationFingerprint) && !HasScanRevision(second.ContinuationFingerprint) &&
                 first.SemanticFingerprint == second.SemanticFingerprint && first.SnapshotFingerprint == second.SnapshotFingerprint;
 
     private static bool HasScanRevision(string fingerprint) =>

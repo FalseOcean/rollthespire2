@@ -17,6 +17,9 @@ public static class NativeChecks
         "--dread-search" => await DreadSearchChecks.RunAsync(),
         "--paired-map-workbench" => await PairedMapWorkbenchChecks.RunAsync(),
         "--feedback-inputs-ui" => await FeedbackInputUiChecks.RunAsync(),
+        "--feedback-play-ui" => await FeedbackPlayChecks.RunAsync(),
+        "--feedback-result-ui" => await FeedbackResultUiChecks.RunAsync(),
+        "--feedback-reopened-ui" => await FeedbackResultUiChecks.RunAsync(reopened: true),
         _ => throw new ArgumentException($"Unknown native case {check}. See BUILDING.md for active checks.")
     };
 }

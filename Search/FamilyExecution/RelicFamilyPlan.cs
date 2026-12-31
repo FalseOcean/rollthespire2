@@ -67,31 +67,6 @@ internal sealed record RelicFamilyPlan(
         return mask;
     }
 
-    internal int[]? CompileOrderedShopDraws()
-    {
-        if (!Pool.UsesChildShuffle || AlwaysReject || Predicates.Length != 0 ||
-            ShopPredicates is not [{ OrderMode: 0 } row])
-            return null;
-        int offset = Pool.BucketOffsets[LastRequiredBucket], length = Pool.BucketLengths[LastRequiredBucket];
-        int count = Array.FindLastIndex(row.TargetIds, id => id != ushort.MaxValue) + 1;
-        if (count == 0 || row.TargetIds.AsSpan(0, count).Contains(ushort.MaxValue)) return null;
-        foreach (byte flags in Pool.EntryFlags.AsSpan(offset, length))
-            if ((flags & 1) == 0) return null;
-
-        // Conditional on earlier draws matching, every future target has a known
-        // position. Simulate just those required swaps once in the immutable plan.
-        var entries = Pool.DenseRelicIds.AsSpan(offset, length).ToArray();
-        var draws = new int[count];
-        for (int i = 0; i < draws.Length; i++)
-        {
-            int selected = Array.IndexOf(entries, row.TargetIds[i], 0, length);
-            if (selected < 0) return null;
-            draws[i] = selected;
-            entries[selected] = entries[--length];
-        }
-        return draws;
-    }
-
     public int PredicateCount => Predicates.Length + ShopPredicates.Length;
     internal int LocalStateCapacity => Math.Max(64, Math.Max(TrackedCountsByLane.Max(),
         Predicates.Any(p => p.Lane == 3) || ShopPredicates.Length > 0

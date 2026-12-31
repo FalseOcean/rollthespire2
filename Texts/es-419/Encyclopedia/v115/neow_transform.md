@@ -1,0 +1,7 @@
+# Qué cartas puedes transformar con {{relic:NEW_LEAF}} y por qué usamos las iniciales
+
+En el juego, {{relic-icon:NEW_LEAF}} permite transformar también cartas que no sean iniciales. Con {{relic-icon:NEOWS_BONES}} puedes recoger primero las cartas de otra reliquia y luego Hoja nueva para tener más donde elegir. Puedes transformar cartas de tu personaje que no sean iniciales, cartas de otros personajes obtenidas con {{relic-icon:KALEIDOSCOPE}}, cartas incoloras de {{relic-icon:LEAD_PAPERWEIGHT}} e incluso la carta que te da {{relic-icon:NEOWS_TORMENT}}, {{card:NEOWS_FURY}}.
+
+También sirve la carta que viene con {{relic-icon:HEFTY_TABLET}}, {{card:INJURY}}. Lesión es una maldición, así que al transformarla recibes otra. Tal vez sea una forma relativamente sencilla de empezar con una maldición concreta. Recoge primero Tableta pesada, transforma Lesión con Hoja nueva y busca una semilla donde salga la maldición que quieres.
+
+Ahora bien, para incluir todas esas jugadas en la búsqueda habría que indicar también qué carta concreta quieres transformar. Para facilitar el cálculo y ahorrarte datos, el filtro de Hoja nueva de RT2 **sigue suponiendo que transformarás cartas iniciales, incluidas las exclusivas de tu personaje. De momento no permite indicar cualquier otra carta**. Los ejemplos anteriores son jugadas posibles que el filtro actual aún no admite como objetivos. Consulta [[neow-offer]] para el orden de los Dados de Neow y [[neow-bones-curse]] para un ejemplo de búsqueda directa de su maldición.

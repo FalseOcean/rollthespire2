@@ -1,0 +1,17 @@
+{
+  "developer:two-ironclads-stoke": {
+    "title": "Dwaj Pancernicy — Objęcia mroku, Piec i Niewrażliwość",
+    "description": "Niedawne odkrycie! Na tym ziarnie obaj Pancernicy mogą w Zagajniku Imitatorów zmienić karty początkowe w te same Objęcia mroku i Niewrażliwość.",
+    "instructions": "Dwaj Pancernicy, Wyniesienie 10. Obaj wybierają Okład z liści, żeby dostać Piec.\nPod pierwszym znakiem zapytania czeka Zagajnik Imitatorów. Zmieńcie karty początkowe, żeby dostać Objęcia mroku i Niewrażliwość.\nGracze nie muszą odbierać nagród w określonej kolejności względem siebie.\nZapisano dla wersji gry 0.111.0 z pełnymi odblokowaniami."
+  },
+  "developer:camp-on-wheels": {
+    "title": "Obóz na kółkach",
+    "description": "Szukałem ziarna z jak największą liczbą opcji przy ognisku. W bonusie dostałem Łapacz snów. Niektóre opcje się wykluczają, więc więcej już się nie zmieści. Szacowana szansa: 1 na 37,58T.",
+    "instructions": "Pancernik, Wyniesienie 10. U Neow wybierz „Wielka kapsuła”, by zdobyć relikty „Łopata” i „Giria”. W pierwszym sklepie szukaj reliktu „Miniaturowy namiot”. W wydarzeniu „Śmietnisko” wybierz „Zanurkuj”, by zdobyć „Łapacz snów”.\nW akcie 2 wybierz u Tezcatary „Świeczka dyniowa”, a w akcie 3 u Tanxa „Tasak”.\nWpis dla wersji 0.115.0 ze wszystkim odblokowanym."
+  },
+  "developer:eight-big-bangs": {
+    "title": "Osiem Wielkich Wybuchów",
+    "description": "Puszka Pandory od Darva w akcie 2 daje 8 kopii karty „Wielki Wybuch”. Szacowana szansa: około 1 na 59 000T.",
+    "instructions": "Monarcha, Wyniesienie 10. Zachowaj startowe karty „Uderzenie” i „Obrona”. W akcie 2 wybierz u Darva „Puszkę Pandory”, aby otrzymać 8 kopii karty „Wielki Wybuch”.\nWpis dla wersji 0.115.0 ze wszystkim odblokowanym."
+  }
+}

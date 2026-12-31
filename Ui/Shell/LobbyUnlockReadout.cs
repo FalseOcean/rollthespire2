@@ -39,6 +39,11 @@ internal static class LobbyUnlockReadout
         GodotObject.IsInstanceValid(screen) && screen.IsInsideTree() && !screen.IsQueuedForDeletion() &&
         screen is NCharacterSelectScreen or NCustomRunScreen;
 
+    // Custom runs can themselves use Standard, Dread or Blitz. Route by
+    // the native screen, independently of lobby connectivity and unlock reads.
+    internal static bool HasLauncher(Node screen) =>
+        screen is NCustomRunScreen && IsSearchLobbyScreen(screen);
+
     internal static StartRunLobby? SearchEntryLobby(Node screen) =>
         IsSearchLobbyScreen(screen) && ScreenLobby(screen) is { } lobby && CanReadSearchLobby(lobby) ? lobby : null;
 

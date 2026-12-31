@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Presentation.ContentNames;
+using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Theme;
 
 namespace RolltheSpire2.Ui.Shell;
@@ -314,8 +315,8 @@ internal sealed partial class EncyclopediaCanvas
     {
         Stream? Open(string folder, out string usedLanguage)
         {
-            Stream? Read(string lang) => typeof(EncyclopediaCanvas).Assembly.GetManifestResourceStream(
-                $"RolltheSpire2.Texts.{lang}.Encyclopedia.{folder}{definition.ResourceStem}.md");
+            Stream? Read(string lang) => UiLanguages.OpenText(
+                UiLanguages.ResourcePrefix(lang) + $"Encyclopedia.{folder}{definition.ResourceStem}.md");
             usedLanguage = _language;
             var stream = Read(usedLanguage);
             if (stream is not null) return stream;

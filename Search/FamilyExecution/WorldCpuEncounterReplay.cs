@@ -65,7 +65,7 @@ internal sealed class WorldCpuEncounterReplay
                 ulong selected;
                 do
                 {
-                    int rank = (int)(rng.NextDouble() * count);
+                    int rank = rng.NextInt(count);
                     selected = Bmi2.X64.ParallelBitDeposit(1UL << rank, bag);
                     draws++;
                 } while (eligible != 0 && (eligible & selected) == 0);

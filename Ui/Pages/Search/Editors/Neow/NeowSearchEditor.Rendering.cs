@@ -231,8 +231,9 @@ internal sealed partial class NeowSearchEditor
         else
         {
             var hint = _p.Label(_text.Get("query.neow.results.empty"), 17, true);
+            hint.AutowrapMode = TextServer.AutowrapMode.WordSmart;
             hint.Position = new(16, 24); hint.Size = new(resultsWidth - 32, 80);
-            hint.AutowrapMode = TextServer.AutowrapMode.WordSmart; results.AddChild(hint);
+            results.AddChild(hint);
             end = 120;
         }
         end = CurrentSourceConflicts(results, end + 8, resultsWidth);

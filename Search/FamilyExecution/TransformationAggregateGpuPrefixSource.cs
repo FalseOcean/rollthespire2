@@ -24,6 +24,9 @@ uint rt2_t_encode_tail(uint ordinal) {
  return alphabet_byte(ordinal)|(alphabet_byte(d1)<<8u)|(alphabet_byte(d2)<<16u)|(alphabet_byte(d3)<<24u);
 }
 bool rt2_t_root(uint i,uint ordinal,out uint64_t root) {
+#ifdef RT2_MAPPED_SOURCE
+ root=rt2_root(make_u64(batch.v[0],batch.v[1])+uint64_t(ordinal)); return true;
+#endif
  if(batch.v[4]!=0u) {
   root=root_hash_for_ordinal(make_u64(batch.v[0],batch.v[1])+uint64_t(ordinal)); return true;
  }

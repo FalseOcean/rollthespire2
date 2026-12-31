@@ -106,8 +106,22 @@ internal sealed partial class QueryWorkbenchFrame
             CharacterDropdownVisuals.SelectCurrent(picker, choices, choices[(int)index]);
             ChangeCharacter(choices[(int)index]);
         };
-        Text(_multiplayer ? (_text.Get("workbench.shared_asc")) : _text.Get("query.context.ascension"), 18, 8, characterTop + 44, true).Name = "SearchAscensionCaption";
-        var ascension = ContextOptions(ColumnInset + SelectorColumnStride, characterTop + 40, SelectorWidth);
+        var caption = _p.Label(_text.Get(_multiplayer ? "workbench.shared_asc" : "query.context.ascension"), 18, true);
+        caption.Name = "SearchAscensionCaption";
+        // Leave room for A10 and its arrow. Longer translations can use two lines in the same row.
+        float captionWidth = MainPanelTheme.Regular.GetStringSize(caption.Text, fontSize: 18).X;
+        float stride = Math.Clamp(captionWidth + 6, SelectorColumnStride, RailContentWidth - 76);
+        if (captionWidth > stride - 6)
+        {
+            caption.AddThemeFontSizeOverride("font_size", 14);
+            caption.AddThemeConstantOverride("line_spacing", -3);
+            caption.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            caption.VerticalAlignment = VerticalAlignment.Center;
+            caption.Size = new(stride - 6, 38);
+            Place(caption, ColumnInset, characterTop + 38);
+        }
+        else Place(caption, ColumnInset, characterTop + 44);
+        var ascension = ContextOptions(ColumnInset + stride, characterTop + 40, RailContentWidth - stride);
         ascension.Name = "SearchAscension";
         for (int n = SeedPredictionInputLimits.MinimumAscension; n <= SeedPredictionInputLimits.MaximumAscension; n++)
             ascension.AddItem($"A{n}", n);

@@ -24,7 +24,7 @@ internal sealed partial class MerchantShopColorlessGpuExecutor
             // Dense shaders address from zero. Only their private dispatch range
             // changes; compact ordinals retain the original batch mapping.
             FamilyCandidateSet window = input.IsDense
-                ? FamilyCandidateSet.Dense(new SearchBatch(checked(input.Batch.BatchBase + (ulong)offset), count))
+                ? FamilyCandidateSet.Dense(new SearchBatch(checked(input.Batch.BatchBase + (ulong)offset), count, input.Batch.CandidateSource))
                 : FamilyCandidateSet.FromSortedAbi1(input.Batch, input.ExportAbi1().Slice(offset, count).ToArray());
             double preparationMs = preparation.Elapsed.TotalMilliseconds;
             long preparationBytes = GC.GetAllocatedBytesForCurrentThread() - allocated;

@@ -6,8 +6,8 @@ namespace RolltheSpire2.Search.Runtime;
 
 internal static class ExactRejectionDiagnostics
 {
-    // Called for only six automatic samples per session, or an explicit manual check.
-    internal static void Log(SearchModel plan, string seed, ProductionExactSearchResult result)
+    // First observations and bounded new-reason samples, or an explicit manual check.
+    internal static void Log(SearchModel plan, string seed, ProductionExactSearchResult result, Action<string>? retain = null)
     {
         try
         {
@@ -65,6 +65,7 @@ internal static class ExactRejectionDiagnostics
                     result.Evaluation.RouteRejections, childEvaluationScopes, plan.SnapshotFingerprint,
                     observationOmitted = "SampleExceeds64KCharacters", originalCharacters = json.Length });
             RuntimeLog.TryBackgroundInfo("searchExactRejectionSample=true;sampleJson=" + json);
+            retain?.Invoke(json);
         }
         catch (Exception ex)
         {

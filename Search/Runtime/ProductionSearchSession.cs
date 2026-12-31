@@ -128,7 +128,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         _beforeExactEvaluate = beforeExactEvaluate;
         _beforeCandidatePublish = beforeCandidatePublish;
         _executionPlan = executionPlan ?? throw new ArgumentNullException(nameof(executionPlan));
-        var cpuTailBodies = _model.Authority.PlayersCount == 1
+        var cpuTailBodies = executionPlan.AllowSmallCandidateExact && !plan.RunOptions.SkipExactValidation && _model.Authority.PlayersCount == 1
             ? executionPlan.ExecutionOrderUnits.Where(SmallCandidateExactPolicy.CanMatchRoot).ToArray() : [];
         void CaptureSkippedTail(IReadOnlyList<string> skipped)
         {
@@ -136,15 +136,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
                 if (SmallCandidateExactPolicy.SkippedEntireBody(body.Coverage, skipped) && !_skippedCpuTail.Contains(body))
                     _skippedCpuTail.Add(body);
         }
-        // Small CPU windows routinely have <= 8 survivors before a selective
-        // transformation. Finish that numeric stage instead of replaying the
-        // whole run for each survivor. Leave GPU, party and mirrored tails alone.
-        bool finishCpuTransform = _model.Authority.PlayersCount == 1 && plan.WorkerCount <= 4 &&
-            executionPlan.OrderedFamilies.All(body => !body.UsesGpu) &&
-            executionPlan.ExecutionOrderUnits.Count > 1 &&
-            executionPlan.ExecutionOrderUnits[^1] is { FamilyId: TransformationAggregateFamily.Id } last &&
-            !SmallCandidateExactPolicy.CanMatchRoot(last);
-        _smallCandidateExactPolicy = !finishCpuTransform && executionPlan.AllowSmallCandidateExact && !plan.RunOptions.SkipExactValidation
+        _smallCandidateExactPolicy = executionPlan.AllowSmallCandidateExact && !plan.RunOptions.SkipExactValidation
             ? new SmallCandidateExactPolicy(cpuTailBodies.Length > 0 ? CaptureSkippedTail : null, cpuTailBodies) : null;
         _initialGpuCreationFallbackAllowed = allowInitialGpuCreationFallback && !failOnPhysicalRecovery &&
             !plan.RunOptions.SkipExactValidation && executionPlan.RankingAuthority != FamilyPlannerRankingAuthority.UnpricedPhysicalTrial &&
@@ -189,6 +181,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         var selectedExecutions = new List<IFilterExecution>();
         try
         {
+            _executionContext.BindCandidateSource(plan.CandidateSource);
             _executionContext.SmallCandidateExact = _smallCandidateExactPolicy;
             _executionContext.BoundPublicGpuTail = executionPlan.Stages.Count > 1 && executionWindowSize > PrivateOrdinalBuffer.Capacity;
             if(executionPlan.OrderedFamilies.Any(body=>body.RequiresBonesCapsuleDiagnostics))
@@ -247,6 +240,9 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
     public IReadOnlyList<string> FamilyIds => ExecutionPlan.OrderedFamilies.Select(family => family.FamilyId).ToArray();
     // Same-run timing observations never reprice the selected session evidence.
     internal FamilySearchEtaProjectionV1 EtaProjection => Volatile.Read(ref _gpuCreationCpuRecovery)?.Eta ?? _etaProjection;
+    // One in 10B in ordinary play, independent of hardware and candidate generation.
+    internal bool AllowsRareBlockedSeed() => _plan.RunOptions.SeedRange == SearchSeedRange.Natural &&
+        !_plan.RunOptions.SkipExactValidation && _etaProjection.NaturalQueryProbability is > 0 and <= 1e-10;
     private const int PlayingWindowLimit = 65_536;
     private const int PlayingBatchDelayMilliseconds = 20;
     private volatile bool _usedPlayingBudget;
@@ -371,7 +367,8 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         bool workloadLogged = false;
         try
         {
-            if (!VisibleSeedCandidateCodec.TryParseOrdinal(_profile, _plan.CanonicalStartSeed, out ulong startOrdinal, out _, out string issue))
+            ulong startOrdinal = _plan.MappedStartOrdinal;
+            if (!_plan.IsMapped && !VisibleSeedCandidateCodec.TryParseOrdinal(_profile, _plan.CanonicalStartSeed, out startOrdinal, out _, out string issue))
                 throw new InvalidOperationException("StartSeedOrdinalRejected:" + issue);
 
             SetSafeCursor(startOrdinal);
@@ -562,7 +559,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
                 if (!measureWindow) groupStarted = 0;
                 // A pair submitted before a mode change owns its original ordinal range.
                 int count = preparedNext?.Batch.BatchCandidateCount ?? (int)Math.Min(remaining, window);
-                var batch = new SearchBatch(batchBase, count);
+                var batch = new SearchBatch(batchBase, count, _plan.CandidateSource);
                 var observation = batch;
                 long familyPipelineStarted = Stopwatch.GetTimestamp();
                 long pairAdmissionWait = 0;
@@ -589,7 +586,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
                         if (groupedLookahead <= LiveBatchStateLimit)
                         {
                             int secondCount = (int)Math.Min(remaining - count, ExecutionWindowSize);
-                            var secondBatch = new SearchBatch(checked(batchBase + (ulong)count), secondCount);
+                            var secondBatch = new SearchBatch(checked(batchBase + (ulong)count), secondCount, _plan.CandidateSource);
                             var group = await grouping.PrepareDensePairAsync(_executionContext, observation,
                                 secondBatch, cancellationToken).ConfigureAwait(false);
                             if (group.First.Batch != batch || group.Second.Batch != secondBatch)
@@ -769,7 +766,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
             {
                 // The complete original Exact request remains available for this seed.
                 if (_reportedSmallTailFailures.TryAdd(body.FamilyId, 0))
-                    RuntimeLog.TryBackgroundWarning($"smallCandidateCpuTailFallback=true;family={body.FamilyId};seed={VisibleSeedCandidateCodec.FormatOrdinal(_profile, ordinal)};plan={ExecutionPlan.PlanId};exception={error}");
+                    RuntimeLog.TryBackgroundWarning($"smallCandidateCpuTailFallback=true;family={body.FamilyId};ordinal={ordinal};source={_plan.CandidateSource.Identity};plan={ExecutionPlan.PlanId};exception={error}");
                 break;
             }
         }
@@ -784,7 +781,7 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         foreach (ulong logical in input.ExportAbi1().Span)
         {
             ulong ordinal = input.Batch.GlobalCandidate(logical);
-            if (PassesCpuTail(tail, ordinal, new CpuDenseSeedRoots(ordinal).Hash(), token))
+            if (PassesCpuTail(tail, ordinal, _plan.IsMapped ? _plan.CandidateSource.RootAt(ordinal) : new CpuSeedRoots(ordinal).Hash(), token))
                 (keep ??= []).Add(logical);
         }
         if (keep?.Count == input.Count) return input;
@@ -891,10 +888,15 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         await _executionContext.EnterCpuAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            seed = VisibleSeedCandidateCodec.FormatOrdinal(_profile, globalCandidate);
+            seed = _plan.IsMapped ? string.Empty : VisibleSeedCandidateCodec.FormatOrdinal(_profile, globalCandidate);
             // Every character of a generated Beta111 ordinal is already
             // canonical. No external hash or seed is accepted at this boundary.
-            if (ReferenceEquals(_profile, Beta111Profile.Instance))
+            if (_plan.IsMapped)
+            {
+                input = TrustedRootHashInput.RootOnly(_plan.CandidateSource.RootAt(globalCandidate));
+                seed = input.SeedIdentity;
+            }
+            else if (ReferenceEquals(_profile, Beta111Profile.Instance))
                 input = TrustedRootHashInput.FromCanonicalSeed(_profile, seed);
             else if (!TrustedRootHashInput.TryBindCanonicalSeed(_profile, _profile.ComputeRootSeed(seed), seed, out input, out var issue))
                 throw new InvalidOperationException("CandidateSeedBindingRejected:" + issue);
@@ -929,6 +931,28 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
                 ? ProductionExactSearchEvaluator.EvaluateCandidate(_model, input, cancellationToken)
                 : _exactEvaluator(_model, input);
             if (exact.Facts is { } facts) ProductionExactSearchEvaluator.ThrowIfPredictionFailed(facts);
+            // A root is a filter input, never a player result. Even Unknown and
+            // sampled non-hits must name a real seed before they can leave here.
+            if (_plan.IsMapped && (exact.Evaluation.Disposition != SearchDisposition.NoMatch ||
+                exact.Evaluation.ReplayEstimate is not null && !_recovery.ModeledNonHitSampleReceived))
+            {
+                string? spelling = GameSeedText.Find(input.RootHash, _plan.RunOptions.SeedRange, cancellationToken,
+                    _plan.ShowBlockedSeeds, includeBlockedFallback: exact.IsMatch);
+                if (spelling is null)
+                {
+                    if (!retrying) Interlocked.Increment(ref _scanned);
+                    _recovery.ResolveCandidate(globalCandidate);
+                    return true;
+                }
+                seed = spelling;
+                if (!TrustedRootHashInput.TryBindCanonicalSeed(_profile, input.RootHash, seed, out var bound, out var issue))
+                    throw new InvalidOperationException("MappedSeedBindingRejected:" + issue);
+                input = bound;
+                exact = _exactEvaluator is null
+                    ? ProductionExactSearchEvaluator.EvaluateCandidate(_model, input, cancellationToken)
+                    : _exactEvaluator(_model, input);
+                if (exact.Facts is { } boundFacts) ProductionExactSearchEvaluator.ThrowIfPredictionFailed(boundFacts);
+            }
             evaluation = exact.Evaluation;
             exactCompleted = true;
         }
@@ -954,15 +978,26 @@ public sealed partial class ProductionSearchSession : IProductionSearchSession
         }
 
         if (!retrying) Interlocked.Increment(ref _scanned);
+        if (exact.IsMatch && !_plan.ShowBlockedSeeds && input.HasCanonicalSeed && GameSeedText.IsBlocked(seed))
+        {
+            // An outstanding receipt belongs to a previously eligible delivery.
+            // Re-evaluate Exact, but do not lose it while a new speed estimate warms up.
+            if (_plan.RunOptions.SeedRange == SearchSeedRange.Natural &&
+                (AllowsRareBlockedSeed() || retrying && _recovery.IsUnreceived(globalCandidate)))
+                return await PublishCandidateAsync(input, batch, globalCandidate, cancellationToken, exact,
+                    extraBlocked: true).ConfigureAwait(false);
+            _recovery.ResolveCandidate(globalCandidate);
+            return true;
+        }
         Volatile.Write(ref _lastDisposition, (int)evaluation.Disposition);
-        RecordOutcome(seed, evaluation.Disposition, evaluation.FailureCode);
+        bool firstForReason = RecordOutcome(seed, evaluation.Disposition, evaluation.FailureCode);
         if (!exact.IsMatch)
         {
-            RecordRejectedCandidate(seed, exact);
+            RecordRejectedCandidate(seed, exact, firstForReason);
             if (evaluation.ReplayEstimate is { } estimate)
             {
                 Interlocked.CompareExchange(ref _replayAssumptions, estimate.Assumptions, null);
-                if (estimate.Disposition == SearchDisposition.NoMatch)
+                if (input.HasCanonicalSeed && estimate.Disposition == SearchDisposition.NoMatch)
                 {
                     Interlocked.Increment(ref _modeledNonHits);
                     return await PublishCandidateAsync(input, batch, globalCandidate,

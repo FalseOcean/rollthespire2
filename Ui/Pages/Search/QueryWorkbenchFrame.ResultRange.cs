@@ -1,5 +1,6 @@
 using Godot;
 using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Search.Runtime;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Ui.Components;
 using RolltheSpire2.Ui.Persistence;
@@ -180,10 +181,24 @@ internal sealed partial class QueryWorkbenchFrame
         seedLabel.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         seedLabel.VerticalAlignment = VerticalAlignment.Center;
         row.AddChild(seedLabel);
+        if (GameSeedText.IsBlocked(seed))
+        {
+            var warning = _p.Label(_text.Get("workflow.seed.blocked"), 15, true);
+            warning.Name = "BlockedSeedNotice";
+            warning.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+            warning.CustomMinimumSize = new(180, 0);
+            warning.VerticalAlignment = VerticalAlignment.Center;
+            row.AddChild(warning);
+        }
         var copy = _p.Button(_text.Get("integration.copy"));
         copy.CustomMinimumSize = new Vector2(72, 32);
         copy.AddThemeFontSizeOverride("font_size", 14);
-        copy.Pressed += () => { DisplayServer.ClipboardSet(seed); Receipt("integration.copied"); };
+        copy.Pressed += () =>
+        {
+            DisplayServer.ClipboardSet(seed);
+            SearchResultFeedback.SeedCopied(seed, "SearchResults", _persistence.Feedback, saved, group.History?.Id ?? action.HistoryId);
+            Receipt("integration.copied");
+        };
         row.AddChild(copy);
         var analyze = _p.Button(_text.Get("integration.analyze"));
         analyze.CustomMinimumSize = new Vector2(72, 32);
@@ -191,7 +206,22 @@ internal sealed partial class QueryWorkbenchFrame
         _p.ApplyCandidateSurface(analyze);
         analyze.Disabled = action.Live is null && action.Context is null;
         if (analyze.Disabled) seedLabel.Text += " · " + _text.Get("hint.results.missing");
-        analyze.Pressed += () => OpenResultRequested?.Invoke(SearchResultBrowse.FromRows(action, saved, group.Rows));
+        analyze.Pressed += () =>
+        {
+            if (OpenResultRequested is null) return;
+            var recorded = group.Environment?.Snapshot();
+            var checkedIn = _checkedEnvironment?.Snapshot();
+            OpenResultRequested(SearchResultBrowse.FromRows(action, saved, group.Rows, (original, index, count) =>
+            {
+                var check = _visibleChecks.FirstOrDefault(item => ReferenceEquals(item.Row, original));
+                var verdict = check is null ? null : _currentVerdicts?.GetValueOrDefault(original.Seed);
+                bool clicked = ReferenceEquals(original, saved);
+                return new("SearchResults", !clicked ? "AdjacentUsingCurrentConfiguration" :
+                        action.Result.Context is null ? "LiveCandidate" : "RecordedResult",
+                    index, count, group.History?.Id ?? action.HistoryId, group.History?.Draft ?? action.Draft, recorded,
+                    original, verdict, verdict is null ? null : checkedIn, clicked ? status : null, check?.Label.Visible);
+            }));
+        };
         row.AddChild(analyze);
         if (saved.IsUnverified && saved.EffectiveValidationDisposition != SearchDisposition.NoMatch)
         {
@@ -265,7 +295,7 @@ internal sealed partial class QueryWorkbenchFrame
                 // transient status line for each confirmed row while its automatic check runs.
                 current.Visible = !confirmed;
                 checks.Add(new(seed, _persistence.NormalizeQueryKey(history.QueryKey), history.Draft, current,
-                    SearchResultValidationDisplay.RewardText(saved, _text), confirmed));
+                    SearchResultValidationDisplay.RewardText(saved, _text), confirmed, saved));
             }
         }
         // A restricted scan changes coverage and stays visible. Full-scan ordinals are diagnostic.

@@ -370,6 +370,9 @@ uint64_t xxhash64_seed12_prefix(uint64_t first8) {
 #endif
 
 uint64_t root_hash_for_ordinal(uint64_t ordinal) {
+#ifdef RT2_MAPPED_SOURCE
+    return rt2_root(ordinal);
+#endif
     uint64_t first8;
     uint tail4;
     encode_seed12_packed(ordinal, first8, tail4);

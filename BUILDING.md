@@ -45,6 +45,11 @@ payloads. Clean source exports need no pre-generated files or extra compression
 tool. Canonical runtime loading decompresses before parsing and hashing; the
 `RT2_CANONICAL_COST_REFERENCE_PATH` override still accepts the original JSON.
 
+The same SDK task compresses each JSON and Markdown file under `Texts/`
+separately. Keep the original UTF-8 files in source exports. The assembly
+contains only the corresponding `.gz` resources. Use `UiLanguages.OpenText`
+with the logical name before the compression suffix to read a single resource.
+
 For a machine-specific path, use an absolute `Sts2ReferenceDir` in the command above,
 `STS2_REFERENCE_DIR`, or root `local.props`; `Sts2Path` in `local.props` may instead
 name the game root. Both runtime DLLs must be present. These settings are local to
@@ -84,7 +89,7 @@ dotnet tests/functional/Rt2FunctionalChecks/bin/Release/net9.0/Rt2FunctionalChec
 The first command runs seed and RNG reference vectors. The second project uses
 the game assemblies and the embedded ordinary data. Its [managed entry](tests/functional/Rt2FunctionalChecks/Program.cs)
 accepts one of `--combination-regressions`, `--search-failure-continuation`,
-`--map-estimates`, `--preferences`, `--crystal-seed-goals`, `--feedback-export`
+`--map-estimates`, `--preferences`, `--crystal-seed-goals`, `--feedback-export`, `--feedback-history`
 or `--developer-notes-document`. The separate [paired-map exporter](Search/Selectivity/MapEvidence/README.md)
 writes data only when explicitly invoked with a destination. The path-only
 fixture in `tests/build/verify_sts2_runtime_autodiscovery.ps1` uses temporary
@@ -111,6 +116,12 @@ Use `-SkipBuild` only with a prepared host for the same source. Check the
 actual assembly identity, process exit and result marker. The host exercises
 the game assemblies and selected interactions. Verify visual layout, pointer
 behavior and multiplayer sessions separately when those change.
+
+For local feedback bundles, `-Check feedback-result-ui`
+also runs `feedback-reopened-ui` in a second process against the same isolated
+test profile. Keep both result markers. Run `feedback-inputs-ui` and
+`feedback-play-ui` separately. The managed `--feedback-history` check interrupts
+only its own test child after its startup record has been closed.
 
 For CPU and GPU searches use [Production search replay](tools/ProductionSearchHost/README.md).
 Even a CPU-only replay uses the .NET editor. A short `-CheckExact` replay

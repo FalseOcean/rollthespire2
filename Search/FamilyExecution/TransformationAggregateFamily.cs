@@ -11,6 +11,28 @@ internal sealed record TransformationAggregatePreparation(TransformationAggregat
 internal static class TransformationAggregateFamily
 {
     internal const string Id = "T.TransformationAggregate";
+
+    internal static void OfferDraws(SearchModel model, SearchCandidateSource.Draws draws)
+    {
+        if (model.Authority.EffectAuthority is not { TransformPoolsExact: true }) return;
+        // Preserve the old row-by-row enumerations, including inputs outside
+        // the bounded joint analysis. New proofs may narrow the same stream.
+        if (model.Evaluation.TransformationAggregate!.IsAncientOnly)
+        {
+            if (TransformationAncientNumericalPlan.TryCreate(model) is not { } ancient) return;
+            if (ancient.RequiredFirst() is { } first)
+                draws.Require(first.Offset, first.Count, first.Accept, original: true);
+            if (ancient.Counts() is { } counts)
+                TransformationGate.OfferFirstDraws(counts, draws);
+        }
+        else if (ScopedTransformationGeneralPlan.TryCreate(model, out _, allowPartial: true) is { } scoped)
+        {
+            foreach (var draw in scoped.RequiredFirst())
+                draws.Require(draw.Offset, draw.Count, draw.Accept, original: true);
+            if (scoped.Counts() is { } counts)
+                TransformationGate.OfferFirstDraws(counts, draws);
+        }
+    }
     internal const string CpuRevision = "T.Cpu.InitialBasicsAggregate.20261016.v4" + NeowIdentityOfferFacts.Revision;
     internal static bool TryCreate(SearchModel model, FilterExecutionPreferences preferences,
         out FilterBodyDescription? body, bool preferGpu = true,
@@ -80,28 +102,38 @@ internal static class TransformationAggregateFamily
         var openingUnion = TransformationAncientNumericalPlan.TryCreateOpeningUnion(model);
         TransformationAggregateGpuPlan? gpu = null;
         FilterPreparationIssue[] issues = [];
-        ScopedTransformationCountPlan? scopedCount = null;
-        ScopedTransformationCountPlan.DrawInterval? gpuInterval = null;
-        ScopedTransformationGeneralPlan? joint = null;
+        // Capture the scoped draws once. The GPU and the CPU fallback may
+        // choose different prefixes over the very same observations.
+        var scopedCount = FamilyAuxiliaryEvidence.Read<ScopedTransformationCountPlan?>(Id, "ScopedCount",
+            () => ScopedTransformationCountPlan.TryCreate(model), null, model.SnapshotFingerprint);
+        var interval = FamilyAuxiliaryEvidence.Read<ScopedTransformationCountPlan.DrawInterval?>(Id, "SinglePoolInterval",
+            () => scopedCount?.CompileDrawInterval(), null, model.SnapshotFingerprint);
+        if (numerical is not null && interval is null &&
+            (model.Evaluation.NeowRoute is null || scopedCount is not { RequiresRareRemainder: false }))
+            scopedCount = null;
         string gpuCoverageReason = "";
-        if (preferGpu && model.Evaluation.TransformationAggregate?.AnyBonesCompanion != true)
+        bool fixedOpening = model.Evaluation.TransformationAggregate?.AnyBonesCompanion != true;
+        var joint = fixedOpening && numerical is null && openingUnion is null && scopedCount is null
+            ? FamilyAuxiliaryEvidence.Read<ScopedTransformationGeneralPlan?>(Id, "ScopedJoint",
+                () => ScopedTransformationGeneralPlan.TryCreate(model, out gpuCoverageReason,
+                    allowPartial: !preferences.SkipExactValidation), null, model.SnapshotFingerprint)
+            : null;
+        var gate = FamilyAuxiliaryEvidence.Read(Id, "CountGate", () =>
+        {
+            if (scopedCount is not null)
+                return TransformationGate.Select(interval is null ? scopedCount.Counts() : null,
+                    scopedCount.CompileRequiredDrawPrefix(), preferences.Source);
+            if (numerical is not null)
+                return TransformationGate.Select(numerical.Counts(), numerical.CompileRequiredDrawPrefix(), preferences.Source);
+            return TransformationGate.Select(joint?.Counts(), joint?.CompileRequiredDrawPrefix(), preferences.Source);
+        }, new TransformationGate(null, null, null), model.SnapshotFingerprint);
+        if (preferGpu && fixedOpening)
         {
             try
             {
-                scopedCount = ScopedTransformationCountPlan.TryCreate(model);
-                gpuInterval = scopedCount?.CompileDrawInterval();
-                // A single counted interval also applies to Ancient-only searches.
-                // Keep the prior prepared body for other Ancient predicates.
-                if (numerical is not null && gpuInterval is null &&
-                    (model.Evaluation.NeowRoute is null || scopedCount is not { RequiresRareRemainder: false }))
-                {
-                    scopedCount = null;
-                    gpu = new(numerical, numericalVariant);
-                }
-                else if (scopedCount is not null) gpu = new(scopedCount, numericalVariant, gpuInterval);
-                else if ((joint = ScopedTransformationGeneralPlan.TryCreate(model, out gpuCoverageReason,
-                    allowPartial: !preferences.SkipExactValidation)) is not null)
-                    gpu = new(joint, numericalVariant);
+                if (scopedCount is not null) gpu = new(scopedCount, numericalVariant, interval, gate);
+                else if (numerical is not null) gpu = new(numerical, numericalVariant, gate);
+                else if (joint is not null) gpu = new(joint, numericalVariant, gate);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception error)
@@ -114,77 +146,115 @@ internal static class TransformationAggregateFamily
             "T.Cpu.AncientInitialBasics.20261117.v1";
         var profile = RuntimeProfileRegistry.Select(model.Detection);
         int workers = Math.Clamp(preferences.WorkerCount, 1, 32);
-        bool packed = profile.ProfileId == RuntimeProfileId.Beta111;
         int window = numerical is null && openingUnion is null ? 1024 : 65536;
         var eventCheck = numerical is null ? Runtime.TransformationAggregateValidator.PrepareIndependentEventCheck(model) : null;
         if (eventCheck is not null) revision += ".EventScopeFirst.20261121.v1";
         if (openingUnion is not null) revision += model.Evaluation.TransformationAggregate?.IsAutomaticPandora == true
             ? ".RewardOpeningPandoraCounts.v1" : ".RewardOpeningOffsets.v1";
         Func<ulong, bool> matches = openingUnion ?? (numerical is null ? root => MatchesScoped(model, root, eventCheck) : numerical.Matches);
-        Func<ulong, bool> cpuMatches = matches;
-        Func<ulong, bool>? smallTail = openingUnion ?? (numerical is null ? null : numerical.Matches);
-        var cpuCount = scopedCount ?? FamilyAuxiliaryEvidence.Read<ScopedTransformationCountPlan?>(Id, "CpuScopedCount",
-            () => ScopedTransformationCountPlan.TryCreate(model), null, model.SnapshotFingerprint);
-        if (FamilyAuxiliaryEvidence.Read<ScopedTransformationCountPlan.DrawInterval?>(Id, "CpuSinglePoolInterval",
-                () => gpuInterval ?? cpuCount?.CompileDrawInterval(),
-                null, model.SnapshotFingerprint) is { } interval)
+        // One numerical rejection per root, usable by the ordinary CPU path
+        // and after any compact handoff. The latter has full Exact on success.
+        Func<ulong, bool>? check = numerical is null ? null : numerical.Matches;
+        var scopedWork = scopedCount is null ? null : FamilyAuxiliaryEvidence.Read<ScopedTransformationCountPlan.WorkEstimate?>(
+            Id, "ScopedStreamCountEstimate", scopedCount.EstimateWork, null, model.SnapshotFingerprint);
+        var jointCounts = joint is null ? null : gate.Counts;
+        var jointEstimate = joint is null || joint.PartialCoverage is not null ? null : FamilyAuxiliaryEvidence.Read(nameof(TransformationAggregateFamily),
+            "ScopedJointProbability", () => Selectivity.ScopedTransformationDistribution.For(model, model.Evaluation.TransformationAggregate!),
+            new Selectivity.ScopedTransformationDistribution.Estimate(null, "T.ScopedJointEstimateUnavailable"), model.SnapshotFingerprint);
+        double? supplyRate = numerical is not null || openingUnion is not null ? null :
+            scopedWork?.Survival ?? (jointCounts is { Hidden: false } ? jointEstimate?.Probability : null);
+        double? replay = supplyRate is >= 0 and <= 1
+            ? Math.Min(1, supplyRate.Value /
+                (preferences.Source.Family == Id ? preferences.Source.Density : 1)) : null;
+        if (interval is { } exactInterval)
         {
             revision += ".SinglePoolInterval.v1";
-            smallTail = interval.Matches;
-            // An Ancient-only numerical plan covers the same draws. Other scoped
-            // CPU requests retain the existing offer and event checks on survivors.
-            cpuMatches = numerical is null ? root => interval.Matches(root) && matches(root) : interval.Matches;
+            check = exactInterval.Matches;
         }
         else if (numerical?.CompileDistinctCardMatcher() is { } distinctCards)
         {
             revision += ".DistinctCards.v1";
-            cpuMatches = smallTail = distinctCards;
+            check = distinctCards;
         }
         else if (numerical?.CompileRepeatedCardMatcher() is { } repeatedCards)
         {
             revision += ".RepeatedCards.v1";
-            cpuMatches = smallTail = repeatedCards;
+            check = repeatedCards;
         }
-        else if (numerical is null && (cpuCount ?? FamilyAuxiliaryEvidence.Read<ScopedTransformationCountPlan?>(Id, "CpuNecessaryCountRow",
+        else if (jointCounts is not null)
+        {
+            revision += ".JointCounts.v1";
+            check = root => TransformationGate.MayMatch(jointCounts, root);
+        }
+        else if (numerical is null && (scopedCount ?? FamilyAuxiliaryEvidence.Read<ScopedTransformationCountPlan?>(Id, "CpuNecessaryCountRow",
                      () => ScopedTransformationCountPlan.TryCreateNecessaryRow(model), null, model.SnapshotFingerprint)) is { } supplyPlan)
         {
-            var supply = supplyPlan.CompileSupplyCheck();
-            revision += ".ScopedSupply.v1";
-            cpuMatches = root => supply(root) && matches(root);
+            check = supplyPlan.CompileSupplyCheck();
+            revision += ".ScopedSupply.v2";
+        }
+        if (replay is <= (1024d / 65536)) window = 65536;
+        // Scoped validation also checks the event and opening witnesses. A
+        // fixed Ancient numerical plan is already the full local obligation.
+        Func<ulong, bool> cpuMatches = check is null ? matches :
+            numerical is not null ? check : root => check(root) && matches(root);
+        if (gate.Cpu is { } cpuPrefix)
+        {
+            revision += ".CountPrefix.v1";
+            cpuMatches = cpuPrefix.Before(cpuMatches);
+        }
+        if (gate.RejectBlockedFirst(preferences.Source) is { } rankAllowed)
+        {
+            var original = cpuMatches;
+            cpuMatches = root => rankAllowed(root) && original(root);
+            revision += ".AllowedRank.v1";
         }
         var estimate = numerical is null ? null : FamilyAuxiliaryEvidence.Read<TransformationAncientNumericalPlan.WorkEstimate?>(
             Id, "AncientFixedPoolEstimate", () => numerical.EstimateWork(), null, model.SnapshotFingerprint);
-        var costs = estimate.HasValue ? FamilyAuxiliaryEvidence.Read<CpuCostSnapshot?>(
+        bool priceCounts = replay.HasValue;
+        var costs = estimate.HasValue || priceCounts ? FamilyAuxiliaryEvidence.Read<CpuCostSnapshot?>(
             Id, "CpuCostSnapshot", CpuCostCalibration.Capture, null) : null;
         FamilyPhysicalQuote? CpuRaw(FamilyPhysicalQuoteRequest geometry)
         {
+            if (replay is double p)
+            {
+                // The survivor still receives the original per-root projection.
+                double streams = scopedWork?.Streams ?? joint!.StreamCount;
+                double draws = scopedWork?.Draws ?? joint!.Draws;
+                double ns = 4 * streams + 8 * draws;
+                if (!geometry.CompactInput && gate.Cpu is { } prefix) ns = prefix.DenseNanoseconds(ns);
+                return FamilyCoarsePricing.Cpu(Id, "T.ScopedCounts", ns + 10000 * p, workers, geometry,
+                    FormattableString.Invariant($"ScopedCounts;Streams={streams:G9};Draws={draws:G9};EstimatedReplay={p:G9};NoHostTransport"), window);
+            }
             if (estimate is not { } work) return null;
-            // Rounded single-worker coefficients for the pre-hashed numerical loop.
-            // Root identity and transport are outside this arithmetic anchor.
-            return FamilyCoarsePricing.Cpu(Id, "T.AncientFixedPool", 4 + 8 * work.ExpectedDraws, workers, geometry,
+            double replayNs = 4 + 8 * work.ExpectedDraws;
+            if (!geometry.CompactInput && gate.Cpu is { } front) replayNs = front.DenseNanoseconds(replayNs);
+            return FamilyCoarsePricing.Cpu(Id, "T.AncientFixedPool", replayNs, workers, geometry,
                 FormattableString.Invariant($"{work.Evidence};ExpectedDraws={work.ExpectedDraws:G9};P1PrehashedNumericAnchor.20261121;NoHostTransport"),
                 measuredWorkerScale: TransformationAncientNumericalPlan.WorkerScale(workers, geometry.MeanInputPopulation));
         }
         var prepared = new PreparedFilter(Id) {
             AnalyticalCost = new(Id, window, [], "ScopedTransformations.Unmeasured"),
-            Survival = estimate is { Survival: { } pass } estimated
+            Survival = priceCounts && supplyRate is double p
+                ? FamilySurvivalProjection.Resolved(Id, p, scopedWork.HasValue
+                    ? ScopedTransformationCountPlan.WorkEstimate.Evidence : jointEstimate!.Evidence)
+                : estimate is { Survival: { } pass } estimated
                 ? FamilySurvivalProjection.Resolved(Id, pass, estimated.Evidence)
                 : FamilySurvivalProjection.Unresolved(Id, estimate?.Evidence ?? "ScopedTransformations.JointProbabilityUnavailable"),
             Obligations = [new(Id, model.Authority.PlayerSlotIndex)], Issues = issues
         };
         var cpu = new FilterBodyDescription(prepared, revision, profile.ProfileId) {
             InputIdentity = model.SnapshotFingerprint, PlayersCount = model.Authority.PlayersCount,
-            SmallTailCpuMatcher = smallTail,
+            SmallTailCpuMatcher = check ?? openingUnion,
             CpuWorkers = workers, WindowCapacity = window, MaximumEntryRootWindowSize = window,
             CpuChunkCapacity = numerical is null ? window : CpuFilterExecution.Capacity,
-            PerformanceProjection = compact => CpuFilterExecution.Describe(Id, revision, workers, window, packed, packed, compact),
+            PerformanceProjection = compact => CpuFilterExecution.Describe(Id, revision, workers, window, profile.ProfileId, compact),
             Cost = new() {
-                CanonicalScope = false, CalibrationQuote = CpuRaw, UsesBoundedPrefixPopulation = estimate.HasValue,
+                CanonicalScope = false, CalibrationQuote = CpuRaw, UsesBoundedPrefixPopulation = estimate.HasValue || priceCounts,
                 Quote = (selected, geometry, _) => CpuRaw(geometry) is { } raw
                     ? costs?.Local(raw, selected.ResolveConditionPerformance(geometry.CompactInput).PhysicalImplementationRevision,
                         workers, geometry.CompactInput) ?? raw : null
             },
-            CreateExecution = (selected, _) => new CpuFilterExecution(selected, profile, cpuMatches, packed, packed,
+            CreateExecution = (selected, _) => new CpuFilterExecution(selected, profile, cpuMatches,
                 minimumPartitionInputs: numerical is null ? 32 : 1024)
         };
         if (gpu is not { Supported: true } gpuPlan)
@@ -193,13 +263,8 @@ internal static class TransformationAggregateFamily
             return cpu;
         }
         Func<ulong, bool> gpuReference = joint is not null ? joint.Matches : scopedCount is not null ? scopedCount.Matches : matches;
-        var scopedWork = scopedCount is null ? null : FamilyAuxiliaryEvidence.Read<ScopedTransformationCountPlan.WorkEstimate?>(
-            Id, "ScopedStreamCountEstimate", scopedCount.EstimateWork, null, model.SnapshotFingerprint);
         if (joint?.PartialCoverage is { } coverage)
             RuntimeLog.TryBackgroundInfo($"transformationGpuCoverage=PartialRows;{coverage};remainingQueryOwner=ProductionExact;fingerprint={model.SnapshotFingerprint}");
-        var jointEstimate = joint is null || joint.PartialCoverage is not null ? null : FamilyAuxiliaryEvidence.Read(nameof(TransformationAggregateFamily),
-            "ScopedJointProbability", () => Selectivity.ScopedTransformationDistribution.For(model, model.Evaluation.TransformationAggregate!),
-            new Selectivity.ScopedTransformationDistribution.Estimate(null, "T.ScopedJointEstimateUnavailable"), model.SnapshotFingerprint);
         var gpuPreparation = joint?.PartialCoverage is { } partial ? prepared with
         {
             Survival = FamilySurvivalProjection.Unresolved(Id, "T.PartialRows;" + partial)
@@ -213,8 +278,8 @@ internal static class TransformationAggregateFamily
         return new(gpuPreparation, gpuPlan.Revision(false), profile.ProfileId) {
             UsesGpu = true, NumericRequirements = gpuPlan.NumericRequirements,
             InputIdentity = model.SnapshotFingerprint, PlayersCount = model.Authority.PlayersCount, CpuWorkers = workers,
-            SmallTailCpuMatcher = gpuReference, MirrorsCpuTail = true,
-            TransformPrefixSource = gpuPlan.RequiredDrawPrefix is null ? null : gpuPlan,
+            SmallTailCpuMatcher = check ?? gpuReference, MirrorsCpuTail = true,
+            TransformSource = gpuPlan,
             WindowCapacity = gpuPlan.Capacity, CpuAlternatives = [cpu],
             PerformanceProjection = compact => new(Id, gpuPlan.Revision(compact), (gpuPlan.ScopedJoint ? "T.Gpu.ScopedJoint" : gpuPlan.ScopedCount ? "T.Gpu.ScopedStreamCount" : "T.Gpu.AncientFixedPool") + gpuPlan.NumericalRevision,
                 1, joint?.PartialCoverage is { } partialRows ? "NecessaryRowsOnly;ExactChecksAllRows;" + partialRows :
@@ -281,14 +346,13 @@ internal static class TransformationAggregateFamily
         int players = model.Authority.PlayersCount;
         string identity = model.SnapshotFingerprint;
         int workers = Math.Clamp(preferences.WorkerCount, 1, 32);
-        bool packedRoots = profile.ProfileId == RuntimeProfileId.Beta111;
         var costs = FamilyAuxiliaryEvidence.Read<CpuCostSnapshot?>(Id, "CpuCostSnapshot", CpuCostCalibration.Capture, null);
         FamilyPhysicalQuote? CpuRaw(FamilyPhysicalQuoteRequest geometry) => TransformationAggregateWorkEstimate.Cpu(plan, probability, work, geometry, workers);
         string cpuRevision = CpuRevision + plan.RuleRevision;
         var cpu = new FilterBodyDescription(preparation, cpuRevision, profile.ProfileId) {
             InputIdentity = identity, PlayersCount = players, CpuWorkers = workers, SmallTailCpuMatcher = plan.Matches,
             WindowCapacity = 65536, MaximumEntryRootWindowSize = 65536, CpuChunkCapacity = CpuFilterExecution.Capacity,
-            PerformanceProjection = compact => CpuFilterExecution.Describe(Id, cpuRevision, workers, 65536, packedRoots, packedRoots, compact),
+            PerformanceProjection = compact => CpuFilterExecution.Describe(Id, cpuRevision, workers, 65536, profile.ProfileId, compact),
             Cost = new() {
                 CanonicalScope = players == 1 && !plan.UsesModern113, CanonicalWorkShape = _ => FamilyCanonicalCostShape.DescribeTransform(plan, null),
                 CalibrationQuote = CpuRaw,
@@ -296,7 +360,7 @@ internal static class TransformationAggregateFamily
                     (CpuRaw(geometry) is { } raw ? costs?.Local(raw,
                         selected.ResolveConditionPerformance(geometry.CompactInput).PhysicalImplementationRevision, workers, geometry.CompactInput) ?? raw : null)
             },
-            CreateExecution = (selected, _) => new CpuFilterExecution(selected, profile, plan.Matches, packedRoots, packedRoots)
+            CreateExecution = (selected, _) => new CpuFilterExecution(selected, profile, plan.Matches)
         };
         if (!gpu.Supported) return new(plan, gpu, probability, cpu);
         var gpuPlan = gpu;
@@ -352,36 +416,25 @@ internal static class TransformationAggregateFamily
         });
     }
 
-    internal static FilterBodyDescription? TryCombineEvent(FilterBodyDescription t, FilterBodyDescription e)
+    internal static FilterBodyDescription? TryCombineDraw(SearchCandidateSource source, FilterBodyDescription t, FilterBodyDescription next)
     {
-        if (t.TransformPrefixSource is not { RequiredDrawPrefix: { } prefix } plan || t.Coverage is not [Id] ||
-            e is not { FamilyId: EventResultFamily.Id, Coverage: [EventResultFamily.Id], FirstDraw: { } draw } ||
-            t.RequiredPassedCoverage is not null || e.RequiredPassedCoverage is not null ||
-            t.Preparation.HasConditionalProjections || e.Preparation.HasConditionalProjections ||
-            t.Preparation.Remainders.Count != 0 || e.Preparation.Remainders.Count != 0 ||
-            t.Preparation.Issues.Count != 0 || e.Preparation.Issues.Count != 0 ||
-            t.InputIdentity != e.InputIdentity || t.ProfileId != e.ProfileId || t.PlayersCount != 1 || e.PlayersCount != 1 ||
-            t.NumericRequirements != e.NumericRequirements || !t.CanBindPrivateSerial || !e.CanBindPrivateSerial ||
-            t.Survival.SurvivalProbability is not double rate || rate > .01 ||
-            e.Survival.SurvivalProbability is not double eventRate) return null;
-
-        string id = "TE.Transform" + draw.Group;
-        string revision = plan.Revision(true) + ".Shared" + draw.Group + ".20261213.v1";
-        var prepared = new PreparedFilter(id)
-        {
-            Coverage = [.. t.Coverage, .. e.Coverage],
-            Obligations = [.. t.Preparation.EffectiveObligations, .. e.Preparation.EffectiveObligations],
-            Survival = FamilySurvivalProjection.Resolved(id, rate * eventRate, "IndependentEventFirstDraw")
-        };
+        if (t.TransformSource is not { AncientFixedPool: true } plan || t.Coverage is not [Id] ||
+            !FamilyFirstDraw.CanFollow(source, t, next) || t.HasConditionalProjections ||
+            source.Conditional(t.Coverage, t.Survival.SurvivalProbability) is not double rate ||
+            !(rate is >= 0 and <= .01)) return null;
+        var draw = next.FirstDraw!;
+        string id = $"T{next.FamilyId[0]}.Transform" + draw.Group;
+        string revision = plan.Revision(true) + ".Shared" + draw.Group + ".v2";
+        var prepared = PreparedFilter.Together(id, t, next);
         return new(prepared, revision, t.ProfileId)
         {
             UsesGpu = true, InputModes = FilterInputModes.CompactAbi1, InputIdentity = t.InputIdentity,
             PlayersCount = 1, CpuWorkers = t.CpuWorkers,
             NumericRequirements = t.NumericRequirements, WindowCapacity = t.WindowCapacity,
             LargeWindowRole = t.LargeWindowRole & GpuLargeWindowRole.Compact, MirrorsCpuTail = true,
-            SmallTailCpuMatcher = t.SmallTailCpuMatcher is { } tm && e.SmallTailCpuMatcher is { } em
+            SmallTailCpuMatcher = t.SmallTailCpuMatcher is { } tm && next.SmallTailCpuMatcher is { } em
                 ? root => tm(root) && em(root) : null,
-            PerformanceProjection = _ => new(id, revision, "SharedRoot.TransformAndEvent", 1, "CombinedDispatch", true),
+            PerformanceProjection = _ => new(id, revision, "SharedRoot.TransformAndDraw", 1, "CombinedDispatch", true),
             Cost = new() {
                 CanonicalScope = false, PrivateCanonicalScope = false,
                 MinimumComparableInput = _ => plan.Capacity,
@@ -390,15 +443,16 @@ internal static class TransformationAggregateFamily
                     if (!geometry.CompactInput || !geometry.PrivateInput ||
                         FamilyPhysicalQuote.Computation(t, geometry, geometry.CostSnapshot, passed) is not { } entry)
                         return null;
-                    // E runs between the necessary prefix and the remaining T
-                    // replay. Keep the whole T charge as a conservative bound.
-                    double active = 1 - Math.Pow(1 - prefix.EstimateReplayFraction(), 32);
+                    // Only a separate count prefix runs before the extra draw.
+                    // Otherwise the full T predicate (including packed bounds) runs first.
+                    double reach = plan.LocalPrefix?.EstimateReplayFraction() ?? rate;
+                    double active = 1 - Math.Pow(1 - reach, 32);
                     double extra = active * NeowWorkEstimate.DirectGpuDrawNanoseconds * entry.GpuCostRatio;
                     return entry with
                     {
-                        FamilyId = id, Shape = "TE.CompactTransformAndEvent",
+                        FamilyId = id, Shape = "T.CompactTransformAndDraw",
                         NanosecondsPerInput = entry.NanosecondsPerInput + extra,
-                        Evidence = FormattableString.Invariant($"T.SharedEventFirstDraw;Active32={active:G9};Reference=") + entry.Evidence,
+                        Evidence = FormattableString.Invariant($"T.SharedFirstDraw;Active32={active:G9};Reference=") + entry.Evidence,
                         LocalCostSource = "ComponentComposition"
                     };
                 }
@@ -413,7 +467,21 @@ internal static class TransformationAggregateFamily
         double? jointSurvival = null)
     {
         if (gpuPlan.NumericalVariant == GpuNumericalVariant.IntegerRne && (geometry.PrivateInput || geometry.PrivateOutput)) return null;
-        if (gpuPlan.NumericalVariant == GpuNumericalVariant.NativeFloat64 && gpuPlan.RequiredDrawPrefix is { } prefix &&
+        if (gpuPlan.Frame is { } packed)
+        {
+            // Same high-word recurrence as the interval kernel. The table
+            // also reads every observed slot, even with a cheap exportable
+            // prefix. Use the mask slope and charge an original replay on
+            // the ambiguous fraction. This is an estimate on both variants.
+            int reads = packed.Layers.Views.Length;
+            double packedEmission = scoped?.Survival ?? estimate?.Survival ?? jointSurvival ?? 1;
+            double ns = (geometry.CompactInput ? .100 : .030) * packed.Streams +
+                .004 * (packed.Steps - reads) + .009 * reads +
+                packed.ReplayEnvelope * (.12 * packed.Streams + .065 * packed.Steps) + .22 * packedEmission;
+            return FamilyCoarsePricing.Gpu(Id, "T.PackedCount", ns, gpuPlan.Capacity, geometry,
+                FormattableString.Invariant($"T.PackedCount;Streams={packed.Streams};ReadSlots={reads};Steps={packed.Steps};ReplayEnvelope={packed.ReplayEnvelope:G9};Emission={packedEmission:G9};Reference=RequiredDrawPrefix.Mask;EstimatedNotMeasured"));
+        }
+        if (gpuPlan.NumericalVariant == GpuNumericalVariant.NativeFloat64 && gpuPlan.LocalPrefix is { } prefix &&
             (scoped?.Survival ?? estimate?.Survival ?? jointSurvival) is { } emissionRate)
         {
             // RTX 4060 Laptop/D3D12. Three interval draws measured .048 ns

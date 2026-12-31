@@ -1,3 +1,4 @@
+using RolltheSpire2.Search.FamilyExecution.TransformationCounts;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Search.Semantics;
 
@@ -21,6 +22,9 @@ internal sealed partial class ScopedTransformationGeneralPlan
         };
     }
     private uint[][] _packed = [];
+    private Model? _counts;
+    internal Model? Counts() => PartialCoverage is not null && _counts is { } m ? m with { Hidden = true } : _counts;
+
     internal int Draws { get; private set; }
     internal int StreamCount => _streams.Count;
     internal double CounterUpdates { get; private set; }
@@ -103,12 +107,14 @@ internal sealed partial class ScopedTransformationGeneralPlan
         var slotRules = new List<uint>();
         var updates = new List<uint>();
         var ruleOffsets = new Dictionary<string, uint>(StringComparer.Ordinal);
+        List<Run>? runs = counters.Count <= CountProjection.Rows ? [] : null;
         NeedsAllDraws = remainders.Count != 0;
         foreach (var stream in _streams)
         {
             meta.AddRange([(uint)stream.Offset, (uint)(stream.Offset >> 32), (uint)stream.Blocks.Count,
                 (uint)stream.PrefixRange, (uint)stream.RequiredPlusOne]);
-            if (stream.PrefixRange != 0) Draws++;
+            int skip = stream.PrefixRange == 0 ? 0 : 1;
+            Draws += skip;
             foreach (var block in stream.Blocks)
             {
                 if (block.Pool.Length == 0) return (block.Source ?? "N") + ".EmptyDrawPool";
@@ -118,15 +124,20 @@ internal sealed partial class ScopedTransformationGeneralPlan
                     .Where(item => block.Source is not null && item.Counter.Sources.Contains(block.Source)).ToArray();
                 var remainderRows = remainders.Where(r => block.Source is not null && r.Sources.Contains(block.Source)).ToArray();
                 bool readsRarity = remainderRows.Length != 0 || relevant.Any(item => item.Counter.Kind == Observation.Rare);
-                foreach (var card in block.Pool)
+                var ranks = runs is null ? null : new ulong[block.Pool.Length];
+                for (int index = 0; index < block.Pool.Length; index++)
                 {
+                    var card = block.Pool[index];
                     if (readsRarity && card.Rare is null) return block.Source + ".CardRarityUnknown";
                     if (card.Rare == false && remainderRows.Any(row => !row.Targets.Contains(card.Key)))
                     {
+                        if (ranks is not null) ranks[index] = CountProjection.Blocked;
                         slotRules.Add(uint.MaxValue);
                         continue;
                     }
                     var increments = relevant.Where(item => item.Counter.Observes(card)).Select(item => item.Id).ToArray();
+                    if (ranks is not null)
+                        foreach (uint id in increments) ranks[index] |= CountProjection.Unit((int)id);
                     string signature = string.Join(',', increments);
                     if (!ruleOffsets.TryGetValue(signature, out uint offset))
                     {
@@ -138,8 +149,13 @@ internal sealed partial class ScopedTransformationGeneralPlan
                     slotRules.Add(offset);
                     CounterUpdates += (double)block.Count * increments.Length / block.Pool.Length;
                 }
+                if (ranks is not null) runs!.Add(new(stream.Offset, skip, block.Count, ranks));
+                skip += block.Count;
             }
         }
+        if (runs is not null)
+            _counts = Model.Create(counters.Select(c => new Row(c.Minimum, (int)Math.Min(c.Maximum, int.MaxValue))).ToArray(),
+                runs, _streams.Any(s => s.RequiredPlusOne != 0));
         uint slotCount = (uint)slotRules.Count;
         var table = slotRules.Select(pointer => pointer == uint.MaxValue ? pointer : slotCount + pointer).Concat(updates).ToArray();
         _packed = [meta.ToArray(), table];

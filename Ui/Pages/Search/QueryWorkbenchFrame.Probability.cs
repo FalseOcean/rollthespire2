@@ -52,7 +52,8 @@ internal sealed partial class QueryWorkbenchFrame
         _probabilityPending = true;
         _expectationText = _conditionText = "";
         _familyEntries.Clear(); RenderFamilyDashboard();
-        _executionOrderPending = true; _executionOrderIssue = ""; RenderExecutionOrder();
+        if (!_showResults) { _executionOrderPending = true; _executionOrderIssue = ""; }
+        RenderExecutionOrder();
         _expectationContext = awaitingRefresh
             ? _text.Get("workbench.awaiting_updated_estimates")
             : _text.Get("workbench.calculating_current_conditions");
@@ -90,15 +91,27 @@ internal sealed partial class QueryWorkbenchFrame
         return double.IsFinite(ms) ? ms : null;
     }
 
+    // The conditions describe natural runs. Time is per delivered result
+    // over the candidates actually checked by the selected plan.
+    internal static double? DeliveryProbability(FamilySearchEtaProjectionV1? eta, double? natural)
+    {
+        if (eta is null || natural == 0) return natural;
+        if (eta.AcceptedResultProbability is { } accepted) return accepted;
+        return natural is { } p ? Math.Min(eta.DeliveryCoverage, p * eta.DeliveryProbabilityFactor) : null;
+    }
+
     private string AverageText(double? quote, double? probability, double? rate, bool candidates, bool unverified)
     {
         if (candidates || unverified) return _text.Get("workflow.eta_unverified");
         if (probability == 0) return _text.Get("workflow.eta_zero");
         if (probability is not (> 0 and <= 1)) return _text.Get("workflow.eta_unknown");
-        if (quote is >= 0 && double.IsFinite(quote.Value)) return Duration(quote);
+        if (quote is >= 0 && double.IsFinite(quote.Value)) return EstimatedDuration(quote);
         if (rate is not > 0 || !double.IsFinite(rate.Value)) return _text.Get("workflow.eta_no_rate");
-        return AverageMilliseconds(probability, rate) is { } ms ? Duration(ms) : _text.Get("workflow.eta_large");
+        return AverageMilliseconds(probability, rate) is { } ms ? EstimatedDuration(ms) : _text.Get("workflow.eta_large");
     }
+
+    private string EstimatedDuration(double? ms) =>
+        ms is >= 0 and < 100 ? "<" + Duration(100) : Duration(ms);
 
     private string Duration(double? milliseconds)
     {
@@ -110,7 +123,10 @@ internal sealed partial class QueryWorkbenchFrame
             seconds<365.25*86400 ? _text.Format("workflow.days",CompactNumber(seconds/86400, _language)) :
             _text.Format("workflow.years",CompactNumber(seconds/(365.25*86400), _language));
     }
-    private string AnalysisKey(string query) => query+_editorInputs.Freshness+_language+":"+_target+":"+_persistence.Preferences.SearchMode+":"+_persistence.SearchWorkers+
+    private bool ShowBlockedSeeds => _persistence.EffectiveSeedRange == SearchSeedRange.Extended && _persistence.Preferences.ShowBlockedSeeds;
+    private string AnalysisKey(string query) => query+_editorInputs.Freshness+_language+":"+Professional+":"+_persistence.EffectiveSearchTarget+":"+_persistence.Preferences.SearchMode+":"+_persistence.SearchWorkers+
+        ":blocked="+ShowBlockedSeeds+
+        ":range="+_persistence.EffectiveSeedRange+":mapped="+_persistence.AllowMappedCandidates+
         ":gpu="+FamilyDeviceProfileFoundation.Initialization.Capture().Revision+":gpuNumerics="+FamilyGpuNumerics.PreviewRevision+
         ":map="+_persistence.MapLossyPreferences.Identity+":gpuRootBatch="+_persistence.Preferences.GpuRootBatchSize+":compatibleHash="+_persistence.Preferences.UseCompatibleSeedHash;
     private string _draftCompileIssue="";
@@ -151,8 +167,10 @@ internal sealed partial class QueryWorkbenchFrame
             return false;
         }
         PresentPendingProbabilityPreview();
-        _probabilityPreview.Submit(new(_analysisKey, compiled, _target, _persistence.SearchWorkers, _persistence.Preferences.SearchMode == "CPU",
-            _manualFamilyOrder?.ToArray(), _persistence.MapLossyPreferences, _persistence.Preferences.GpuRootBatchSize, _persistence.Preferences.UseCompatibleSeedHash));
+        _probabilityPreview.Submit(new(_analysisKey, compiled, _persistence.EffectiveSearchTarget, _persistence.SearchWorkers, _persistence.Preferences.SearchMode == "CPU",
+            _persistence.EffectiveFamilyOrder(_manualFamilyOrder)?.ToArray(), _persistence.MapLossyPreferences, _persistence.Preferences.GpuRootBatchSize, _persistence.Preferences.UseCompatibleSeedHash,
+            SeedRange: _persistence.EffectiveSeedRange, ShowBlockedSeeds: ShowBlockedSeeds,
+            AllowMappedCandidates: _persistence.AllowMappedCandidates && !_persistence.Preferences.SkipExactValidation));
         // Estimate failures do not change admission; canonical compile failures do.
         return true;
     }
@@ -182,7 +200,7 @@ internal sealed partial class QueryWorkbenchFrame
         _probabilityPending = false;
         if (completed.Error is not null)
         {
-            PresentExecutionOrderFailure(completed.Error.Message);
+            if (!_showResults) PresentExecutionOrderFailure(completed.Error.Message);
             // The worker records the complete failure even when this page is gone.
             _familyEntries.Clear(); RenderFamilyDashboard();
             _expectationContext = _text.Get("workbench.estimate_unavailable_for_these_conditions");
@@ -199,7 +217,7 @@ internal sealed partial class QueryWorkbenchFrame
         {
             RolltheSpire2.Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(ex,
                 "ProbabilityPresentationFailed", nameof(QueryWorkbenchFrame), "PresentEstimate", "issues.estimate_failed");
-            PresentExecutionOrderFailure(ex.Message);
+            if (!_showResults) PresentExecutionOrderFailure(ex.Message);
             _familyEntries.Clear(); RenderFamilyDashboard(); _expectationContext = _text.Get("issues.estimate_failed");
             PresentExpectations(null, null, null);
         }
@@ -208,8 +226,10 @@ internal sealed partial class QueryWorkbenchFrame
     }
 
     internal string DescribeProbability(CompiledSearch compiled) => DescribeProbability(compiled,
-        WorkbenchProbabilityPreview.Compute(compiled, _target, _persistence.SearchWorkers, _persistence.Preferences.SearchMode == "CPU",
-            _manualFamilyOrder, _persistence.MapLossyPreferences, _persistence.Preferences.GpuRootBatchSize, _persistence.Preferences.UseCompatibleSeedHash));
+        WorkbenchProbabilityPreview.Compute(compiled, _persistence.EffectiveSearchTarget, _persistence.SearchWorkers, _persistence.Preferences.SearchMode == "CPU",
+            _persistence.EffectiveFamilyOrder(_manualFamilyOrder), _persistence.MapLossyPreferences, _persistence.Preferences.GpuRootBatchSize, _persistence.Preferences.UseCompatibleSeedHash,
+            seedRange: _persistence.EffectiveSeedRange, showBlockedSeeds: ShowBlockedSeeds,
+            allowMappedCandidates: _persistence.AllowMappedCandidates && !_persistence.Preferences.SkipExactValidation));
 
     internal string DescribeProbability(CompiledSearch compiled, WorkbenchProbabilityPreview preview)
     {
@@ -732,6 +752,6 @@ internal sealed partial class QueryWorkbenchFrame
 
     private string ExpectationText(double? time,double? probability,double? rate, double? known = null) =>
         _text.Get("workflow.total_rarity")+"   "+OverallRarity(probability, known)+"\n"+
-        _text.Get("workflow.expected_speed")+"   "+Rate(rate)+"\n"+
-        _text.Get("workflow.eta")+"   "+Duration(time);
+        _text.Get("workflow.expected_speed")+"   "+Rate(rate * (_previewEta?.EquivalentScanFactor ?? 1d))+"\n"+
+        _text.Get("workflow.eta")+"   "+EstimatedDuration(time);
 }

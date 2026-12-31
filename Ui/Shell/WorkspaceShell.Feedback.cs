@@ -95,12 +95,14 @@ internal sealed partial class WorkspaceShell
     private void StartFeedbackExport()
     {
         if (_feedbackTask is not null) return;
+        EditDescription();
         // Retire the attachment and any pending read before capture. A failed
         // capture or ZIP write must never leave an earlier report selected.
         ClearFeedbackSelection();
         try
         {
             FeedbackBundleRequest request = CaptureFeedbackRequest();
+            _exportRevision = _feedbackRevision;
             _feedbackTask = Task.Run(() =>
             {
                 try { return FeedbackBundle.Export(request); }
@@ -194,16 +196,49 @@ internal sealed partial class WorkspaceShell
             try { return read(); }
             catch (Exception ex) { CaptureIssue(name, ex); return null; }
         }
-        string? editor = Optional("CurrentEditor", () => _references is null ? null :
+        var subject = _reportedResult;
+        if (subject is not null) warnings.AddRange(subject.Warnings);
+        string? editor = subject is not null ? null : Optional("CurrentEditor", () => _references is null ? null :
             JsonSerializer.Serialize(_references.CaptureDraft().WithoutCapturedAuthority()));
-        string? search = Optional("SearchEvidence", () => _persistence?.CaptureSearchFeedbackJson());
-        string? seedCheck = _persistence?.CaptureSeedCheckFeedbackJson(warnings);
-        string? analysis = Optional("AnalysisEvidence", () => _predictor?.CaptureFeedbackEvidence() is { } view
-            ? JsonSerializer.Serialize(view) : null);
-        string? play = Optional("PlayEvidence", () =>
+        string? search = subject is not null ? subject.Search : Optional("SearchEvidence", () => _persistence?.CaptureSearchFeedbackJson());
+        string? seedCheck = subject is not null ? null : _persistence?.CaptureSeedCheckFeedbackJson(warnings);
+        string? analysis = subject is not null ? subject.Analysis : Optional("AnalysisEvidence", () =>
+            _predictor?.CaptureFeedbackEvidence(detailed: true) is { } view
+                ? JsonSerializer.Serialize(view, RolltheSpire2.Ui.Workspace.SearchFeedbackAttempt.Json) : null);
+        string? play = subject is not null ? null : Optional("PlayEvidence", () =>
         {
             var observed = FeedbackPlayObservation.Capture(_liveRun);
-            return observed.Status == "NoRecentObservation" ? null : JsonSerializer.Serialize(observed);
+            var operations = InRunOperations.NeowOperationHoverController.CaptureFeedback(observed.RunId);
+            if (_liveRun is null && observed.Status == "NoRecentObservation" && operations is null) return null;
+            var active = _liveRun;
+            // Observe only the native facts needed for comparison. Never
+            // serialize the run, save, platform ids or the users' names.
+            var live = new Dictionary<string, JsonElement>();
+            void Add(string name, Func<object?> read)
+            {
+                try { live[name] = JsonSerializer.SerializeToElement(read(), Ui.Workspace.SearchFeedbackAttempt.Json); }
+                catch (Exception error) { CaptureIssue("LiveRun." + name, error); }
+            }
+            if (operations is not null) Add("OperationPredictions", () => operations);
+            if (active is not null)
+            {
+                Add("Seats", () => active.Players.Select((p, slot) => new
+                {
+                    Slot = slot, Character = p.Character.Id.ToString(), RelicsAtCapture = p.Relics.Select(r => r.Id.ToString())
+                }));
+                Add("Location", () => new { Act = active.CurrentActIndex + 1, Floor = active.TotalFloor,
+                    Room = active.CurrentRoom?.GetType().Name, Ascension = active.AscensionLevel });
+                Add("GeneratedRoomsAndMenus", () => LiveRunPredictionPremises.Capture(active));
+                Add("MapPrediction", () => InRunMap.InRunMapPredictionPanel.CaptureFeedback(active));
+                if (active is MegaCrit.Sts2.Core.Runs.RunState native)
+                {
+                    Add("Walked", () => native.VisitedMapCoords.Select(c => new { Column = c.col, Row = c.row }));
+                    if (native.Map is not null)
+                        Add("GeneratedMap", () => Infrastructure.Snapshots.PredictorLiveRunCapture.Map(native));
+                }
+            }
+            return JsonSerializer.Serialize(new { observed.Status, observed.Selection, observed.RunId, observed.RequestedSeed,
+                observed.Records, AtExport = live }, Ui.Workspace.SearchFeedbackAttempt.Json);
         });
         string godotLog = "";
         bool? godotFileLoggingEnabled = null;
@@ -230,13 +265,24 @@ internal sealed partial class WorkspaceShell
         var paths = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         paths[System.Environment.GetFolderPath(System.Environment.SpecialFolder.UserProfile)] = "<USER_HOME>";
         paths[userData] = "<GAME_USER_DATA>";
+        paths[PlayerDataFiles.DataRoot] = "<RT2_DATA>";
+        var batchId = subject is not null ? subject.Focus.BatchId : _persistence?.Workspace.LatestSearchFeedback?.BatchId;
+        var analysisId = subject is not null ? subject.Focus.RequestId : _predictorController?.LastAttemptedRequestId;
+        bool explicitAnalysis = subject is not null || _predictorController?.LastAnalysisAttempt is not null;
+        FeedbackInputAttachment[] inputs = _persistence is null ? [] : [
+            subject is null ? _persistence.SearchInputsForExport() :
+                SelectedInput(_persistence.SearchInputs, "search", batchId, subject.LinkIssue),
+            explicitAnalysis ? SelectedInput(_persistence.AnalysisInputs, "analysis", analysisId, "NoInputsForAttempt") :
+                _persistence.AnalysisInputs.ForExport(_predictor?.LastRequest?.RequestId.Serialized)];
         return new(Path.Combine(PlayerDataFiles.DataRoot, "feedback"), RuntimeLog.LogDirectory,
             RuntimeLog.CurrentLogPath, godotLog, JsonSerializer.Serialize(environment, new JsonSerializerOptions { WriteIndented = true }),
             editor, paths, warnings) { SearchEvidenceJson = search, AnalysisEvidenceJson = analysis, PlayEvidenceJson = play,
                 SeedCheckEvidenceJson = seedCheck,
                 UsesGameLogApi = usesGameLogApi, GameLogText = gameLogText, GodotFileLoggingEnabled = godotFileLoggingEnabled,
-                PredictionInputs = _persistence is null ? [] : [_persistence.SearchInputsForExport(),
-                    _persistence.AnalysisInputs.ForExport(_predictorController?.LastAttemptedRequestId ?? _predictor?.LastRequest?.RequestId.Serialized)] };
+                Description = FeedbackDescription, ComparisonJson = subject?.Comparison, Focus = subject?.Focus,
+                History = _persistence?.Feedback.ForExport(_persistence.SearchInputs, _persistence.AnalysisInputs,
+                    subject?.Focus, inputs[0].PinnedId, inputs[1].PinnedId),
+                PredictionInputs = inputs };
     }
 
     // Polling keeps every Godot operation on the main thread, including after a tab switch.
@@ -277,6 +323,7 @@ internal sealed partial class WorkspaceShell
         }
         if (_feedbackTask is not { IsCompleted: true } task) return;
         _feedbackTask = null;
+        if (_exportRevision != _feedbackRevision) { RefreshFeedback(); return; }
         string afterExport = _feedbackAfterExport; _feedbackAfterExport = "";
         try { _feedbackResult = task.GetAwaiter().GetResult(); }
         catch (Exception ex)
@@ -317,6 +364,7 @@ internal sealed partial class WorkspaceShell
     private void RequestFeedbackIssue(string action)
     {
         if (_feedbackTask is not null || _feedbackRecovery is not null) return;
+        EditDescription();
         if (!CheckFeedbackSelection()) { RefreshFeedback(); return; }
         if (action == "github" && !GameModHelper.CanOpenLink)
         {
@@ -335,36 +383,21 @@ internal sealed partial class WorkspaceShell
 
     private void SubmitFeedbackIssue(string action)
     {
-        // Historical ZIPs store the bodies, but not the issue title. Never
-        // attach today's build number or editor state to an earlier export.
-        FeedbackIssueText issue;
-        if (_feedbackPrevious is { } previous)
-            issue = new(JsonUiTextProvider.CreateUi13(_languageCode).Get("feedback.previous.title"),
-                previous.Body(_languageCode));
-        else
+        if (action == "github")
         {
-            var result = _feedbackResult!;
-            issue = result.Issue(_languageCode);
-        }
-        _feedbackShowGitHubLimit = action == "github" && (_feedbackResult?.Oversized == true || _feedbackPrevious?.Oversized == true);
-        if (action == "copy")
-        {
-            DisplayServer.ClipboardSet(issue.Body);
-            _feedbackSubmitMessage = "feedback.issue_copied";
+            if (GameModHelper.TryOpenLink(FeedbackIssueTemplate.PublicUrl(_languageCode), "FeedbackIssue"))
+                _feedbackSubmitMessage = "feedback.issue_opened";
+            else CopyFeedbackIssueLink();
             return;
         }
-        string? url = FeedbackIssueTemplate.PrefillUrl(issue);
-        if (url is not null && GameModHelper.TryOpenLink(url, "FeedbackIssuePrefill"))
-            _feedbackSubmitMessage = "feedback.issue_opened";
-        else
+        _feedbackShowGitHubLimit = _feedbackResult?.Oversized == true || _feedbackPrevious?.Oversized == true;
+        if (action == "copy")
         {
-            url = FeedbackIssueTemplate.NewIssueUrl + "?title=" + Uri.EscapeDataString(issue.Title);
-            if (GameModHelper.TryOpenLink(url, "FeedbackIssueTitle"))
-            {
-                DisplayServer.ClipboardSet(issue.Body);
-                _feedbackSubmitMessage = "feedback.issue_paste";
-            }
-            else CopyFeedbackIssueLink();
+            DisplayServer.ClipboardSet(_feedbackPrevious is { } previous
+                ? FeedbackIssueTemplate.RecoveredSummary(_languageCode, previous)
+                : _feedbackResult!.Issue(_languageCode).Body);
+            _feedbackSubmitMessage = "feedback.issue_copied";
+            return;
         }
     }
 

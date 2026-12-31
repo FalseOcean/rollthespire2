@@ -76,11 +76,33 @@ internal sealed partial class WorkspaceShell
         heading.AddChild(intro);
 
         // Keep the normal page compact; retain scrolling for expanded details and smaller windows.
-        var scroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
+        var scroll = _feedbackScroll = new ScrollContainer { HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled,
             SizeFlagsVertical = SizeFlags.ExpandFill };
         page.AddChild(scroll);
         var body = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         body.AddThemeConstantOverride("separation", 16); WorkspacePalette.AddScrollContent(scroll, body);
+        // The deferred page builder attaches font-ready groups later. Reserve
+        // the subject above both action cards in either preparation mode.
+        var reportHost = new VBoxContainer();
+        body.AddChild(reportHost);
+        var report = new VBoxContainer { Name = "FeedbackReport" };
+        report.AddThemeConstantOverride("separation", 8);
+        _feedbackSubject = Text("feedback.description.title", 19);
+        _feedbackSubject.Name = "FeedbackSubject";
+        report.AddChild(_feedbackSubject);
+        _feedbackDescription = new TextEdit
+        {
+            Name = "FeedbackDescription", Text = FeedbackDescription, CustomMinimumSize = new(0, 90),
+            SizeFlagsHorizontal = SizeFlags.ExpandFill, WrapMode = TextEdit.LineWrappingMode.Boundary,
+            TabInputMode = false
+        };
+        MainPanelTheme.ApplyTextEdit(_feedbackDescription);
+        _feedbackDescription.AddThemeFontSizeOverride("font_size", 17);
+        _feedbackDescription.TextSet += EditDescription;
+        _feedbackDescription.TextChanged += EditDescription;
+        report.AddChild(_feedbackDescription);
+        report.AddChild(Text("feedback.description.private", 16, true));
+        AttachPageBuildGroup(reportHost, report);
         var cards = new HBoxContainer { Name = "FeedbackSteps" };
         cards.AddThemeConstantOverride("separation", 16); body.AddChild(cards);
         yield return "chrome";
@@ -144,13 +166,8 @@ internal sealed partial class WorkspaceShell
         _feedbackDetailsToggle.AddThemeStyleboxOverride("normal", new StyleBoxEmpty());
         AttachPageBuildGroup(export, _feedbackDetailsToggle);
         var submit = Card(cards, "feedback.submit.title");
-        submit.AddChild(Text("feedback.submit.describe", 17, true));
         submit.AddChild(Text("feedback.submit.attach", 17, true));
         submit.AddChild(Text("feedback.submit.public", 16, true));
-        var submitActions = Actions(submit);
-        _feedbackIssue = Action(GameModHelper.CanOpenLink ? "feedback.github" : "feedback.copy_github",
-            () => RequestFeedbackIssue("github"), true); submitActions.AddChild(_feedbackIssue);
-        _feedbackCopyIssue = Action("feedback.copy_issue", () => RequestFeedbackIssue("copy")); submitActions.AddChild(_feedbackCopyIssue);
         var emailRow = Actions(submit);
         var email = _palette.Label(FeedbackEmail, 16, true); email.CustomMinimumSize = new(0, 44);
         email.VerticalAlignment = VerticalAlignment.Center; emailRow.AddChild(email);
@@ -160,7 +177,11 @@ internal sealed partial class WorkspaceShell
             _feedbackSubmitMessage = "feedback.email_copied";
             _feedbackShowGitHubLimit = false;
             RefreshFeedback();
-        }));
+        }, true));
+        var submitActions = Actions(submit);
+        _feedbackIssue = Action(GameModHelper.CanOpenLink ? "feedback.github" : "feedback.copy_github",
+            () => RequestFeedbackIssue("github")); submitActions.AddChild(_feedbackIssue);
+        _feedbackCopyIssue = Action("feedback.copy_issue", () => RequestFeedbackIssue("copy")); submitActions.AddChild(_feedbackCopyIssue);
         _feedbackSubmitReceipt = Receipt(submit);
         yield return "submit";
 
@@ -237,6 +258,13 @@ internal sealed partial class WorkspaceShell
         IUiTextProvider text = JsonUiTextProvider.CreateUi13(_languageCode);
         foreach (var (label, key) in _feedbackLabels) label.Text = text.Get(key);
         foreach (var (button, key) in _feedbackButtons) button.Text = text.Get(key);
+        if (_feedbackSubject is not null)
+            _feedbackSubject.Text = _reportedResult is { } selected
+                ? text.Format(selected.LinkIssue is null ? "feedback.description.result" : "feedback.description.legacy", selected.Seed)
+                : text.Get("feedback.description.title");
+        if (_feedbackDescription is not null)
+            _feedbackDescription.PlaceholderText = text.Get(_reportedResult is null
+                ? "feedback.submit.describe" : "feedback.description.extra");
         if (_logPath is not null)
         {
             var location = CurrentLogLocation();
@@ -261,7 +289,7 @@ internal sealed partial class WorkspaceShell
         if (_feedbackRecover is not null)
         {
             _feedbackRecover.Disabled = busy;
-            _feedbackRecover.Visible = path is null;
+            _feedbackRecover.Visible = path is null && _reportedResult is null && FeedbackDescription.Length == 0;
         }
         if (_feedbackIssue is not null) _feedbackIssue.Disabled = busy || (checking && GameModHelper.CanOpenLink);
         if (_feedbackCopyIssue is not null) _feedbackCopyIssue.Disabled = busy || checking;

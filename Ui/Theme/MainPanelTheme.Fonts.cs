@@ -21,11 +21,15 @@ internal static partial class MainPanelTheme
         {
             FontVariation GameFont(string name)
             {
-                // Reuse the native variation and its existing MSDF glyph cache.
-                // A fresh wrapper around BaseFont has different variation metrics
-                // and misses that cache. Never modify the shared font's settings.
-                return ResourceLoader.Load<FontVariation>("res://themes/fonts/zhs/" + name + "_shared.tres")
+                // Keep the native variation's transform and MSDF cache, but attach
+                // fallbacks only to RT2's copy. Both CJK fonts lack Thai and some
+                // Polish/Turkish letters, including glyphs in the language picker.
+                var shared = ResourceLoader.Load<FontVariation>("res://themes/fonts/zhs/" + name + "_shared.tres")
                     ?? throw new InvalidOperationException("Game font unavailable: " + name);
+                var font = (FontVariation)shared.Duplicate();
+                font.Fallbacks = [ResourceLoader.Load<FontFile>("res://fonts/kreon_regular.ttf"),
+                    ResourceLoader.Load<FontVariation>("res://themes/fonts/tha/cs_chat_thai_ui_shared.tres")];
+                return font;
             }
             fonts = choice switch
             {

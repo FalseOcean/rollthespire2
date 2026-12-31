@@ -1,6 +1,7 @@
 using RolltheSpire2.Presentation.Localization;
 using RolltheSpire2.Ui.Workspace;
 using RolltheSpire2.Search.Contracts;
+using RolltheSpire2.Search.Runtime;
 using Godot;
 using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Ui.Components;
@@ -366,11 +367,12 @@ internal sealed partial class SeedLibraryCanvas
             });
             check.Name = "CheckHistorySeed" + saved.Seed;
         }
-        row.AddChild(Text(saved.Seed, 19));
+        row.AddChild(Text(GameSeedText.IsBlocked(saved.Seed)
+            ? saved.Seed + " · " + _labels.Get("workflow.seed.blocked") : saved.Seed, 19));
         if (showOriginal)
             row.AddChild(Text(_labels.Format("library.originally", text.Get(SearchResultValidationDisplay.StatusKey(saved, historicalTrial))), 17, true));
         PersistedSearchResult? Current() => Eligible() ? _verdicts.GetValueOrDefault((key, saved.Seed)) : null;
-        AddAction(row, _labels.Get("library.copy"), () => CopySeed(saved.Seed));
+        AddAction(row, _labels.Get("library.copy"), () => CopySeed(saved.Seed, saved, query.Id));
         if (showOriginal && SearchQueryProjection.CountConditions(query.Draft.Query) > 0)
             AddAction(row, text.Get("workflow.seed_check.copy_pair"), () =>
                 CopySeedAndConditions(saved.Seed, query.Draft)).Name = "CopyHistoryExample" + saved.Seed;
@@ -381,7 +383,18 @@ internal sealed partial class SeedLibraryCanvas
                 historicalTrial ? _historyStore.ResultAction(saved, query.Id).Result : saved;
             // A current recheck carries the authored query key but intentionally
             // has no old record id. Pass the row's actual query for display only.
-            HistoryResultsOpenRequested(SearchResultBrowse.FromRows(selected, saved, query.Results.AsEnumerable().Reverse()), query.Draft, null);
+            var recorded = query.EnvironmentSignature?.Snapshot();
+            var checkedIn = _historyStore.Environment.Snapshot();
+            HistoryResultsOpenRequested(SearchResultBrowse.FromRows(selected, saved, query.Results.AsEnumerable().Reverse(),
+                (original, index, count) =>
+                {
+                    bool clicked = ReferenceEquals(saved, original);
+                    var recent = clicked ? Current() : null;
+                    return new("LibraryHistory", !clicked ? "AdjacentUsingCurrentConfiguration" :
+                            ReferenceEquals(selected, recent) ? "CurrentRecheck" : "RecordedResult",
+                        index, count, query.Id, query.Draft, recorded, original, recent,
+                        recent is null ? null : checkedIn, clicked ? mark.Text : null, clicked ? mark.Visible : null);
+                }), query.Draft, null);
         });
         predict.Name = "AnalyzeHistorySeed" + saved.Seed;
         var favorite = AddAction(row, _labels.Get("library.favorite"), () =>

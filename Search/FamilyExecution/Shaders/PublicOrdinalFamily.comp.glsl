@@ -9,8 +9,7 @@ layout(set=0,binding=2,std430) readonly buffer Reserved {uint v[];} reserved;
 layout(set=0,binding=3,std430) readonly buffer Input {uint v[];} input_ids;
 layout(set=0,binding=4,std430) buffer Header {uint v[];} header;
 layout(set=0,binding=5,std430) buffer Output {uint v[];} output_ids;
-/*__RNG_HASH__*/
-float next_float(){return float(double(next_u64()>>11u)*1.1102230246251565e-16lf);}
+/*__RNG__*/
 /*__FAMILY_PREDICATE__*/void main(){
  uint i=gl_GlobalInvocationID.x;if(i>=batch.v[3])return;
  /*__COUNT_PROCESSED__*/

@@ -14,7 +14,7 @@ internal sealed partial class QueryWorkbenchFrame
     private Control? _runtimeSurface, _scanSpeedPanel;
     private Label? _activeGpuBatch, _speedTitle;
     private readonly Label?[] _runValues = new Label?[4];
-    private readonly record struct RunReadings(double? Speed, long Scanned, double Seconds, string Average, bool Running,
+    private readonly record struct RunReadings(double? Speed, double Scanned, double Seconds, string Average, bool Running,
         int? ActiveBatch, bool Limited);
     private RunReadings? _shownReadings;
     private SearchMissNote? _missNote;
@@ -27,6 +27,7 @@ internal sealed partial class QueryWorkbenchFrame
     private void BeginRuntimeProgress(FamilySearchEtaProjectionV1 eta, SearchProgressSnapshot progress)
     {
         _runEta = eta;
+        if (_showResults) RenderExecutionOrder();
         _predictedRunEta = _persistence.ResultBatch?.Start?.Plan.RunOptions.SkipExactValidation == true ? null : SearchEtaPresentationBuilder.Build(eta);
         _scanningSpeed.Reset();
         ObserveRuntimeProgress(progress);
@@ -109,31 +110,35 @@ internal sealed partial class QueryWorkbenchFrame
         if (_liveReadingsHeading is not null) _liveReadingsHeading.Visible = hasReadings && _persistence.Runtime.Receiving;
         if (_liveReadings is not null) _liveReadings.Visible = hasReadings;
         if (_estimateStatistics is not null)
-            _estimateStatistics.Visible = !_showResults && _sidebarSettingsEntry?.ButtonPressed != true;
+            _estimateStatistics.Visible = !_showResults;
         // Saved history has no frozen quote. Never show the editable draft's
         // conditions or a previous batch's probability beside its results.
         bool showEstimates = !_showResults || _runEta is not null && _displayedEstimateBatch is not null &&
             _displayedEstimateBatch == _persistence.ResultBatch?.Start?.BatchId;
         if (_estimateContent is not null) _estimateContent.Visible = Professional && showEstimates;
         if (_conditionReadings is not null) _conditionReadings.Visible = showEstimates;
+        if (_conditionSummary is not null) _conditionSummary.Visible = showEstimates;
 
     }
 
     private void UpdateRuntimeStats()
     {
         // The sidebar quote can arrive independently, even after the last scan.
+        var progress = _lastProgress;
         double? probability = null;
+        double? rate = _currentScanningSpeed ?? EtaRate(_runEta);
+        double? quote = _currentScanningSpeed is > 0 ? null : _displayedRunEta?.FirstResultMeanMs;
         if(_showResults) {
             var estimate = _runProbability is { } cached && cached.Batch == _persistence.ResultBatch?.Start?.BatchId
-                ? cached : (Batch: "", Total: _runEta?.AcceptedResultProbability, Known: (double?)null);
-            PresentExpectations(_displayedRunEta?.FirstResultMeanMs,estimate.Total,EtaRate(_runEta),estimate.Known);
-            if (_runEta is not null) probability = estimate.Total;
+                ? cached : (Batch: "", Total: _runEta?.NaturalQueryProbability, Known: (double?)null);
+            PresentExpectations(quote,estimate.Total,rate,estimate.Known);
+            if (_runEta is not null) probability = DeliveryProbability(_runEta, estimate.Total);
             if (Professional) _missNote?.Update(_persistence.Runtime, _text, _persistence.Runtime.SessionResults.Count == 0);
         }
-        var progress = _lastProgress;
+        var scale = _persistence.ResultBatch?.Start?.Plan.EquivalentScanFactor ?? _runEta?.EquivalentScanFactor ?? 1d;
         int? batch = _persistence.Runtime.Receiving ? progress?.ActiveGpuRootBatchSize : null;
-        var next = new RunReadings(_currentScanningSpeed, progress?.ScannedCount ?? 0, progress?.ElapsedSeconds ?? 0,
-            AverageText(null, probability, _currentScanningSpeed,
+        var next = new RunReadings(_currentScanningSpeed * scale, (progress?.ScannedCount ?? 0) * scale, progress?.ElapsedSeconds ?? 0,
+            AverageText(quote, probability, rate,
                 _persistence.ResultBatch?.Start?.Plan.RunOptions.SkipExactValidation == true,
                 progress?.UnverifiedCandidateCount > 0), progress?.State == SearchRunState.Running, batch, batch > 0 && _persistence.Runtime.SearchFrameRateLimited);
         if (_shownReadings == next) return;

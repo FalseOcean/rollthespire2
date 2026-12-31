@@ -8,7 +8,7 @@ using RolltheSpire2.Search.Semantics;
 namespace RolltheSpire2.Search.FamilyExecution;
 
 // Immutable numeric donor data. No Fast execution plan or backend is constructed.
-internal sealed record NeowReplayPlan(
+internal sealed partial record NeowReplayPlan(
     Beta110FastNeowAuthority Authority,
     NeowSearchFilter Filter,
     Beta110FastDomain EnabledDomains,
@@ -161,7 +161,7 @@ internal sealed record NeowReplayPlan(
         var conditions = new List<Beta110FastStructuredCondition>();
         var supported = new List<NeowStructuredEffectSearchCondition>();
         var offeredBones = new List<ModelKey>();
-        Beta110FastEffectCatalog catalog = Beta110FastEffectCatalogCompiler.Compile(request.Authority.EffectAuthority,
+        Beta110FastEffectCatalog catalog = Beta110FastEffectCatalogCompiler.Compile(request.CompiledSearch,
             filter.StructuredNeowEffects.SelectMany(c => c.OutputKeys)
                 .Concat(NeowNumericCompilation.EnumerateFinalCurseRequiredKeys(filter)).Concat(filter.BannedFinalCurses)
                 .Concat(filter.CapsuleContainedRelics.Any).Concat(filter.CapsuleContainedRelics.All).Concat(filter.CapsuleContainedRelics.Ban));

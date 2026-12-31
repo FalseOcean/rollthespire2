@@ -69,7 +69,11 @@ void main(){
  atomicAdd(header.v[4],1u);
  uint ordinal=batch.v[4]==0u?batch.v[6]+i:input_ids.v[i];
  if(ordinal>=batch.v[2]){atomicOr(header.v[3],1u);return;}
+#ifdef RT2_MAPPED_SOURCE
+ if(matches(i,rt2_root(make_u64(batch.v[0],batch.v[1])+uint64_t(ordinal)))){
+#else
  if(matches(i,hash_seed12(make_u64(batch.v[0],batch.v[1])+uint64_t(ordinal)))){
+#endif
   uint p=atomicAdd(header.v[2],1u);
   if(p>=batch.v[5]){atomicOr(header.v[3],2u);return;}output_ids.v[p]=ordinal;
  }

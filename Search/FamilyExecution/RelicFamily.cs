@@ -44,24 +44,23 @@ internal static partial class RelicFamily
         };
         int workers = Math.Clamp(preferences.WorkerCount, 1, 32);
         string identity = model.SnapshotFingerprint;
-        var cpu = PrepareCpu(preparation, plan, reference, authority, profile, identity, workers);
+        var shopPlan = RelicShopCpuPlan.TryCompile(plan);
+        var cpu = PrepareCpu(preparation, plan, reference, authority, profile, identity, workers, shopPlan);
         if (!preferGpu) { prepared = new(plan, cpu); return true; }
         // The 4 KiB mirror is useful only for selective private producers.
         // The actual header count decides whether the CPU receives the tail.
         bool mirrorCpuTail = authority.PlayersCount == 1 && survival.SurvivalProbability is > 0 and <= .001;
-        int directShop = plan.CompileOrderedShopDraws()?.Length ?? 0;
-        var shopPosition = directShop == 0 ? RelicShopPosition.Prepare(plan) : null;
-        bool shopFirstTail = directShop == 0 && shopPosition is null && plan.Pool.UsesChildShuffle && !plan.AlwaysReject &&
+        var shopPosition = shopPlan?.TargetPosition;
+        bool shopFirstTail = shopPosition is null && plan.Pool.UsesChildShuffle && !plan.AlwaysReject &&
             plan.ShopPredicates is [{ OrderMode: 0 } shop] && shop.TargetIds[0] != ushort.MaxValue &&
             !plan.Predicates.Any(predicate => predicate.Lane == 3) &&
             string.Equals(Environment.GetEnvironmentVariable("RT2_R_SHOP_FIRST_TAIL"), "on", StringComparison.OrdinalIgnoreCase);
         string ruleRevision = plan.Pool.UsesChildShuffle ? ".Modern113" : "";
         if (plan.RemovedCountsByLane.Any(count => count != 0) &&
             model.CompiledSearch.Context.AppliedCustomRun?.ChangesRules == true) ruleRevision += ".ModifierBagRemoval.v1";
-        string prefixRevision = directShop > 0 ? ".OrderedShopDraws.v1" :
-            shopPosition?.Prefix is not null ? ".ShopPositionAndRequiredPrefix.v1" :
-            shopPosition is not null ? RelicShopPosition.Revision :
-            plan.RequiredPrefixMask() != 0 ? ".RequiredPrefixMask.v1" : "";
+        string prefixRevision = shopPosition?.Revision ??
+            (plan.RequiredPrefixMask() != 0 ? ".RequiredPrefixMask.v1" : "");
+        if (shopPosition?.Prefix is not null) prefixRevision += ".WithRequiredPrefix";
         ruleRevision += prefixRevision;
         if (shopFirstTail) ruleRevision += RelicFamilyGpuExecutor.ShopFirstTailRevision;
         var dense = RelicConditionPerformance.Project(plan, FamilyPhysicalImplementationRevisions.RelicDensePerformance + ruleRevision);
@@ -81,7 +80,7 @@ internal static partial class RelicFamily
                     ? FamilyPerformanceEvidenceEligibility.MinimumDurableCompactInput(RelicFamilyGpuExecutor.CompactInputCapacity)
                     : RelicFamilyGpuExecutor.Capacity,
                 Quote = (selected, geometry, _) => FamilyGpuReadback.Reference(selected,
-                    FamilyCanonicalMeasuredCost.TryDenseQuote(selected, geometry) ?? RelicPhysicalPricing.Quote(authority, plan, geometry, expected, directShop, shopPosition))
+                    FamilyCanonicalMeasuredCost.TryDenseQuote(selected, geometry) ?? RelicPhysicalPricing.Quote(authority, plan, geometry, expected, shopPosition))
             },
             CreateExecution = (selected, _) => new GpuFilterExecution<RelicFamilyGpuExecutor>(selected,
                 device => RelicFamilyGpuExecutor.Create(device, identity, plan, null, null, shopFirstTail), (resource, input, token) => {

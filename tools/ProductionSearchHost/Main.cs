@@ -88,6 +88,8 @@ public partial class Main : Node
             int cancelAfterMs = int.Parse(Arg("--cancel-after-ms", "0"));
             if (cancelAfterMs < 0) throw new ArgumentException("Invalid cancellation delay");
             if (warmup < 0 || repeat < 1) throw new ArgumentException("Invalid repeat/warmup");
+            if (args.Contains("--cpu-only"))
+                workload = workload with { Options = workload.Options with { CpuOnly = true } };
             if (args.Contains("--map-lossy-pipeline"))
             {
                 var compiled = SearchPreparationCompiler.Compile(SearchCompiler.Compile(workload.Query, context.Context), workload.Options);
@@ -113,8 +115,9 @@ public partial class Main : Node
                 // Rejections can be counted before earlier ordinals finish Exact.
                 // Keep that progress series and observe the contiguous cursor independently.
                 var profile = RolltheSpire2.Compatibility.RuntimeProfileRegistry.Select(result.Plan.Model.Detection);
-                if (!VisibleSeedCandidateCodec.TryParseOrdinal(profile, result.Plan.CanonicalStartSeed,
-                        out ulong scanStart, out _, out _))
+                ulong scanStart = result.Plan.MappedStartOrdinal;
+                if (!result.Plan.IsMapped && !VisibleSeedCandidateCodec.TryParseOrdinal(profile, result.Plan.CanonicalStartSeed,
+                        out scanStart, out _, out _))
                     throw new InvalidDataException("Host.InvalidCanonicalStartSeed");
                 var safeCursorSamples = new List<object>
                     { new { scanned = 0L, nextOrdinal = scanStart, elapsedMs = 0d, afterCompletion = false } };
@@ -163,7 +166,8 @@ public partial class Main : Node
                 var continuationPath = System.IO.Path.Combine(output, label + ".continuation.json");
                 ReplayEvidence.WriteEvidence(continuationPath, session.CaptureContinuation());
                 File.WriteAllText(System.IO.Path.Combine(output, label + ".summary.json"), JsonSerializer.Serialize(new
-                { progress, families = session.FamilyIds, session.ExecutionPlan.DecisionEvidence, safeNextOrdinal = session.GetSafeNextOrdinal(), diagnostics = session.GetDiagnosticSummary(),
+                { progress, families = session.FamilyIds, session.ExecutionPlan.DecisionEvidence, result.Plan.SourceIdentity,
+                    scanStart, safeNextOrdinal = session.GetSafeNextOrdinal(), diagnostics = session.GetDiagnosticSummary(),
                     exactTrialMetrics = RolltheSpire2.Search.Runtime.ShionExactTrialMetrics.Snapshot(),
                     hostObservations = new { compilePreparationMs, sessionConstructionMs, completionAndDrainMs,
                         requestedGpuOptimizations = System.Environment.GetEnvironmentVariable("RT2_SHION_GPU_TRIAL") ?? "production-default",
@@ -185,7 +189,7 @@ public partial class Main : Node
                 if (args.Contains("--require-gpu") && !rows.Any(row => row.UsesGpu && row.Inputs > 0))
                     throw new InvalidOperationException("No measured GPU inputs");
                 if (args.Contains("--check-exact"))
-                    Recall.Compare(result.Plan, scanStart, confirmed!, progress, session.GetSafeNextOrdinal());
+                    Recall.Compare(result.Plan, scanStart, confirmed!, progress, session.GetSafeNextOrdinal(), session.AllowsRareBlockedSeed());
                 _session = null;
                 void ObserveCompletedScan(bool afterCompletion)
                 {

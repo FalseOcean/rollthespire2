@@ -12,16 +12,18 @@ namespace RolltheSpire2.Search.FamilyExecution;
 /// Shared Trash Grab/Dive facts retain their joint probability; distinct event
 /// groups use the existing assumed-independent probability model, not runtime ratios.
 /// </summary>
-internal sealed class EventResultFamilyPlan
+internal sealed partial class EventResultFamilyPlan
 {
     internal int Capacity { get; } = 1 << 20;
+    internal SearchCandidateSource.RequiredPair? RequiredPair { get; init; }
+    internal Func<ulong, bool> WithPair(Func<ulong, bool> predicate) => RequiredPair?.Before(predicate) ?? predicate;
+
     internal EventResultSearchCondition[] Conditions { get; }
     internal Beta111EventResultAuthority Authority { get; }
     internal int PlayerSlot { get; }
     internal bool NumericalSupported { get; }
     internal bool GpuSupported { get; }
     internal GpuNumericalVariant NumericalVariant { get; }
-    internal bool UsesPreparedGroups { get; }
     internal double? TransformIntervalSecondDrawReach { get; }
     internal double? CpuTwoDrawReach { get; }
     internal bool UsesTransformIntervals => TransformIntervalSecondDrawReach.HasValue;
@@ -35,9 +37,40 @@ internal sealed class EventResultFamilyPlan
     internal bool HasLocalOpportunities => _localOpportunities.Length > 0;
     internal bool HasNewWhitelist => Conditions.Any(c => c.Kind > EventResultConditionKind.MorphicGroveGroupInitialBasicsContains);
     private readonly MorphicGroveContainsPlan?[] _morphic;
-    private readonly EventResultSearchCondition[] _localOpportunities;
+    private readonly (EventResultSearchCondition Condition, EventResultNumericPredicate.RelicOffer? Relic)[] _localOpportunities;
     private readonly EventResultSearchCondition[] _ordinary;
     private readonly EventResultNumericPredicate.Compiled _ordinaryNumeric;
+    // A necessary first draw can restrict the source. Replacing this
+    // entire family additionally requires all its fast work to be covered.
+    // Other obligations (e.g. Crystal Sphere) stay on the Exact request.
+    private IEnumerable<(FamilyFirstDraw Draw, int Covered, MorphicGroveContainsPlan? Transform)> InitialDraws()
+    {
+        foreach (var transform in _morphic)
+            if (transform?.FirstDraw() is { } draw)
+                yield return (draw with { UsesStandaloneTransformInterval = UsesTransformIntervals },
+                    transform.DrawCount == 1 ? 1 : 0, transform);
+        foreach (var (draw, count) in _ordinaryNumeric.InitialDraws(PlayerSlot))
+            yield return (draw, count, null);
+        foreach (var (_, relic) in _localOpportunities)
+            if (relic?.FirstDraw(Authority.UsesChildShuffle) is { } draw)
+                yield return (draw, 1, null);
+    }
+
+    internal void OfferDraws(SearchCandidateSource.Draws draws)
+    {
+        foreach (var (draw, _, transform) in InitialDraws())
+            draws.Require(draw.StreamOffset, draw.AcceptedRanks, pairs: transform?.Pairs(),
+                original: transform is not null, relativeCost: transform is not null ? 1.12 : 1.5);
+    }
+
+    internal FamilyFirstDraw? CompileFirstDraw()
+    {
+        if (!NumericalSupported) return null;
+        foreach (var (draw, covered, _) in InitialDraws())
+            if (covered == Conditions.Length) return draw;
+        return null;
+    }
+
     internal EventResultFamilyPlan(SearchModel request, bool prepareGpu = true,
         GpuNumericalVariant numericalVariant = GpuNumericalVariant.NativeFloat64)
     {
@@ -48,27 +81,15 @@ internal sealed class EventResultFamilyPlan
             (!clearsBasics || !EventResultTransformSemantics.IsTransform(c.Kind)) &&
             EventOpportunitySemantics.FilterRemainder(c.Kind, Authority.ProfileId, Authority.RngSemantics) is null)
             .Distinct().ToArray();
-        // The measured shape has cheap scalar + shared Trash rejection before
-        // inventory generation. Target identities do not select the algorithm.
-        bool preparedDefault = Conditions.Any(c => c.Kind is EventResultConditionKind.TrialCase or EventResultConditionKind.TinkerTimeTypeAndRider) &&
-            Conditions.Any(c => c.Kind is EventResultConditionKind.TrashHeapGrabCard or EventResultConditionKind.TrashHeapDiveRelic) &&
-            Conditions.Any(c => c.Kind is EventResultConditionKind.FakeMerchantOfferedFakeRelic or EventResultConditionKind.ColorfulPhilosophersOfferedColor);
-        // Freeze the physical selection with this plan; CPU preparation and
-        // subsequent environment changes cannot switch a running GPU body.
-        UsesPreparedGroups = prepareGpu && (Environment.GetEnvironmentVariable("RT2_E_PREPARATION")?.Trim().ToLowerInvariant() switch {
-            null or "" or "default" => preparedDefault,
-            "off" => false,
-            "groups" => true,
-            var unknown => throw new InvalidOperationException("E.UnknownGpuPreparationMode:" + unknown)
-        });
-        _localOpportunities = Conditions.Where(c => EventOpportunitySemantics.IsEventLocalOpportunity(c.Kind)).ToArray();
+        PlayerSlot = request.Authority.PlayerSlotIndex;
+        _localOpportunities = Conditions.Where(c => EventOpportunitySemantics.IsEventLocalOpportunity(c.Kind))
+            .Select(c => (c, EventResultNumericPredicate.RelicOffer.Compile(c, PlayerSlot))).ToArray();
         _ordinary = Conditions.Where(c => !EventResultTransformSemantics.IsTransform(c.Kind) &&
             !EventOpportunitySemantics.IsEventLocalOpportunity(c.Kind)).ToArray();
         var morphic = Conditions.Where(c => EventResultTransformSemantics.IsTransform(c.Kind)).ToArray();
         foreach (var c in morphic) MorphicGrovePredictor.ValidateAuthority(request.Detection, request.Authority, c.MorphicGroveScenario!);
         _morphic = morphic.Select(MorphicGroveContainsPlan.Compile).ToArray();
         _ordinaryNumeric = new(_ordinary, Authority);
-        PlayerSlot = request.Authority.PlayerSlotIndex;
         bool numericalSupported = _ordinaryNumeric.CanReject &&
             PlayerSlot >= 0 && PlayerSlot < request.Authority.PlayersCount &&
             (!HasMorphic || _morphic.All(p => p is not null)) &&
@@ -80,11 +101,11 @@ internal sealed class EventResultFamilyPlan
             _morphic is [{ Prefix: 0, DrawCount: 2 } transform])
             CpuTwoDrawReach = transform.SecondDrawReach();
         Buffers = [];
-        if (prepareGpu && numericalSupported)
+        if (prepareGpu && numericalSupported && Conditions.Length != 0)
         {
             try
             {
-                var meta = EventResultGpuPacking.PackForFamily(Conditions, Authority, PlayerSlot, out var colors);
+                var meta = PackGpu(out var colors);
                 if (Conditions.Length == 1 && _morphic is [{ Prefix: <= 2 } sole] &&
                     TryPackTransformIntervals(sole, out var intervals))
                 {
@@ -110,12 +131,15 @@ internal sealed class EventResultFamilyPlan
                 : FamilySurvivalProjection.Unresolved("E.EventResult", "EventResultJointModelUnavailable:" + issue);
         }, FamilySurvivalProjection.Unresolved("E.EventResult", "AuxiliarySurvivalFailed"), request.SnapshotFingerprint);
     }
+    internal Func<ulong, bool> NumericalMatcher =>
+        Conditions.Length == 1 && !HasLocalOpportunities && _morphic is [{ } sole] ? sole.Matches : Matches;
     internal bool Matches(ulong root) => MatchesObserved(root, null);
     internal bool MatchesObserved(ulong root, Action<EventResultConditionKind, string>? onUnresolved)
     {
         if (NumericalSupported)
-            foreach (var condition in _localOpportunities)
-                if (!EventOpportunitySemantics.Matches(root, PlayerSlot, Authority.RngSemantics, condition))
+            foreach (var (condition, relic) in _localOpportunities)
+                if (!(relic?.Matches(root, Authority.UsesChildShuffle) ??
+                    EventOpportunitySemantics.Matches(root, PlayerSlot, Authority.RngSemantics, condition)))
                     return false;
         if (!HasMorphic) return NumericalSupported
             ? !EventResultNumericPredicate.RejectsEventResultForFamily(root, _ordinaryNumeric, PlayerSlot) : ReferenceObserved(root, onUnresolved);
@@ -185,37 +209,55 @@ internal sealed class EventResultFamilyPlan
         }
         return true;
     }
-    internal string ShaderSource()
+    internal string ShaderSource(TransformationCountPrefix? precheck = null, SearchCandidateSource? input = null)
     {
-        string donor = FamilyGpuComputeUtility.LoadEmbeddedShader("Beta111GpuEventResult.comp.glsl");
-        string numerical = donor[donor.IndexOf("uint64_t s0;", StringComparison.Ordinal)..donor.IndexOf("void append_output", StringComparison.Ordinal)];
-        if (HasLocalOpportunities) numerical = "#define RT2_E_LOCAL_OPPORTUNITIES\n" + numerical;
-        if (Authority.UsesChildShuffle) numerical = "#define RT2_E_CHILD_SHUFFLE\n" + numerical;
-        if (UsesPreparedGroups) numerical = "#define RT2_E_PREPARED_GROUPS\n" + numerical;
+        // Only the identical stream at draw zero can reuse the state
+        // recovered during inversion. No predicate is removed.
+        var known = input?.Kind == SearchCandidateKind.FirstDraw ? _morphic.FirstOrDefault(
+            t => t is { Prefix: 0 } && input.ConditionsStream(t.EventSeedOffset)) : null;
+        bool reusePair = RequiredPair is not null && input?.Pair == RequiredPair;
+        string numerical;
         if (UsesTransformIntervals)
         {
-            int evaluator = numerical.IndexOf("bool evaluate_event_results(", StringComparison.Ordinal);
             // The shader depends only on the draw shape. Target ranks stay in
             // the immutable data buffer, including the repeated-card case.
             uint kind = Buffers[0][9];
             bool repeat = kind == 5 && Buffers[1].AsSpan(0, 4).SequenceEqual(Buffers[1].AsSpan(4, 4));
-            numerical = numerical[..evaluator] + FormattableString.Invariant($"#define E_TRANSFORM_KIND {kind}u\n#define E_TRANSFORM_PREFIX {TransformIntervalPrefix}\n") +
+            numerical = FormattableString.Invariant($"#define E_TRANSFORM_KIND {kind}u\n#define E_TRANSFORM_PREFIX {TransformIntervalPrefix}\n") +
                 (repeat ? "#define E_REPEAT_CARD\n" : "") +
                 FamilyGpuComputeUtility.LoadEmbeddedShader("EventTransformInterval.glsl");
         }
-        string source = FamilyGpuComputeUtility.LoadEmbeddedShader("EventResultFamily.comp.glsl").Replace("/*__DONOR__*/", numerical, StringComparison.Ordinal);
-        if (NumericalVariant == GpuNumericalVariant.NativeFloat64) return source;
-        if (NumericalVariant != GpuNumericalVariant.IntegerRne) throw new InvalidOperationException("E.UnknownGpuNumericalVariant");
-        source = GpuIntegerNumerics.NormalizeLines(source);
-        const string native = "uint next_int(uint bound) {\n" +
-            "    const double unit = 1.1102230246251565e-16lf;\n" +
-            "    double unit_sample = double(next_u64() >> 11u) * unit;\n" +
-            "    return uint(unit_sample * double(bound));\n}";
-        string integer = GpuIntegerNumerics.NextIntSource + "\nuint next_int(uint bound) {\n" +
-            "    uint64_t draw = next_u64();\n" +
-            "    return rt2_next_int_rne_raw32(uint(draw), uint(draw >> 32u), bound);\n}";
-        source = GpuIntegerNumerics.ReplaceUnique(source, native, integer, "E");
-        return GpuIntegerNumerics.RequireNoFloat64(GpuIntegerNumerics.RemoveFloat64Extension(source, "E"), "E");
+        else
+        {
+            numerical = FamilyGpuComputeUtility.LoadEmbeddedShader("EventResultPredicate.glsl");
+            if (HasLocalOpportunities) numerical = "#define RT2_E_LOCAL_OPPORTUNITIES\n" + numerical;
+            if (Authority.UsesChildShuffle) numerical = "#define RT2_E_CHILD_SHUFFLE\n" + numerical;
+        }
+        // Scalar, compact and dense tiles all call the same composed
+        // predicate. Additional necessary checks never replace full N/T.
+        if (known is not null)
+            numerical = "#define E_KNOWN_FIRST " + SearchCandidateSource.Word(known.EventSeedOffset) + "\n" + numerical;
+        bool fromOrdinal = known is not null || reusePair;
+        if (fromOrdinal) numerical = "#define RT2_MATCH_ORDINAL\n" + numerical;
+        string entry = fromOrdinal
+            ? "bool rt2_match_ordinal(uint64_t i) { uint64_t first, b; uint64_t root = rt2_input(i, first, b);"
+            : "bool event_candidate(uint64_t root) {";
+        string match = known is not null ? "evaluate_event_results(root, first, b)" : "evaluate_event_results(root)";
+        if (precheck is not null)
+        {
+            numerical += "\n" + precheck.Shader(Buffers[1].Length, "colorful_pool_buffer.ids");
+            match += " && may_supply_prefix(root)";
+        }
+        if (RequiredPair is { } pair)
+        {
+            numerical += "\n" + pair.Shader(reusePair);
+            match += reusePair ? " && rt2_required_pair(root, first, b)" : " && rt2_required_pair(root)";
+        }
+        numerical += "\n" + entry + " return " + match + "; }\n";
+        string source = FamilyGpuComputeUtility.LoadEmbeddedShader("EventResultFamily.comp.glsl")
+            .Replace("/*__SECOND_WORD__*/", FamilyGpuComputeUtility.LoadEmbeddedShader("XoshiroSecondWord.glsl"), StringComparison.Ordinal)
+            .Replace("/*__E_PREDICATE__*/", numerical, StringComparison.Ordinal);
+        return GpuIntegerNumerics.BindRootDraws(source, NumericalVariant, "E");
     }
 
     private static bool TryPackTransformIntervals(MorphicGroveContainsPlan plan, out uint[] words)
@@ -225,7 +267,7 @@ internal sealed class EventResultFamilyPlan
         {
             uint bit = 1u << target;
             if (!NeowStaticDrawGateCompiler.TryCompileRanks(plan.TargetPositions.Length,
-                    i => (plan.TargetPositions[i] & bit) != 0, 1, out var gate, binary64: true) ||
+                    i => (plan.TargetPositions[i] & bit) != 0, 1, out var gate) ||
                 gate!.Intervals is not [var rank]) return false;
             int word = 4 * target;
             ulong width = rank.UpperExclusive - rank.LowerInclusive;

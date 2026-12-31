@@ -32,7 +32,10 @@ internal static partial class WorldFamily
             ? PrepareConditionalSurvival(model, checkedVariants ?? variants with { Acts = [] }, replay.Plan) : null;
         // Even without a separate V stage, W tests the compiled identity predicates.
         // Alternative hypothetical menus in A do not provide a divisor for W.
-        var survival = conditional?.ResolveWorld(new HashSet<string>());
+        bool supplied = preferences.Source.Family == VariantOpeningFamily.Id;
+        var initial = new HashSet<string>();
+        if (supplied) initial.Add(VariantOpeningFamily.Id);
+        var survival = conditional?.ResolveWorld(initial);
         if (survival is null && replay.Plan.Acts.Any(act => act.HasAncientIdentityPredicate || act.HasEncounterPredicate))
             survival = PrepareConditionalSurvival(model, variants, replay.Plan)?.ResolveWorld(new HashSet<string>());
         if (survival is null || conditional is null && !survival.IsResolved) survival = PrepareSurvival(model);
@@ -51,8 +54,8 @@ internal static partial class WorldFamily
         {
             AnalyticalCost = new(Id, gpu?.Capacity ?? 65536, [], "W.ProgressionCostUnresolved"),
             Survival = survival,
-            HasConditionalProjections = conditional is not null,
-            SurvivalResolver = conditional is null ? null : conditional.ResolveWorld,
+            HasConditionalProjections = !supplied && conditional is not null,
+            SurvivalResolver = supplied || conditional is null ? null : conditional.ResolveWorld,
             Issues = issues,
             Remainders = WorldFamilyReplay.EncounterRemainders(model)
         };

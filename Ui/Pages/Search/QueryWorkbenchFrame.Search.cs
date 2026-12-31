@@ -25,14 +25,13 @@ internal sealed partial class QueryWorkbenchFrame
     internal bool HasActiveSearch => _persistence.Runtime.HasSearchInFlight;
     internal void SyncSearchPreferences()
     {
-        _planSelector?.Select(_persistence.Preferences.SearchMode == "CPU" ? 1 : 0);
+        if (_seedRange is { } range) range.Select(range.GetItemIndex((int)_persistence.Preferences.SeedRange));
         _analysisKey = "";
         UpdateDraftStatus();
         if (!_persistence.Runtime.Receiving) Refresh(_language, _text);
     }
     private Button? _start;
     private Label? _status;
-    private OptionButton? _planSelector;
     private SpinBox? _targetCount;
     private ScrollContainer? _resultSurface;
     private VBoxContainer? _resultRows;
@@ -47,7 +46,6 @@ internal sealed partial class QueryWorkbenchFrame
     private string? _restoredCaptureStamp;
     private double _receiptRemaining;
     private readonly Dictionary<BaseButton, bool> _runBlocked = [];
-    private int _target = 30;
     private double _saveTick;
     private bool _checkEditedPreview;
     private Callable? _optionPreviewSelected;
@@ -512,7 +510,9 @@ internal sealed partial class QueryWorkbenchFrame
         }
         catch (Exception exception)
         {
-            if (!saveDraft || IsUnfinishedTransformation(exception)) SuspendProbabilityPreview();
+            InvalidateProbabilityPreview();
+            if (!_showResults && (_executionOrderPending || _executionOrderIssue != exception.Message))
+                PresentExecutionOrderFailure(exception.Message);
             if (saveDraft && IsUnfinishedTransformation(exception)) SaveDraft();
             _lastIssue = exception.Message;
             if (_start is not null) _start.Disabled = true;
@@ -524,7 +524,12 @@ internal sealed partial class QueryWorkbenchFrame
             // Input and completion only refresh the estimate. Persistence, failure
             // recovery and navigation still use the normal workbench refresh.
             try { UpdateDraftProbability(draft); }
-            catch (Exception ex) { SuspendProbabilityPreview(); AuxiliaryFailure(ex, "DraftPresentation"); }
+            catch (Exception ex)
+            {
+                InvalidateProbabilityPreview();
+                if (!_showResults) PresentExecutionOrderFailure(ex.Message);
+                AuxiliaryFailure(ex, "DraftPresentation");
+            }
             return;
         }
         bool recoveredCapture = _persistence.ResolvePresentationFailure("DraftCapture", _ => true);
@@ -568,8 +573,17 @@ internal sealed partial class QueryWorkbenchFrame
         using var startupLog = RuntimeLog.SearchScope(Guid.NewGuid().ToString("N"));
         try
         {
-            var pending = _persistence.Runtime.StartAsync(CaptureExecutionDraft(), _runtime, _target, _persistence.SearchWorkers,
-                IsInsideTree() ? GetTree() : null, requestedAt);
+            string attempt = Guid.NewGuid().ToString("N");
+            _persistence.Feedback.Write("Search", attempt, "StartPressed", new { LogSessionId = RuntimeLog.SessionId, _followLobby });
+            WorkbenchSearchDraft submitted;
+            try { submitted = CaptureExecutionDraft(); }
+            catch (Exception error)
+            {
+                _persistence.Feedback.Write("Search", attempt, "CaptureDraft", new { Error = error.ToString() }, outcome: "Failed");
+                throw;
+            }
+            var pending = _persistence.Runtime.StartAsync(submitted, _runtime, _persistence.EffectiveSearchTarget, _persistence.SearchWorkers,
+                IsInsideTree() ? GetTree() : null, requestedAt, attempt);
             if (!pending.IsCompleted) TryAuxiliary(() => LockForRun(true), "StartControls");
             var feasibility = await pending;
             if (!GodotObject.IsInstanceValid(this)) return;
@@ -623,13 +637,12 @@ internal sealed partial class QueryWorkbenchFrame
         else
         {
             foreach(var child in FindChildren("*", "BaseButton", true, false))
-                if(child is BaseButton button && button != _start && button != _savedResultsEntry && button != _retrySearchSave &&
-                    button != _sidebarSettingsEntry && button != _searchFrameRateToggle &&
+                if(child is BaseButton button && button != _sidebarSettingsEntry && button != _start && button != _savedResultsEntry && button != _retrySearchSave &&
                     !(_runtimeSurface?.IsAncestorOf(button) ?? false) && !(_familyRows?.IsAncestorOf(button) ?? false))
                 { _runBlocked.TryAdd(button,button.Disabled); button.Disabled=true; }
         }
         if(_targetCount is not null) _targetCount.Editable=!running;
-        if(_planSelector is not null) _planSelector.Disabled=running;
+        if (_seedRange is not null) _seedRange.Disabled = running;
         if(_start is not null) { if(running) _start.Disabled=false; _start.Text=_text.Get(running?"integration.stop":"query.action.start"); }
         if(_runtimeSurface is not null) _runtimeSurface.Visible=_showResults;
         UpdateEditorVisibility();

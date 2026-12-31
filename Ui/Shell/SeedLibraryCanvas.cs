@@ -7,6 +7,7 @@ using RolltheSpire2.Presentation.ContentNames;
 using RolltheSpire2.Ui.Components;
 using RolltheSpire2.Ui.Persistence;
 using RolltheSpire2.Ui.Theme;
+using RolltheSpire2.Search.Runtime;
 
 namespace RolltheSpire2.Ui.Shell;
 
@@ -248,6 +249,7 @@ internal sealed partial class SeedLibraryCanvas : Control
         var match = current ? FavoriteMatch(selected) : null;
         string version = FavoriteVersion(selected);
         string caption = selected.DisplayTitle == selected.Seed ? version : selected.DisplayTitle + " · " + version;
+        if (GameSeedText.IsBlocked(selected.Seed)) caption = _labels.Get("workflow.seed.blocked") + " · " + caption;
         if (selected.Context is { } roster)
             caption += " · " + string.Join(" / ", roster.Players.OrderBy(p => p.Slot)
                 .Select(p => _names.Resolve(p.Character, GameContentKind.Character))) + $" · A{roster.Ascension}";
@@ -518,11 +520,12 @@ internal sealed partial class SeedLibraryCanvas : Control
         _receipt.Text = message; _receipt.Visible = true; _receipt.AddThemeColorOverride("font_color", _palette.Confirmed);
         ReceiptShown?.Invoke(message);
     }
-    private void CopySeed(string seed)
+    private void CopySeed(string seed, PersistedSearchResult? historyRow = null, string? historyId = null)
     {
         try
         {
             DisplayServer.ClipboardSet(seed);
+            SearchResultFeedback.SeedCopied(seed, "LibraryHistory", _historyStore?.Feedback, historyRow, historyId);
             ShowReceipt(_labels.Get("library.seed_copied"));
         }
         catch (Exception error)

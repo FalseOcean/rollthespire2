@@ -80,7 +80,7 @@ internal static class PartyNeowProjection
         IReadOnlyList<PartyNeowParticipant> participants, Func<IReadOnlyList<PartyNeowResult>, bool> accepts,
         CancellationToken cancellationToken = default)
     {
-        if (initial.PartyFingerprint != party.Fingerprint || initial.Root != Beta111Profile.Instance.ComputeRootSeed(initial.Seed))
+        if (initial.PartyFingerprint != party.Fingerprint || !initial.HasMatchingRoot)
             throw new InvalidOperationException("Party.N.WrongRootOrParty");
         if (participants.Select(p => p.Slot).Distinct().Count() != participants.Count ||
             !participants.Select(p => p.Slot).SequenceEqual(participants.Select(p => p.Slot).Order()) ||

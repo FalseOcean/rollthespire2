@@ -63,7 +63,7 @@ internal sealed partial class CombatRewardReplay
         var keys = request.Evaluation.NormalCombatRewardConditions.SelectMany(c => c.Cards.Any.Concat(c.Cards.All)
             .Concat(c.Cards.Ban).Concat(c.Potions.Any).Concat(c.Potions.All).Concat(c.Potions.Ban));
         if (request.Evaluation.CombatCardExclusion is { IsEmpty: false } collection) keys = keys.Concat(collection.CardKeys);
-        catalog = Beta110FastEffectCatalogCompiler.Compile(effects, keys);
+        catalog = Beta110FastEffectCatalogCompiler.Compile(request.CompiledSearch, keys);
         if (request.Authority.PlayersCount > 1) catalog = CombatRewardPartyCatalog.Project(request, catalog);
         plan = Beta110CombatRewardFastPlanCompiler.CompileForFamily(request, catalog, forOfferedMenu);
         issue = plan.DisableReason;

@@ -12,6 +12,7 @@ internal sealed record NeowPartyPlayer(RuntimeContextAuthoritySnapshot Authority
     NeowReplayPlan[] Predicates, (ulong Any, ulong All, ulong Ban)[]? Gates)
 {
     private readonly (ulong? Mask, bool Complete) _curse = CompileCurseGate(Offers, Predicates, Gates);
+    internal NeowBonesTargets? RequiredBones { get; } = Predicates.Length > 0 ? NeowBonesTargets.Find(Predicates[0]) : null;
     internal ulong? RequiredCurseMask => _curse.Mask;
     internal bool OnlyObservesCurseOffer => _curse.Complete;
 
@@ -46,15 +47,20 @@ internal sealed record NeowPartyPlayer(RuntimeContextAuthoritySnapshot Authority
 
 internal sealed class NeowPartyProgram(NeowPartyPlayer[] players, NeowReplayPlan[] plans, bool optimize)
 {
+    internal SearchCandidateSource.RequiredPair? OpeningPair { get; init; }
+    internal Func<ulong, bool> CpuMatcher => OpeningPair?.Before(Matches) ?? Matches;
     private readonly NeowPartyPlayer[] _cpuPlayers = players;
     private readonly NeowReplayPlan[] _cpuPlans = plans;
     private readonly bool _optimize = optimize;
     internal int CurseOnlySlots { get; } = optimize ? players.Count(p => p.OnlyObservesCurseOffer) : 0;
     internal bool FirstSlotCurseOnly { get; } = optimize && players.Length != 0 && players[0].OnlyObservesCurseOffer;
     internal bool UsesCurseGate { get; } = optimize && players.Any(player => player.RequiredCurseMask.HasValue);
-    internal NeowCpuFourWayPreGate? FourWay { get; } = optimize && players.Length > 0 ? NeowCpuFourWayPreGate.TryCompileParty(players[0]) : null;
+    internal CpuFirstDrawMask? FourWay { get; } = optimize && players.Length > 0 &&
+        !players[0].Offers.OfferConditioned && players[0].RequiredCurseMask is { } allowed
+        ? CpuFirstDrawMask.TryCompile(players[0].Offers.OfferDraw(allowed)) : null;
     internal double? FirstCurseReach { get; } = optimize && players.Length > 0 && players[0].RequiredCurseMask is { } allowed
-        ? players[0].Offers.Authority.EligibleCurseRelicIds.Count(id => (allowed & Beta110FastRelicCatalog.Bit(id)) != 0) /
+        ? players[0].Offers.OfferConditioned ? 1
+        : players[0].Offers.Authority.EligibleCurseRelicIds.Count(id => (allowed & Beta110FastRelicCatalog.Bit(id)) != 0) /
             (double)players[0].Offers.Authority.EligibleCurseRelicIds.Length
         : null;
     private static bool MatchesRichOffers(ulong root, NeowPartyPlayer player)
@@ -66,7 +72,9 @@ internal sealed class NeowPartyProgram(NeowPartyPlayer[] players, NeowReplayPlan
         {
             if (player.RequiredCurseMask is { } allowed)
             {
-                byte curse = NeowPartyReplay.ObserveCurse(root, player.Offers, out var rng);
+                Beta110FastRng rng = default;
+                byte curse = player.OnlyObservesCurseOffer ? player.Offers.FirstCurse(root)
+                    : NeowPartyReplay.ObserveCurse(root, player.Offers, out rng);
                 if ((allowed & Beta110FastRelicCatalog.Bit(curse)) == 0) { observation = default; return false; }
                 if (player.OnlyObservesCurseOffer)
                 {
@@ -107,6 +115,12 @@ internal sealed class NeowPartyProgram(NeowPartyPlayer[] players, NeowReplayPlan
             {
                 var player = _cpuPlayers[i];
                 if (player.Predicates.Length == 0) continue;
+                if (player.RequiredBones is { } targets)
+                {
+                    var owner = player.Offers.Authority;
+                    if (!targets.Survives(unchecked(root + (ulong)owner.PlayerSlotIndex), owner.UsesChildShuffle,
+                        owner.BonesEligibleRelicIds.Length)) return false;
+                }
                 var observation = NeowPartyReplay.CompleteObservation(root, player.Predicates[0], offers[i]);
                 foreach (var plan in player.Predicates)
                     if (!NeowPartyReplay.Matches(root, plan, observation)) return false;

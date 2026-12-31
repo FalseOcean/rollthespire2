@@ -35,14 +35,16 @@ internal readonly record struct NeowGpuOptimizations(bool LeafyLazy = false, boo
     internal NeowGpuOptimizations Applicable(NeowFamilyGpuPlan plan, bool compact, bool ordinary = true)
     {
         if (!ordinary || plan.IsMultiplayer) return default;
-        // The joint N+event shader also needs the event draw from this root.
-        bool direct = !compact && plan.EventFirstDraw is null && plan.UseDirectFirstDraw;
+        // Dense suffixes retain the same root for a compiled follow-up draw.
+        bool direct = !compact && plan.UseDirectFirstDraw;
         bool gpuPrefix = GpuPrefix && !compact && (plan.UsesStagedDense || direct);
         bool suffixProducts = SuffixProducts && gpuPrefix && plan.UsesChildShuffle;
         bool curseFirst = CurseFirst && !compact && NeowInternalFilterOrder.Compile(plan).Enabled;
         bool offer = suffixProducts && plan.UsesStagedDense && plan.Meta[67] == 1 && DrawIntervals &&
             NeowFamilyGpuExecutor.CompileOfferInterval(plan) is not null;
-        bool firstDrawCheckpoint = LeafyStrikeCheckpoint && offer && LeafyLazy &&
+        // A constructed first rank can fill the whole batch. Keep the
+        // complete two-card predicate before the bounded checkpoint.
+        bool firstDrawCheckpoint = !plan.TransformConditioned && LeafyStrikeCheckpoint && offer && LeafyLazy &&
             NeowFamilyGpuExecutor.CompileTransformFirstDraw(plan) is not null;
         bool offerOnly = offer && !plan.UsesLeafyPreGate && plan.JointTransformMetaOffset < 0 && plan.ModernTransformGate is null;
         bool tiles = SuffixTiles && !CompatibleSeedHash && (firstDrawCheckpoint || offerOnly || direct && suffixProducts);
@@ -59,6 +61,11 @@ internal readonly record struct NeowGpuOptimizations(bool LeafyLazy = false, boo
             LeafyLocalPrefix = LeafyLocalPrefix && !compact && plan.UsesLeafyPreGate && !plan.UsesStagedDense
         };
     }
+
+    // Capsule pickups can change the final curse cursor. Keep that check
+    // in the ordered local replay. The four-tile offer input is unchanged.
+    internal NeowGpuOptimizations ForLocalCapsule(NeowFamilyGpuPlan plan) =>
+        (this with { CurseFirst = false, LeafyStrikeCheckpoint = false }).Applicable(plan, false);
 
     internal NeowGpuOptimizations ForStagedSharedPhial(NeowFamilyGpuPlan plan, bool compact) =>
         compact || !plan.UsesStagedDense ? default : new(

@@ -17,8 +17,15 @@ EDITOR = "current-editor.json"
 ANALYSIS = "analysis-evidence.json"
 SEARCH_INPUTS = "prediction-inputs/search.json"
 ANALYSIS_INPUTS = "prediction-inputs/analysis.json"
+REPORT = "report.json"
+COMPARISON = "result-comparison.json"
+OPERATIONS = "operations.json"
+PLAY = "play-evidence.json"
+PRIOR = tuple(f"prediction-inputs/prior-{n:02}.json" for n in range(1, 9))
 ENTRY_LIMITS = dict.fromkeys((MANIFEST, ENVIRONMENT, SEARCH, MANUAL, EDITOR, ANALYSIS), 8 << 20)
-ENTRY_LIMITS.update(dict.fromkeys((SEARCH_INPUTS, ANALYSIS_INPUTS), 64 << 20))
+ENTRY_LIMITS.update(dict.fromkeys((REPORT, COMPARISON, OPERATIONS, PLAY, ANALYSIS), 32 << 20))
+ENTRY_LIMITS.update(dict.fromkeys((SEARCH_INPUTS, ANALYSIS_INPUTS, *PRIOR), 128 << 20))
+REPORT_ID = re.compile(r"[0-9a-f]{20}")
 INPUT_STATES = {"observed", "partial", "capture-failed", "not-observed"}
 PROBLEMS = {"corrupt", "missing", "mismatch", "unsupported", "too-large"}
 MODEL_KEY = re.compile(r"(?:CARD|RELIC|POTION|ANCIENT|EVENT|ENCOUNTER|CHARACTER):[A-Z][A-Z0-9_]{0,63}")
@@ -31,6 +38,13 @@ CORRELATION_ID = re.compile(r"[0-9a-fA-F]{32}")
 ACCOUNT_NUMBER = re.compile(r"7656119[0-9]{10}")
 MISSING_FIELD = re.compile(r"(?:Request|RuntimeObserved|RuntimeAuthority|SharedWorld|Seats(?:\[[0-9]{1,2}\])?)(?:\.[A-Za-z]{1,32}){0,6}")
 VERDICTS = {"Match", "NoMatch", "Unknown", "NotEvaluatedByPolicy", "Unsupported", "Cancelled"}
+PREMISE_FIELD = re.compile(
+    r"Context\.(?:GameVersion|Profile|Mode|Ascension|SelectedSlot|SearchEnvironment|Players|CustomRun(?:\.BaseMode|\.Modifiers)?"
+    r"|Players\[[0-9]\]\.(?:Slot|Character|UnlockSource|AncientPremises|OpeningPremise|Selection|NumberOfRuns|UnlockedEpochs|EncountersSeen))")
+KNOWN_STEPS = ("StartPressed", "CaptureDraft", "Submitted", "StartingSession", "StartFailed", "SessionInstalled",
+               "Feasibility", "Progress", "ReceiverFinished", "AuxiliaryFailed", "CleanupFailed", "CancelRequested",
+               "Analyze", "Binding", "InputsCaptured", "Result", "OverviewMap", "ChooseOpening", "SelectionChanged",
+               "Workbench", "SharePreview")
 
 
 def object_value(value):
@@ -118,11 +132,11 @@ def read_entry(archive, entries, name):
         return "corrupt", {}
     if not isinstance(document, dict):
         return "corrupt", {}
-    if name in (SEARCH_INPUTS, ANALYSIS_INPUTS):
+    if name in (SEARCH_INPUTS, ANALYSIS_INPUTS, *PRIOR):
         # Dispose of large pool/authority sections after decoding. The summary
         # needs only the exporter's identity, coverage and existing missing fields.
         request = object_value(document.get("Request"))
-        document = {key: document.get(key) for key in ("SchemaVersion", "Source", "CorrelationId", "Status", "Missing")}
+        document = {key: document.get(key) for key in ("SchemaVersion", "Source", "CorrelationId", "Status", "Missing", "InputSource")}
         document["Request"] = {key: request.get(key) for key in ("BatchId", "RequestId")}
     return "recorded", document
 
@@ -203,11 +217,11 @@ def input_pair(entries, receipts, name, source, expected, request_id_key):
     # Encoding failures are written by FeedbackInputFile under its storage
     # source (search/analysis), before a normal observation can be encoded.
     recorded_source = document.get("Source")
-    file_source = name.rsplit("/", 1)[1].removesuffix(".json")
+    file_source = "search" if source == "Search" else "analysis"
     source_matches = recorded_source == source or coverage == "capture-failed" and recorded_source == file_source
     if actual is None or coverage is None or not source_matches:
         return {"status": "corrupt"}
-    if any(value is not None and value != actual for value in (expected, nested_id, receipt_id)):
+    if any(value is not None and value != actual for value in (expected, nested_id, receipt_id, receipt.get("ExpectedId"))):
         return {"status": "mismatch", "input_id": actual}
     if receipt.get("Status") is not None and receipt["Status"] != coverage:
         return {"status": "corrupt"}
@@ -225,9 +239,139 @@ def input_pair(entries, receipts, name, source, expected, request_id_key):
         "status": "paired" if expected is not None else "unlinked",
         "input_id": actual,
         "coverage": coverage,
+        "input_source": status_value(document.get("InputSource"), ("EmbeddedGameData", "RuntimeCapture")),
         "missing_parts": len(missing) if isinstance(missing, list) else None,
         "missing_fields": missing_fields,
     })
+
+
+def operation_summary(entries, receipts, status, timeline):
+    """Emit known fields only. Descriptions, logs and exceptions stay in the ZIP."""
+    if status != "recorded":
+        return {"status": status}
+    attempts = timeline.get("Attempts")
+    current = safe_token(CORRELATION_ID, timeline.get("CurrentLaunch"))
+    if not isinstance(attempts, list) or not current:
+        return {"status": "corrupt"}
+    launches, attention, linked = set(), [], 0
+    problems = ("Failed", "Partial", "NoMatches", "Rejected", "Cancelled", "Pending",
+                "OpenAtCapture", "NoTerminalBeforeRestart", "Unknown", "Unsupported")
+    sources = {"Search": ("Search", "BatchId"), "Analysis": ("SeedAnalysis", "RequestId")}
+    for attempt in attempts:
+        row = object_value(attempt)
+        area = status_value(row.get("Area"), ("Search", "Analysis", "Check", "Play", "ResultAction"))
+        launch = safe_token(CORRELATION_ID, row.get("LaunchId"))
+        key = safe_token(CORRELATION_ID, row.get("AttemptId"))
+        input_id = safe_token(CORRELATION_ID, row.get("InputId"))
+        outcome = status_value(row.get("Status"), problems)
+        if not outcome and row.get("AuxiliaryFailure") is True:
+            outcome = "AuxiliaryFailure"
+        if not area or not launch or not key:
+            status = "corrupt"
+            continue
+        launches.add(launch)
+        path = status_value(row.get("InputEntry"), (SEARCH_INPUTS, ANALYSIS_INPUTS, *PRIOR))
+        pairing = None
+        if row.get("InputEntry") is not None:
+            if not path or area not in sources or not input_id:
+                status = "corrupt"
+                continue
+            source, request_key = sources[area]
+            pairing = input_pair(entries, receipts, path, source, input_id, request_key)["status"]
+            linked += int(pairing == "paired")
+            if pairing in PROBLEMS or pairing == "not-recorded":
+                status = pairing if pairing in PROBLEMS else "missing"
+        if outcome or pairing in PROBLEMS:
+            events = row.get("Events")
+            last = None
+            if isinstance(events, list):
+                for value in events:
+                    event = object_value(value)
+                    step = status_value(event.get("Step"), KNOWN_STEPS)
+                    if step:
+                        last = step
+                    if step and (step in ("AuxiliaryFailed", "CleanupFailed") or
+                                 status_value(event.get("Outcome"), problems) or object_value(event.get("Data")).get("Error")):
+                        break
+            attention.append(condensed({"area": area, "outcome": outcome, "id": key, "step": last,
+                "previous_launch": launch != current, "input_id": input_id, "file": path, "pairing": pairing}))
+    return {"status": status, "attempts": len(attempts), "launches": len(launches), "linked_inputs": linked,
+            "gaps": sum(v for v in object_value(timeline.get("Gaps")).values() if type(v) is int and 0 < v < 10**7),
+            "attention": attention[-24:]}
+
+
+def result_summary(status, comparison, focus, search, analysis):
+    if status != "recorded":
+        return {"status": status}
+    source = object_value(comparison.get("Source"))
+    row = object_value(source.get("Row"))
+    delivery = object_value(row.get("Delivery"))
+    proof = object_value(delivery.get("OriginalDecision"))
+    projected = object_value(comparison.get("Analysis"))
+    reported = object_value(search.get("ReportedRow"))
+    batch = safe_token(CORRELATION_ID, source.get("VerifiedBatchId"))
+    seed = safe_token(SEED, row.get("Seed"))
+    link = status_value(source.get("Link"), ("DeliveredRow", "NoRecordedBatchId",
+        "MissingOrConflictingSubmission", "ConflictingDelivery", "ConflictingHistoryId",
+        "ConflictingQuery", "ConflictingQueryFingerprint", "ConflictingOriginalDecision"))
+    if not link or not seed or not reported:
+        status = "corrupt"
+    elif (reported.get("Seed") != seed or focus.get("BatchId") != batch or search.get("RecordedBatchId") != batch
+          or search.get("HistoryId") != source.get("HistoryId")
+          or projected.get("LastAttemptedRequestId") != focus.get("RequestId")
+          or projected.get("AttemptId") != focus.get("AnalysisAttemptId")
+          or analysis and (analysis.get("RequestId") != focus.get("RequestId") or analysis.get("Seed") != seed)):
+        status = "mismatch"
+    elif link == "DeliveredRow":
+        original = object_value(delivery.get("SearchSubmission"))
+        association = object_value(row.get("SourceAssociation"))
+        if (not batch or not safe_token(CORRELATION_ID, focus.get("RowId")) or
+                focus.get("RowId") != delivery.get("RowId") or delivery.get("Seed") != seed or
+                original.get("BatchId") != batch or delivery.get("BatchId") != batch or
+                original.get("StartedAtUtc") != row.get("SearchStartedAtUtc") or
+                source.get("HistoryId") and original.get("HistoryId") != source.get("HistoryId") or
+                association.get("SearchRecordId") and association["SearchRecordId"] != source.get("HistoryId") or
+                association.get("QueryKey") and original.get("QueryKey") != association["QueryKey"] or
+                not delivery.get("ManualDecision") and row.get("QueryFingerprint") and
+                original.get("QueryFingerprint") != row.get("QueryFingerprint") or
+                reported != row or proof and proof.get("Seed") != seed):
+            status = "mismatch"
+    elif batch or focus.get("RowId"):
+        status = "mismatch"
+    fields = object_value(comparison.get("Changes")).get("Fields")
+    known = [field for item in fields if (field := safe_token(PREMISE_FIELD, object_value(item).get("Field")))] \
+        if isinstance(fields, list) else []
+    return condensed({"status": status, "seed": seed, "link": link,
+        "entry_point": status_value(source.get("EntryPoint"), ("SearchResults", "LibraryHistory")),
+        "row_id": safe_token(CORRELATION_ID, focus.get("RowId")),
+        "verdict": status_value(proof.get("ValidationDisposition"), VERDICTS),
+        "stored_verdict": status_value(row.get("ValidationDisposition"), VERDICTS),
+        "recheck": status_value(object_value(source.get("Recheck")).get("ValidationDisposition"), VERDICTS),
+        "changed_fields": len(fields) if isinstance(fields, list) else None, "premises": known[:32] or None})
+
+
+def matches_play(play, focus, seed):
+    """A matching envelope does not establish that each native event belongs to that run."""
+    if (play.get("Selection") != "NewRunAfterResultCopy" or play.get("ClipboardUseVerified") is not False or
+            not focus.get("RowId") or not focus.get("BatchId") or play.get("RowId") != focus.get("RowId") or
+            play.get("BatchId") != focus.get("BatchId") or not isinstance(play.get("Records"), list) or
+            not isinstance(play.get("Runs"), list) or not play["Runs"]):
+        return False
+    runs = set()
+    for value in play["Runs"]:
+        run = object_value(value)
+        key = safe_identity(CORRELATION_ID, run.get("RunId"))
+        start = object_value(run.get("Start"))
+        if (not key or key in runs or start.get("RowId") != focus["RowId"] or start.get("BatchId") != focus["BatchId"]
+                or not seed or object_value(start.get("Actual")).get("Seed") != seed):
+            return False
+        runs.add(key)
+    for value in play["Records"]:
+        event = object_value(value)
+        key = safe_identity(MODULE_ID, event.get("RunId"))
+        if not key or key.replace("-", "") not in runs or event.get("Seed") != seed:
+            return False
+    return True
 
 
 def inspect(path):
@@ -249,24 +393,53 @@ def inspect(path):
         manifest = {}
     claims = object_value(manifest.get("Evidence"))
     receipts = object_value(manifest.get("PredictionInputs"))
+    info = object_value(manifest.get("Report"))
 
     def get(name, schemas=None):
         read_status, document = entries[name]
         claim = "included" if name == ENVIRONMENT and manifest else claims.get(name)
+        if name in (REPORT, COMPARISON, OPERATIONS):
+            claim = {REPORT: "included" if info else None, COMPARISON: info.get("Comparison"),
+                     OPERATIONS: info.get("Operations")}[name]
         state = document_status(read_status, claim, document, schemas)
         return state, document if state == "recorded" else {}
+
+    report_status, detail = get(REPORT, (1,))
+    kind = status_value(detail.get("Kind"), ("General", "SearchResultMismatch"))
+    focus = object_value(detail.get("Focus"))
+    if report_status != "not-recorded":
+        report_id = safe_token(REPORT_ID, detail.get("ReportId"))
+        if report_status == "recorded":
+            if not kind or not report_id or not isinstance(detail.get("Description"), str):
+                report_status = "corrupt"
+            elif (report_id != info.get("ReportId") or info.get("Kind") != kind or info.get("Entry") != REPORT
+                  or bool(focus) != (kind == "SearchResultMismatch")):
+                report_status = "mismatch"
+        report["report"] = condensed({"status": report_status, "kind": kind, "id": report_id,
+            "description_present": bool(detail.get("Description")),
+            "play_link": status_value(detail.get("GameplayLink"), ("NoCorrelatedRunObservation", "NewRunAfterResultCopy"))})
+        report["operations"] = operation_summary(entries, receipts, *get(OPERATIONS, (1,)))
 
     status, env = get(ENVIRONMENT)
     report["export_environment"] = export_environment(status, env)
 
-    status, search = get(SEARCH, (1,))
+    status, search = get(SEARCH, (1, 2))
     batch = object_value(search.get("LatestAttempt"))
+    selected = search.get("SchemaVersion") == 2
+    if selected:
+        delivered = object_value(object_value(search.get("ReportedRow")).get("Delivery"))
+        if kind != "SearchResultMismatch" or search.get("Selection") != "ReportedResult":
+            status = "mismatch"
+        batch = {"BatchId": search.get("RecordedBatchId"), "Request": delivered.get("SearchSubmission")} \
+            if search.get("RecordedBatchId") else {}
     request = object_value(batch.get("Request"))
     batch_id = safe_token(CORRELATION_ID, batch.get("BatchId"))
     if status == "recorded" and not batch:
         status = "not-observed"
     elif status == "recorded" and (batch_id is None or not request):
         status = "corrupt"
+    elif status == "recorded" and request.get("BatchId") not in (None, batch_id):
+        status = "mismatch"
     report["batch_search"] = subject(status, request, request.get("GameVersion"), identifier=batch_id)
     if status == "recorded":
         start = safe_token(SEED, request.get("CanonicalStartSeed"))
@@ -302,10 +475,51 @@ def inspect(path):
     request_id = safe_token(CORRELATION_ID, analysis.get("RequestId"))
     report["seed_analysis"] = subject(status, analysis, analysis.get("GameVersion"), analysis.get("Seed"), request_id)
     report["seed_analysis"]["inputs"] = input_pair(entries, receipts, ANALYSIS_INPUTS, "SeedAnalysis", request_id, "RequestId")
+    if selected or kind == "SearchResultMismatch":
+        report["reported_search"] = report.pop("batch_search")
+        report["reported_result"] = result_summary(*get(COMPARISON, (1,)), focus, search, analysis)
+        for key, section in (("RequestId", "seed_analysis"), ("BatchId", "reported_search")):
+            pair = report[section]["inputs"]
+            if pair.get("input_id") and pair["input_id"] != focus.get(key):
+                pair["status"] = "mismatch"
+    if info:
+        state, play = get(PLAY)
+        records = play.get("Records")
+        if kind == "SearchResultMismatch":
+            if state == "recorded":
+                if (detail.get("GameplayLink") != "NewRunAfterResultCopy" or
+                        not matches_play(play, focus, report["reported_result"].get("seed"))):
+                    state = "mismatch"
+            elif state not in PROBLEMS and detail.get("GameplayLink") == "NewRunAfterResultCopy":
+                state = "missing"
+        report["gameplay"] = condensed({"status": state,
+            "facts": len(records) if isinstance(records, list) else None})
     return report
 
 
 LABELS = {
+    "report": ("玩家反馈", "Player report"), "kind": ("反馈类型", "Subject"),
+    "description_present": ("包内私有描述", "Private description in ZIP"),
+    "General": ("一般问题", "General"), "SearchResultMismatch": ("结果与筛选条件不符", "Search result mismatch"),
+    "operations": ("操作记录", "Operations"), "launches": ("启动次数", "Launches"),
+    "attempts": ("操作数", "Attempts"), "gaps": ("读取缺口", "Read gaps"),
+    "linked_inputs": ("已核对输入的操作数", "Operations with paired inputs"),
+    "attention": ("需留意", "Review"), "previous_launch": ("此前启动", "Previous launch"),
+    "AuxiliaryFailure": ("交付、保存或清理等步骤出错", "Delivery, persistence or cleanup warning"),
+    "reported_result": ("玩家指出的结果", "Reported result"),
+    "reported_search": ("原结果所属搜索", "Search that delivered this row"),
+    "row_id": ("结果行编号", "Result row ID"), "link": ("关联依据", "Link evidence"),
+    "entry_point": ("打开分析的入口", "Analysis entry point"),
+    "stored_verdict": ("打开时存有的判定", "Stored verdict"), "recheck": ("本次复核", "Current recheck"),
+    "changed_fields": ("前提变化项数", "Changed premises"),
+    "premises": ("变化的字段", "Changed fields"),
+    "input_source": ("输入来源", "Input source"), "gameplay": ("游戏观察", "Gameplay observations"),
+    "facts": ("原生记录数", "Native records"), "play_link": ("实玩对照", "Gameplay comparison"),
+    "NewRunAfterResultCopy": ("复制该行后开的相符新局，未验证粘贴", "Matching new run after copy, paste not verified"),
+    "NoCorrelatedRunObservation": ("没有可靠关联的实玩记录", "No correlated run observation"),
+    "NoTerminalBeforeRestart": ("此前启动未见结束记录", "No terminal event before restart"),
+    "NoRecordedBatchId": ("没有原批次编号", "Original batch ID unavailable"),
+    "DeliveredRow": ("原始交付行", "Original delivered row"),
     "manifest": ("归档清单", "Manifest"),
     "export_environment": ("导出环境", "Export environment"),
     "batch_search": ("最近一次批量搜索", "Latest batch search"),
@@ -361,13 +575,24 @@ def show_text(report, language):
                 print(f"{indent}{label(key)} · {label(value['status'])}")
                 render(value, indent + "  ")
                 continue
+            if key == "attention":
+                for item in value:
+                    outcome = item.get("outcome") or item["pairing"]
+                    title = label(outcome) if outcome in LABELS else outcome
+                    prior = label("previous_launch") if item["previous_launch"] else ""
+                    step = f" / {item['step']}" if item.get("step") else ""
+                    print(f"{indent}{label(key)} · {prior} {item['area']}{step} {title} · {item['id']} "
+                          f"{item.get('file', '')} {item.get('pairing', '')}".rstrip())
+                continue
             if key == "models":
                 value = ", ".join((f"P{item['seat']} " if item["seat"] is not None else "") + item["model"] for item in value)
-            elif key == "missing_fields":
+            elif key in ("missing_fields", "premises"):
                 value = ", ".join(value)
-            elif key == "context":
+            elif key in ("context", "description_present"):
                 value = label("present" if value else "absent")
-            elif key in ("source", "verdict", "environment", "coverage"):
+            elif key in ("source", "verdict", "stored_verdict", "recheck", "environment", "coverage", "kind", "play_link"):
+                value = label(value)
+            elif key == "link" and value in LABELS:
                 value = label(value)
             elif value is None:
                 value = label("unavailable")

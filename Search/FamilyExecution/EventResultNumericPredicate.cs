@@ -4,6 +4,7 @@ using RolltheSpire2.Core.Events;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Merchant;
 using RolltheSpire2.Core.Seed;
+using RolltheSpire2.Core.World.Beta109;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Semantics;
 
@@ -15,11 +16,43 @@ namespace RolltheSpire2.Search.FamilyExecution;
 /// </summary>
 internal static class EventResultNumericPredicate
 {
-    private static readonly ulong TrashHeapHash = XxHash64.Hash("TRASH_HEAP"u8, 0UL);
-    private static readonly ulong FakeMerchantHash = XxHash64.Hash("FAKE_MERCHANT"u8, 0UL);
-    private static readonly ulong ColorfulHash = XxHash64.Hash("COLORFUL_PHILOSOPHERS"u8, 0UL);
-    private static readonly ulong TrialHash = XxHash64.Hash("TRIAL"u8, 0UL);
-    private static readonly ulong TinkerTimeHash = XxHash64.Hash("TINKER_TIME"u8, 0UL);
+    internal static readonly ulong TrashHeapHash = XxHash64.Hash("TRASH_HEAP"u8, 0UL);
+    internal static readonly ulong FakeMerchantHash = XxHash64.Hash("FAKE_MERCHANT"u8, 0UL);
+    internal static readonly ulong ColorfulHash = XxHash64.Hash("COLORFUL_PHILOSOPHERS"u8, 0UL);
+    internal static readonly ulong TrialHash = XxHash64.Hash("TRIAL"u8, 0UL);
+    internal static readonly ulong TinkerTimeHash = XxHash64.Hash("TINKER_TIME"u8, 0UL);
+
+    // Random Doll, Museum and Thermae index their own pool directly.
+    // Taking time in the Doll Room instead shuffles the sorted pool.
+    internal readonly record struct RelicOffer(ulong Offset, int Count, int Target, bool TakeTwo)
+    {
+        internal static RelicOffer? Compile(EventResultSearchCondition row, int slot)
+        {
+            if (row.Kind == EventResultConditionKind.EventRelicRarityRoll ||
+                !EventOpportunitySemantics.TryGetEventKey(row, out var key)) return null;
+            bool takeTwo = row.Kind == EventResultConditionKind.DollRoomTakeSomeTimeRelic;
+            var pool = takeTwo ? Beta111EventRules.DollOfferOrder : EventOpportunitySemantics.RelicTargets(row.Kind);
+            int target = IndexOf(pool, row.TargetKey);
+            if (target < 0 || takeTwo && pool.Count != 3) return null;
+            return new(Beta109WorldRng.DeriveEventLocalSeed(0, slot, false, key.Entry), pool.Count, target, takeTwo);
+        }
+
+        internal bool Matches(ulong root, bool childShuffle)
+        {
+            ulong seed = unchecked(root + Offset);
+            if (TakeTwo && childShuffle) seed = Beta110FastRng.FirstOutput(seed);
+            int rank = Beta110FastRng.Rank(Beta110FastRng.FirstOutput(seed) >> 11, Count);
+            // With three choices the first swap identifies the excluded one.
+            return TakeTwo ? rank != Target : rank == Target;
+        }
+
+        internal FamilyFirstDraw? FirstDraw(bool childShuffle)
+        {
+            if (TakeTwo && childShuffle) return null;
+            var (offset, count, target, takeTwo) = this;
+            return FamilyFirstDraw.Compile("EventRelic", offset, count, i => takeTwo ? i != target : i == target);
+        }
+    }
 
     internal readonly record struct Target(EventResultConditionKind Kind, int Index);
 
@@ -31,13 +64,39 @@ internal static class EventResultNumericPredicate
         internal bool ColorfulPoolKnown { get; }
         internal bool NeedsTrashGrab { get; }
         internal bool NeedsTrashDive { get; }
-        internal bool NeedsFake { get; }
+        internal ulong RequiredFakePositions { get; }
+        internal bool ChildShuffle { get; }
         internal bool NeedsColorful { get; }
         internal EventResultSearchCondition[] CheapConditions { get; }
         internal Target[] TrashTargets { get; }
         internal Target[] InventoryTargets { get; }
         internal int[] ColorfulPool { get; }
-        internal RngSemanticProfileId RngSemantics { get; }
+
+        // Both choices observe the same uniform sample. Project the smaller
+        // catalog from the larger rank only for a binary-exact factor of two.
+        internal bool AcceptsTrash(int rank, bool fromGrab) => TrashTargets.All(t => t.Index ==
+            (fromGrab && t.Kind == EventResultConditionKind.TrashHeapDiveRelic ? rank / 2 : rank));
+
+        internal IEnumerable<(FamilyFirstDraw Draw, int Conditions)> InitialDraws(int slot)
+        {
+            if (!CanReject) yield break;
+            if (TrashTargets.Length != 0)
+            {
+                int grab = Beta111EventResultCatalog.TrashHeapGrabCards.Count;
+                int dive = Beta111EventResultCatalog.TrashHeapDiveRelics.Count;
+                int bound = NeedsTrashGrab ? grab : dive;
+                bool shared = NeedsTrashGrab && NeedsTrashDive;
+                bool Accept(int rank) => AcceptsTrash(rank, NeedsTrashGrab);
+                if ((!shared || grab == 2 * dive) &&
+                    FamilyFirstDraw.Compile("TrashHeap", EventSeed(0, slot, false, TrashHeapHash), bound, Accept) is { } trash)
+                    yield return (trash, TrashTargets.Length);
+            }
+            foreach (var condition in CheapConditions)
+                if (condition.Kind == EventResultConditionKind.TrialCase && condition.TrialCase is { } wanted &&
+                    FamilyFirstDraw.Compile("Trial", EventSeed(0, slot, false, TrialHash), Beta111EventRules.TrialCaseCount,
+                        rank => rank == (int)wanted) is { } trial)
+                    yield return (trial, 1);
+        }
 
         internal Compiled(IReadOnlyList<EventResultSearchCondition> conditions, Beta111EventResultAuthority? authority)
         {
@@ -49,8 +108,13 @@ internal static class EventResultNumericPredicate
                 _ => true
             });
             ColorfulPoolKnown = authority?.ColorfulPoolAuthorityExact == true;
-            RngSemantics = authority?.RngSemantics ?? RngSemanticProfileId.Modern110;
-            var colors = Beta111EventResultCatalog.ColorfulOrder(RngSemantics);
+            var semantics = authority?.RngSemantics ?? RngSemanticProfileId.Modern110;
+            ChildShuffle = RuntimeProfilePolicies.UsesChildStreamShuffle(semantics);
+            // Exact uses the captured order when available. Use its own local
+            // indices, including repeated positions with the same identity.
+            var colors = CanReject && ColorfulPoolKnown &&
+                conditions.Any(c => c.Kind == EventResultConditionKind.ColorfulPhilosophersOfferedColor)
+                ? authority!.ColorfulCandidates() : [];
             CheapConditions = conditions.Where(c => c.Kind is EventResultConditionKind.TrialCase or
                 EventResultConditionKind.TinkerTimeTypeAndRider).ToArray();
             var trash = new List<Target>();
@@ -68,8 +132,9 @@ internal static class EventResultNumericPredicate
                         trash.Add(new(condition.Kind, IndexOf(Beta111EventResultCatalog.TrashHeapDiveRelics, condition.TargetKey)));
                         break;
                     case EventResultConditionKind.FakeMerchantOfferedFakeRelic:
-                        NeedsFake = true;
-                        inventory.Add(new(condition.Kind, IndexOf(Beta111EventResultCatalog.FakeMerchantRelics, condition.TargetKey)));
+                        int index = IndexOf(Beta111EventResultCatalog.FakeMerchantRelics, condition.TargetKey);
+                        if (index >= 0) RequiredFakePositions |= 1UL << index;
+                        inventory.Add(new(condition.Kind, index));
                         break;
                     case EventResultConditionKind.ColorfulPhilosophersOfferedColor:
                         NeedsColorful = true;
@@ -79,10 +144,7 @@ internal static class EventResultNumericPredicate
             }
             TrashTargets = trash.ToArray();
             InventoryTargets = inventory.ToArray();
-            ColorfulPool = NeedsColorful && CanReject && ColorfulPoolKnown
-                ? authority!.ColorfulCandidates()
-                    .Select(key => IndexOf(colors, key)).ToArray()
-                : [];
+            ColorfulPool = colors.Select(key => IndexOf(colors, key)).ToArray();
         }
     }
 
@@ -103,15 +165,14 @@ internal static class EventResultNumericPredicate
                 case EventResultConditionKind.TinkerTimeTypeAndRider:
                 {
                     var rng = new Beta110FastRng(EventSeed(rootHash, playerSlot, false, TinkerTimeHash));
-                    Span<int> types = stackalloc int[] { 0, 1, 2 };
-                    rng.UnstableShuffle(types, compiled.RngSemantics);
+                    // Both offers keep two of three entries. Only the
+                    // excluded slot matters. Rider IDs have a per-type base.
                     int type = (int)condition.TinkerCardType!;
-                    if (types[0] != type && types[1] != type) return true;
+                    if ((uint)type >= 3 || rng.ShuffleLast(3, compiled.ChildShuffle) == type) return true;
                     if (condition.TinkerRider is { } rider)
                     {
-                        Span<int> riders = stackalloc int[] { type * 3, type * 3 + 1, type * 3 + 2 };
-                        rng.UnstableShuffle(riders, compiled.RngSemantics);
-                        if (riders[0] != (int)rider && riders[1] != (int)rider) return true;
+                        int slot = (int)rider - type * 3;
+                        if ((uint)slot >= 3 || rng.ShuffleLast(3, compiled.ChildShuffle) == slot) return true;
                     }
                     break;
                 }
@@ -119,7 +180,6 @@ internal static class EventResultNumericPredicate
         }
 
         int grab = -1, dive = -1;
-        Span<int> fakeOrder = stackalloc int[9];
         Span<int> colorfulOrder = stackalloc int[compiled.ColorfulPool.Length];
         int colorfulCount = 0;
 
@@ -137,11 +197,11 @@ internal static class EventResultNumericPredicate
             if (target.Index < 0 || (target.Kind == EventResultConditionKind.TrashHeapGrabCard ? grab : dive) != target.Index)
                 return true;
         }
-        if (compiled.NeedsFake)
+        if (compiled.RequiredFakePositions != 0)
         {
-            for (int i = 0; i < fakeOrder.Length; i++) fakeOrder[i] = i;
-            var rng = new Beta110FastRng(EventSeed(rootHash, playerSlot, shared: true, FakeMerchantHash));
-            rng.UnstableShuffle(fakeOrder, compiled.RngSemantics);
+            ulong seed = EventSeed(rootHash, playerSlot, shared: true, FakeMerchantHash);
+            var shuffle = new Beta110FastRng(compiled.ChildShuffle ? Beta110FastRng.FirstOutput(seed) : seed);
+            if (!Beta110FastRng.RetainsAll(shuffle, 9, 6, compiled.RequiredFakePositions)) return true;
         }
         if (compiled.NeedsColorful && compiled.ColorfulPoolKnown)
         {
@@ -163,11 +223,9 @@ internal static class EventResultNumericPredicate
             // Missing owner/unlock authority cannot produce a Fast rejection.
             if (isColorful && !compiled.ColorfulPoolKnown) continue;
             if (target.Index < 0) return true;
+            if (!isColorful) continue;
             bool found = false;
-            if (isColorful)
-                for (int i = 0; i < colorfulCount; i++) found |= colorfulOrder[i] == target.Index;
-            else
-                for (int i = 0; i < 6; i++) found |= fakeOrder[i] == target.Index;
+            for (int i = 0; i < colorfulCount; i++) found |= colorfulOrder[i] == target.Index;
             if (!found) return true;
         }
         return false;

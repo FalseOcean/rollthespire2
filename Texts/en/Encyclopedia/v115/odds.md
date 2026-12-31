@@ -12,6 +12,8 @@ Sometimes we know the individual odds but lack a joint estimate. Other condition
 
 ## How long will it take?
 
-Rarity and the number of seeds your computer can check each second are separate questions. Once the search starts, read the time estimate alongside the actual speed and hits. The average number of seeds per hit is no guarantee of a result by that point.
+If you want New Leaf to give you Stoke, RT2 can sometimes start with runs where the first transform already gives you Stoke. This makes the search faster. The chance of getting Stoke in a random game stays the same.
+
+How many seeds would a regular search in the current range need to check on average to find as many matches? Equivalent speed gives that number per second, and the equivalent scan count gives the total. The estimated time per result is the average wait for one match. You may still be waiting after that long.
 
 If a search you use often is particularly slow, send me the [[sharing|preset]]. Seeing the actual conditions helps me decide where to spend time on optimisation. See [[families|Families]] for how the calculations work.

@@ -8,7 +8,9 @@
 
 1. 在对应游戏版本中，配置好单人/整桌角色、进阶、解锁条件及开局选择，再从种子分析保存收藏。收藏文件位于 RT2 数据目录的 `state/seed_library/`。
 2. 将该收藏 JSON 复制到本目录，使用稳定文件名；运行时条目 ID 为 `developer:<文件名>`。保留完整 `Context`，不要补造 witness、运行池或缺失的解锁资料。推荐用途的 `QueryKeys` / `QueryAssociations` 留空。
-3. 把推荐标题、介绍、游玩说明填入 `Texts/zh/SeedLibrary/seeds.json` 与 `Texts/en/SeedLibrary/seeds.json`，每种语言各一份文件，以 `developer:<文件名>` 为键，每个条目为包含小写 `title` / `description` / `instructions` 字段的对象；没有游玩说明时可省略 `instructions`。中文条目另用 `note` 字段原文保留原收藏的独立回退备注（可与介绍不同），不删改或合并已有文字；英文条目不补造新 `note`。缺少一种翻译时在对应对象字段填写空字符串，显示时使用另一种。发布的数据 JSON 不保留 `Title` / `Note`，`DeveloperDetails` 仅保留 `Icons`；图标使用已有 `SearchPresetVisualIconRef` 格式，当前展示最多三个遗物图标。内置 provider 按稳定 ID 回填同一持久化 DTO 后再读取；个人收藏的 JSON 格式不变。
+3. 在每种发布语言的 `Texts/<语言>/SeedLibrary/seeds.json` 中按相同 ID 填写 `title`、`description` 和可选的 `instructions`。旧中文独立备注 `note` 保留原文。发布的数据 JSON 不保留 `Title` / `Note`，`DeveloperDetails` 仅保留 `Icons`，最多显示三个遗物图标。个人收藏格式不变。[翻译检查](../docs/LOCALIZATION.md)
 4. 先在当前版本核对上下文导入与实际结果，再发布。打不开旧配置时仍可复制种子；不能静默改成默认角色或另一个涅奥选项。单人收藏用 `Selection` 保存实际开局；多人可使用每座的 `OpeningPremise.OpeningRoute` 与实际 `Selection`。
 
 `two-ironclads-stoke.json` 收录 Owner 于 2026-10-03 提供的 `R93J1P8CQA34`：双铁甲、A10、树叶药膏与首个问号变形灵林谷。游玩结果及顺序说明来自 Owner；上下文按项目当前多人默认的全解锁、游戏 0.111.0 保存。解锁数据沿用同版本原生 UI 检查通过 `UnlockState.all.ToSerializable()` 捕获的完整配置，并在推荐检查中与当前游戏全解锁定义对照。事件描述限定于此种子，不将其提升为所有多人事件的通用承诺。
+
+[1.7.0 新增两颗](../docs/tasks/20261230-170.md)，均按原版 0.115.0、单人 A10 全解锁收录。移动房车 `8JEDU9W6QZ5Z` 来自 Owner 的 0.113.1 历史搜索，已复核新版条件。八大爆炸 `8L5P8M8LHC1U` 的 95 小时来自 Owner 口述，原版离线复核覆盖林谷选牌与第二幕魔盒。新条目从匹配版本的全解锁快照按收藏 DTO 构造，检查开局选择与运行时引用，不引入玩家私人存档。

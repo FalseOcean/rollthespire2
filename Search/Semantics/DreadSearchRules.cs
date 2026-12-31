@@ -16,15 +16,15 @@ internal static class DreadSearchRules
     internal static SearchQueryEvaluation? Check(CompiledSearch search)
     {
         var context = search.Context;
-        return CheckSetup(search.NormalizedQuery.CustomRun!, context.Detection.NormalizedVersion, context.Ascension,
+        return CheckSetup(search.NormalizedQuery.CustomRun!, context.Authority.VersionResolution.SemanticProfileId, context.Ascension,
             context.Party?.Players ?? [context.Authority]);
     }
 
-    internal static SearchQueryEvaluation? CheckSetup(CustomRunSearchConfig config, string version,
+    internal static SearchQueryEvaluation? CheckSetup(CustomRunSearchConfig config, RngSemanticProfileId rules,
         int ascension, IReadOnlyList<RuntimeContextAuthoritySnapshot> players)
     {
-        if (version is not (RuntimeVersionCompatibility.Beta113Version or "0.113.1" or
-            RuntimeVersionCompatibility.Beta114Version or RuntimeVersionCompatibility.Beta115Version))
+        // Use the same rule selection as the rest of the request, including provisional versions.
+        if (rules != RngSemanticProfileId.Modern113)
             return SearchQueryEvaluation.Unsupported("query.dread.version");
         if (ascension != Ascension)
             return SearchQueryEvaluation.Unsupported("query.dread.ascension");

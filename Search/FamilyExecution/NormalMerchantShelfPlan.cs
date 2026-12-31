@@ -248,7 +248,7 @@ internal sealed class NormalMerchantShelfPlan
 
     internal string ShaderSource()
     {
-        string source = PublicOrdinalGpuExecutor.ShaderSource("NormalMerchantShelf.glsl", countByWorkgroup: true)
+        string source = PublicOrdinalGpuExecutor.ShaderBody("NormalMerchantShelf.glsl", countByWorkgroup: true)
             .Replace("__LANE_CAPACITY__", _maximumLane.ToString(System.Globalization.CultureInfo.InvariantCulture), StringComparison.Ordinal)
             .Replace("__SHOPS_HASH__", NamedStream("shops"), StringComparison.Ordinal)
             .Replace("__UPFRONT_HASH__", NamedStream("up_front"), StringComparison.Ordinal);
@@ -257,6 +257,6 @@ internal sealed class NormalMerchantShelfPlan
             string defines = UsesShortTailShader ? "#define SHELF_RAW_TAIL_GATE 1\n#define SHELF_SHORT_TAILS 1\n" : "#define SHELF_RAW_TAIL_GATE 1\n";
             source = source.Replace("const uint ROWS_OFFSET", defines + "const uint ROWS_OFFSET", StringComparison.Ordinal);
         }
-        return InitialRoomsGpuNumericalSource.Adapt(source);
+        return GpuIntegerNumerics.BindRootDraws(source, GpuNumericalVariant.IntegerRne, "MerchantShelf", unitFloat: true);
     }
 }

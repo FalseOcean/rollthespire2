@@ -9,20 +9,13 @@ internal static class NeowTransformPrefix
     // scans only. Verification can exercise the same kernel on a small range.
     internal const long MinimumSearch = 1L << 35;
 
-    internal static FilterBodyDescription? Prepare(FilterBodyDescription n, FilterBodyDescription t)
+    internal static FilterBodyDescription? Prepare(FilterBodyDescription n, TransformationCountPrefix first)
     {
         if (n is not { FamilyId: "N.Neow", Coverage: ["N.Neow"], NeowFirstDrawSource: { } source } ||
-            !source.Plan.UseDirectFirstDraw || source.Plan.EventFirstDraw is not null ||
+            !source.Plan.UseDirectFirstDraw || source.Plan.SharedDraws is not null ||
             !source.Options.Applicable(source.Plan, false).FourSuffixTiles ||
             n.Survival.SurvivalProbability is not (> 0 and <= .15) ||
-            t is not { FamilyId: TransformationAggregateFamily.Id, Coverage: [TransformationAggregateFamily.Id],
-                TransformPrefixSource.RequiredDrawPrefix: { IntervalCount: 1 or 2 } first } ||
-            t.RequiredPassedCoverage is not null || n.RequiredPassedCoverage is not null ||
-            t.Preparation.HasConditionalProjections || n.Preparation.HasConditionalProjections ||
-            t.Preparation.Remainders.Count != 0 || n.Preparation.Remainders.Count != 0 ||
-            t.Preparation.Issues.Count != 0 || n.Preparation.Issues.Count != 0 ||
-            t.InputIdentity != n.InputIdentity || t.ProfileId != n.ProfileId || t.PlayersCount != 1 || n.PlayersCount != 1 ||
-            t.NumericRequirements != n.NumericRequirements || !t.CanBindPrivateSerial || !n.CanBindPrivateSerial)
+            first.IntervalCount is not (1 or 2))
             return null;
 
         // Compaction already paid for the independent stream. Extend within
@@ -34,6 +27,7 @@ internal static class NeowTransformPrefix
         var prepared = new PreparedFilter(Id)
         {
             Coverage = n.Coverage, Obligations = [..n.Preparation.EffectiveObligations],
+            Remainders = n.Preparation.Remainders, Issues = n.Preparation.Issues,
             Survival = FamilySurvivalProjection.Unresolved(Id, "FullTransformStillRequired")
         };
         return new(prepared, revision, n.ProfileId)

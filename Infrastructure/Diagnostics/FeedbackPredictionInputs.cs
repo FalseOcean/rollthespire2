@@ -12,7 +12,8 @@ namespace RolltheSpire2.Infrastructure.Diagnostics;
 // All references belong to the attempted request. Encoding can run after the editor,
 // the runtime environment or the visible seat has changed.
 internal sealed record FeedbackPredictionInputs(string Source, string CorrelationId, object Request,
-    RuntimeContextAuthoritySnapshot Authority, OrderedPartyAuthority? Party, RuntimeAuthoritySnapshot Environment)
+    RuntimeContextAuthoritySnapshot Authority, OrderedPartyAuthority? Party, RuntimeAuthoritySnapshot Environment,
+    string? EmbeddedGameAssemblySha256 = null)
 {
     private sealed record MissingField(string Field, string Reason);
     private static readonly JsonSerializerOptions Json = CreateOptions();
@@ -38,8 +39,11 @@ internal sealed record FeedbackPredictionInputs(string Source, string Correlatio
             }
         }
 
+        // Ordinary mode reads a versioned embedded catalog, not the live
+        // modded one. No native capture was performed for these inputs.
+        bool embedded = EmbeddedGameAssemblySha256 is not null;
         PredictionInputObservations.Environments.TryGetValue(Environment, out var runtime);
-        var environment = Part("RuntimeObserved", runtime?.FeedbackSource, "RawEnvironmentNotRetained");
+        var environment = embedded ? null : Part("RuntimeObserved", runtime?.FeedbackSource, "RawEnvironmentNotRetained");
         var derivedEnvironment = Part("RuntimeAuthority", Environment, "EnvironmentNotObserved");
         if (!Environment.Fingerprint.Complete)
             missing.Add(new("RuntimeAuthority.Fingerprint", Environment.Fingerprint.EvidenceCode));
@@ -49,8 +53,8 @@ internal sealed record FeedbackPredictionInputs(string Source, string Correlatio
             int slot = player.PlayerSlotIndex;
             string field = $"Seats[{slot}]";
             PredictionInputObservations.Contexts.TryGetValue(player.CaptureOrigin, out var raw);
-            var observed = Part(field + ".Observed", raw, "RawSeatObservationNotRetained");
-            if (raw is not null)
+            var observed = embedded ? null : Part(field + ".Observed", raw, "RawSeatObservationNotRetained");
+            if (!embedded && raw is not null)
             {
                 ReportEffectGaps(raw.Effect, field + ".Observed.Effect", missing);
                 ReportWorldGaps(raw.World, field + ".Observed.World", missing);
@@ -72,14 +76,15 @@ internal sealed record FeedbackPredictionInputs(string Source, string Correlatio
         if (Party is { } party)
         {
             PredictionInputObservations.Worlds.TryGetValue(party.World, out var union);
-            shared = new { party.Fingerprint, Observed = Part("SharedWorld.Observed", union, "PartyUnionObservationNotRetained"),
+            shared = new { party.Fingerprint, Observed = embedded ? null : Part("SharedWorld.Observed", union, "PartyUnionObservationNotRetained"),
                 Derived = Part("SharedWorld.Derived", party.World, "SharedWorldNotObserved") };
-            if (union is not null) ReportWorldGaps(union, "SharedWorld.Observed", missing);
+            if (!embedded && union is not null) ReportWorldGaps(union, "SharedWorld.Observed", missing);
         }
         else if (Authority.PlayersCount != 1)
             missing.Add(new("Seats", "OnlySelectedSeatAuthorityAvailable"));
         var request = Part("Request", Request, "RequestNotRecorded");
         return JsonSerializer.SerializeToUtf8Bytes(new { SchemaVersion = 1, Source, CorrelationId, RecordedUtc = _recordedUtc,
+            InputSource = embedded ? "EmbeddedGameData" : "RuntimeCapture", EmbeddedGameAssemblySha256,
             Status = missing.Count == 0 ? "observed" : "partial", Request = request,
             RuntimeObserved = environment, RuntimeAuthority = derivedEnvironment, Seats = seats, SharedWorld = shared, Missing = missing }, Json);
     }

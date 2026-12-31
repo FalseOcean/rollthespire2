@@ -24,6 +24,7 @@ using RolltheSpire2.Core.Events;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.PredictorRuntime;
 using RolltheSpire2.Core.Rng;
+using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Tests.FastSearch;
 
 internal static class CrystalSeedCardChecks
@@ -142,6 +143,10 @@ internal static class CrystalSeedCardChecks
                 requested, driftwood: modified);
             searchTicks += Stopwatch.GetTimestamp() - started;
             counters[(int)result.Verdict]++;
+            var goals = CrystalSphereSeedCardTargets.Create(pool, requested)!;
+            var fast = CrystalCardWindow.Compile(goals, slot, modified);
+            Check(fast is not null && (result.Verdict == CrystalSphereSeedVerdict.NoMatch || fast.MayMatch(root)),
+                "An accepted or unresolved board was discarded by the pre-placement card check");
             if (result.Witness is not { } witness) continue;
             Check(witness.CardTakes.Select(take => take.Card).ToHashSet().SetEquals(requested), "Named witness lost a requested card");
             var afterMenu = PredictorStreamState.Capture(PredictorStream.Rewards, CrystalSeedGoalChecks.EventRng(root, slot));

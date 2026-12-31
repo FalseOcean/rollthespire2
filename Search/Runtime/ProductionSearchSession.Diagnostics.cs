@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
 using RolltheSpire2.Bootstrap;
 using RolltheSpire2.Core.Diagnostics;
 using RolltheSpire2.Search.Contracts;
@@ -23,6 +24,11 @@ public sealed partial class ProductionSearchSession
     private readonly HashSet<Exception> _loggedExceptions = new(ReferenceEqualityComparer.Instance);
     private SearchCandidate? _firstResult, _lastResult;
     private long _nonMatchSampleCount;
+    private int _additionalReasonSamples;
+    // Same bounded samples as the log. Keep them with this instance so a
+    // rotated log or a concurrent search cannot detach a sample from its plan.
+    private readonly ConcurrentQueue<JsonElement> _rejectionExamples = new();
+    internal JsonElement[] RejectionExamples() => _rejectionExamples.ToArray();
     private sealed record FirstFailure(string Code, string Seed);
     private FirstFailure? _firstFailure;
     private readonly ConcurrentDictionary<string, byte> _executionWarnings = new(StringComparer.Ordinal);
@@ -63,14 +69,15 @@ public sealed partial class ProductionSearchSession
         }
     }
 
-    private void RecordOutcome(string seed, SearchDisposition disposition, string failureCode)
+    private bool RecordOutcome(string seed, SearchDisposition disposition, string failureCode)
     {
         _dispositions.AddOrUpdate(disposition.ToString(), 1, (_, count) => count + 1);
-        if (string.IsNullOrWhiteSpace(failureCode)) return;
+        if (string.IsNullOrWhiteSpace(failureCode)) return false;
         _failures.AddOrUpdate(failureCode, 1, (_, count) => count + 1);
-        _representativeSeeds.TryAdd(failureCode, seed);
+        bool firstForReason = _representativeSeeds.TryAdd(failureCode, seed);
         if (Volatile.Read(ref _firstFailure) is null)
             Interlocked.CompareExchange(ref _firstFailure, new(failureCode, seed), null);
+        return firstForReason;
     }
 
     private void RecordCandidateFailure(ulong ordinal, string seed, Exception exception)
@@ -223,11 +230,13 @@ public sealed partial class ProductionSearchSession
         TryDiagnostic(OperationalFileLog.Flush, "FinalLogFlush");
     }
 
-    private void RecordRejectedCandidate(string seed, ProductionExactSearchResult exact)
+    private void RecordRejectedCandidate(string seed, ProductionExactSearchResult exact, bool firstForReason)
     {
         // Bounded evidence is emitted immediately, so an ongoing search/feedback export retains it.
         long sampled = Interlocked.Increment(ref _nonMatchSampleCount);
-        if (sampled <= 6) TryDiagnostic(() => ExactRejectionDiagnostics.Log(_model, seed, exact), "RejectionEvidence");
+        if (sampled <= 6 || firstForReason && Interlocked.Increment(ref _additionalReasonSamples) <= 16)
+            TryDiagnostic(() => ExactRejectionDiagnostics.Log(_model, seed, exact,
+                json => _rejectionExamples.Enqueue(JsonSerializer.Deserialize<JsonElement>(json))), "RejectionEvidence");
         if ((sampled & (sampled - 1)) == 0)
             RuntimeLog.TryBackgroundInfo("searchExactDiagnostics=true;phase=Progress;summaryJson=" + RuntimeLog.SafeJson(GetDiagnosticSummary()));
     }

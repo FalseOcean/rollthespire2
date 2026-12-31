@@ -1,0 +1,17 @@
+{
+  "developer:two-ironclads-stoke": {
+    "title": "Dois Rígidos com Abraço Sombrio, Avivar e Resistir à Dor",
+    "description": "Descoberta recente! Nesta semente, os dois Rígidos podem transformar cartas iniciais no Bosque Mórfico e conseguir as mesmas cartas, Abraço Sombrio e Resistir à Dor.",
+    "instructions": "Dois Rígidos, Ascensão 10. Ambos escolhem o Cataplasma de Ervas para obter Avivar.\nA primeira interrogação leva ao Bosque Mórfico. Transformem cartas iniciais para conseguir Abraço Sombrio e Resistir à Dor.\nA semente não exige uma ordem específica de coleta entre os jogadores.\nRegistrada na versão 0.111.0 do jogo com tudo desbloqueado."
+  },
+  "developer:camp-on-wheels": {
+    "title": "Acampamento sobre rodas",
+    "description": "Procurei uma semente com o máximo de opções na fogueira e ainda ganhei um Filtro dos Sonhos de brinde. Como algumas opções se excluem, não dá para incluir mais nenhuma. Chance estimada: 1 em 37,58T.",
+    "instructions": "O Rígido, Ascensão 10. Escolha Cápsula Grande com Neow para obter Pá e Peso de Ferro. Procure Barraca Miniatura na primeira loja. Em Pilha de Lixo, escolha “Mergulhar” para obter Filtro dos Sonhos.\nPegue Vela de Abóbora com Tezcatara no Ato 2 e Cutelo de Carnes com Tanx no Ato 3.\nRegistrada para a versão 0.115.0 com tudo desbloqueado."
+  },
+  "developer:eight-big-bangs": {
+    "title": "Oito cópias de Big Bang",
+    "description": "A Caixa de Pandora de Darv no Ato 2 dá 8 cópias de Big Bang. A chance estimada é de cerca de 1 em 59 000T.",
+    "instructions": "O Regente, Ascensão 10. Mantenha as cartas iniciais de Golpe e Defesa. Escolha a Caixa de Pandora com Darv no Ato 2 para obter 8 cópias de Big Bang.\nRegistrada para a versão 0.115.0 com tudo desbloqueado."
+  }
+}

@@ -1,0 +1,11 @@
+# Comment décrire une bonne carte ?
+
+« Cette carte est bien », c’est facile à dire, mais difficile à traduire tel quel en critères de recherche. Donnez la même carte à quelqu’un qui veut enchaîner les élites, à quelqu’un qui veut progresser tranquillement grâce aux feux et à quelqu’un qui préfère tenter sa chance aux points d’interrogation pour éviter les combats. Ils pourraient bien partir dans trois directions différentes.
+
+J’ai donc renoncé à donner une note globale aux cartes. Je préfère que vous me disiez quel chemin vous voulez suivre et quelles contraintes vous acceptez. Pour trouver simplement un chemin avec beaucoup d’élites, fixez un objectif de nombre sur un acte ou sur la partie entière. Pour limiter le nombre de feux sur tous les chemins, utilisez une propriété de la carte. Si vous cherchez un même chemin où passer d’abord à la boutique, puis combattre une élite et enfin rejoindre un feu, choisissez « Tracé avancé » dans les conditions de carte par acte. Voir [[map-routes]] pour formuler ces différents critères.
+
+Le filtre utilise la carte standard de la configuration actuelle. Les actes comme {{act:OVERGROWTH}} et {{act:UNDERDOCKS}}, l’Ascension et le nombre de joueurs correspondent à la partie que vous comptez jouer. La carte de chaque acte a son propre flux aléatoire dérivé de la graine. Quel que soit le chemin choisi à l’acte précédent, la carte standard de l’acte suivant se génère de la même manière. Les effets qui modifient la carte en chemin ne la changent qu’au moment où ils s’appliquent réellement.
+
+Après avoir trouvé une graine, vous pouvez parcourir la carte, tracer un chemin et le confirmer dans l’espace carte de la page d’informations de la graine. Une fois les chemins de cet acte et des précédents confirmés, vous pouvez voir en quels types de salles se transformeront les points d’interrogation ordinaires du trajet. Si l’un d’eux donne un événement, son identité dépend encore de la file et des conditions à l’arrivée. Voir [[event-appearance]].
+
+Pour étudier quelques cartes intéressantes, je me suis même lancé le défi de réunir tous les badges. Curieusement, depuis que je l’ai terminé, je filtre rarement les cartes exprès dans mes parties habituelles. Si un chemin vous plaît pour une raison que les critères actuels ne permettent pas encore d’exprimer, n’hésitez pas à m’en parler.

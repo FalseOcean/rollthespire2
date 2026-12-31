@@ -22,16 +22,22 @@ public sealed partial class ProductionSearchSession
 
     private async ValueTask<bool> PublishCandidateAsync(TrustedRootHashInput input, SearchBatch batch,
         ulong ordinal, CancellationToken cancellationToken, ProductionExactSearchResult? exact = null,
-        bool modeledNonHitSample = false, bool retrying = false)
+        bool modeledNonHitSample = false, bool retrying = false, bool extraBlocked = false)
     {
-        bool countsTowardTarget = exact is null || exact.IsMatch;
-        bool limitedUnverified = !countsTowardTarget && !modeledNonHitSample && !retrying;
+        if (!input.HasCanonicalSeed) throw new InvalidOperationException("MissingDeliverySeed");
+        if (exact is not { IsMatch: true } && !_plan.ShowBlockedSeeds && GameSeedText.IsBlocked(input.CanonicalSeed))
+        {
+            _recovery.ResolveCandidate(ordinal);
+            return true;
+        }
+        bool countsTowardTarget = !extraBlocked && (exact is null || exact.IsMatch);
+        bool limitedUnverified = !extraBlocked && !countsTowardTarget && !modeledNonHitSample && !retrying;
         int reservation = countsTowardTarget ? TryReserve(ref _reservedMatches)
             : limitedUnverified ? TryReserve(ref _reservedUnverified) : 0;
         if (countsTowardTarget && reservation == 0) return false;
         // Keep a bounded set of unresolved rows alongside the requested hits. Outstanding
         // receipts from an earlier run must still be delivered even if its target was larger.
-        if ((limitedUnverified && reservation == 0) || !_recovery.BeginDelivery(ordinal, modeledNonHitSample))
+        if ((limitedUnverified && reservation == 0) || !_recovery.BeginDelivery(ordinal, modeledNonHitSample, input.CanonicalSeed))
         {
             _recovery.ResolveCandidate(ordinal);
             return true;
@@ -50,6 +56,11 @@ public sealed partial class ProductionSearchSession
             if (countsTowardTarget) Interlocked.Decrement(ref _reservedMatches);
             if (limitedUnverified) Interlocked.Decrement(ref _reservedUnverified);
             throw;
+        }
+        if (extraBlocked)
+        {
+            _recovery.ResolveCandidate(ordinal, published: true);
+            return true;
         }
         // Count only successfully published outputs, including in diagnostic candidate mode.
         int classificationCount = output.IsUnverified ? Interlocked.Increment(ref _unverifiedCandidates)

@@ -1,0 +1,25 @@
+{
+  "Id": "release",
+  "Title": "Note di aggiornamento",
+  "Blocks": [
+    {
+      "Type": "Heading",
+      "ReleaseVersion": "1.7.0",
+      "Text": "RT2 1.7.0 · Più semi e lingue"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Buon anno! Che la prossima partita casuale ti regali il miracolo che aspettavi.",
+        "La ricerca dei semi è stata ottimizzata ed è ora molto più veloce per alcune trasformazioni di carte e combinazioni di filtri. Di base RT2 cerca semi di 12 caratteri che il gioco può generare casualmente. La modalità Pro offre anche l’intervallo esteso.",
+        "La ricerca ora mostra la velocità equivalente, il numero equivalente di semi esaminati e il tempo stimato per risultato.",
+        "L’interfaccia e l’ultima edizione dell’enciclopedia supportano ora 16 lingue e possono seguire la lingua del gioco.",
+        "Due nuove scelte dello sviluppatore: «Accampamento su ruote» e «Otto Big Bang».",
+        "Apri un seme in Analisi dai risultati o dalla cronologia delle ricerche. Se non corrisponde ai filtri, puoi segnalarlo direttamente da lì.",
+        "Risolti due problemi in modalità Supplizio. Il Vaso di Pandora consentiva di scegliere troppo poche carte e i preferiti perdevano le impostazioni della partita.",
+        "Prima della partita il dado di RT2 appare solo nel menu principale e nelle lobby delle partite personalizzate. Durante la partita si nasconde quando apri la mappa.",
+        "Risolti diversi problemi relativi alla ricerca dei semi, alle previsioni e alla visualizzazione dell’interfaccia."
+      ]
+    }
+  ]
+}

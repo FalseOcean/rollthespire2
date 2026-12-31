@@ -69,8 +69,13 @@ internal sealed class FamilyCompleteCallSnapshot
         var left = points[anchor];
         var right = left.Workers == workers || anchor + 1 == points.Length ? left : points[anchor + 1];
         double fraction = right.Workers == left.Workers ? 0 : (workers - left.Workers) / (double)(right.Workers - left.Workers);
+        // For dense partitions the shared cost is paid once and the
+        // remaining work is divided by P. Interpolate in 1/P between actual
+        // observations. Never project beyond the last measured budget.
+        if (!compact) fraction *= (double)right.Workers / workers;
         return (left.Ratio * (1 - fraction) + right.Ratio * fraction,
             $"WorkerScale=SameFamilyHistoricalMedian;WorkerAnchors={left.Workers}..{right.Workers};" +
+            (compact ? "" : "DenseInverseWorkers;") +
             "NotCurrentShapeMeasurement;AboveLastAnchorCapped");
     }
     private static FamilyCanonicalCostKey Shape(FamilyCanonicalCostKey key) =>

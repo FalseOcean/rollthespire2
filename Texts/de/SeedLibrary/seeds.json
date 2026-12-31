@@ -1,0 +1,17 @@
+{
+  "developer:two-ironclads-stoke": {
+    "title": "Zwei Eiserne – Dunkle Hingabe, Feuer schüren & Schmerzfrei",
+    "description": "Neulich entdeckt! Bei diesem Seed können beide Eisernen im Morpher-Wäldchen ihre Startkarten in dieselben Karten transformieren – Dunkle Hingabe und Schmerzfrei.",
+    "instructions": "Zwei Eiserne auf Aufstieg 10. Beide wählen Blätterwickel für „Feuer schüren“.\nHinter dem ersten Fragezeichen liegt das Morpher-Wäldchen. Transformiert dort Startkarten für „Dunkle Hingabe“ und „Schmerzfrei“.\nWer von euch zuerst zugreift, spielt bei diesem Seed keine Rolle.\nErfasst für Spielversion 0.111.0 mit allen Freischaltungen."
+  },
+  "developer:camp-on-wheels": {
+    "title": "Lager auf Rädern",
+    "description": "Ich wollte am Lagerfeuer so viel wie möglich machen können. Einen Traumfänger gab es noch dazu. Mehr geht leider nicht, weil sich manche Optionen ausschließen. Geschätzte Chance: 1 zu 37,58T.",
+    "instructions": "Der Eiserne, Aufstieg 10. Nimm bei Neow „Große Kapsel“ für Schaufel und Girya. Achte im ersten Laden auf „Miniaturzelt“. Wähle bei „Schrotthügel“ die Option „Hineinspringen“ für den Traumfänger.\nHol dir in Akt 2 von Tezcatara die Kürbiskerze und in Akt 3 von Tanx das Fleischerbeil.\nFür 0.115.0 mit allen Freischaltungen erfasst."
+  },
+  "developer:eight-big-bangs": {
+    "title": "Achtmal Urknall",
+    "description": "Bei Darv in Akt 2 liefert die Büchse der Pandora 8 Exemplare von „Urknall“. Geschätzte Chance: etwa 1 zu 59 000T.",
+    "instructions": "Der Regent, Aufstieg 10. Behalte deine Startkarten „Schlag“ und „Verteidigen“. Nimm in Akt 2 bei Darv die Büchse der Pandora für 8 Exemplare von „Urknall“.\nFür 0.115.0 mit allen Freischaltungen erfasst."
+  }
+}

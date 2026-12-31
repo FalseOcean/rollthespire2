@@ -112,16 +112,15 @@ public static class SearchPreparationCompiler
         if (!profile.TryCanonicalizeSeed(runOptions.StartSeed, out string canonicalStart, out string seedIssue))
             return Reject(SearchDisposition.Unsupported, "InvalidStartSeed:" + seedIssue);
 
+        if (!Enum.IsDefined(runOptions.SeedRange))
+            return Reject(SearchDisposition.Unsupported, "InvalidSeedRange");
         long resolvedScanCount = runOptions.ScanCount;
+        ulong? textCapacity = null;
         if (RuntimeProfilePolicies.UsesBeta110SharedAlgorithms(context.ProfileId))
         {
             if (!VisibleSeedCandidateCodec.TryParseOrdinal(profile, canonicalStart, out ulong startOrdinal, out _, out string ordinalIssue))
                 return Reject(SearchDisposition.Unsupported, "InvalidStartSeedOrdinal:" + ordinalIssue);
-            ulong remainingVisibleSeeds = VisibleSeedCandidateCodec.SpaceSize(profile) - startOrdinal;
-            if (runOptions.ScanCount == long.MaxValue)
-                resolvedScanCount = checked((long)remainingVisibleSeeds);
-            else if ((ulong)runOptions.ScanCount > remainingVisibleSeeds)
-                return Reject(SearchDisposition.Unsupported, "SearchRangeExceedsBeta110VisibleSeedSpace");
+            textCapacity = VisibleSeedCandidateCodec.SpaceSize(profile) - startOrdinal;
         }
 
         ExactSearchEvaluationProjectionResult projection = CompiledSearchEvaluationProjector.Project(compiled);
@@ -142,6 +141,34 @@ public static class SearchPreparationCompiler
         // mistaken for a query-wide mismatch before any seed is observed.
 
         CombatRewardRoutePolicyContract rewardPolicy = BuildCombatRewardRoutePolicy(compiled);
+        var model = PrepareRewardPools(new SearchModel(compiled, evaluation, rewardPolicy, compiled.SemanticFingerprint)
+        { IncludeDiagnostics = runOptions.IncludeDiagnostics, ExactOptions = ShionExactTrialOptions.CaptureEnvironment(),
+            VariantOpening = PrepareVariantOpening(compiled) });
+        var source = SearchCandidateSource.Select(model, runOptions, out bool bindSource);
+        if (source is null) return Reject(SearchDisposition.Unsupported, "MappedCursorSourceMismatch");
+        var plan = new PreparedSearch(model, runOptions, canonicalStart, resolvedScanCount, "") { CandidateSource = source };
+        if (plan.IsMapped)
+        {
+            if (plan.OrdinalLimit == 0) return Reject(SearchDisposition.Unsupported, "EmptyMappedSearchRange");
+            ulong origin = runOptions.MappedStartOrdinal ?? profile.ComputeRootSeed(canonicalStart) % source.Count;
+            if (origin >= source.Count) return Reject(SearchDisposition.Unsupported, "InvalidMappedSearchRange");
+            resolvedScanCount = (long)Math.Min((ulong)runOptions.ScanCount, source.Count - origin);
+            plan = plan with
+            {
+                MappedStartOrdinal = origin,
+                // Old workloads can omit identity when they still address
+                // the very same enumeration. Preserve all explicit pins.
+                RunOptions = runOptions with { MappedSourceIdentity = bindSource ? source.Identity : null }
+            };
+        }
+        else if (runOptions.MappedStartOrdinal.HasValue)
+            return Reject(SearchDisposition.Unsupported, "MappedCursorRequiresMappedSource");
+        else if (textCapacity is { } remaining)
+        {
+            if (runOptions.ScanCount == long.MaxValue) resolvedScanCount = checked((long)remaining);
+            else if ((ulong)runOptions.ScanCount > remaining)
+                return Reject(SearchDisposition.Unsupported, "SearchRangeExceedsBeta110VisibleSeedSpace");
+        }
         string[] fingerprintParts =
         {
             "family-execution-s0", compiled.SemanticFingerprint, compatibility.EvidenceCode,
@@ -152,11 +179,14 @@ public static class SearchPreparationCompiler
             fingerprintParts = [..fingerprintParts, "ManualFamilyOrder:" + string.Join('|', order)];
         if (runOptions.MapLossy.Enabled)
             fingerprintParts = [..fingerprintParts, "MapLossy:" + runOptions.MapLossy.Identity];
-        string fingerprint = Fingerprint(fingerprintParts);
-        var model = PrepareRewardPools(new SearchModel(compiled, evaluation, rewardPolicy, compiled.SemanticFingerprint)
-        { IncludeDiagnostics = runOptions.IncludeDiagnostics, ExactOptions = ShionExactTrialOptions.CaptureEnvironment(),
-            VariantOpening = PrepareVariantOpening(compiled) });
-        return SearchPreparationResult.Accepted(new PreparedSearch(model, runOptions, canonicalStart, resolvedScanCount, fingerprint));
+        if (plan.SourceIdentity.Length > 0) fingerprintParts = [..fingerprintParts, plan.SourceIdentity];
+        if (plan.IsMapped)
+            fingerprintParts = [..fingerprintParts, plan.MappedStartOrdinal.ToString(System.Globalization.CultureInfo.InvariantCulture)];
+        return SearchPreparationResult.Accepted(plan with
+        {
+            ResolvedScanCount = resolvedScanCount,
+            SnapshotFingerprint = Fingerprint(fingerprintParts)
+        });
     }
 
     private static SearchModel PrepareRewardPools(SearchModel request)

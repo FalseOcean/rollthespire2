@@ -1,0 +1,17 @@
+{
+  "developer:two-ironclads-stoke": {
+    "title": "Due Ironclad con Abbraccio Oscuro, Incendio e Nessun Dolore",
+    "description": "Di recente ho scoperto che con questo seme entrambi gli Ironclad possono trasformare carte iniziali al Boschetto morfico e ottenere le stesse due carte, Abbraccio Oscuro e Nessun Dolore.",
+    "instructions": "Due Ironclad, Ascensione 10. Scegliete entrambi Impacco di Foglie per ottenere Incendio.\nAl primo punto interrogativo trovate il Boschetto morfico. Trasformate le carte iniziali per ottenere Abbraccio Oscuro e Nessun Dolore.\nCon questo seme non importa quale dei due giocatori ritiri le ricompense per primo.\nRegistrato per la versione 0.111.0 del gioco con tutto sbloccato."
+  },
+  "developer:camp-on-wheels": {
+    "title": "Accampamento su ruote",
+    "description": "Cercavo un seme con il maggior numero possibile di opzioni al falò. Ho ottenuto anche un Acchiappasogni in regalo. Alcune opzioni si escludono a vicenda, quindi non se ne possono aggiungere altre. Probabilità stimata: 1 su 37,58T.",
+    "instructions": "Ironclad, Ascensione 10. Scegli Capsula Grande da Neow per ottenere Pala e Ghiria. Cerca Tenda in Miniatura nel primo negozio. Alla Discarica scegli «Addentrati nel cumulo» per ottenere Acchiappasogni.\nPrendi Candela a Zucca da Tezcatara nell’Atto 2 e Mannaia da Macellaio da Tanx nell’Atto 3.\nRegistrato per la versione 0.115.0 con tutto sbloccato."
+  },
+  "developer:eight-big-bangs": {
+    "title": "Otto Big Bang",
+    "description": "Il Vaso di Pandora di Darv nell’Atto 2 dà 8 copie di Big Bang. Probabilità stimata: circa 1 su 59 000T.",
+    "instructions": "Regent, Ascensione 10. Conserva le carte iniziali Colpo e Difendi. Nell’Atto 2 scegli il Vaso di Pandora da Darv per ottenere 8 copie di Big Bang.\nRegistrato per la versione 0.115.0 con tutto sbloccato."
+  }
+}

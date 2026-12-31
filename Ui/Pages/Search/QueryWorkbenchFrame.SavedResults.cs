@@ -24,6 +24,7 @@ internal sealed partial class QueryWorkbenchFrame
             {
                 _runEta = null; _predictedRunEta = null; _displayedRunEta = null;
                 _currentScanningSpeed = null; _scanningSpeed.Reset();
+                if (_showResults) RenderExecutionOrder();
             }
         }
         _observedResultBatchId = saved.ResultBatchId;

@@ -7,7 +7,25 @@ namespace RolltheSpire2.Search.FamilyExecution.TransformationCounts;
 // Different factors need not be probabilistically independent.
 internal readonly record struct Row(int Min, int Max);
 internal sealed record Run(ulong Stream, int Skip, int Count, ulong[] Rank);
-internal sealed record Model(Row[] Bounds, Run[] Blocks, bool Hidden = false);
+// Only effects of known draws. Preserve offsets even for unobserved
+// draws. A hidden prefix or omitted row still needs its original replay.
+internal sealed record Model(Row[] Bounds, Run[] Blocks, bool Hidden = false)
+{
+    internal static Model? Create(Row[] rows, IEnumerable<Run> observed, bool hidden = false)
+    {
+        var blocks = new List<Run>();
+        foreach (var item in observed)
+        {
+            if (!item.Rank.Any(x => x != 0)) continue;
+            if (blocks.Count > 0 && blocks[^1] is var z && z.Stream == item.Stream &&
+                z.Skip + z.Count == item.Skip && z.Rank.SequenceEqual(item.Rank))
+                blocks[^1] = z with { Count = z.Count + item.Count };
+            else blocks.Add(item);
+        }
+        var result = new Model(rows, blocks.ToArray(), hidden);
+        return CountProjection.Valid(result) ? result : null;
+    }
+}
 internal readonly record struct Mark(uint Subset, int Lower);
 internal sealed record Useful(int[] Symbol, Mark[] Gates, long Effort)
 {

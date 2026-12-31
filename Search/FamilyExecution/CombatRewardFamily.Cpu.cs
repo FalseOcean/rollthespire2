@@ -23,7 +23,6 @@ internal static partial class CombatRewardFamily
             (replay.UsesNeutralWitness ? CombatRewardNeutralWitness.Revision : "") + replay.NeutralMenuRevision + replay.RuleRevision : replay.CpuRevision;
         if (replay.UsesChildShuffle && System.Runtime.Intrinsics.X86.Bmi2.X64.IsSupported)
             revision += ".CardPositionMasks.v1";
-        bool numericalRoots = profile.ProfileId == RuntimeProfileId.Beta111;
         var costs = FamilyAuxiliaryEvidence.Read<CpuCostSnapshot?>(Id, "CpuCostSnapshot", CpuCostCalibration.Capture, null);
         FamilyPhysicalQuote? Raw(FamilyPhysicalQuoteRequest geometry) => potionPrefix
             ? (workers == 1 && !replay.UsesChildShuffle ? CombatRewardPhysicalPricing.QuoteCpuPotionPrefix(pricing, replay, geometry) : null) ??
@@ -37,7 +36,7 @@ internal static partial class CombatRewardFamily
             InputIdentity = identity, PlayersCount = pricing.Authority.PlayersCount,
             SmallTailCpuMatcher = replay.ConservativelyKeeps ? null : potionPrefix ? replay.MatchesPotionPrefix : replay.Matches,
             WindowCapacity = 65536, CpuChunkCapacity = CpuFilterExecution.Capacity, CpuWorkers = workers,
-            PerformanceProjection = compact => CpuFilterExecution.Describe(Id, revision, workers, 65536, numericalRoots, false, compact),
+            PerformanceProjection = compact => CpuFilterExecution.Describe(Id, revision, workers, 65536, profile.ProfileId, compact),
             Cost = new() {
                 PartyChild = new(AllowsHistoricalEnvelope: !replay.UsesChildShuffle && !replay.Plan.NeedsCompleteMatchingReference && !replay.UsesQueryLiteralPartyOpening && !replay.UsesObservedOpening && !replay.UsesNeutralWitness, CompleteCombatMatching: replay.Plan.NeedsCompleteMatchingReference, QueryLiteralCombatOpening: replay.UsesQueryLiteralPartyOpening),
                 CanonicalScope = pricing.Authority.PlayersCount == 1 && !replay.UsesChildShuffle,
@@ -47,7 +46,7 @@ internal static partial class CombatRewardFamily
                         selected.ResolveConditionPerformance(geometry.CompactInput).PhysicalImplementationRevision, workers, geometry.CompactInput) ?? raw : null)
             },
             CreateExecution = (selected, _) => new CpuFilterExecution(selected, profile,
-                potionPrefix ? replay.MatchesPotionPrefix : replay.Matches, numericalRoots)
+                potionPrefix ? replay.MatchesPotionPrefix : replay.Matches)
         };
     }
 }

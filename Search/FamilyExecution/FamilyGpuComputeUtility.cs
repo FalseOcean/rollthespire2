@@ -11,6 +11,22 @@ internal static class FamilyGpuComputeUtility
     private const string VisibleSeedRootHashMarker = "/*__RT2_VISIBLE_SEED_ROOT_HASH__*/";
     private const string VisibleSeedRootHashCommonSuffix = "VisibleSeedRootHashCommon.glsl";
 
+    // One owner may prepare multiple physical variants. Scope the source to
+    // the current owner work item, including lazy and recovery bindings.
+    [ThreadStatic] private static SearchCandidateSource? _source;
+    internal static SearchCandidateSource Source => _source ?? SearchCandidateSource.Text;
+    internal static SourceScope BindSource(SearchCandidateSource source)
+    {
+        var scope = new SourceScope(_source);
+        _source = source;
+        return scope;
+    }
+
+    internal readonly struct SourceScope(SearchCandidateSource? previous) : IDisposable
+    {
+        public void Dispose() => _source = previous;
+    }
+
     [ThreadStatic] private static ShaderReuse? _shaderReuse;
     [ThreadStatic] private static Dictionary<(RenderingDevice, Rid), ShaderReuse>? _borrowedResources;
 
@@ -75,6 +91,8 @@ internal static class FamilyGpuComputeUtility
 
     public static Rid CompileShader(RenderingDevice rd, string sourceText, string name)
     {
+        if (_source is { } mapped && sourceText.Contains("RT2_MAPPED_SOURCE", StringComparison.Ordinal))
+            sourceText = mapped.Specialize(sourceText);
         var reuse = _shaderReuse is { } current && current.Applies(rd) ? current : null;
         if (reuse is not null && reuse.TryBorrow(sourceText, out var cached))
         {

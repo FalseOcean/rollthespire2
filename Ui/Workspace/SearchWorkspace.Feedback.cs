@@ -36,7 +36,7 @@ internal sealed class SearchFeedbackAttempt
     public int ReceivedCount { get; set; }
     public List<JsonElement> FirstReceivedCandidates { get; init; } = [];
 
-    internal static SearchFeedbackAttempt Start(SearchStartContext request, string sessionId)
+    internal static SearchFeedbackAttempt Start(SearchStartContext request, string sessionId, WorkbenchSearchDraft? editor = null)
     {
         var plan = request.Plan;
         var compiled = plan.Model.CompiledSearch;
@@ -48,15 +48,22 @@ internal sealed class SearchFeedbackAttempt
             QueryFingerprint = compiled.SemanticFingerprint,
             Request = JsonSerializer.SerializeToElement(new
             {
-                request.HistoryId, request.QueryKey, request.EnvironmentFingerprint, request.StartedAtUtc,
-                plan.SnapshotFingerprint, plan.CanonicalStartSeed, request.ScanStartOrdinal,
+                request.BatchId, LogSessionId = sessionId, request.HistoryId, request.QueryKey,
+                request.EnvironmentFingerprint, request.StartedAtUtc,
+                EnvironmentSignature = request.Environment,
+                Rt2Version = typeof(SearchWorkspace).Assembly.GetName().Version?.ToString(),
+                Rt2ModuleId = typeof(SearchWorkspace).Module.ModuleVersionId,
+                QueryFingerprint = compiled.SemanticFingerprint,
+                AuthoredDraft = editor?.WithoutCapturedAuthority(), draft.Environment,
+                plan.SnapshotFingerprint, plan.CanonicalStartSeed, request.ScanStartOrdinal, plan.SourceIdentity,
+                MappedOrigin = plan.IsMapped ? (ulong?)plan.MappedStartOrdinal : null,
                 ResumedFromOrdinal = request.Resolution.Continuation?.NextOrdinal,
                 ExplicitOrigin = request.Resolution.ExplicitOriginChangeId.Length > 0,
                 plan.RunOptions, plan.Model.ProfileId, GameVersion = plan.Model.Detection.NormalizedVersion,
                 context.UnlockSnapshotFingerprint, context.CatalogFingerprint,
                 context.EffectSnapshotFingerprint, context.WorldSnapshotFingerprint,
                 draft.Character, draft.Ascension, draft.Mode, draft.ObservationVersion,
-                draft.AncientPremises, draft.Query, Context = SearchContext(request.Context),
+                draft.AncientPremises, draft.Query, Context = SearchContext(request.Context, includeEncounters: true),
                 Players = draft.Players.Select(player => new { player.Slot, player.Character, player.UnlockSource })
             }, Json)
         };
@@ -136,6 +143,7 @@ internal sealed class SearchFeedbackAttempt
     internal static object? SearchContext(Persistence.SeedLibraryContext? context, bool includeEncounters = false) => context is null ? null : new
     {
         context.GameVersion, context.Profile, context.Mode, context.Ascension, context.SelectedSlot,
+        context.SearchEnvironment, context.CustomRun,
         Players = context.Players.Select(player => new
         {
             player.Slot, player.Character, player.UnlockSource, player.AncientPremises,
@@ -212,6 +220,8 @@ internal sealed partial class SearchWorkspace
                     Issue = SearchFeedbackAttempt.LimitText(estimate.Issue)
                 } : null
             }, SearchFeedbackAttempt.Json);
+            Feedback.Write("Check", Guid.NewGuid().ToString("N"), source, JsonSerializer.Deserialize<JsonElement>(_seedCheckJson),
+                outcome: result.EffectiveValidationDisposition.ToString());
         }
         catch (Exception ex)
         {
@@ -230,6 +240,7 @@ internal sealed partial class SearchWorkspace
 
     internal FeedbackInputFile SearchInputs { get; }
     internal FeedbackInputFile AnalysisInputs { get; }
+    internal FeedbackJournal Feedback { get; }
     internal FeedbackInputAttachment SearchInputsForExport() => SearchInputs.ForExport(_workspace.LatestSearchFeedback?.BatchId);
 
     internal void RecordSearchInputs(SearchStartContext start, string sessionId)
@@ -238,14 +249,18 @@ internal sealed partial class SearchWorkspace
         var compiled = plan.Model.CompiledSearch;
         var request = new { start.BatchId, LogSessionId = sessionId, start.HistoryId, start.QueryKey,
             start.EnvironmentFingerprint, start.StartedAtUtc, start.ScanStartOrdinal, plan.CanonicalStartSeed,
+            plan.SourceIdentity, MappedOrigin = plan.IsMapped ? (ulong?)plan.MappedStartOrdinal : null,
             plan.SnapshotFingerprint, compiled.SemanticFingerprint, AuthoredQuery = start.Draft.Query,
             EffectiveQuery = compiled.Query, compiled.NormalizedQuery, compiled.Context.EvaluationAssumptions,
             plan.Model.Detection, plan.Model.ProfileId, plan.Model.Evaluation, plan.Model.CombatRewardRoutePolicy, plan.Model.ExactOptions,
             plan.RunOptions, plan.ResolvedScanCount, start.Resolution.Continuation,
             start.Draft.AncientPremises, start.Draft.UseFullUnlocks, start.Draft.ObservationVersion,
             SearchMode = Preferences.SearchMode };
+        var data = start.Draft.Environment == SeedSearchEnvironment.Ordinary &&
+            Infrastructure.Snapshots.OrdinarySearchData.TryGet(plan.Model.Detection.NormalizedVersion, out var embedded)
+                ? embedded : null;
         var input = new FeedbackPredictionInputs("Search", start.BatchId, request, compiled.Context.Authority,
-            compiled.Context.Party, RuntimeAuthorityEnvironment.Current.Authority);
+            compiled.Context.Party, data?.RuntimeAuthority ?? RuntimeAuthorityEnvironment.Current.Authority, data?.GameAssemblySha256);
         SearchInputs.Record(start.BatchId, input.Encode);
     }
 
@@ -285,7 +300,9 @@ internal sealed partial class SearchWorkspace
         return JsonSerializer.Serialize(new
         {
             SchemaVersion = 1,
+            LatestAttemptSelection = "LatestInstalledSession;SeeOperationsForAdmissionAndStartupFailures",
             LatestAttempt = attempt,
+            RunningExactRejections = _runtime?.PendingRejections(attempt?.BatchId),
             LatestAttemptIsExecuting = attempt is not null && _runtime?.IsReceivingSearchFeedback(attempt) == true,
             SelectedStoredHistory = selected
         }, SearchFeedbackAttempt.Json);

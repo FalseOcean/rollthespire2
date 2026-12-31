@@ -112,6 +112,36 @@ internal sealed partial class SearchWorkspace
         MarkPreferencesDirty(); FlushPreferences();
     }
 
+    internal const int DefaultSearchTarget = 30;
+    internal int EffectiveSearchTarget => ProfessionalInterface ? _preferences.ProfessionalSearchTarget : DefaultSearchTarget;
+    internal IReadOnlyList<string>? EffectiveFamilyOrder(IReadOnlyList<string>? saved) => ProfessionalInterface ? saved : null;
+
+    internal void SetProfessionalSearchTarget(int count)
+    {
+        int next = Math.Clamp(count, 1, 1000);
+        if (_preferences.ProfessionalSearchTarget == next) return;
+        _preferences.ProfessionalSearchTarget = next;
+        MarkPreferencesDirty(); FlushPreferences();
+    }
+
+    internal SearchSeedRange EffectiveSeedRange => ProfessionalInterface && _preferences.SeedRange == SearchSeedRange.Extended
+        ? SearchSeedRange.Extended : SearchSeedRange.Natural;
+
+    internal bool AllowMappedCandidates => string.IsNullOrEmpty(_cursor.PendingOriginChangeId);
+
+    internal void SetShowBlockedSeeds(bool enabled)
+    {
+        _preferences.ShowBlockedSeeds = enabled;
+        MarkPreferencesDirty(); FlushPreferences();
+    }
+
+    internal void SetSeedRange(SearchSeedRange value)
+    {
+        if (!Enum.IsDefined(value)) throw new ArgumentOutOfRangeException(nameof(value));
+        _preferences.SeedRange = value;
+        MarkPreferencesDirty(); FlushPreferences();
+    }
+
     internal void SetCompatibleSeedHash(bool enabled)
     {
         _preferences.UseCompatibleSeedHash = enabled;
@@ -337,6 +367,8 @@ internal sealed partial class SearchWorkspace
         _preferences.SkipExactValidation = false;
         _preferences.ShowDeadSeedResearch = false;
         _preferences.UseCompatibleSeedHash = false;
+        if (!Enum.IsDefined(_preferences.SeedRange)) _preferences.SeedRange = SearchSeedRange.Natural;
+        if (_preferences.ProfessionalSearchTarget is < 1 or > 1000) _preferences.ProfessionalSearchTarget = DefaultSearchTarget;
         _preferences.Appearance = null;
         _preferences.FontChoice = NormalizeFontChoice(_preferences.FontChoice);
         _preferences.SchemaVersion = SchemaVersion;

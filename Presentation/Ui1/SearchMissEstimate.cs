@@ -30,7 +30,7 @@ internal readonly record struct SearchMissEstimate(long Count, double Probabilit
         return new((long)count, Math.Exp(count * SearchPredictabilityMath.LogMissProbability(probability)));
     }
 
-    internal string Describe(IUiTextProvider text)
+    internal string Describe(IUiTextProvider text, double equivalentScanFactor = 1d)
     {
         // Neither rounding nor floating-point underflow establishes certainty.
         string chance = Probability switch
@@ -39,6 +39,6 @@ internal readonly record struct SearchMissEstimate(long Count, double Probabilit
             > .999 => ">99.9%",
             _ => (100 * Probability).ToString("0.0", CultureInfo.InvariantCulture) + "%"
         };
-        return text.Format("workflow.results.miss_estimate", Count.ToString("N0", CultureInfo.InvariantCulture), chance);
+        return text.Format("workflow.results.miss_estimate", (Count * equivalentScanFactor).ToString("N0", UiLanguages.Culture(text.LanguageCode)), chance);
     }
 }

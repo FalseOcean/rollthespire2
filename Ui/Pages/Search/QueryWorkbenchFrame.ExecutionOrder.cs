@@ -1,4 +1,5 @@
 using Godot;
+using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Search.Semantics;
 
 namespace RolltheSpire2.Ui.Pages.Search;
@@ -13,7 +14,6 @@ internal sealed partial class QueryWorkbenchFrame
     private string _executionOrderIssue = "";
     private OptionButton? _executionOrderMode;
     private Label? _executionOrderSummary, _executionOrderError;
-    private ScrollContainer? _executionOrderScroll;
     private VBoxContainer? _executionOrderRows;
 
     private string OrderText(string key) => _text.Get("workflow.execution_order." + key);
@@ -32,7 +32,7 @@ internal sealed partial class QueryWorkbenchFrame
         _executionOrderMode.AddItem(OrderText("auto")); _executionOrderMode.AddItem(OrderText("manual"));
         _executionOrderMode.ItemSelected += index =>
         {
-            if (_persistence.Runtime.Receiving) return;
+            if (_showResults || _persistence.Runtime.Receiving) return;
             _manualFamilyOrder = index == 0 ? null : (_plannedFamilyOrder.Count > 0 ? _plannedFamilyOrder : _automaticFamilyOrder).ToArray();
             _executionOrderIssue = "";
             InvalidateProbabilityPreview(); RenderExecutionOrder();
@@ -40,11 +40,8 @@ internal sealed partial class QueryWorkbenchFrame
         _executionOrderSummary = _p.Label("", 15, true);
         _executionOrderSummary.Name = "AutomaticExecutionOrder";
         _executionOrderSummary.AutowrapMode = TextServer.AutowrapMode.WordSmart; section.AddChild(_executionOrderSummary);
-        _executionOrderScroll = new ScrollContainer { Name = "ManualExecutionOrder", FollowFocus = true,
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
-        section.AddChild(_executionOrderScroll);
-        _executionOrderRows = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        _executionOrderRows.AddThemeConstantOverride("separation", 3); _executionOrderScroll.AddChild(_executionOrderRows);
+        _executionOrderRows = new VBoxContainer { Name = "ManualExecutionOrder", SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        _executionOrderRows.AddThemeConstantOverride("separation", 3); section.AddChild(_executionOrderRows);
         _executionOrderError = _p.Label("", 14, true);
         _executionOrderError.Name = "ExecutionOrderIssue";
         _executionOrderError.AutowrapMode = TextServer.AutowrapMode.WordSmart; section.AddChild(_executionOrderError);
@@ -60,7 +57,7 @@ internal sealed partial class QueryWorkbenchFrame
         _executionOrderIssue = preview.OrderIssue;
         // The core reconciles removed/new conditions without running automatic
         // ordering over the player's surviving units or combining them anew.
-        if (_manualFamilyOrder is not null && preview.OrderIssue.Length == 0)
+        if (Professional && _manualFamilyOrder is not null && preview.OrderIssue.Length == 0)
             _manualFamilyOrder = preview.FamilyOrder.ToArray();
         RenderExecutionOrder();
     }
@@ -84,11 +81,12 @@ internal sealed partial class QueryWorkbenchFrame
             ? shortId + " · " + (category is null ? FamilyTitle(shortId) : _text.Get("query.domain." + category)) : id;
     }));
 
-    private bool OrderControlsDisabled => _persistence.Runtime.Receiving;
+    private bool OrderControlsDisabled => _showResults || _persistence.Runtime.Receiving;
 
     private void UpdateExecutionOrderAvailability()
     {
-        if (_executionOrderMode is { } mode && GodotObject.IsInstanceValid(mode) && mode.Disabled != OrderControlsDisabled)
+        if (_executionOrderMode is { } mode && GodotObject.IsInstanceValid(mode) &&
+            (mode.Disabled != OrderControlsDisabled || mode.Visible != !_showResults))
             RenderExecutionOrder();
     }
 
@@ -96,13 +94,27 @@ internal sealed partial class QueryWorkbenchFrame
     {
         if (_executionOrderMode is null || !GodotObject.IsInstanceValid(_executionOrderMode) || _executionOrderRows is null) return;
         bool manual = _manualFamilyOrder is not null, running = _persistence.Runtime.Receiving;
-        _executionOrderMode.Select(manual ? 1 : 0); _executionOrderMode.Disabled = OrderControlsDisabled;
+        _executionOrderMode.Disabled = OrderControlsDisabled;
+        _executionOrderMode.Visible = !_showResults;
+        if (_showResults)
+        {
+            // This batch already has a plan. Never write its order into the next draft.
+            _executionOrderPending = false;
+            var plan = _persistence.ResultBatch?.Start is null ? null : _runEta?.Plan;
+            _executionOrderRows.Hide();
+            _executionOrderError!.Hide();
+            _executionOrderSummary!.Show();
+            _executionOrderSummary.Text = plan is null ? "—" : plan.ExecutionOrderUnits.Count == 0
+                ? OrderText("empty")
+                : string.Join(" → ", plan.ExecutionOrderUnits.Select(unit => OrderUnitTitle(FamilyExecutionCoordinator.FamilyOrderKey(unit))));
+            return;
+        }
+        _executionOrderMode.Select(manual ? 1 : 0);
         var order = manual ? _manualFamilyOrder! : _automaticFamilyOrder;
         _executionOrderSummary!.Visible = !manual || order.Count == 0;
         _executionOrderSummary.Text = _executionOrderPending ? OrderText("pending") :
             order.Count == 0 ? OrderText("empty") : string.Join(" → ", order.Select(OrderUnitTitle));
-        _executionOrderScroll!.Visible = manual && order.Count > 0;
-        _executionOrderScroll.CustomMinimumSize = new(0, Math.Min(132, order.Count * 33));
+        _executionOrderRows.Visible = manual && order.Count > 0;
         foreach (var child in _executionOrderRows.GetChildren()) { _executionOrderRows.RemoveChild(child); child.QueueFree(); }
         for (int index = 0; index < order.Count && manual; index++)
         {
@@ -113,13 +125,13 @@ internal sealed partial class QueryWorkbenchFrame
             var title = _p.Label((index + 1) + ". " + OrderUnitTitle(order[index]) + (firstOnly ? " · " + OrderText("first") : ""), 15);
             title.SizeFlagsHorizontal = SizeFlags.ExpandFill; title.CustomMinimumSize = new(0, 30);
             title.VerticalAlignment = VerticalAlignment.Center;
-            title.ClipText = true; title.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis; row.AddChild(title);
-            var up = _p.CompactButton(OrderText("up"), 30, 14); up.Name = "MoveOrderUp" + index; up.CustomMinimumSize = new(56, 30);
-            up.TooltipText = ""; up.ClipText = false; up.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
+            title.AutowrapMode = TextServer.AutowrapMode.WordSmart; row.AddChild(title);
+            var up = _p.CompactButton("↑", 30, 16); up.Name = "MoveOrderUp" + index; up.CustomMinimumSize = new(36, 30);
+            up.TooltipText = ""; up.AccessibilityName = OrderText("up");
             up.Disabled = running || index == 0 || _denseFirstOrderUnits.Contains(order[index - 1]);
             up.Pressed += () => MoveExecutionOrder(position, -1); row.AddChild(up);
-            var down = _p.CompactButton(OrderText("down"), 30, 14); down.Name = "MoveOrderDown" + index; down.CustomMinimumSize = new(56, 30);
-            down.TooltipText = ""; down.ClipText = false; down.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
+            var down = _p.CompactButton("↓", 30, 16); down.Name = "MoveOrderDown" + index; down.CustomMinimumSize = new(36, 30);
+            down.TooltipText = ""; down.AccessibilityName = OrderText("down");
             down.Disabled = running || firstOnly || index == order.Count - 1;
             down.Pressed += () => MoveExecutionOrder(position, 1); row.AddChild(down);
         }

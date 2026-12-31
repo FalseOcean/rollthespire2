@@ -1,0 +1,9 @@
+# Harita oluşturmayı hesaplamak ve olasılıkları bulmak neden zor?
+
+Standart haritada önce yollar çizilir, sonra düğümlere oda türleri atanır. Rastgele dağıtılan dinlenme yerleri en erken Elitlere izin verilen ilk sıranın bir altındaki sırada çıkabilir. Oyun bir düğüme oda türü atarken kuyruğun başından başlayıp oraya yerleştirebildiği ilk türü bulur. Henüz yerleştiremediği türleri eski yerlerinde bırakır. Dinlenme yerlerinin çıkabildiği sıra sayısı zaten azdır. Bu sayede o anki noktaya bir dinlenme yeri konamasa bile bir sonraki uygun noktada yine ona öncelik verilir.
+
+Oda türleri dağıtıldıktan sonra budamayla (Prune) yinelenen rota parçaları silinir. Ardından onarımda (Repair) değiştirilebilen normal savaş veya soru işareti düğümleri eksik oda türlerine çevrilir. Onarım yeni tekrarlar oluşturup bir tur daha budamaya yol açabilir. Son olarak haritanın düğümleri ve bağlantıları düzenlenir. Gördüğün rotalar ve dinlenme yeri sayısı ancak tüm bu adımlar tamamlandığında kesinleşir.
+
+Bir seed’in haritasını hesaplamakla belli bir haritanın ne sıklıkta çıkacağını tahmin etmek iki ayrı iş. RT2 mevcut kurallara göre haritayı oluşturup koşullarını kontrol edebilir. Karmaşık düzenleme adımları, kombinasyonların olasılığını doğrudan hesaplamayı zorlaştırır. Belirli bir haritaya rastlamamak da yalnızca incelediğimiz örneklerde onu görmediğimizi gösterir.
+
+Varsayılan olarak harita koşulları tamamlanmış haritada kontrol edilir. Haritanın ara hâliyle bir ön eleme yapmak istersen tek oyunculu aramada “Kayıplı hızlı harita filtresini etkinleştir” seçeneğini açabilirsin. Desteklenen koşullar önce oda türleri ilk kez dağıtıldığında kontrol edilir. Ardından kalan seed’lerin haritaları tamamlanır. Örneğin ara haritada istediğin bir dinlenme yeri eksikse onarım aslında onu ekleyebilecekken hızlı filtre seed’i çoktan elemiş olabilir. Son doğrulama yanlış eşleşmeleri temizleyebilir ama kaçırılan seed’leri geri getiremez.

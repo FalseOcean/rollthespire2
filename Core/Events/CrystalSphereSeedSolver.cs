@@ -98,8 +98,7 @@ internal sealed class CrystalSphereSeedSolver(
                 if (item.Cells == 0) continue;
                 if (item.Kind == PredictorCrystalItemKind.UncommonCard) _cardOffsetColumns[i] = uncommonColumn++;
                 if (item.Kind == PredictorCrystalItemKind.RareCard) _cardOffsetColumns[i] = rareColumn++;
-                maximumDraws += item.Subscriptions * (IsPotion(item.Kind) ? 1 : PopulationCalls(item.Kind));
-                if (driftwood && CardKind(item.Kind) != 0) maximumDraws += item.Subscriptions * 6;
+                maximumDraws += item.Subscriptions * MaximumCalls(item.Kind, driftwood);
             }
             if ((_uncommon != null && !_uncommon.AllPossible(maximumDraws - 6)) ||
                 (_rare != null && !_rare.AllPossible(maximumDraws - 6))) return new(CrystalSphereSeedVerdict.NoMatch);

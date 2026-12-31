@@ -44,7 +44,7 @@ internal sealed class WorldFamilyGpuPlan
         (_trimmedEventScratch ? ".ObservedEventScratch.20261115.v1" : "") +
         (UsesEncounterRankMask ? ".EncounterRankMask.20261115.v1" : "") +
         (_eventPairReach.Count > 0 ? ".EffectiveEventPair.20261119.v1" : "") +
-        (_eventPrefixReach.Count > 0 ? ".EffectiveEventPrefix.20261209.v1" : "") + GpuRngRotation.Revision;
+        (_eventPrefixReach.Count > 0 ? WorldEffectiveEventPrefix.Revision : "") + GpuRngRotation.Revision;
     internal bool VariantOnly { get; }
     internal bool UsesSharedAncientCountOnly => _childShuffle && !VariantOnly && !_needsSharedAncientIds;
     internal WorldFamilyGpuPlan(WorldFamilyReplay replay, bool specializeSolo = false,

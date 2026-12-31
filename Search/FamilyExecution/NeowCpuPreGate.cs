@@ -12,21 +12,11 @@ internal sealed class NeowCpuPreGate
     private readonly ulong _allowedCurses;
     internal bool IdentityOnly { get; }
     internal bool DirectIdentityComplete { get; }
-    internal bool FixedPair => _pair is not null;
+    internal bool FixedPair => _pair?.FixedPair == true;
     internal double GateSurvival { get; }
-    // First NEOW draw only. This mask is necessary even when the scalar gate
-    // also proves a Bones pair or runs subsequent local predicates.
-    internal ulong FirstDrawAllowedIndexes
-    {
-        get
-        {
-            ulong indexes = 0;
-            for (int i = 0; i < _plan.Authority.EligibleCurseRelicIds.Length; i++)
-                if ((_allowedCurses & Beta110FastRelicCatalog.Bit(_plan.Authority.EligibleCurseRelicIds[i])) != 0)
-                    indexes |= 1UL << i;
-            return indexes;
-        }
-    }
+    internal FamilyFirstDraw? NecessaryDraw() => _plan.OfferDraw(_allowedCurses);
+    internal FamilyFirstDraw? CompleteFirstDraw() => IdentityOnly && _pair is null ? NecessaryDraw() : null;
+
     // Donor e89849e: the fixed direct two-draw operator only. Other replay
     // bodies retain their own configuration boundary.
     internal bool BoundedLeafyWorkers => !IdentityOnly && !FixedPair && !_plan.Bones && !_plan.RequireBones &&
@@ -44,28 +34,13 @@ internal sealed class NeowCpuPreGate
         _plan = plan; _pair = pair; _allowedCurses = allowed; IdentityOnly = identityOnly;
         DirectIdentityComplete = directIdentityComplete;
         GateSurvival = (double)BitOperations.PopCount(allowed) / plan.Authority.EligibleCurseRelicIds.Length;
-        if (pair is not null) GateSurvival *= 2d / (plan.Authority.BonesEligibleRelicIds.Length * (plan.Authority.BonesEligibleRelicIds.Length - 1));
+        if (pair is not null) GateSurvival *= pair.Survival;
     }
 
     internal static NeowCpuPreGate? TryCompile(NeowReplayPlan p)
     {
-        if (!p.AuditedIdentityReplay || !p.Authority.IdentityAuthorityExact || p.Authority.EligibleCurseRelicIds.Length == 0) return null;
-        ulong curses = 0;
-        foreach (byte id in p.Authority.EligibleCurseRelicIds)
-        {
-            // Prove curse observations cannot also be supplied by a positive slot.
-            if (NeowIdentityOfferFacts.IsPositiveCandidate(id)) return null;
-            curses |= Beta110FastRelicCatalog.Bit(id);
-        }
-        ulong allowed = curses;
-        ulong selected = p.Selected == Beta110FastRelicCatalog.InvalidId ? 0 : Beta110FastRelicCatalog.Bit(p.Selected);
-        if ((selected & curses) != 0) allowed &= selected;
-        if (p.Bones || p.RequireBones) allowed &= Beta110FastRelicCatalog.Bit(Beta110FastRelicCatalog.NeowsBones);
-        ulong all = p.TopAll & curses;
-        if (all != 0) allowed &= BitOperations.PopCount(all) == 1 ? all : 0;
-        if (p.TopAny != 0 && (p.TopAny & ~curses) == 0) allowed &= p.TopAny;
-        allowed &= ~p.TopBan;
-
+        if (NeowIdentityOfferFacts.FirstDraw(p) is not { } draw) return null;
+        var (curses, allowed, selected) = draw;
         var pair = NeowIdentityCpuPlan.TryCompile(p with { StructuredConditions = [],
             EnabledDomains = Beta110FastDomain.None, ExactOnly = [] });
         if (pair is null && allowed == curses) return null;
@@ -88,7 +63,7 @@ internal sealed class NeowCpuPreGate
     }
 
     internal bool PassesIdentity(ulong root) => _pair is not null ? _pair.Matches(root) :
-            (_allowedCurses & Beta110FastRelicCatalog.Bit(NeowFamilyReplay.ObserveCurse(root, _plan, out _))) != 0;
+            (_allowedCurses & Beta110FastRelicCatalog.Bit(_plan.FirstCurse(root))) != 0;
 
     internal bool Matches(ulong root)
     {

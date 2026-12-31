@@ -23,8 +23,7 @@ layout(set=0,binding=15,std430) buffer Reserved15 {uint v[];} reserved15;
 layout(set=0,binding=16,std430) buffer Header {uint v[];} header;
 layout(set=0,binding=17,std430) buffer Output {uint v[];} output_ids;
 layout(set=0,binding=18,std430) readonly buffer Input {uint v[];} input_ids;
-/*__RNG_HASH__*/
-float next_float(){return float(double(next_u64()>>11u)*1.1102230246251565e-16lf);}
+/*__RNG__*/
 bool unknown_match(uint64_t root){
  if(plan.v[1]==0u)return true;
  rng_initialize(root+make_u64(plan.v[5],plan.v[6]));
@@ -74,7 +73,11 @@ void main(){
   uint packed_tail;
   encode_seed12_packed(make_u64(batch.v[0],batch.v[1])+uint64_t(ordinal),packed_first,packed_tail);
   for(uint offset=0u;offset<count;++offset){
+#ifdef RT2_MAPPED_SOURCE
+   process_candidate(ordinal+offset,rt2_root(make_u64(batch.v[0],batch.v[1])+uint64_t(ordinal+offset)));
+#else
    process_candidate(ordinal+offset,root_hash_for_seed12_packed(packed_first,packed_tail));
+#endif
    if(offset+1u<count)advance_seed12_packed(packed_first,packed_tail);
   }
   return;

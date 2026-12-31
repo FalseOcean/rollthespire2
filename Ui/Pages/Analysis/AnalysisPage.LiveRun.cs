@@ -54,7 +54,7 @@ internal sealed partial class AnalysisPage
         if (_liveRunPremises != null || _searchRunConfiguration is null) return false;
         _progressSources = sources;
         if (!DreadSearchRules.IsDread(_searchRunConfiguration)) return false;
-        var rejection = DreadSearchRules.CheckSetup(_searchRunConfiguration!, _runtime.Detection.NormalizedVersion,
+        var rejection = DreadSearchRules.CheckSetup(_searchRunConfiguration!, players[0].VersionResolution.SemanticProfileId,
             ascension, players);
         _dreadIssue = rejection?.FailureCode ?? "";
         RefreshLiveRunNotice();
@@ -109,15 +109,20 @@ internal sealed partial class AnalysisPage
                 (m.Character is { } character ? " (" + Name(character, GameContentKind.Character) + ")" : ""));
             return title + " · " + string.Join(", ", modifiers);
         }
-        if (_liveRunPremises is null && _dreadIssue is { } issue)
+        string UnreadProgress()
         {
-            var scope = issue.Length == 0 ? WithModifiers(Text("predictor.dread.scope"))
-                : _uiText.Format("predictor.dread.reference", DreadSearchText.Issue(_uiText, issue) ?? Text("query.context.custom_unsupported"));
-            return scope + DreadSearchText.Progress(_uiText, _progressSources);
+            var unread = LobbyUnlockReadout.SlotsWithSource(_progressSources, LobbyUnlockReadout.AssumedUnreadSlot);
+            return unread.Length == 0 ? "" : " " + _uiText.Format("query.context.unread_assumed", unread);
         }
-        if (_liveRunPremises is { GameMode: "Dread" })
-            return WithModifiers(Text("predictor.live.dread_current")) +
-                (premises.StartedWithNeow ? "" : " · " + Text("predictor.live.without_neow"));
+        if (string.Equals(premises.GameMode, "Dread", StringComparison.OrdinalIgnoreCase))
+        {
+            if (_liveRunPremises is null && _dreadIssue is { Length: > 0 } issue)
+                return _uiText.Format("predictor.dread.reference", DreadSearchText.Issue(_uiText, issue) ??
+                    Text("query.context.custom_unsupported")) + UnreadProgress();
+            return WithModifiers(Text("query.context.base_mode.Dread")) +
+                (premises.StartedWithNeow ? "" : " · " + Text("predictor.live.without_neow")) +
+                (_liveRunPremises is null ? UnreadProgress() : "");
+        }
         if (!premises.IsStandardReference) return Text("predictor.live.standard_current");
         string mode = premises.GameMode switch
         {
@@ -125,7 +130,6 @@ internal sealed partial class AnalysisPage
             "Standard" => Text("predictor.live.mode.standard"),
             "Custom" => Text("predictor.live.mode.custom"),
             "Daily" => Text("predictor.live.mode.daily"),
-            "Dread" => Text("predictor.live.mode.dread"),
             "Blitz" => Text("predictor.live.mode.blitz"),
             _ => premises.GameMode
         };
@@ -134,9 +138,7 @@ internal sealed partial class AnalysisPage
             mode = WithModifiers(mode);
             if (!HasCustomCombatRewards) return _uiText.Format("predictor.search.standard_reference", mode);
             if (_configurationFromSearch) mode = _uiText.Format("predictor.custom.search_mode", mode);
-            var unread = LobbyUnlockReadout.SlotsWithSource(_progressSources, LobbyUnlockReadout.AssumedUnreadSlot);
-            return _uiText.Format("predictor.custom.scope", mode) +
-                (unread.Length == 0 ? "" : " " + _uiText.Format("query.context.unread_assumed", unread));
+            return _uiText.Format("predictor.custom.scope", mode) + UnreadProgress();
         }
         if (!premises.Modifiers.IsEmpty) mode += " · " + Text("predictor.live.with_modifiers");
         if (!premises.StartedWithNeow) mode += " · " + Text("predictor.live.without_neow");

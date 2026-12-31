@@ -23,7 +23,13 @@ public static class ProductionSearchReplay
 
     internal static string SerializeWorkload(PreparedSearch request) => JsonSerializer.Serialize(
         new ProductionSearchReplayWorkload(SchemaVersion, request.Model.CompiledSearch.Query,
-            request.RunOptions with { StartSeed = request.CanonicalStartSeed, ScanCount = request.ScanCount }), CompactJsonOptions);
+            request.RunOptions with
+            {
+                StartSeed = request.CanonicalStartSeed, ScanCount = request.ScanCount,
+                AllowMappedCandidates = request.IsMapped,
+                MappedStartOrdinal = request.IsMapped ? request.MappedStartOrdinal : null,
+                MappedSourceIdentity = request.IsMapped ? request.RunOptions.MappedSourceIdentity : null
+            }), CompactJsonOptions);
 
     // One complete typed Query per attempted session, including automatic cursor segments.
     // Existing five-item UI history is not an audit archive. No live game objects are logged.

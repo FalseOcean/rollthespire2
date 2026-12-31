@@ -259,6 +259,14 @@ internal static class FeedbackBundleChecks
         check(FeedbackBundleRecovery.ReadLatest(account).Bundle is { } restoredLegacy && restoredLegacy.Path == legacy &&
               restoredLegacy.Body("en").EndsWith("archive-only diagnostic text\r\n", StringComparison.Ordinal),
             "an older bundle schema and filename recover unchanged CRLF text from the same directory");
+        var prior = FeedbackBundleRecovery.ReadLatest(account).Bundle!;
+        foreach (string language in languages)
+        {
+            var summary = FeedbackIssueTemplate.RecoveredSummary(language, prior);
+            check(summary.Contains(legacyName) && !summary.Contains("archive-only diagnostic text") && !summary.Contains("原始反馈正文") &&
+                !Uri.UnescapeDataString(FeedbackIssueTemplate.PublicUrl(language)).Contains(legacyName),
+                $"{language} prior export keeps its identity without copying archived instructions into public reports");
+        }
 
         string later = WriteArchiveFixture(feedback, "20990101-000001", new string('a', 20));
         var sameSecond = new DateTime(2026, 12, 13, 10, 0, 0, DateTimeKind.Utc);

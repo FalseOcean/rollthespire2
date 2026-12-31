@@ -29,9 +29,16 @@ internal sealed partial class SearchWorkspace
         JsonSerializer.Deserialize<WorkbenchSearchDraft>(JsonSerializer.Serialize(draft.WithoutCapturedAuthority(), _json), _json)
         ?? throw new InvalidDataException("SearchResultDraftFreezeFailed");
 
-    private PersistedSearchResult FreezeResult(PersistedSearchResult result) =>
-        JsonSerializer.Deserialize<PersistedSearchResult>(JsonSerializer.Serialize(result, _json), _json)
-        ?? throw new InvalidDataException("SearchResultFreezeFailed");
+    private PersistedSearchResult FreezeResult(PersistedSearchResult result)
+    {
+        // Receipts are immutable. A button binding need not re-encode the
+        // entire search query and the proof once for each displayed row.
+        var copy = JsonSerializer.Deserialize<PersistedSearchResult>(
+            JsonSerializer.Serialize(result.Delivery is null ? result : result.WithoutDelivery(), _json), _json)
+            ?? throw new InvalidDataException("SearchResultFreezeFailed");
+        copy.Delivery = result.Delivery;
+        return copy;
+    }
 
     internal PreparedSearchResultWorkspace PrepareSearchStart(WorkbenchSearchDraft draft,
         PreparedSearch plan, SeedLibraryContext? context)

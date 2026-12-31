@@ -55,7 +55,7 @@ internal sealed class NeowCapsuleSparseRefinementRun(NeowCapsuleSparseRefinement
             var output=new List<ulong>(input.Count);
             foreach(ulong ordinal in input.EnumerateLogicalOrdinals()) {
                 token.ThrowIfCancellationRequested();
-                ulong root=profile.ComputeRootSeed(VisibleSeedCandidateCodec.FormatOrdinal(profile,input.Batch.GlobalCandidate(ordinal)));
+                ulong root=input.Batch.Root(profile, ordinal);
                 if(Refine(root)) output.Add(ordinal);
             }
             return output.Count==input.Count ? input : FamilyCandidateSet.FromSortedAbi1(input.Batch,output.ToArray());
@@ -65,10 +65,10 @@ internal sealed class NeowCapsuleSparseRefinementRun(NeowCapsuleSparseRefinement
     internal void Report() => RuntimeLog.TryBackgroundInfo($"capsuleSparseRefinementSummary=true;revision={plan.PhysicalRevision};scope=PublicN;input={_inputs};primaryPass={_primary};primaryUnknown={_primaryUnknown};actualChecks={_observations};rejected={_rejected};nonzeroRetained={_nonzero};unknownRetained={_unknown};zeroPass={_zero};cpuRefineMs={_ticks*1000d/Stopwatch.Frequency};ready={plan.Ready};issue={plan.Issue};faulted={_faulted!=0};privateOrCoupledRefinement=false;originalUnionParityPreserved=true");
 
     internal static IFilterExecution WrapCpu(FilterBodyDescription body,IRuntimeProfile profile,Func<ulong,bool> union,
-        bool numericalRoots,bool packedRoots,NeowCpuFourWayPreGate? gate,NeowCapsuleSparseRefinement? plan)
+        CpuFirstDrawMask? gate,NeowCapsuleSparseRefinement? plan)
     {
-        if(plan is null) return new CpuFilterExecution(body,profile,union,numericalRoots,packedRoots,gate);
+        if(plan is null) return new CpuFilterExecution(body,profile,union,gate);
         var run=new NeowCapsuleSparseRefinementRun(plan,body.InputIdentity);
-        return new CpuFilterExecution(body,profile,root=>union(root)&&run.Refine(root),numericalRoots,packedRoots,gate,run.Report);
+        return new CpuFilterExecution(body,profile,root=>union(root)&&run.Refine(root),gate,run.Report);
     }
 }

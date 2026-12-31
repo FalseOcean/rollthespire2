@@ -22,10 +22,9 @@ internal static partial class ModernCapsuleRelicFamily
             neow.FamilyId != Neow || !neow.Coverage.SequenceEqual([Neow]) || neow.Preparation.Remainders.Count != 0 ||
             !relic.UsesGpu || relic.FamilyId != RelicFamily.Id || !relic.Coverage.Contains(Obligation) ||
             !relic.Coverage.All(domain => domain is RelicFamily.Id or Obligation) ||
-            !relic.PhysicalRevision.StartsWith("R.Relic.Gpu.ModernCapsuleHeads.", StringComparison.Ordinal) ||
+            relic.CapsuleSource is not { Route: var r } ||
             relic.Preparation.Remainders.Count != 0) return false;
 
-        var r = NeowReplayPlan.Compile(model, true);
         if (r.Selected != n.Selected || r.Bones != n.Bones || r.First != n.First || r.Second != n.Second ||
             (r.TopAny | r.TopAll | r.TopBan | r.BonesAny | r.BonesBan) != 0) return false;
 

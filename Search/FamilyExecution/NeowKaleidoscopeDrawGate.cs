@@ -47,8 +47,8 @@ internal static class NeowKaleidoscopeDrawGate
                 // partially covered bucket at each edge. This gate only rejects.
                 packed[offset] = (uint)(rarityMin >> 21);
                 packed[offset + 1] = (uint)((rarityEnd - 1) >> 21);
-                packed[offset + 2] = (uint)(NeowStaticDrawGateCompiler.Boundary(index, lane.Length) >> 21);
-                packed[offset + 3] = (uint)((NeowStaticDrawGateCompiler.Boundary(index + 1, lane.Length) - 1) >> 21);
+                packed[offset + 2] = (uint)(NeowStaticDrawGateCompiler.Binary64Boundary(index, lane.Length) >> 21);
+                packed[offset + 3] = (uint)((NeowStaticDrawGateCompiler.Binary64Boundary(index + 1, lane.Length) - 1) >> 21);
                 return true;
             }
         }

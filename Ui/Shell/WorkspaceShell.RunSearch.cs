@@ -91,7 +91,8 @@ internal sealed partial class WorkspaceShell
         if (progress?.State == SearchRunState.Faulted && _runSearchPage.IsVisibleInTree()) runtime.MarkSearchFailureViewed();
         if (progress is not null)
         {
-            _runSearchStatus.Text += $"   {text.Get("workflow.scanned")} {progress.ScannedCount:N0}";
+            double scale = store.ResultBatch?.Start?.Plan.EquivalentScanFactor ?? runtime.Snapshot.Eta?.EquivalentScanFactor ?? 1d;
+            _runSearchStatus.Text += $"   {text.Get("workflow.scanned")} {progress.ScannedCount * scale:N0}";
             if (runtime.Receiving || !_runSearchHasHistoricalTrialMatch)
                 _runSearchStatus.Text += "   " + text.Format("workflow.mixed_results_count", progress.MatchCount, progress.UnverifiedCandidateCount);
         }
@@ -125,7 +126,12 @@ internal sealed partial class WorkspaceShell
             label.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             row.AddChild(label);
             var copy = _palette.Button(text.Get("integration.copy"));
-            copy.Pressed += () => DisplayServer.ClipboardSet(seed);
+            var copiedRow = rows[index];
+            copy.Pressed += () =>
+            {
+                DisplayServer.ClipboardSet(seed);
+                Ui.Workspace.SearchResultFeedback.SeedCopied(seed, "InRunResults", _persistence?.Feedback, copiedRow);
+            };
             row.AddChild(copy);
             _runSearchRows.AddChild(row);
         }

@@ -160,7 +160,7 @@ internal sealed class CombatRewardGpuExecutor : IDisposable
         int conditionalKeeps=0; uint conditionalReasons=0; bool observedCountsAvailable=true;
         // Keep the ordinary codec for thin tails. Bulk resident ordinals index a
         // table for their original logical batch, before any dispatch subwindows.
-        bool cachedPrefix = _privateInput && inputCount >= 8192 && input.Batch.BatchBase <= NeowPrefixHashCache.SpaceSize &&
+        bool cachedPrefix = input.Batch.CandidateSource == SearchCandidateSource.Text && _privateInput && inputCount >= 8192 && input.Batch.BatchBase <= NeowPrefixHashCache.SpaceSize &&
             (ulong)input.Batch.BatchCandidateCount <= NeowPrefixHashCache.SpaceSize - input.Batch.BatchBase;
         if (cachedPrefix)
             FamilyGpuComputeUtility.Update(_rd, _prefixHashes, NeowPrefixHashCache.BuildTable(

@@ -1,0 +1,11 @@
+# Was macht eine gute Karte aus?
+
+„Die Karte gefällt mir“ sagt sich leicht. Wie übersetzt man das in einen Filter? Wer möglichst viele Elite-Gegner besiegen will, wer am Lagerfeuer in Ruhe stärker werden möchte und wer lieber Kämpfe meidet und sein Glück bei Fragezeichen versucht, schaut auf dieselbe Karte und geht vielleicht in drei völlig verschiedene Richtungen.
+
+Darum habe ich auf eine einheitliche Bewertung für Karten verzichtet. Viel lieber möchte ich, dass du selbst sagen kannst, wohin du willst und welche Einschränkungen du in Kauf nimmst. Für eine Route mit vielen Elite-Kämpfen kannst du eine Anzahl pro Akt oder für den ganzen Durchlauf vorgeben. Soll es auf jeder Route höchstens eine bestimmte Zahl von Lagerfeuern geben, wähle eine Karteneigenschaft. Möchtest du auf demselben Weg erst in einen Laden, dann zu einem Elite-Gegner und schließlich ans Lagerfeuer, wähle bei den Kartenbedingungen des Akts „Erweitertes Zeichnen“. Wie du diese Vorgaben eingibst, zeigt [[map-routes]].
+
+Die Suche verwendet die Standardkarte für deine Konfiguration. Aktinhalte wie {{act:OVERGROWTH}} und {{act:UNDERDOCKS}}, Aufstiegsstufe und Spielerzahl richten sich danach, wie du spielen möchtest. Die Karte jedes Akts verwendet eine eigene, vom Seed abgeleitete Zufallsfolge. Welchen Weg du im vorigen Akt gegangen bist, bleibt für die Standardkarte des nächsten Akts unerheblich. Unterwegs erhaltene Effekte verändern die Karte erst, wenn sie tatsächlich wirken.
+
+Hast du einen Seed gefunden, kannst du im Kartenbereich der Seed-Infos die Karte ansehen, Routen zeichnen und bestätigen. Sobald du die Routen dieses Akts und der vorigen Akte bestätigt hast, siehst du, welche Raumarten sich hinter den normalen Fragezeichen verbergen. Kommt ein Ereignis, hängen dessen Auswahl und Verfügbarkeit von der Ereignisfolge und den Voraussetzungen bei deiner Ankunft ab. Siehe [[event-appearance]].
+
+Um ein paar interessante Karten zu untersuchen, habe ich mir selbst einmal die Aufgabe gestellt, sämtliche Abzeichen zu sammeln. Seit ich das geschafft habe, suche ich beim normalen Spielen erstaunlich selten gezielt nach Karten. Wenn euch bei einer Route etwas wichtig ist, das die bisherigen Filter noch nicht ausdrücken können, erzählt mir gern davon.

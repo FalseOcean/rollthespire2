@@ -20,6 +20,13 @@ public sealed record PartySeedInformation(string Seed, ulong Root, string Versio
     string PartyFingerprint, IReadOnlyList<ModelKey> Acts, IReadOnlyList<BossPredictionResult> Bosses,
     IReadOnlyList<PlayerInitialOffers> Players)
 {
+    // Only the trusted numerical projection may carry an unbound identity.
+    // Ordinary text (including custom input) still has to reproduce the root.
+    private ulong? UnboundRoot { get; init; }
+    internal bool HasMatchingRoot => UnboundRoot is { } root
+        ? root == Root && Seed == TrustedRootHashInput.RootOnly(root).SeedIdentity
+        : Beta111Profile.Instance.ComputeRootSeed(Seed) == Root;
+
     public bool ActObservationRequested { get; init; } = true;
     public bool BossObservationRequested { get; init; } = true;
     public PredictionPrecision ActIdentityPrecision { get; init; } = PredictionPrecision.Exact;
@@ -60,15 +67,23 @@ public sealed record PartySeedInformation(string Seed, ulong Root, string Versio
     {
         var profile = Beta111Profile.Instance;
         if (!ProfileSeedRules.TryCanonicalizePredictionSeed(profile, seed, out var canonical, out var issue)) throw new ArgumentException(issue);
-        ulong root = profile.ComputeRootSeed(canonical);
+        return Project(TrustedRootHashInput.FromCanonicalSeed(profile, canonical), party, includeActs, includeBosses, neowSlots);
+    }
+
+    internal static PartySeedInformation Project(TrustedRootHashInput input, OrderedPartyAuthority party,
+        bool includeActs, bool includeBosses, IReadOnlySet<int> neowSlots)
+    {
+        var profile = Beta111Profile.Instance;
+        ulong root = input.RootHash;
+        string identity = input.SeedIdentity;
         var owner = party.Players[0];
         // Bosses retain their complete up_front replay, including the preceding
         // event/encounter shuffles and Ancient identity draws. Acts alone do not.
-        var world = includeBosses ? Beta109WorldPredictionProvider.Predict(canonical, owner.Ascension, 0,
+        var world = includeBosses ? Beta109WorldPredictionProvider.PredictFromRootHash(root, identity, owner.Ascension, 0,
             owner.Character.CharacterKey, party.World, AncientOptionConditionProfile.BroadDefault) : null;
         includeActs |= includeBosses;
         var generation = includeActs
-            ? Beta109WorldSnapshotProjector.ProjectForSeed(party.World.Beta109Generation!, canonical) : null;
+            ? Beta109WorldSnapshotProjector.ProjectForRootHash(party.World.Beta109Generation!, root, identity) : null;
         var players = party.Players.Select(p =>
         {
             if (!neowSlots.Contains(p.PlayerSlotIndex))
@@ -99,9 +114,10 @@ public sealed record PartySeedInformation(string Seed, ulong Root, string Versio
                 IssueCode = exact ? string.Empty : "Party.NeowAuthorityIncomplete"
             };
         }).ToArray();
-        return new(canonical, root, owner.GameVersion, owner.Ascension, party.Fingerprint,
+        return new(identity, root, owner.GameVersion, owner.Ascension, party.Fingerprint,
             generation?.SelectedActs ?? [], world?.Bosses ?? [], players)
         {
+            UnboundRoot = input.HasCanonicalSeed ? null : root,
             ActObservationRequested = includeActs,
             BossObservationRequested = includeBosses,
             ActIdentityPrecision = generation is null ? PredictionPrecision.DescriptionOnly

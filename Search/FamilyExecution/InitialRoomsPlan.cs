@@ -299,9 +299,9 @@ internal sealed partial class InitialRoomsPlan
 
     internal string ShaderSource()
     {
-        string source = PublicOrdinalGpuExecutor.ShaderSource("InitialRoomsFamily.comp.glsl");
+        string source = PublicOrdinalGpuExecutor.ShaderBody("InitialRoomsFamily.comp.glsl");
         if (_childShuffle) source = source.Replace("#version 450", "#version 450\n#define RT2_TREASURE_CHILD_SHUFFLE 1", StringComparison.Ordinal);
         if (UnknownMonster) source = UnknownRoomPrefixGpuSource.RequireMonster(source, 27);
-        return NumericalVariant == GpuNumericalVariant.NativeFloat64 ? source : InitialRoomsGpuNumericalSource.Adapt(source);
+        return GpuIntegerNumerics.BindRootDraws(source, NumericalVariant, "InitialRooms", unitFloat: true);
     }
 }

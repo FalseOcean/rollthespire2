@@ -18,7 +18,10 @@ internal static class NeowWorkEstimate
         return intervals?.Sum(range => (double)(range.UpperExclusive - range.LowerInclusive)) /
             NeowStaticDrawGateCompiler.MantissaSpace;
     }
-    internal readonly record struct Work(double Draws, double PoolVisits, double Comparisons, int Routes);
+    internal readonly record struct Work(double Draws, double PoolVisits, double Comparisons, int Routes)
+    {
+        internal double GpuNanoseconds => .10 * Draws + .002 * PoolVisits + .015 * Comparisons;
+    }
 
     internal static Work Describe(NeowReplayPlan p)
     {
@@ -27,9 +30,7 @@ internal static class NeowWorkEstimate
         bool niche = p.NeedsNicheOrKaleidoscopePools;
         bool transform = p.NeedsTransformations;
         bool potion = p.Authority.UsesChildShuffle ? p.NeedsPotions : (p.EnabledDomains & Beta110FastDomain.PhialHolsterPotions) != 0;
-        var sources = p.Bones ? p.First != byte.MaxValue && p.Second != byte.MaxValue
-            ? new[] { p.First, p.Second } : p.Authority.BonesEligibleRelicIds
-            : new[] { p.Selected };
+        var sources = LocalSources(p);
         // An unpinned Bones route executes two acquired sources, not the whole
         // eligible pool. Bound by the two heaviest possible local operations.
         var work = sources.Select(id => Source(id, p.Authority.EffectCatalog, rewards,
@@ -44,16 +45,25 @@ internal static class NeowWorkEstimate
             p.Bones && (p.First == byte.MaxValue || p.Second == byte.MaxValue) ? 2 : 1);
     }
 
+    private static IEnumerable<byte> LocalSources(NeowReplayPlan p)
+    {
+        if (!p.Bones) return [p.Selected];
+        var pool = p.Authority.BonesEligibleRelicIds;
+        // An unordered requirement can pin both identities just as firmly
+        // as an explicit order. Never price a third, unreachable pickup.
+        if (NeowBonesTargets.Find(p) is { IsPair: true } targets)
+            return [pool[targets.First], pool[targets.Second]];
+        if (p.First != byte.MaxValue && p.Second != byte.MaxValue) return [p.First, p.Second];
+        return pool.Where(id => (p.BonesBan & Beta110FastRelicCatalog.Bit(id)) == 0);
+    }
+
     // The reference R replay executes a non-Capsule pickup to reach the same
     // Rewards state even when that pickup has no authored output predicate.
     // Reuse numerical-operation weights only: no N identity/filter charge.
     internal static Work CapsuleCompanion(NeowReplayPlan p)
     {
         if (!p.Bones) return default;
-        var sources = p.First != byte.MaxValue && p.Second != byte.MaxValue
-            ? new[] { p.First, p.Second }
-            : p.Authority.BonesEligibleRelicIds.Where(id => (p.BonesBan & Beta110FastRelicCatalog.Bit(id)) == 0 &&
-                (BitOperations.PopCount(p.BonesAll) != 2 || (p.BonesAll & Beta110FastRelicCatalog.Bit(id)) != 0));
+        var sources = LocalSources(p);
         // One of the two actual pickups must be the observed Capsule. For an
         // unpinned companion use one heaviest eligible source, not the whole pool.
         var work = sources.Where(id => id is not (Beta110FastRelicCatalog.SmallCapsule or Beta110FastRelicCatalog.LargeCapsule))
@@ -84,6 +94,31 @@ internal static class NeowWorkEstimate
         Beta110FastRelicCatalog.PhialHolster when potion => (4, 2d * c.PotionPool.TotalCount),
         _ => (0, 0)
     };
+
+    internal static double PickupReach(NeowReplayPlan p, NeowFamilyGpuPlan gpu, bool compact)
+    {
+        int bones = p.Authority.BonesEligibleRelicIds.Length;
+        int curses = p.Authority.EligibleCurseRelicIds.Length;
+        bool pair = !gpu.IsMultiplayer && p.Bones && gpu.Meta.Length > 67 && gpu.Meta[67] == 1;
+        double entry = !p.OfferConditioned && curses > 0 ? 1d / curses : 1;
+        if (pair && bones > 1) entry *= 2d / (bones * (bones - 1d));
+        else if (!gpu.IsMultiplayer && p.Bones && bones > 1)
+        {
+            // Both the ordinary replay and an early identity gate test the offer
+            // before computing either pickup's output. Price the reached lanes.
+            ulong required = p.BonesAll != 0 ? p.BonesAll : p.BonesAny;
+            if (BitOperations.IsPow2(required))
+            {
+                int misses = p.Authority.BonesEligibleRelicIds.Count(id =>
+                    (Beta110FastRelicCatalog.Bit(id) & required) == 0);
+                entry *= 1 - (double)misses * (misses - 1) / (bones * (bones - 1));
+            }
+        }
+        // The staged kernel compacts before local work. The fused kernel
+        // executes that body for every warp with at least one surviving lane.
+        bool compactedPickups = !compact && gpu.UsesStagedDense;
+        return compactedPickups ? entry : 1 - Math.Pow(1 - Math.Clamp(entry, 0, 1), 32);
+    }
 
     internal static FamilyPhysicalQuote? Gpu(NeowFamily family, Work work, FamilyPhysicalQuoteRequest g)
     {
@@ -172,25 +207,8 @@ internal static class NeowWorkEstimate
         }
         else if (local)
         {
-            double entry = curses > 0 ? 1d / curses : 1;
-            if (pair && bones > 1) entry *= 2d / (bones * (bones - 1d));
-            else if (!gpu.IsMultiplayer && p.Bones && bones > 1)
-            {
-                // Both the ordinary replay and an early identity gate test the offer
-                // before computing either pickup's output. Price the reached lanes.
-                ulong required = p.BonesAll != 0 ? p.BonesAll : p.BonesAny;
-                if (BitOperations.IsPow2(required))
-                {
-                    int misses = p.Authority.BonesEligibleRelicIds.Count(id =>
-                        (Beta110FastRelicCatalog.Bit(id) & required) == 0);
-                    entry *= 1 - (double)misses * (misses - 1) / (bones * (bones - 1));
-                }
-            }
-            // The staged kernel compacts before local work. The fused kernel
-            // executes that body for every warp with at least one surviving lane.
-            bool compactedPickups = !g.CompactInput && gpu.UsesStagedDense;
-            double localReach = compactedPickups ? entry : 1 - Math.Pow(1 - Math.Clamp(entry, 0, 1), 32);
-            ns += localReach * work.Routes * (.10 * work.Draws + .002 * work.PoolVisits + .015 * work.Comparisons);
+            double localReach = PickupReach(p, gpu, g.CompactInput);
+            ns += localReach * work.Routes * work.GpuNanoseconds;
         }
         if (options.LeafyLocalPrefix) ns = Math.Max(.12, ns - .04); // amortized shared prefix hash; estimated operation saving
         if (options.CurseFirst && !g.CompactInput && firstDrawReach is null) ns *= .9; // bounded first-gate saving, not a measured variant ratio
@@ -251,7 +269,7 @@ internal static class NeowWorkEstimate
         pool.Take((int)length).Count(value => value == target) / (double)length;
 
     internal static FamilyPhysicalQuote? Cpu(NeowFamily family, Work work, FamilyPhysicalQuoteRequest g, int workers,
-        NeowCpuPreGate? gate = null, bool fixedPair = false, bool directLocal = false, NeowCpuFourWayPreGate? fourWay = null,
+        NeowCpuPreGate? gate = null, NeowIdentityCpuPlan? tracked = null, bool directLocal = false, CpuFirstDrawMask? fourWay = null,
         int capacity = 65536, NeowCpuKaleidoscopeDrawGate? drawGate = null, bool checksPairBeforeResults = false)
     {
         if (family.Coverage.Count != 1) return null;
@@ -260,10 +278,10 @@ internal static class NeowWorkEstimate
         double local = work.Routes * (12 * work.Draws + .3 * work.PoolVisits + 2 * work.Comparisons);
         string kind = "Replay";
         double ns = identity + local;
-        if (fixedPair || checksPairBeforeResults)
+        if (tracked is not null || checksPairBeforeResults)
         {
             int pool = p.Authority.BonesEligibleRelicIds.Length;
-            kind = checksPairBeforeResults ? "TrackedPairWithResults" : "TrackedPair";
+            kind = checksPairBeforeResults ? "TrackedPairWithResults" : tracked!.FixedPair ? "TrackedPair" : "TrackedSingle";
             ns = 42 + .5 * Math.Max(0, pool - 28);
             // The matcher only replays pickup routes after both required identities
             // reach the final two slots. Their order is immaterial to this gate.
@@ -298,15 +316,18 @@ internal static class NeowWorkEstimate
             kind += ".KaleidoscopeGroupDraws";
             gateEvidence = FormattableString.Invariant($";GroupGateDraws={front.Draws:G9};ConditionalReplayReach={front.ReplayReach:G9};CostBasis=CpuGroupGateHistory40And49");
         }
-        if (!g.CompactInput && fourWay is { Enabled: true })
+        if (!g.CompactInput && fourWay is not null)
         {
-            double reach = (double)BitOperations.PopCount(fourWay.AllowedIndexes) / fourWay.Bound;
-            ns = 18 + reach * ns;
+            double reach = fourWay.Reach;
+            // Dense root + four-way gate took 6.9-7.6 ns per input with
+            // a trivial survivor, 7.3-8.4 ns for a pure curse selection.
+            ns = 7.5 + reach * (gate is { IdentityOnly: true } ? 8 : ns);
+            gateEvidence += $";FourWayNs=7.5;IdentityReplayOnly={gate?.IdentityOnly == true}";
             kind += ".FourWay";
         }
         if (g.CompactInput) ns += 17;
         return FamilyCoarsePricing.Cpu(family.FamilyId, "N." + kind, ns, workers, g,
             $"N.WorkEstimate.20261028.v1;CpuAnchors=33,42,210ns;Draws={work.Draws:R};PoolVisits={work.PoolVisits:R};Comparisons={work.Comparisons:R};Routes={work.Routes};" +
-            "OwnFirstGateReachOnly;UnknownLocalReachUsesFullWork;FourWay18nsEstimated;NoJointPrice" + gateEvidence, capacity);
+            "OwnFirstGateReachOnly;UnknownLocalReachUsesFullWork;NoJointPrice" + gateEvidence, capacity);
     }
 }

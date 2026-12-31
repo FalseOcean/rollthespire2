@@ -93,6 +93,15 @@ public sealed class FilterRuntimeServices : IAsyncDisposable
         FailOnPhysicalRecovery = failOnPhysicalRecovery;
     }
 
+    private SearchCandidateSource? _source;
+    internal void BindCandidateSource(SearchCandidateSource source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (Interlocked.CompareExchange(ref _source, source, null) is { } existing && existing != source)
+            throw new InvalidOperationException("FamilyCandidateSourceChanged");
+        Costs.Mapped = source != SearchCandidateSource.Text;
+    }
+
     internal bool FailOnPhysicalRecovery { get; }
     // Assigned by the owning session before workers start; nested whole-table
     // filters share the original-query Exact handoff policy.
@@ -146,6 +155,14 @@ public sealed class FilterRuntimeServices : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         if (_gpuOwner is null) return ValueTask.FromException<T>(new InvalidOperationException("FamilyGpuOwnerUnavailable"));
+        if (_source is { Kind: not SearchCandidateKind.Text } source)
+        {
+            var execute = action;
+            action = rd => {
+                using var binding = FamilyGpuComputeUtility.BindSource(source);
+                return execute(rd);
+            };
+        }
         if (!BudgetPublicTailBindings) return _gpuOwner.ExecuteAsync(action, cancellationToken);
         return _gpuOwner.ExecuteAsync(rd => {
             using var scope = (_tailStorageBudget ??= new(PrivateOrdinalBuffer.Capacity)).Enter();

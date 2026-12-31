@@ -35,7 +35,7 @@ internal sealed class SearchMissNote
         if (_label.Visible && _language == text.LanguageCode && _last is { } last &&
             (last == estimate || (estimate.Count > last.Count && progress.State == SearchRunState.Running &&
              progress.ElapsedSeconds >= _time && progress.ElapsedSeconds < _time + .5))) return;
-        _label.Text = estimate.Describe(text);
+        _label.Text = estimate.Describe(text, runtime.Snapshot.Eta?.EquivalentScanFactor ?? 1d);
         _label.Show();
         _time = progress.ElapsedSeconds;
         _language = text.LanguageCode;

@@ -203,9 +203,10 @@ def main():
         mod_zip = downloads / f"RolltheSpire2-{version}.zip"
         change_archive(mod_zip, {"RolltheSpire2/RolltheSpire2.dll": dll.read_bytes()})
         altered_receipt = refresh_receipt(different_payload, args.receipt)
+        suffix = ".gz" if b"<_Rt2Text " in project else ""
         verify(tool, different_payload, altered_receipt, failures=(
-            "Embedded resource RolltheSpire2.Texts.zh.DeveloperNotes.release.json: ",
-            "Embedded resource RolltheSpire2.Texts.en.DeveloperNotes.release.json: ",
+            f"Embedded resource RolltheSpire2.Texts.zh.DeveloperNotes.release.json{suffix}: ",
+            f"Embedded resource RolltheSpire2.Texts.en.DeveloperNotes.release.json{suffix}: ",
             "Public source notes zh: Release text count", "Public source notes en: Release text count",
             "GitHub copy zh: Missing or out-of-order text for github.zh:",
             "GitHub copy en: Missing or out-of-order text for github.en:",

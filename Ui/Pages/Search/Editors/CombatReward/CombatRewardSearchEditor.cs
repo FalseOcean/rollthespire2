@@ -206,6 +206,8 @@ internal sealed partial class CombatRewardSearchEditor : Control
             var (fixedOpening, any) = policy;
             var option = new CheckButton { Name = "SettingsAnyCombatRewardOpening",
                 Text = _text.Get(fixedOpening ? "query.combat.fixed_opening" : "query.combat.any_opening"),
+                // Reserve the switch at the right edge even when a translation is long.
+                ClipText = true, TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
                 Position = new(626, 0), Size = new(width - 642, 36), Disabled = fixedOpening };
             option.AddThemeFontSizeOverride("font_size", 16);
             option.SetPressedNoSignal(any);

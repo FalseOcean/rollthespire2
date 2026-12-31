@@ -1,3 +1,4 @@
+using RolltheSpire2.Search.FamilyExecution.TransformationCounts;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Events;
@@ -341,6 +342,8 @@ internal sealed class ScopedTransformationCountPlan
         {
             int needed = _requirement.TargetMultiset.Count;
             int remaining = total;
+            bool rare = RequiresRareRemainder;
+            bool limit = LimitTargetCopies;
             foreach (var stream in _streams)
             {
                 var rng = new Beta110FastRng(unchecked(root + stream.SeedOffset));
@@ -355,12 +358,18 @@ internal sealed class ScopedTransformationCountPlan
                     {
                         int index = rng.NextInt(block.Slots.Length);
                         if (!block.Contributes) continue;
-                        if (block.Slots[index] == TargetSlot && --needed == 0) return true;
+                        uint slot = block.Slots[index];
+                        if (slot == ForbiddenSlot) return false;
+                        if (slot == TargetSlot)
+                        {
+                            if (--needed == 0 && !rare) return true;
+                            if (needed < 0 && limit) return false;
+                        }
                         if (--remaining < needed) return false;
                     }
                 }
             }
-            return false;
+            return needed <= 0;
         };
     }
 
@@ -381,7 +390,7 @@ internal sealed class ScopedTransformationCountPlan
 
     private static NeowStaticDrawGateCompiler.Interval? TargetInterval(DrawBlock block) =>
         NeowStaticDrawGateCompiler.TryCompileRanks(block.Slots.Length, i => block.Slots[i] == TargetSlot,
-            1, out var gate, binary64: true) && gate!.Intervals is [var interval] ? interval : null;
+            1, out var gate) && gate!.Intervals is [var interval] ? interval : null;
 
     internal TransformationCountPrefix? CompileRequiredDrawPrefix()
     {
@@ -404,6 +413,25 @@ internal sealed class ScopedTransformationCountPlan
             }
         }
         return null;
+    }
+
+    internal Model? Counts()
+    {
+        var runs = new List<Run>();
+        int required = _requirement.TargetMultiset.Count;
+        foreach (var stream in _streams)
+        {
+            int skip = stream.PrefixRange == 0 ? 0 : 1;
+            foreach (var block in stream.Blocks)
+            {
+                if (block.Contributes)
+                    runs.Add(new(stream.SeedOffset, skip, block.Count, block.Slots.Select(slot =>
+                        slot == ForbiddenSlot ? CountProjection.Blocked : slot == TargetSlot ? 1UL : 0).ToArray()));
+                skip += block.Count;
+            }
+        }
+        return Model.Create([new(required, LimitTargetCopies ? required : int.MaxValue)], runs,
+            _streams.Any(s => s.RequiredPrefixIndex.HasValue));
     }
 
     internal uint[][] PackGpu()

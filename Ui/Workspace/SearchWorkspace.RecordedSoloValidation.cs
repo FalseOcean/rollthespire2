@@ -83,7 +83,7 @@ internal sealed partial class SearchWorkspace
         var compiled = (draft with { SoloLobbyUnlocks = frozen }).Compile(runtime, out _, capturedAuthority: authority);
         if (compiled.SemanticFingerprint != stored.QueryFingerprint ||
             !ProvesManualValidationSource(history, stored, compiled)) return null;
-        var execution = SearchPreparationCompiler.Compile(compiled, new(stored.Seed, 1, 1, 1, SkipExactValidation: false));
+        var execution = SearchPreparationCompiler.Compile(compiled, SearchResultProjection.ManualOptions(runtime.Profile, stored.Seed));
         if (!execution.Success || execution.Plan is not { } plan) throw new InvalidOperationException(execution.Issue);
 
         return ProvesRecordedAttempt(runtime, history, stored, plan) ? (plan, restored) : null;
@@ -97,15 +97,14 @@ internal sealed partial class SearchWorkspace
         bool SameExecution(SearchContinuationSnapshot scan) =>
             scan.SemanticFingerprint == stored.QueryFingerprint && scan.SnapshotFingerprint.Length > 0 &&
             scan.ContinuationFingerprint.Length > 0 &&
-            scan.ContinuationFingerprint == SearchContinuationIdentity.For(plan with
-                { RunOptions = plan.RunOptions with { MapLossy = scan.MapSearch?.RequestedOptions } });
+            scan.ContinuationFingerprint == SearchContinuationIdentity.ForRecordedCheck(plan, scan);
         var retry = ManualValidationContinuation(history, stored.Seed, stored.QueryFingerprint);
         if (retry is null)
             return history.Continuation is { } active && SameExecution(active) || history.RetainedContinuations.Any(SameExecution);
         return SameExecution(retry) && retry.PendingCandidates is [{ Stage: "ManualCandidateCheck" } pending] &&
             pending.Seed == stored.Seed && pending.QueryFingerprint == retry.SemanticFingerprint &&
             pending.SnapshotFingerprint == retry.SnapshotFingerprint && pending.ContinuationFingerprint == retry.ContinuationFingerprint &&
-            VisibleSeedCandidateCodec.TryParseOrdinal(runtime.Profile, stored.Seed, out ulong ordinal, out _, out _) &&
+            SearchResultProjection.TryManualOrdinal(runtime.Profile, stored.Seed, out ulong ordinal) &&
             ordinal == pending.Ordinal && retry.NextOrdinal == ordinal &&
             history.ManualValidationSources.Any(source => source is { Version: 2, Authorities: [{ Slot: 0 }] } &&
                 source.SnapshotFingerprint == retry.SnapshotFingerprint && source.SemanticFingerprint == retry.SemanticFingerprint &&

@@ -30,10 +30,10 @@ You can change some of your choices to see how they affect later outcomes.
 
 RT2 uses the current state of your run to preview the results of actions that involve randomness.
 
-Choose one of three modes in Settings under **Operation predictions**.
+Choose separate settings for solo and multiplayer under **Operation predictions**. Multiplayer previews are off by default.
 
 - **Off** hides action previews.
-- **Fair** previews only actions in the current room that you can retry by reloading a solo run.
+- **Fair** previews actions you can retry by reloading the current room. In multiplayer, the host reloads the room.
 - **Full** shows all supported action previews.
 
 The Crystal Sphere assistant also helps you plan which tiles to reveal based on the rewards you want and the gold you can spend.
@@ -42,7 +42,7 @@ The Crystal Sphere assistant also helps you plan which tiles to reveal based on 
 
 RT2 includes an encyclopedia covering seeds, random number generation, card rewards, relic generation, events and other game mechanics.
 
-You can read it in English or Simplified Chinese, in the game or on GitHub. Some entries for earlier game versions are also available.
+The interface and the [latest encyclopedia](https://github.com/FalseOcean/rollthespire2/tree/main/Texts) support 16 languages. RT2 follows the game language by default. You can choose another language in Settings. The new translations were produced with AI assistance. Earlier editions remain available in English and Simplified Chinese.
 
 [English encyclopedia](https://github.com/FalseOcean/rollthespire2/tree/main/Texts/en/Encyclopedia) · [中文百科](https://github.com/FalseOcean/rollthespire2/tree/main/Texts/zh/Encyclopedia)
 
@@ -99,8 +99,8 @@ For a manual installation, close the game and replace the old `RolltheSpire2` fo
 ### Getting started
 
 - Open RT2 from the upper left of the main menu. Choose a character, ascension level and filters, then select **Start**.
-- Open **Search settings** in the upper right of the Search page to change the target result count, CPU or GPU mode and background search settings.
-- Select the gear in the upper right of RT2 to adjust the language, interface and in-run predictions.
+- Simple mode looks for 30 naturally generated 12-character seeds. In Pro mode, open **Search settings** in the upper right of Search to adjust the target count and order, or select **Extended** to include 13- and 14-character seeds.
+- Select the gear in the upper right of RT2 to change the starting seed, CPU or GPU settings, background search, language and in-run predictions.
 - Enable **Show tools button** to access the Crystal Sphere assistant and current seed details from the dice icon in the upper right during a run.
 - Select the logo or title in the upper left of RT2 to read the release notes and developer notes.
 
@@ -108,7 +108,7 @@ For a manual installation, close the game and replace the old `RolltheSpire2` fo
 
 - Multiplayer predictions use lobby seats to identify players. Reload the lobby if players or seats change.
 - Earlier actions can change later random outcomes.
-- Search speed depends on your hardware and filters. Odds and search times are estimates.
+- Equivalent speed and scan counts account for your chosen seed range. The estimated time per result is an average. Actual wait times vary.
 - Available features may vary between solo and multiplayer runs and across game environments.
 - Lossy map filtering can skip seeds that would have matched your filters.
 
@@ -116,12 +116,10 @@ For a manual installation, close the game and replace the old `RolltheSpire2` fo
 
 If the game crashes, a search fails or slows down unexpectedly, or a prediction is incorrect, please let us know.
 
-Open **Feedback** at the top of RT2 and select **Export bundle**. Include a description of the problem and steps to reproduce it if possible.
+If a result doesn't match your filters, open it in Analysis from your results or search history. Use the report option on the left to include the seed and original filters. For other problems, open **Feedback** at the top of RT2.
 
-- [GitHub Issues](https://github.com/FalseOcean/rollthespire2/issues/new)
-- Email [rollthespire2@outlook.com](mailto:rollthespire2@outlook.com)
-
-When filing a GitHub issue, attach the exported ZIP manually. Issues and attachments are public, so review the contents before uploading.
+- For a private report, export the ZIP, review its contents and email it to [rollthespire2@outlook.com](mailto:rollthespire2@outlook.com). The bundle stays on your device until you send it. It can include your description, logs and filters.
+- [GitHub Issues](https://github.com/FalseOcean/rollthespire2/issues/new) are public. Share only details and steps you want others to see. Keep the full ZIP private.
 
 ## Build from source
 

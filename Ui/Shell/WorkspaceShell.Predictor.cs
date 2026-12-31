@@ -9,6 +9,7 @@ using RolltheSpire2.Ui.Controllers;
 using RolltheSpire2.Ui.Icons;
 using RolltheSpire2.Ui.Pages.Analysis;
 using RolltheSpire2.Ui.Tooltips;
+using RolltheSpire2.Ui.Workspace;
 
 namespace RolltheSpire2.Ui.Shell;
 
@@ -31,7 +32,8 @@ internal sealed partial class WorkspaceShell
 
     // Entering through a result supplies its own seed, roster and unlocks.
     // Keep the manual setup available without first predicting the previous seed.
-    private void OpenRecordedPrediction(Action<AnalysisPageController> open, SeedSearchEnvironment? source)
+    private void OpenRecordedPrediction(Action<AnalysisPageController> open, SeedSearchEnvironment? source,
+        SearchResultFeedback? feedback = null)
     {
         bool created = _predictor is null;
         if (created)
@@ -39,7 +41,7 @@ internal sealed partial class WorkspaceShell
             BuildPredictor(null, source ?? SeedSearchEnvironment.Compatible);
             _predictor!.Visible = false;
         }
-        try { open(_predictorController!); }
+        try { _predictor!.WithResultSource(feedback, () => open(_predictorController!)); }
         catch
         {
             // An unreadable record may fail before the first prediction.
@@ -60,7 +62,13 @@ internal sealed partial class WorkspaceShell
             BaseGameModelKeys.Characters.All, tooltip);
         UiTooltip.AttachScope(_predictor, tooltip, this);
         _content.AddChild(_predictor); _predictor.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        _predictor.CopySeedRequested += DisplayServer.ClipboardSet;
+        _predictor.CopySeedRequested += seed =>
+        {
+            DisplayServer.ClipboardSet(seed);
+            var source = _predictor.FeedbackSource;
+            Ui.Workspace.SearchResultFeedback.SeedCopied(seed, "Analysis", _persistence?.Feedback, source?.Row, source?.HistoryId);
+        };
+        _predictor.MismatchRequested += OpenMismatchFeedback;
         _predictor.FavoriteSeedRequested += FavoriteCurrentPrediction;
         var persistence = _persistence!;
         var mode = source ?? (_liveRun is null ? persistence.SearchEnvironment : SeedSearchEnvironment.Compatible);

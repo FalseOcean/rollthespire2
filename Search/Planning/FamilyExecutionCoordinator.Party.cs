@@ -13,7 +13,7 @@ public static partial class FamilyExecutionCoordinator
     private static FamilyExecutionPlan PlanParty(PreparedSearch request, IReadOnlyList<FilterBodyDescription> registered) =>
         request.RunOptions.ManualFamilyOrder is { Count: > 0 } manual
             ? FamilyPlanner.InManualOrder(registered, registered, manual)
-            : FamilyPlanner.PlanSimple(registered, includeCpuAlternatives: true);
+            : FamilyPlanner.PlanSimple(registered, includeCpuAlternatives: true, source: request.CandidateSource);
 
     private static IReadOnlyList<FilterBodyDescription> CreatePartyFamilies(SearchModel model,
         FilterExecutionPreferences preferences, bool gpu, bool gpuFloat64, bool gpuInt64, bool custom)

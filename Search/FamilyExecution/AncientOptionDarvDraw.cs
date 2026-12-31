@@ -57,16 +57,6 @@ internal sealed class AncientOptionDarvDraw(ulong seedOffset, int groups, ulong 
         bool dusty = parent.NextBool();
         int kept = dusty ? 2 : 3;
         if (requiresTome && !dusty || BitOperations.PopCount(requiredGroups) > kept) return false;
-        ulong remaining = requiredGroups;
-        for (int tail = groups - 1; tail >= kept && remaining != 0; tail--)
-        {
-            int pick = shuffle.NextInt(tail + 1);
-            // This pick leaves the live prefix forever. A required tail group
-            // moves into its place; higher bits no longer participate.
-            if ((remaining & (1UL << pick)) != 0) return false;
-            if ((remaining & (1UL << tail)) != 0)
-                remaining = (remaining & ~(1UL << tail)) | (1UL << pick);
-        }
-        return true;
+        return Beta110FastRng.RetainsAll(shuffle, groups, kept, requiredGroups);
     }
 }

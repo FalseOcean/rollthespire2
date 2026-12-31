@@ -25,7 +25,7 @@ internal sealed class EventResultCpuPlan(EventResultFamilyPlan plan, uint allowe
         {
             int index = Array.IndexOf(candidates, c.TargetKey);
             if (index < 0) { mask = 0; break; }
-            mask &= ~(1u << index);
+            if (Array.LastIndexOf(candidates, c.TargetKey) == index) mask &= ~(1u << index);
         }
         return new(plan, mask, plan.Conditions.Where(c => c.Kind != EventResultConditionKind.ColorfulPhilosophersOfferedColor).ToArray());
     }

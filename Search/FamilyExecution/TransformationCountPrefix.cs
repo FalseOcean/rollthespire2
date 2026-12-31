@@ -77,7 +77,7 @@ internal sealed record TransformationCountPrefix(int Draws, int Minimum, uint[] 
         int limit = Math.Min(firstBlockDraws, maxDraws);
         if (skip is < 0 or > 4 || slack < 0 || slack > limit - 2 ||
             !NeowStaticDrawGateCompiler.TryCompileRanks(poolSize, isRequiredRank, poolSize,
-                out var gate, binary64: true) || gate!.Intervals.Count == 0) return null;
+                out var gate) || gate!.Intervals.Count == 0) return null;
 
         bool mask = gate.Intervals.Count > 2;
         uint[] words = new uint[2 + (mask ? Buckets / 32 : 2 * gate.Intervals.Count)];

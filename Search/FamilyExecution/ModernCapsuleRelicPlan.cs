@@ -21,6 +21,7 @@ internal sealed partial class ModernCapsuleRelicPlan
     private readonly record struct Row(byte Source, ushort[] Targets);
 
     private readonly NeowReplayPlan _route;
+    internal NeowReplayPlan Route => _route;
     internal RelicFamilyPool Pool { get; }
     private readonly Lane[] _lanes;
     private readonly Row[] _rows;

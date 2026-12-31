@@ -34,14 +34,14 @@ internal static class NativeGameFixture
     }
 
     public static RunState CreateRun(IReadOnlyList<Player> players, string seed, GameMode gameMode = GameMode.Standard,
-        int ascensionLevel = 0, IReadOnlyList<ActModel>? acts = null)
+        int ascensionLevel = 0, IReadOnlyList<ActModel>? acts = null, bool isCustomGame = false)
     {
         var create = typeof(RunState).GetMethod(nameof(RunState.CreateForTest))!;
         return (RunState)create.Invoke(null, BindingFlags.DoNotWrapExceptions, null,
             create.GetParameters().Select(p => p.Name switch
             {
                 "players" => players, "seed" => seed, "gameMode" => gameMode, "ascensionLevel" => ascensionLevel,
-                "acts" => acts, _ => p.DefaultValue
+                "acts" => acts, "isCustomGame" => isCustomGame, _ => p.DefaultValue
             }).ToArray(), null)!;
     }
 

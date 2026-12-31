@@ -25,8 +25,18 @@ internal static partial class EventResultFamily
     {
         result = null;
         if (model.Evaluation.EventResultConditions.Count == 0) return false;
-        var plan = new EventResultFamilyPlan(model, preferGpu, numericalVariant);
-        if (plan.Conditions.Length == 0) return false;
+        var plan = new EventResultFamilyPlan(model, preferGpu, numericalVariant)
+        {
+            RequiredPair = preferences.Source.EventPair
+        };
+        var firstDraw = FamilyAuxiliaryEvidence.Read<FamilyFirstDraw?>(Id, "FirstDraw",
+            plan.CompileFirstDraw, null, model.SnapshotFingerprint);
+        bool supplied = preferences.Source.Supplies(firstDraw) && plan.RequiredPair is null;
+        var crystal = (!plan.GpuSupported || supplied) && model.Evaluation.EventResultConditions.Any(c =>
+            c.Kind == EventResultConditionKind.CrystalSphereRewards)
+            ? FamilyAuxiliaryEvidence.Read<CrystalCardWindow?>(Id, "CardOffsetWindow",
+                () => CrystalCardWindow.Prepare(model), null, model.SnapshotFingerprint) : null;
+        if (plan.Conditions.Length == 0 && crystal is null) return false;
         var profile = RuntimeProfileRegistry.Select(model.Detection);
         var authority = FilterPricingAuthority.From(model);
         string identity = model.SnapshotFingerprint;
@@ -42,12 +52,19 @@ internal static partial class EventResultFamily
         };
         var compiled = EventResultCpuPlan.TryCompile(model, plan);
         int workers = Math.Clamp(preferences.WorkerCount, 1, 32);
-        var ordinary = PrepareCpu(preparation, plan, null, authority, profile, identity, workers);
-        var cpu = compiled is null ? ordinary : PrepareCpu(preparation, plan, compiled, authority, profile, identity, workers);
+        if (crystal is not null && supplied)
+        {
+            result = new(plan, PrepareCpu(preparation, plan, null, authority, profile, identity, workers, crystal,
+                suppliedDensity: preferences.Source.Covers([Id]) ? preferences.Source.Density : 1));
+            return true;
+        }
+        var ordinary = PrepareCpu(preparation, plan, null, authority, profile, identity, workers, crystal, firstDraw);
+        var cpu = compiled is null ? ordinary : PrepareCpu(preparation, plan, compiled, authority, profile, identity, workers, crystal);
         if (!plan.GpuSupported) { result = new(plan, cpu); return true; }
         bool finalHeader = plan.NumericalVariant == GpuNumericalVariant.NativeFloat64;
         string ruleRevision = plan.Authority.UsesChildShuffle ? ".Modern113" : "";
         if (plan.HasLocalOpportunities) ruleRevision += ".EventLocalRewards.v1";
+        if (plan.RequiredPair is not null) ruleRevision += ".RequiredPair.v1";
         ruleRevision += ".OrdinalPrefix.v1";
         if (plan.UsesTransformIntervals) ruleRevision += ".TransformIntervals.20261213.v2";
         var body = new FilterBodyDescription(preparation, "E.EventResult.Gpu.Whitelist" + ruleRevision, model.ProfileId) {
@@ -56,14 +73,13 @@ internal static partial class EventResultFamily
             NumericRequirements = plan.GpuNumericRequirements,
             MirrorsCpuTail = finalHeader,
             EventTransformSource = finalHeader && plan.UsesTransformIntervals ? plan : null,
-            FirstDraw = finalHeader ? FamilyAuxiliaryEvidence.Read<FamilyFirstDraw?>(Id, "FirstDraw",
-                () => EventResultGpuPacking.CompileFirstDraw(plan), null, identity) : null,
+            FirstDraw = firstDraw,
             SmallTailCpuMatcher = cpu.SmallTailCpuMatcher,
             CpuAlternatives = compiled is null ? [ordinary] : [cpu, ordinary],
             PerformanceProjection = compact => new(Id,
                 $"E.EventResult.Gpu.Whitelist.{(compact ? "CompactAbi1" : "Dense")}.CanonicalAbi1Ready.20260919.v1" +
                     (plan.NumericalVariant == GpuNumericalVariant.IntegerRne ? ".IntegerRne.20261025.v1" : "") +
-                    (plan.UsesPreparedGroups ? ".RequestGroups.20261030.v1" : "") + ruleRevision +
+                    (plan.UsesTransformIntervals ? "" : ".RequestMasks.20261231.v2") + ruleRevision +
                     (!compact && plan.UsesTransformIntervals ? ".PairedSuffixTiles.20261213.v2" : "") + GpuRngRotation.Revision,
                 "E.EventResult.Neutral.20260907.v1", 1, plan.NumericalVariant == GpuNumericalVariant.IntegerRne
                     ? "NoAcceptedWithinPathCurve;CanonicalAbi1Ready;PhysicalQuoteUnavailable=UnmeasuredIntegerRneVariant"
@@ -82,8 +98,8 @@ internal static partial class EventResultFamily
                         (plan.Authority.UsesChildShuffle || plan.HasLocalOpportunities || plan.UsesTransformIntervals &&
                             plan.NumericalVariant == GpuNumericalVariant.NativeFloat64 ? null : EventResultPhysicalPricing.Quote(plan, geometry)) ??
                         EventResultWorkEstimate.Gpu(plan, geometry);
-                    if (plan.UsesPreparedGroups && quote is not null)
-                        quote = quote with { Evidence = quote.Evidence + ";RequestGroupsRetainedNumericalReference;NoNewGroupBodyMeasurement" };
+                    if (!plan.UsesTransformIntervals && quote is not null)
+                        quote = quote with { Evidence = quote.Evidence + ";RequestMasksRetainedNumericalReference;NoNewBodyMeasurement" };
                     return FamilyGpuReadback.Reference(selected, geometry.PrivateOutput && finalHeader && quote is not null
                         ? quote with { Evidence = quote.Evidence + ";RetainedNumericalEstimate;PrivateFinalHeaderTransportUnmeasured" } : quote);
                 }
@@ -92,7 +108,7 @@ internal static partial class EventResultFamily
                 device => new(device, plan), (resource, input, token) => {
                     var output = resource.Execute(input, token, out var metrics);
                     return new(output, metrics.CanonicalMs, metrics.DispatchSyncMs, metrics.ReadbackMs, metrics.ReadbackBytes);
-                }, resource => resource.Dispose(), plan.Reference, profile, resource => (resource.Device, resource.SetupMs)),
+                }, resource => resource.Dispose(), plan.WithPair(plan.Reference), profile, resource => (resource.Device, resource.SetupMs)),
             LargeWindowRole = GpuLargeWindowRole.Dense | GpuLargeWindowRole.Compact,
             SupportsStandaloneLargeWindow = true,
             BindPrivate = !finalHeader ? null : (device, input, output) => BindPrivate(plan, device, input, output)
@@ -119,25 +135,17 @@ internal static partial class EventResultFamily
     // A required pair leaves few lanes active. Test the same necessary draw
     // count as the next transformation before emitting each ordinal. The next
     // stage retains the entire transformation obligation and its own replay.
-    internal static FilterBodyDescription? TryPrecheckTransform(FilterBodyDescription e, FilterBodyDescription t)
+    internal static FilterBodyDescription? TryPrecheckTransform(FilterBodyDescription e, TransformationCountPrefix prefix)
     {
-        if (e is not { FamilyId: Id, Coverage: [Id], EventTransformSource: { } plan } ||
-            plan.Buffers[0][9] != 5 || e.Survival.SurvivalProbability is not (> 0 and <= .0005) ||
-            t is not { FamilyId: TransformationAggregateFamily.Id, Coverage: [TransformationAggregateFamily.Id],
-                TransformPrefixSource.RequiredDrawPrefix: { } prefix } ||
-            t.RequiredPassedCoverage is not null || e.RequiredPassedCoverage is not null ||
-            t.Preparation.HasConditionalProjections || e.Preparation.HasConditionalProjections ||
-            t.Preparation.Remainders.Count != 0 || e.Preparation.Remainders.Count != 0 ||
-            t.Preparation.Issues.Count != 0 || e.Preparation.Issues.Count != 0 ||
-            t.InputIdentity != e.InputIdentity || t.ProfileId != e.ProfileId || t.PlayersCount != 1 || e.PlayersCount != 1 ||
-            t.NumericRequirements != e.NumericRequirements || !t.CanBindPrivateSerial || !e.CanBindPrivateSerial)
-            return null;
+        if (e is not { Coverage: [Id], EventTransformSource: { } plan } ||
+            e.Survival.SurvivalProbability is not (> 0 and <= .0005)) return null;
 
         const string id = "ET.EventTransformPrefix";
         string revision = e.PhysicalRevision + ".RequiredDrawPrefix.20261213.v1" + GpuRngRotation.Revision;
         var prepared = new PreparedFilter(id)
         {
             Coverage = e.Coverage, Obligations = [.. e.Preparation.EffectiveObligations],
+            Remainders = e.Preparation.Remainders, Issues = e.Preparation.Issues,
             Survival = FamilySurvivalProjection.Unresolved(id, "FullTransformStillRequired")
         };
         return new(prepared, revision, e.ProfileId)

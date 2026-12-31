@@ -1,0 +1,11 @@
+# Come descrivere una buona mappa?
+
+«Questa mappa mi piace» è una frase naturale ma difficile da trasformare direttamente in un filtro. Chi vuole sfidare le élite, chi preferisce crescere con calma grazie ai falò e chi tenta la sorte con tanti punti interrogativi per evitare gli scontri potrebbe scegliere tre strade diverse sulla stessa mappa.
+
+Per questo ho evitato di dare alle mappe un punteggio unico. Preferisco che mi dica tu che percorso vorresti fare e quali vincoli sei disposto ad accettare. Se vuoi solo una strada con tante élite, puoi impostare un obiettivo numerico per un atto o per tutta la partita. Se vuoi limitare il numero di falò su ogni percorso, puoi impostare una proprietà della mappa. Se vuoi visitare un negozio, poi affrontare un’élite e infine raggiungere un falò lungo lo stesso percorso, scegli «Disegno avanzato» nelle condizioni della mappa per atto. Per impostare questi filtri vedi [[map-routes]].
+
+La ricerca usa la mappa standard della configurazione attuale. Il contenuto degli atti, come {{act:OVERGROWTH}} e {{act:UNDERDOCKS}}, il livello di Ascensione e il numero di giocatori vanno impostati come nella partita che intendi giocare. La mappa di ogni atto usa un flusso casuale proprio derivato dal seme. Qualunque strada tu segua nell’atto precedente, la mappa standard dell’atto successivo viene generata allo stesso modo. Gli effetti che modificano la mappa ottenuti lungo la strada la cambieranno solo quando si attiveranno davvero.
+
+Una volta trovato il seme, nell’area della mappa dei dettagli del seme puoi esplorare, tracciare e confermare i percorsi. Confermati quelli dell’atto attuale e dei precedenti, puoi vedere che tipo di stanza diventeranno i normali punti interrogativi lungo la strada. Se ne esce un evento, quello che incontrerai dipende ancora dalla sequenza degli eventi e dai requisiti all’arrivo. Vedi [[event-appearance]].
+
+Per studiare alcune mappe interessanti mi sono anche cimentato nella sfida di raccogliere tutti i distintivi. Curiosamente, una volta finita la sfida, nelle partite di tutti i giorni ho cercato di rado una mappa precisa. Se per voi un buon percorso ha altri requisiti che con i filtri attuali non riuscite a esprimere, mi farebbe piacere saperlo.

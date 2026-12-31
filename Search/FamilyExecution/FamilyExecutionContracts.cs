@@ -14,6 +14,25 @@ public readonly record struct SearchBatch
         BatchCandidateCount = batchCandidateCount;
     }
 
+    private readonly SearchCandidateSource? _source;
+    internal SearchCandidateSource CandidateSource => _source ?? SearchCandidateSource.Text;
+    internal SearchBatch(ulong batchBase, int batchCandidateCount, SearchCandidateSource source)
+        : this(batchBase, batchCandidateCount)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (source == SearchCandidateSource.Text) return;
+        if (batchBase + (ulong)batchCandidateCount > source.Count)
+            throw new ArgumentOutOfRangeException(nameof(batchCandidateCount));
+        _source = source;
+    }
+
+    internal ulong Root(RolltheSpire2.Compatibility.IRuntimeProfile profile, ulong ordinal)
+    {
+        ulong global = GlobalCandidate(ordinal);
+        return _source is null ? profile.ComputeRootSeed(VisibleSeedCandidateCodec.FormatOrdinal(profile, global))
+            : _source.RootAt(global);
+    }
+
     public ulong BatchBase { get; }
     public int BatchCandidateCount { get; }
 

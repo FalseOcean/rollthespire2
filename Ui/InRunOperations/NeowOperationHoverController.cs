@@ -289,6 +289,7 @@ internal sealed partial class NeowOperationHoverController : Control
                 var preview = work.Result;
                 if (!NeowOperationOverlay.HasVisibleContent(preview))
                 {
+                    RecordFeedback("Empty", preview);
                     // No result is being published, so another complete capture
                     // cannot make this empty view safer. Keep observing changing
                     // inputs: an empty upgrade pool can later gain a target.
@@ -334,6 +335,7 @@ internal sealed partial class NeowOperationHoverController : Control
         catch (Exception error)
         {
             RuntimeLog.Fault("operationUiFailed=true;stage=main-thread-capture-or-publication;source=" + _request?.Source, error);
+            RecordFeedback("Failed", _preparedPreview, error);
             if (_snapshot != null && _demand?.PublicSacrificeProgress is { } progress)
             {
                 PrepareSacrificeProgress(progress);
@@ -382,10 +384,11 @@ internal sealed partial class NeowOperationHoverController : Control
         if (TraceCardHover && _request?.Kind == Kind.CardTarget && _preparedPreview is { } preview)
             RuntimeLog.Info("operationCardHover=true;stage=publication;visibleContent=true;paths=" +
                 preview.Branches.Sum(branch => branch.PathsExamined) + ";faults=" + preview.Faults.Length);
-        _preparedPreview = null;
         _poll = _policyPoll = .5;
         long placement = Stopwatch.GetTimestamp();
         PositionView(); _timing.PlacementMs = Elapsed(placement);
+        RecordFeedback(_view?.Visible == true ? "Published" : "NoVisibleArea", _preparedPreview);
+        _preparedPreview = null;
         if (TraceCardHover && (_request?.Kind == Kind.CardTarget || _request?.Source.Entry == "THE_FUTURE_OF_POTIONS")) LogTiming("published");
     }
 

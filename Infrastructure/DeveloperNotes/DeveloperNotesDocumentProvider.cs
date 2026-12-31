@@ -101,6 +101,12 @@ public sealed class DeveloperNotesDocumentProvider
                 return false;
             }
 
+            // New locales can ship only the current update. Use the English
+            // timeline for order, including releases the player has skipped.
+            DeveloperNotesDocument? english = null;
+            if (locale is not (EnglishLocale or ChineseLocale) &&
+                !TryLoadValidated(EnglishLocale, out english, out issue)) return false;
+            bool translated = false;
             var chapters = new List<DeveloperNotesChapter>();
             foreach (var entry in index.Chapters)
             {
@@ -108,13 +114,23 @@ public sealed class DeveloperNotesDocumentProvider
                     string.IsNullOrWhiteSpace(entry.AcknowledgementVersion))
                 { issue = "InvalidChapterEntry"; return false; }
                 using Stream? article = _documentStreamFactory($"{entry.Id}.{locale}");
+                var fallback = english?.Chapters.First(c => c.Id == entry.Id);
+                if (article is null && fallback is not null)
+                {
+                    chapters.Add(fallback);
+                    continue;
+                }
                 if (article is null) { issue = $"MissingChapter:{entry.Id}:{locale}"; return false; }
                 var chapter = JsonSerializer.Deserialize<DeveloperNotesChapter>(article, JsonOptions);
                 if (chapter is null || chapter.Id != entry.Id)
                 { issue = $"InvalidChapterIdentity:{entry.Id}:{locale}"; return false; }
+                translated = true;
+                if (fallback is not null && entry.Id == DeveloperNotesChapterIds.Release)
+                    chapter = MergeReleases(chapter, fallback);
                 chapters.Add(chapter with { AcknowledgementVersion = entry.AcknowledgementVersion,
                     RequiresAcknowledgement = entry.RequiresAcknowledgement });
             }
+            if (!translated) { issue = $"MissingTranslation:{locale}"; return false; }
             var parsed = new DeveloperNotesDocument(index.SchemaVersion, index.ContentVersion,
                 index.TargetModVersion, index.UpdatedAt, chapters);
 
@@ -149,13 +165,37 @@ public sealed class DeveloperNotesDocumentProvider
         }
     }
 
+    private static DeveloperNotesChapter MergeReleases(DeveloperNotesChapter local, DeveloperNotesChapter english)
+    {
+        static IEnumerable<(string Version, List<DeveloperNotesBlock> Blocks)> Entries(DeveloperNotesChapter chapter)
+        {
+            string? version = null;
+            List<DeveloperNotesBlock> blocks = [];
+            foreach (var block in chapter.Blocks)
+            {
+                if (block.ReleaseVersion is { } next)
+                {
+                    if (version is not null) yield return (version, blocks);
+                    version = next;
+                    blocks = [];
+                }
+                blocks.Add(block);
+            }
+            if (version is not null) yield return (version, blocks);
+        }
+        var translations = Entries(local).ToDictionary(e => e.Version, e => e.Blocks);
+        return local with { Blocks = Entries(english)
+            .SelectMany(e => translations.GetValueOrDefault(e.Version, e.Blocks)).ToArray() };
+    }
+
     private static Stream? OpenDocumentStream(string documentKey)
     {
         Assembly assembly = typeof(DeveloperNotesDocumentProvider).Assembly;
-        string relativePath;
+        string relativePath, resourceName;
         if (string.Equals(documentKey, "index", StringComparison.Ordinal))
         {
             relativePath = "Infrastructure/DeveloperNotes/index.json";
+            resourceName = "RolltheSpire2.Infrastructure.DeveloperNotes.index.json";
         }
         else
         {
@@ -169,10 +209,11 @@ public sealed class DeveloperNotesDocumentProvider
             {
                 return null;
             }
-            relativePath = $"Texts/{language}/DeveloperNotes/{documentKey[..localeSeparator]}.json";
+            string file = documentKey[..localeSeparator] + ".json";
+            relativePath = $"Texts/{language}/DeveloperNotes/{file}";
+            resourceName = UiLanguages.ResourcePrefix(language) + "DeveloperNotes." + file;
         }
-        string resourceName = "RolltheSpire2." + relativePath.Replace('/', '.');
-        Stream? embedded = assembly.GetManifestResourceStream(resourceName);
+        Stream? embedded = documentKey == "index" ? assembly.GetManifestResourceStream(resourceName) : UiLanguages.OpenText(resourceName);
         if (embedded is not null)
         {
             return embedded;

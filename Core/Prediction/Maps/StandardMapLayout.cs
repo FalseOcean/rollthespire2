@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using RolltheSpire2.Core.Identity;
-using RolltheSpire2.Core.Seed;
 using RolltheSpire2.Core.World.Beta109;
 using RolltheSpire2.Core.World.Snapshots;
 
@@ -69,14 +68,13 @@ internal static class StandardMapLayout
         return new(mask);
     }
 
-    internal static int ForSeed(Beta109WorldGenerationSnapshot? source, bool multiplayer, int required, string seed)
+    internal static int ForSeed(Beta109WorldGenerationSnapshot? source, bool multiplayer, int required, TrustedRootHashInput input)
     {
         int known = Uniform(source, multiplayer);
         if (source is null || (known & required) == required) return known;
-        ulong root = XxHash64.HashUtf8(seed, 0UL);
         for (int act = 1; act <= 3; act++)
             if ((required & ~known & Scope(act)) != 0 &&
-                Beta109WorldSnapshotProjector.TryGetSelectedAct(source, root, seed, act, out var key) &&
+                Beta109WorldSnapshotProjector.TryGetSelectedAct(source, input.RootHash, input.SeedIdentity, act, out var key) &&
                 Supports(source, act, key, multiplayer)) known |= Scope(act);
         return known;
     }

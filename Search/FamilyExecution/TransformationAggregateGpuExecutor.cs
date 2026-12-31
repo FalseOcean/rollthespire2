@@ -68,17 +68,7 @@ internal sealed class TransformationAggregateGpuExecutor : IDisposable
             if (plan.PrefixReuse)
                 buffers[6] = _prefixHashTable = plan.UsesDenseTiles ? Data(NeowPrefixHashCache.SuffixProducts.Words) :
                     Add(FamilyGpuComputeUtility.AllocateStorageBuffer(rd, NeowPrefixHashCache.TableWordsFor(_prefixCapacity) * 4));
-            string source = plan.ShaderSource(compactOnly: _privateInput);
-            if (following is not null)
-            {
-                if (!_privateInput || plan.RequiredDrawPrefix is null)
-                    throw new InvalidOperationException("T.EventFirstDrawNeedsCompactPrefix");
-                string helper = "#define RT2_DRAW_WORD(i) plan.v[i]\n" +
-                    FamilyGpuComputeUtility.LoadEmbeddedShader("FamilyFirstDraw.glsl") + "\n#undef RT2_DRAW_WORD\n";
-                source = GpuIntegerNumerics.ReplaceUnique(source, "void main() {", helper + "\nvoid main() {", "TE");
-                source = GpuIntegerNumerics.ReplaceUnique(source, "may_supply_prefix(root) && matches(root)",
-                    FormattableString.Invariant($"may_supply_prefix(root) && family_first_draw(root, {plan.Buffers[0].Length}u) && matches(root)"), "TE");
-            }
+            string source = plan.ShaderSource(compactOnly: _privateInput, followWithDraw: following is not null);
             if (_largeWindow)
                 source = GpuRootWindow.Shader2D(source);
             if (_privateInput)
@@ -144,7 +134,7 @@ internal sealed class TransformationAggregateGpuExecutor : IDisposable
         bool usesPrefix = _ancientFixedPool ? ancientPrefix : input.IsDense && !_privateInput;
         if (_prefixHashTable.IsValid && usesPrefix && inputCount > 0)
             FamilyGpuComputeUtility.Update(_rd, _prefixHashTable,
-                NeowPrefixHashCache.BuildTable(input.Batch.BatchBase, input.Batch.BatchCandidateCount, _prefixCapacity), "T.PrefixHash");
+                NeowPrefixHashCache.BuildTable(input.Batch, input.Batch.BatchCandidateCount, _prefixCapacity), "T.PrefixHash");
         double submitSync = 0, widen = 0;
         int privateCount = 0;
         int prefix = _privateOutput ? Math.Min(Math.Min(inputCount, _outputCapacity), SmallCandidateExactPolicy.MaximumCpuTail) : 0;

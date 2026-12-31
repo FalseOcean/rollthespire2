@@ -1,0 +1,25 @@
+{
+  "Id": "release",
+  "Title": "Notes de version",
+  "Blocks": [
+    {
+      "Type": "Heading",
+      "ReleaseVersion": "1.7.0",
+      "Text": "RT2 1.7.0 · Plus de graines et de langues"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Bonne année ! Que votre prochaine partie aléatoire vous apporte le miracle tant espéré !",
+        "La recherche de graines a été optimisée et gagne beaucoup en rapidité pour certaines transformations de cartes et combinaisons de filtres. Par défaut, RT2 cherche les graines de 12 caractères que le jeu peut générer au hasard. Le mode Pro donne aussi accès à la plage étendue.",
+        "La recherche affiche désormais la vitesse équivalente, le nombre équivalent de graines examinées et le temps estimé par résultat.",
+        "L’interface et la dernière édition de l’encyclopédie prennent désormais en charge 16 langues et peuvent suivre la langue du jeu.",
+        "Deux nouveaux choix du développeur : « Campement sur roues » et « Huit Big Bang ».",
+        "Ouvrez une graine dans Analyse depuis les résultats ou l’historique de recherche. Vous pouvez y signaler directement tout écart avec vos critères.",
+        "En mode Effroi, la Boîte de Pandore autorisait trop peu de cibles et l’ajout aux favoris faisait perdre les réglages de la partie. Ces deux problèmes sont corrigés.",
+        "Avant une partie, le dé de RT2 apparaît uniquement dans le menu principal et les salons de partie personnalisée. En partie, il se masque à l’ouverture de la carte.",
+        "Plusieurs problèmes liés à la recherche de graines, aux prédictions et à l’affichage de l’interface ont été corrigés."
+      ]
+    }
+  ]
+}

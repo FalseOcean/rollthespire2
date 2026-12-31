@@ -1,0 +1,9 @@
+# ¿Por qué cuesta tanto generar mapas y calcular sus probabilidades?
+
+Para generar un mapa estándar, primero se trazan las rutas y luego se asignan tipos de sala a los nodos. La primera fila en la que puede colocarse una hoguera al azar es la anterior a la primera que admite élites. Para cada nodo, el juego busca desde el principio de la cola el primer tipo que encaje. Los que no caben de momento conservan su posición. Hay pocas filas que admitan hogueras. Así, aunque no quepa una en este nodo, seguirá teniendo prioridad en el siguiente que la admita.
+
+Una vez asignadas las salas se realiza una poda (Prune) para eliminar tramos repetidos. Luego viene la reparación (Repair), que convierte nodos modificables de combate normal o interrogación en los tipos de sala que faltan. La reparación puede crear nuevos tramos repetidos y dar lugar a otra poda. Por último, se ordenan los nodos y sus conexiones. Solo al terminar estos pasos quedan fijadas las rutas y la cantidad de hogueras que ves.
+
+Calcular el mapa de una semilla y estimar lo habitual que es cierto tipo de mapa son tareas distintas. RT2 puede generar el mapa según las reglas actuales y comprobar las condiciones. Con todos esos ajustes resulta difícil calcular directamente la probabilidad de una combinación. Si no aparece un mapa en la muestra, solo sabemos que en esa muestra no salió.
+
+Por defecto las condiciones se comprueban con el mapa completo. Si quieres filtrar primero con un mapa provisional, en solitario puedes activar «Filtro rápido de mapas con pérdidas». Las condiciones compatibles se comprueban tras la primera asignación de salas y luego se completa el mapa de las semillas restantes. Por ejemplo, si al mapa provisional le falta una hoguera que pediste, la reparación podría añadirla, pero el filtro rápido quizá ya lo haya descartado. La comprobación final elimina los falsos positivos, pero no recupera las semillas que se perdieron.

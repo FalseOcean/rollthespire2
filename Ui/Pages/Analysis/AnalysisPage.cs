@@ -68,6 +68,7 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         _requestBar = new AnalysisRequestBar(initialSeed, runtime.Profile, characterPoolIcons, characterKeys,
             runtime.Compatibility.UsesLegacyPartyPickupOrder);
         AddChild(_requestBar);
+        _requestBar.BindSeedLayout();
         AddChild(_openingDonors);
         _neowChoiceStrip = new NeowChoiceStrip(icons);
         _neowChoiceDetail = new NeowChoiceDetailPanel(icons);
@@ -79,6 +80,7 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         _requestBar.CopySeedRequested += seed => CopySeedRequested?.Invoke(seed);
         _requestBar.RandomSeedRequested += () =>
         {
+            ClearFeedbackSource();
             ClearResultNavigation();
             RandomSeedRequested?.Invoke();
         };
@@ -86,11 +88,14 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         BuildWorkbench(characterKeys);
         _requestBar.InvalidSeedEdited += text =>
         {
+            ClearFeedbackSource();
             ClearResultNavigation();
             ClearWorkbenchResults(string.IsNullOrWhiteSpace(text) ? "" : "predictor.invalid_seed");
         };
         _requestBar.CommittedSeedRestored += () =>
         {
+            ClearFeedbackSource();
+            ClearResultNavigation();
             if (LastDocument?.CanonicalSeed == _requestBar.CommittedSeed) ReformatDocumentOnly();
             else SubmitSeedDraft(CurrentReactiveDraft);
         };
@@ -193,8 +198,10 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
 
     public void SetSeedText(string seed, bool commit = false)
     {
+        if (!_openingFeedbackSource) ClearFeedbackSource();
         ClearResultNavigation();
         _requestBar.SetSeedText(seed, commit);
+        _requestBar.FitSeedText();
     }
 
     private bool _switchingResultSeed;
@@ -315,6 +322,7 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
             ? request.OriginalSeed
             : facts.CanonicalSeed;
         _requestBar.CommitSeed(committedSeed);
+        _requestBar.FitSeedText();
         _requestBar.SetContext(
             request.Character.CharacterKey,
             request.Ascension,
@@ -360,6 +368,7 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
         try { return observe(); }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            FeedbackAction?.Invoke(stage, LastRequest?.RequestId.Serialized ?? "", new { Error = ex.ToString() }, true);
             Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(ex, "AnalysisPreviewFailed",
                 nameof(AnalysisPage), stage, "issues.prediction_failed",
                 correlationId: $"request={LastRequest?.RequestId.Serialized};seed={LastFacts?.CanonicalSeed}");
@@ -565,6 +574,9 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
             _preferredRewardRouteGroupId = FindRewardRouteGroupId(requestedRoute);
         }
 
+        ObserveAction("ChooseOpening", new { CurrentReactiveDraft.PlayerSlotIndex, rootRelicKey,
+            RequestedRoute = openingRouteId, SelectedRoute = _preferredOpeningRouteId,
+            Choice = _preferredOpeningChoiceSlotIndex, RewardGroup = _preferredRewardRouteGroupId });
         OpeningExplicitlySelected?.Invoke(CurrentReactiveDraft.PlayerSlotIndex);
         _requestBar.SetCurrentPartyOpeningChoice(_contentNames!.Resolve(rootRelicKey, GameContentKind.Relic));
         PredictorContextChanged?.Invoke(
@@ -658,6 +670,7 @@ internal sealed partial class AnalysisPage : MarginContainer, IAppPage, IRespons
     {
         // AnalysisRequestBar emits only after the active runtime profile has accepted
         // a complete legal Seed. Intermediate edit states never reach prediction.
+        ClearFeedbackSource();
         ClearResultNavigation();
         AnalysisRequestDraft draft = requestBarDraft with { AncientOptionConditions = _ancientPremises };
         SubmitDraft(draft);

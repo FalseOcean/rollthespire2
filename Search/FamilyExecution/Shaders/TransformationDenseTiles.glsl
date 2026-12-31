@@ -5,7 +5,15 @@ uint64_t rotate_tile_23(uint64_t value) {
 }
 
 void evaluate_tile_root(uint ordinal, uint64_t root) {
-    if (/*__MATCH_ROOT__*/) {
+#ifdef RT2_MATCH_ORDINAL
+    bool matched = rt2_match_ordinal(make_u64(batch.v[0], batch.v[1]) + uint64_t(ordinal));
+#else
+#ifdef RT2_MAPPED_SOURCE
+    root = rt2_root(make_u64(batch.v[0], batch.v[1]) + uint64_t(ordinal));
+#endif
+    bool matched = /*__MATCH_ROOT__*/;
+#endif
+    if (matched) {
         uint slot = atomicAdd(header.v[2], 1u);
         if (slot >= batch.v[5]) { atomicOr(header.v[3], 2u); return; }
         output_ids.v[slot] = ordinal;

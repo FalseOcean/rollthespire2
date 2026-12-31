@@ -191,14 +191,19 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
             int outputCapacity = privateOutput?.ElementCapacity ?? populationCapacity;
             bool ordinary = fullPlan is null && modernCapsule is null;
             uint prefixMask = ordinary ? plan.RequiredPrefixMask() : 0;
-            int[]? shopDraws = ordinary ? plan.CompileOrderedShopDraws() : null;
-            var shopPosition = ordinary && shopDraws is null ? RelicShopPosition.Prepare(plan) : null;
+            var shopPosition = ordinary ? RelicShopPosition.Prepare(plan) : null;
             uint[] planMeta = PackPlanMeta(plan);
             if (prefixMask != 0) planMeta = [.. planMeta, prefixMask];
-            if (shopDraws is not null) planMeta = [.. planMeta, (uint)shopDraws.Length, .. shopDraws.Select(i => (uint)i)];
-            if (shopPosition is not null) planMeta = [.. planMeta, (uint)shopPosition.Bucket, (uint)shopPosition.Length,
-                (uint)shopPosition.InitialPosition, shopPosition.AllowedSlots];
-            if (shopPosition?.Prefix is { } prefix) planMeta = [.. planMeta, (uint)prefix.Bucket, prefix.Mask];
+            if (shopPosition is { } probe)
+            {
+                // Common child and optional ordinary-prefix facts, then the
+                // selected-index sequence or the identity and allowed slots.
+                planMeta = [.. planMeta, (uint)probe.Bucket, (uint)probe.Length,
+                    (uint)(probe.Prefix?.Bucket ?? 0), probe.Prefix?.Mask ?? 0];
+                planMeta = probe.OrderedDraws is { } draws
+                    ? [.. planMeta, (uint)draws.Length, .. draws.Select(i => (uint)i)]
+                    : [.. planMeta, (uint)probe.InitialPosition, probe.AllowedSlots];
+            }
             planMeta[5] = (uint)outputCapacity;
             uint[] bucketMeta = PackBuckets(plan.Pool);
             uint[] predicates = PackPredicates(plan.Predicates);
@@ -248,7 +253,7 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
                 fullPlan?.UsesOpeningPrefix == true, plan.Pool.UsesChildShuffle, shopFirstTail);
             if (fullPlan is null && modernCapsule is null)
             {
-                if (shopDraws is not null)
+                if (shopPosition?.OrderedDraws is not null)
                     source = source.Replace("#version 450", "#version 450\n#define RT2_R_ORDERED_SHOP_DRAWS", StringComparison.Ordinal);
                 if (shopPosition is not null)
                     source = source.Replace("#version 450", "#version 450\n#define RT2_R_SHOP_POSITION", StringComparison.Ordinal);
@@ -334,7 +339,8 @@ internal sealed partial class RelicFamilyGpuExecutor : IDisposable
 
     internal static string ShaderTemplate(int localStateCapacity, bool childShuffle, bool shopFirstTail = false)
     {
-        string source = FamilyGpuComputeUtility.LoadFamilyShaderWithVisibleSeedRootHash(ShaderSuffix);
+        string source = GpuIntegerNumerics.BindHistoricalRootDraws(
+            FamilyGpuComputeUtility.LoadEmbeddedShader(ShaderSuffix), "RelicFamily");
         if (childShuffle) source = source.Replace("#version 450", "#version 450\n#define RT2_R_CHILD_SHUFFLE 1", StringComparison.Ordinal);
         if (shopFirstTail) source = source.Replace("#version 450", "#version 450\n#define RT2_R_SHOP_FIRST_TAIL 1", StringComparison.Ordinal);
         source = source.Replace("const int MAX_LOCAL_STATE = 64;", $"const int MAX_LOCAL_STATE = {localStateCapacity};", StringComparison.Ordinal);

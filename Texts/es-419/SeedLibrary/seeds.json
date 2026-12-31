@@ -1,0 +1,17 @@
+{
+  "developer:two-ironclads-stoke": {
+    "title": "Dos Blindados: Abrazo oscuro, Avivallamas e Indoloro",
+    "description": "Un hallazgo reciente: con esta semilla, ambos Blindados pueden transformar cartas iniciales en Arboleda mórfica y obtener las mismas dos cartas, Abrazo oscuro e Indoloro.",
+    "instructions": "Dos Blindados en ascensión 10. Ambos eligen Cataplasma frondoso y reciben Avivallamas.\nEn la primera sala con signo de interrogación aparece Arboleda mórfica. Transformen sus cartas iniciales para obtener Abrazo oscuro e Indoloro.\nLos jugadores pueden tomar las recompensas en cualquier orden.\nRegistrada en la versión 0.111.0 del juego con todo desbloqueado."
+  },
+  "developer:camp-on-wheels": {
+    "title": "Campamento sobre ruedas",
+    "description": "Busqué una semilla con tantas opciones como fuera posible en la fogata y de regalo me llevé un Atrapasueños. Algunas opciones se excluyen entre sí, así que no caben más. Probabilidad estimada: 1 entre 37.58T.",
+    "instructions": "El Blindado, ascensión 10. Elige Cápsula grande con Neow para obtener Pala y Pesa rusa. Busca Minicarpa en la primera tienda. En Montaña de basura, elige «Sumergirse» para conseguir Atrapasueños.\nEn el acto 2, elige Vela calabaza con Tezcatara y en el acto 3, Cuchillo carnicero con Tanx.\nRegistrada para la versión 0.115.0 con todo desbloqueado."
+  },
+  "developer:eight-big-bangs": {
+    "title": "Ocho copias de Big Bang",
+    "description": "La Caja de Pandora de Darv en el acto 2 da 8 copias de Big Bang. La probabilidad estimada es de aproximadamente 1 entre 59 000T.",
+    "instructions": "El Monarca, ascensión 10. Conserva las cartas iniciales de Golpe y Defensa. Elige la Caja de Pandora de Darv en el acto 2 para recibir 8 copias de Big Bang.\nRegistrada para la versión 0.115.0 con todo desbloqueado."
+  }
+}

@@ -1,3 +1,6 @@
+// A combined sequence and capsule can both bring this helper.
+#ifndef RT2_RNE_RAW32_DEFINED
+#define RT2_RNE_RAW32_DEFINED
 // Audited conversion: tools/experiments/fp64-compat-20261025/next_int.md.
 // Positive uint bound; exact trunc(RN64((raw>>11)*2^-53*bound)). No RNG draw here.
 uint rt2_next_int_rne_raw32(uint raw_low, uint raw_high, uint bound) {
@@ -19,3 +22,4 @@ uint rt2_next_int_rne_raw32(uint raw_low, uint raw_high, uint bound) {
     }
     return integral;
 }
+#endif

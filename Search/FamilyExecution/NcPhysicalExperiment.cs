@@ -12,12 +12,12 @@ internal static class NcPhysicalExperiment
         if(EwPhysicalExperiment.Mode.Length!=0)throw new InvalidOperationException("Y5.ConflictingExperiments");
         if(mode is not ("ordinary" or "private-ordinal" or "verify-ordinal" or "ordinary-nc" or "ordinary-cn" or "private-nc" or "verify-nc"))throw new InvalidOperationException("Y5.UnknownMode");
         var model = request.Model;
-        var preferences = FilterExecutionPreferences.From(request.RunOptions);
+        var preferences = FilterExecutionPreferences.From(request);
         NeowReplayPlan? neowReplay = null;
         if (registered.Count != 2 || !registered.Any(f => f.FamilyId == "C.CombatReward" && f.UsesGpu) ||
             !registered.Any(f => f.FamilyId == "N.Neow" && f.UsesGpu) ||
             !CombatRewardFamily.TryPrepare(model, preferences, out var combat) || combat!.GpuPlan is not { } c ||
-            !NeowFamilyGpuPlan.TryCreate(neowReplay = NeowReplayPlan.Compile(model, false), out var n, out _) || n is null)
+            !NeowFamilyGpuPlan.TryCreate(neowReplay = NeowReplayPlan.Compile(model, false).ForCandidates(preferences.Source), out var n, out _) || n is null)
             throw new InvalidOperationException("Y5.RequiresGpuNCOnly");
         // Every trial names its execution order directly. The original Y5
         // aliases retain C>N independently of the ordinary Search planner.

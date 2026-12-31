@@ -110,7 +110,7 @@ internal static class StandardMapFamily
             PerformanceProjection = compact => gpu ? new(Id, gpuRevision +
                 (compact ? ".CompactAbi1" : ".Dense") + GpuRngRotation.Revision + ".RollingDrawingRows.20261028.v1",
                 MapLossyPlan.Strategy, 1, "Unpriced;LossySurvivalUnknown;CanonicalAbi1Ready", true) :
-                CpuFilterExecution.Describe(Id, cpuRevision, workers, CpuFilterExecution.Capacity, true, false, compact),
+                CpuFilterExecution.Describe(Id, cpuRevision, workers, CpuFilterExecution.Capacity, profile.ProfileId, compact),
             CreateExecution = (self, _) => new StandardMapExecution(self, plan, profile, capacity, description)
         };
     }
@@ -195,7 +195,7 @@ internal sealed class StandardMapExecution : IFilterExecution, IMapProposalObser
             (semantics == RngSemanticProfileId.Modern113 ? ".Modern113" : "");
         return body with { UsesGpu = false, WindowCapacity = CpuFilterExecution.Capacity, Cost = new(),
             PerformanceProjection = compact => CpuFilterExecution.Describe(family,
-                revision, workers, CpuFilterExecution.Capacity, true, false, compact) };
+                revision, workers, CpuFilterExecution.Capacity, body.ProfileId, compact) };
     }
 
     internal bool MatchesLossyRoot(ulong root, CancellationToken token = default)
@@ -289,7 +289,7 @@ internal sealed class StandardMapExecution : IFilterExecution, IMapProposalObser
         if (!Body.UsesGpu)
         {
             var cpu = new CpuFilterExecution(Body, _profile,
-                root => (!_plan.Lossy.Enabled || MatchesLossyRoot(root, token)) && MatchesRoot(root, token), true);
+                root => (!_plan.Lossy.Enabled || MatchesLossyRoot(root, token)) && MatchesRoot(root, token));
             try
             {
                 var output = await cpu.FilterAsync(services, input, token).ConfigureAwait(false);
@@ -309,8 +309,7 @@ internal sealed class StandardMapExecution : IFilterExecution, IMapProposalObser
             {
                 var sample = FamilyCandidateSet.FromSortedAbi1(input.Batch, input.EnumerateLogicalOrdinals().Take(33).ToArray());
                 var actual = await services.ExecuteGpuAsync(_ => ProposeGpu(sample, token), token).ConfigureAwait(false);
-                var expected = sample.EnumerateLogicalOrdinals().Where(i => MatchesLossyRoot(_profile.ComputeRootSeed(
-                    VisibleSeedCandidateCodec.FormatOrdinal(_profile, input.Batch.GlobalCandidate(i))), token));
+                var expected = sample.EnumerateLogicalOrdinals().Where(i => MatchesLossyRoot(input.Batch.Root(_profile, i), token));
                 if (!actual.EnumerateLogicalOrdinals().SequenceEqual(expected)) throw new InvalidDataException("M.LossyGpuCpuParityMismatch");
                 _parity = true;
             }
@@ -318,7 +317,7 @@ internal sealed class StandardMapExecution : IFilterExecution, IMapProposalObser
             Interlocked.Add(ref _actualProposalInputs, input.Count); Interlocked.Increment(ref _actualProposalCalls);
             // Full Final owns result truth after the proposal. Its CPU workspace
             // remains local and uses the same bounded session CPU leases.
-            var cpu = new CpuFilterExecution(_cpuFinalBody, _profile, root => MatchesRoot(root, token), true);
+            var cpu = new CpuFilterExecution(_cpuFinalBody, _profile, root => MatchesRoot(root, token));
             long finalStarted = Stopwatch.GetTimestamp();
             FamilyCandidateSet result;
             try { result = await cpu.FilterAsync(services, proposed, token).ConfigureAwait(false); }

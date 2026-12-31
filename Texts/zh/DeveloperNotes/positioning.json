@@ -196,7 +196,7 @@
     },
     {
       "Type": "Paragraph",
-      "Text": "[font_size=16]本次开发者笔记的文本撰写与润色由 GPT-6.3 Astra 负责。[/font_size]"
+      "Text": "[font_size=16]本次开发者笔记的文本撰写与润色由 GPT-6.3 Astra 负责。新增语言的界面和百科译文由 AI 协助完成，欢迎反馈用词或显示问题。[/font_size]"
     }
   ]
 }

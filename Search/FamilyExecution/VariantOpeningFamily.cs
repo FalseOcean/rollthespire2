@@ -33,10 +33,13 @@ internal static class VariantOpeningFamily
         var preparation = model.VariantOpening ?? VariantOpeningPreparation.Prepare(model.CompiledSearch);
         if (!preparation.HasConditions || VariantOpeningPlan.TryCompile(model, preparation, numericalVariant) is not { } plan)
             return false;
+        plan = plan.ForCandidates(preferences.Source);
         double? unknown = plan.UnknownPrefixCount == 0 ? 1 : plan.UnknownPrefixCount is >= 1 and <= 3
             ? FirstActUnknownEventProbability.ConditionalPrefix(plan.UnknownPrefixCount, plan.UnknownJuzuAcquired, plan.UnknownMonster) : null;
         var conditional = PrepareConditionalSurvival(model, plan);
-        FamilySurvivalProjection Survival(IReadOnlySet<string> passed) => conditional.ResolveVariant(passed, unknown);
+        FamilySurvivalProjection Survival(IReadOnlySet<string> passed) => plan.SelectionSupplied && unknown.HasValue
+            ? FamilySurvivalProjection.Resolved(Id, preferences.Source.Density * unknown.Value, "ActSelectionSupplied;UnknownPrefixRemaining")
+            : conditional.ResolveVariant(passed, unknown);
         var obligations = new List<FilterObligation>();
         if (plan.CoversVariants) obligations.Add(new(Id));
         if (plan.UnknownPrefixCount > 0)
@@ -60,16 +63,21 @@ internal static class VariantOpeningFamily
         var profileId = model.ProfileId;
         int players = model.Authority.PlayersCount, workers = Math.Clamp(preferences.WorkerCount, 1, 32);
         string identity = model.SnapshotFingerprint;
-        bool numericalRoots = profileId == RuntimeProfileId.Beta111;
-        string cpuRevision = CpuRevision + (plan.UnknownMonster ? ".MonsterPrefix.20261105.v1" : "");
+        var firstDraw = model.Evaluation.FirstActUnknownEventPrefixCount == 0 && model.Evaluation.FirstActUnknownMonsterPrefixCount == 0
+            ? FamilyAuxiliaryEvidence.Read<FamilyFirstDraw?>(Id, "FirstDraw", plan.CompileFirstDraw, null, identity) : null;
+        Func<ulong, bool> matcher = firstDraw?.CpuMatcher() ?? plan.Matches;
+        string cpuRevision = CpuRevision + (plan.UnknownMonster ? ".MonsterPrefix.20261105.v1" : "") +
+            (firstDraw is null ? "" : FamilyFirstDraw.CpuRevision);
+        FamilyPhysicalQuote? CpuQuote(FamilyPhysicalQuoteRequest geometry, int n) =>
+            firstDraw?.CpuQuote(Id, n, geometry) ?? Quote(plan, geometry, false, n, numericalVariant);
         var cpus = Enumerable.Range(1, workers).Select(n => new FilterBodyDescription(prepared, cpuRevision, profileId)
         {
             WindowCapacity = 65536, PreferredRootWindowSize = players > 1 ? CpuFilterExecution.Capacity : null,
-            CpuWorkers = n, PlayersCount = players, InputIdentity = identity, SmallTailCpuMatcher = plan.Matches,
-            PerformanceProjection = compact => CpuFilterExecution.Describe(Id, cpuRevision, n, 65536, numericalRoots, false, compact),
-            Cost = new() { Quote = (_, geometry, passed) => Quote(plan, geometry, false, n, numericalVariant),
-                CalibrationQuote = geometry => Quote(plan, geometry, false, n, numericalVariant) },
-            CreateExecution = (self, _) => new CpuFilterExecution(self, profile, plan.Matches, numericalRoots)
+            CpuWorkers = n, PlayersCount = players, InputIdentity = identity, SmallTailCpuMatcher = matcher, FirstDraw = firstDraw,
+            PerformanceProjection = compact => CpuFilterExecution.Describe(Id, cpuRevision, n, 65536, profileId, compact),
+            Cost = new() { Quote = (_, geometry, passed) => CpuQuote(geometry, n),
+                CalibrationQuote = geometry => CpuQuote(geometry, n) },
+            CreateExecution = (self, _) => new CpuFilterExecution(self, profile, matcher)
         }).ToArray();
         if (!preferGpu) { body = cpus[^1] with { CpuAlternatives = cpus }; result = new(plan, body); return true; }
         var gpu = new VariantOpeningGpuPlan(plan, numericalVariant);
@@ -77,10 +85,8 @@ internal static class VariantOpeningFamily
         {
             UsesGpu = true, WindowCapacity = gpu.Capacity * gpu.GroupingK, CpuWorkers = workers,
             PlayersCount = players, InputIdentity = identity, NumericRequirements = gpu.NumericRequirements,
-            FirstDraw = numericalVariant == GpuNumericalVariant.NativeFloat64 &&
-                model.Evaluation.FirstActUnknownEventPrefixCount == 0 && model.Evaluation.FirstActUnknownMonsterPrefixCount == 0
-                ? FamilyAuxiliaryEvidence.Read<FamilyFirstDraw?>(Id, "FirstDraw", plan.CompileFirstDraw, null, identity) : null,
-            CpuAlternatives = cpus, SmallTailCpuMatcher = plan.Matches,
+            FirstDraw = firstDraw,
+            CpuAlternatives = cpus, SmallTailCpuMatcher = matcher,
             PerformanceProjection = compact => new(Id, gpu.Revision(compact), "V.Neutral.20261028.v1", 1,
                 "ActualNecessaryVariantAndAdmittedOrdinaryUnknown;CanonicalAbi1Ready;EstimateOnly", true),
             Cost = new() { MinimumComparableInput = _ => gpu.Capacity * gpu.GroupingK,
@@ -117,7 +123,7 @@ internal static class VariantOpeningFamily
         // One root hash and one output. The second short predicate adds only its
         // own draws/comparisons, preserving the existing single-call envelope.
         double draws = plan.SelectionDraws, comparisons = plan.VariantComparisons;
-        double ns = plan.CoversVariants
+        double ns = plan.Groups.Length > 0
             ? gpu ? .62 + .08 * Math.Max(0, draws - 1) + .02 * comparisons : 55 + 8 * Math.Max(0, draws - 1) + 2 * comparisons
             : gpu ? .12 : 30;
         ns += (gpu ? .04 : 12) * plan.UnknownPrefixCount;

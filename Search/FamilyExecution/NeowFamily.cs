@@ -169,7 +169,7 @@ internal sealed partial class NeowFamily
     public FamilyConditionPerformanceProjection ConditionPerformance => ResolveConditionPerformance(false);
     public FamilyConditionPerformanceProjection ResolveConditionPerformance(bool compactAbi1Input)
     {
-        if (_gpuPlan is null) return CpuFilterExecution.Describe(FamilyId, CpuRevision, 1, CpuFilterExecution.Capacity, false, false, compactAbi1Input);
+        if (_gpuPlan is null) return CpuFilterExecution.Describe(FamilyId, CpuRevision, 1, CpuFilterExecution.Capacity, _profile.ProfileId, compactAbi1Input);
         string revision = _transformations is not null
             ? _transformations.PhysicalRevision + (compactAbi1Input ? ".Compact" : _gpuPlan.UsesStagedDense ? ".StagedDense" : ".Dense")
             : _composite is not null
@@ -182,8 +182,10 @@ internal sealed partial class NeowFamily
                     _gpuPlan.UsesStagedDense ? NeowFamilyGpuPlan.StagedDenseRevision : NeowFamilyGpuPlan.DenseRevision;
         if (!compactAbi1Input && _composite is null && _transformations is null && _gpuPlan.UseTerminalPair)
             revision += NeowFamilyGpuPlan.TerminalPairRevision;
-        if (!compactAbi1Input && _composite is null && _transformations is null && _gpuPlan.UsePairMask)
+        if (_composite is null && _transformations is null && _gpuPlan.UsePairMask)
             revision += NeowFamilyGpuPlan.PairMaskRevision;
+        if (_composite is null && _transformations is null && _gpuPlan.TrackSingle && (compactAbi1Input || !_gpuPlan.UsesStagedDense))
+            revision += NeowFamilyGpuPlan.SinglePositionRevision;
         if (!compactAbi1Input && UsesDenseFirstDraw)
             revision += NeowFamilyGpuPlan.DirectFirstDrawRevision;
         if (!compactAbi1Input && _composite is null && _transformations is null && _gpuPlan.DenseRareCapsule)
@@ -240,7 +242,7 @@ internal sealed partial class NeowFamily
                     capacity: CpuFilterExecution.Capacity, drawGate: _cpuLocalPlan?.DrawGate);
             else
             {
-                bool changedPairBody = !request.CompactInput && (_gpuPlan.UseTerminalPair || _gpuPlan.UsePairMask);
+                bool changedPairBody = !request.CompactInput && _gpuPlan.UseTerminalPair || _gpuPlan.UsePairMask;
                 quote = (UsesCompatibilityGpu || _plan.Authority.UsesChildShuffle || changedPairBody || OptimizationsFor(request.CompactInput).Revision.Length != 0 ? null :
                     NeowPhysicalPricing.Quote(this, request)) ?? NeowWorkEstimate.Gpu(this, _workEstimate, request);
             }
@@ -265,7 +267,7 @@ internal sealed partial class NeowFamily
             Issues = GpuPreparationFailed ? [new("GpuPlanConstruction","GpuPlanConstructionFailed",GpuPreparationFailureDetail)] : []
         };
         var profile = _profile;
-        var cpu = DescribeCpu(prepared,profile,preferences.WorkerCount).ToArray();
+        var cpu = DescribeCpu(prepared, profile, preferences).ToArray();
         Func<ulong, bool>? optimizedCpu = _cpuLocalPlan is not null ? _cpuLocalPlan.Matches :
             _cpuPositiveIdentity is not null ? _cpuPositiveIdentity.Matches : null;
         Func<ulong, bool> cpuMatcher = optimizedCpu is null ? _cpuMatcher : NeowCapsuleRarityGate.Refine(_plan, optimizedCpu);
@@ -302,9 +304,13 @@ internal sealed partial class NeowFamily
             BindPrivateShared = _gpuPlan is not null && !UsesCompatibilityGpu && _composite is null && _transformations is null
                 ? SharedPrivateFactory(_gpuPlan,_gpuOptimizations,_sparseRefinement is not null) : null,
             SupportsStandaloneLargeWindow = _gpuPlan is not null,
+            FirstDraw = _gpuPlan is { IsMultiplayer: false, DirectFirstDrawRequested: true } terminal &&
+                !UsesCompatibilityGpu && _composite is null && _transformations is null &&
+                terminal.TryCompileTerminalCurseGate(out var gate)
+                ? new("NeowOffer", NeowSingleplayerReplay.EventHash, gate!) : _gpuPlan is null ? cpu.FirstOrDefault()?.FirstDraw : null,
             NeowFirstDrawSource = _gpuPlan is { IsMultiplayer: false } ordinary && !UsesCompatibilityGpu &&
                 _composite is null && _transformations is null && _plan.AuditedModern113IdentityReplay && _plan.FilterRemainders.Length == 0
-                ? new(ordinary, _gpuOptimizations) : null,
+                ? new(ordinary, _gpuOptimizations, preferences.Source) : null,
             DenseGpuCheckpointBytesAtBaseWindow = _gpuPlan is { UsesStagedDense: true } staged
                 ? NeowFamilyGpuExecutor.DenseCheckpointBytesAtBaseWindow(staged) : 0,
             DensePrivateWordsAtBaseWindow = _gpuPlan is { UsesStagedDense: true, IsMultiplayer: false } solo
@@ -334,7 +340,7 @@ internal sealed partial class NeowFamily
         NeowReplayPlan plan,NeowFamilyGpuPlan? gpu,NeowCapsuleComposite? composite,
         NeowTransformationComposite? transformations,NeowGpuOptimizations optimizations,bool skipExact,
         IRuntimeProfile profile,Func<ulong,bool> matcher,NeowCapsuleSparseRefinement? sparse) => (description,services) => gpu is null
-            ? NeowCapsuleSparseRefinementRun.WrapCpu(description,profile,matcher,false,false,null,sparse)
+            ? NeowCapsuleSparseRefinementRun.WrapCpu(description,profile,matcher,null,sparse)
             : new NeowFilterExecution(description,plan,gpu,composite,transformations,optimizations,skipExact,profile,sparse);
 
     internal static bool TryCreate(SearchModel request,FilterExecutionPreferences preferences,
@@ -351,7 +357,7 @@ internal sealed partial class NeowFamily
         NeowReplayPlan plan;
         try
         {
-            plan = NeowReplayPlan.Compile(request, false);
+            plan = NeowReplayPlan.Compile(request, false).ForCandidates(preferences.Source);
         }
         catch (InvalidOperationException ex) when (ex.Message is "NeowFamilyReplayAuthorityUnavailable" or "NeowFamilyUnmappedIdentity" ||
             ex.Message.StartsWith("DonorContinuationAuthorityUnavailable:", StringComparison.Ordinal))

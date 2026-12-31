@@ -20,15 +20,31 @@ internal sealed record PackedCountShader(Pack Layers, int Base, uint[] Words)
         uint[] payload = [.. pack.Data, .. names.SelectMany(v => new uint[] { (uint)v, (uint)(v >> 32) })];
         return new(pack, prior[0].Length, payload);
     }
+    // Charge the same streams and skipped positions as Program. Only
+    // buckets whose lower and upper halves differ can trigger the replay.
+    // Summing their marginal masses gives a conservative work estimate.
+    internal int Streams { get; } = Layers.Views.Select(v => v.Stream).Distinct().Count();
+    internal int Steps { get; } = Layers.Views.GroupBy(v => v.Stream).Sum(g => g.Max(v => v.Cursor) + 1);
+    internal double ReplayEnvelope { get; } = EstimateReplay(Layers);
+    private static double EstimateReplay(Pack layers)
+    {
+        int n = 1 << layers.Log, ambiguous = 0;
+        foreach (var entries in layers.Views.GroupBy(v => v.Table))
+        {
+            int count = 0;
+            foreach (uint word in layers.Data.AsSpan(entries.Key, n))
+                if ((word >> Pack.Half) != (word & 0xffff)) count++;
+            ambiguous += count * entries.Count();
+        }
+        return Math.Min(1, (double)ambiguous / n);
+    }
+
     private string Program()
     {
         var code = new StringBuilder();
         void Add(FormattableString s) => code.Append("    ").Append(FormattableString.Invariant(s)).Append('\n');
 
         var p = Layers;
-        // At this point the complete T conjunction follows. Preserve the
-        // operator in TE for the independent downstream projection.
-        code.AppendLine("bool may_supply_prefix(uint64_t root) { return true; }");
         code.AppendLine("bool matches(uint64_t root) {");
         Add($"uint boundsTotal=0u;");
         int named = Base + p.Data.Length;
@@ -87,7 +103,6 @@ internal sealed record PackedCountShader(Pack Layers, int Base, uint[] Words)
         const string hook = "bool matches(uint64_t root) {";
         if (!src.Contains(hook, StringComparison.Ordinal)) throw new InvalidDataException();
         src = src.Replace(hook, "bool matchesOriginal(uint64_t root) {", StringComparison.Ordinal);
-        src = GpuIntegerNumerics.ReplaceUnique(src, "void main() {", Program() + "\nvoid main() {", "PackedCountShader");
-        return GpuIntegerNumerics.ReplaceUnique(src, "if (matches(root))", "if (may_supply_prefix(root) && matches(root))", "PackedCountShader");
+        return GpuIntegerNumerics.ReplaceUnique(src, "void main() {", Program() + "\nvoid main() {", "PackedCountShader");
     }
 }

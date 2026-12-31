@@ -44,9 +44,11 @@ internal static class PairedMapEvidenceChecks
             "zero observed seeds remain unknown");
         const string witness = "0VZQ7D2R85ZR";
         var prepared = SearchPreparationCompiler.Compile(SearchCompiler.Compile(rare, solo), new(witness, 1, 1, 1)).Plan!;
-        Check(ProductionExactSearchEvaluator.Evaluate(prepared.Model,
-            TrustedRootHashInput.FromCanonicalSeed(Beta111Profile.Instance, witness)).IsMatch,
+        var witnessInput = TrustedRootHashInput.FromCanonicalSeed(Beta111Profile.Instance, witness);
+        Check(ProductionExactSearchEvaluator.Evaluate(prepared.Model, witnessInput).IsMatch,
             "zero-hit evidence does not invalidate an out-of-sample Production Exact match");
+        Check(ProductionExactSearchEvaluator.Evaluate(prepared.Model, TrustedRootHashInput.RootOnly(witnessInput.RootHash)).IsMatch,
+            "the same map matches before a mapped candidate has a seed spelling");
         Console.WriteLine($"PAIRED_MAP_UNSEEN hits=0/49152 probability=unknown exact={witness}");
         var impossible = Preview(query with { StandardMaps = [one, one with { Comparison = max, Value = 3 }] });
         Check(impossible.Map is { ExactlyImpossible: true, Probability: 0, MapSample: null } &&

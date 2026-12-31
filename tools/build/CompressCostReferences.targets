@@ -1,7 +1,7 @@
 <Project>
-  <!-- Keep readable JSON as source; generate only the two embedded payloads.
+  <!-- Keep JSON and Markdown readable in source. Compress each file independently.
        Use the SDK's task compiler so clean source builds need no extra tool. -->
-  <UsingTask TaskName="Rt2CompressCostReferences" TaskFactory="RoslynCodeTaskFactory"
+  <UsingTask TaskName="Rt2CompressResources" TaskFactory="RoslynCodeTaskFactory"
              AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>
       <Sources ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
@@ -11,10 +11,11 @@
       <Using Namespace="System.IO" />
       <Using Namespace="System.IO.Compression" />
       <Code Type="Fragment" Language="cs"><![CDATA[
-        Directory.CreateDirectory(OutputDirectory);
         foreach (var source in Sources)
         {
-            string destination = Path.Combine(OutputDirectory, Path.GetFileName(source.ItemSpec) + ".gz");
+            string directory = Path.Combine(OutputDirectory, source.GetMetadata("RecursiveDir"));
+            Directory.CreateDirectory(directory);
+            string destination = Path.Combine(directory, Path.GetFileName(source.ItemSpec) + ".gz");
             // Publish only a finished stream; an interrupted build must not
             // leave a partial output that the next incremental build accepts.
             using (var input = File.OpenRead(source.GetMetadata("FullPath")))
@@ -31,7 +32,7 @@
   <Target Name="CompressCostReferences"
           Inputs="@(_Rt2CostReference);$(MSBuildThisFileFullPath)"
           Outputs="@(_Rt2CostReference->'$(IntermediateOutputPath)cost-references/%(Filename)%(Extension).gz')">
-    <Rt2CompressCostReferences Sources="@(_Rt2CostReference)" OutputDirectory="$(IntermediateOutputPath)cost-references" />
+    <Rt2CompressResources Sources="@(_Rt2CostReference)" OutputDirectory="$(IntermediateOutputPath)cost-references" />
   </Target>
 
   <Target Name="EmbedCompressedCostReferences" BeforeTargets="AssignTargetPaths" DependsOnTargets="CompressCostReferences">
@@ -39,6 +40,21 @@
       <EmbeddedResource Include="@(_Rt2CostReference->'$(IntermediateOutputPath)cost-references/%(Filename)%(Extension).gz')"
                         WithCulture="false" />
       <FileWrites Include="@(_Rt2CostReference->'$(IntermediateOutputPath)cost-references/%(Filename)%(Extension).gz')" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="CompressRt2Texts"
+          Inputs="@(_Rt2Text);$(MSBuildThisFileFullPath)"
+          Outputs="@(_Rt2Text->'$(IntermediateOutputPath)texts/%(RecursiveDir)%(Filename)%(Extension).gz')">
+    <Rt2CompressResources Sources="@(_Rt2Text)" OutputDirectory="$(IntermediateOutputPath)texts" />
+  </Target>
+
+  <Target Name="EmbedRt2Texts" BeforeTargets="AssignTargetPaths" DependsOnTargets="CompressRt2Texts">
+    <ItemGroup>
+      <_Rt2Text Update="@(_Rt2Text)"
+                LogicalName="$(RootNamespace).Texts.$([System.String]::Copy('%(_Rt2Text.RecursiveDir)').Replace('\','.').Replace('/','.').Replace('-','_'))%(_Rt2Text.Filename)%(_Rt2Text.Extension).gz" />
+      <EmbeddedResource Include="@(_Rt2Text->'$(IntermediateOutputPath)texts/%(RecursiveDir)%(Filename)%(Extension).gz')" WithCulture="false" />
+      <FileWrites Include="@(_Rt2Text->'$(IntermediateOutputPath)texts/%(RecursiveDir)%(Filename)%(Extension).gz')" />
     </ItemGroup>
   </Target>
 </Project>

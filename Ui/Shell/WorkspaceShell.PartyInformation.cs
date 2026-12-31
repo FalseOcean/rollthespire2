@@ -5,7 +5,7 @@ namespace RolltheSpire2.Ui.Shell;
 
 internal sealed partial class WorkspaceShell
 {
-    private void ShowUncapturedResult(SearchResultAction action)
+    private void ShowUncapturedResult(SearchResultAction action, SearchResultFeedback? feedback)
     {
         var live = action.Live!;
         var draft = action.Draft ?? live.Start.Draft;
@@ -27,6 +27,6 @@ internal sealed partial class WorkspaceShell
             _predictor.SetUnlockState(live.Candidate.Authority.AllCharacterCardPoolsUnlocked);
             _predictor.SetSeedText(result.Seed, commit: true);
             controller.AnalyzeCurrentDraft();
-        }, draft.Environment);
+        }, draft.Environment, feedback);
     }
 }

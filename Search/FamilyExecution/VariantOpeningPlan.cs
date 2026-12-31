@@ -16,7 +16,8 @@ internal sealed class VariantOpeningPlan
     internal int UnknownPrefixCount { get; }
     internal bool UnknownJuzuAcquired { get; }
     internal bool UnknownMonster { get; }
-    internal bool CoversVariants => Groups.Length > 0;
+    internal bool CoversVariants => Groups.Length > 0 || SelectionSupplied;
+    internal bool SelectionSupplied { get; private init; }
     internal string VariantUnavailableReason { get; }
     internal int SelectionDraws => Groups.Count(group => !group.DeterministicFirst);
     internal int VariantComparisons => Groups.Length;
@@ -24,13 +25,32 @@ internal sealed class VariantOpeningPlan
     // number of primitive draws; this does not impose a global Family order.
     internal bool UnknownFirst => UnknownPrefixCount > 0 && CoversVariants && UnknownPrefixCount < SelectionDraws;
 
-    internal FamilyFirstDraw? CompileFirstDraw()
+    // A forced Act 1 still consumes the random selection before overriding
+    // it. Never use that output to prove a later group's selection.
+    internal FamilyFirstDraw? CompileSelection()
     {
-        if (UnknownPrefixCount != 0 || VariantUnavailableReason.Length != 0 ||
-            Groups is not [{ DeterministicFirst: false, OverrideAllowed: null } group] ||
-            group.Allowed is not ([true, false] or [false, true])) return null;
-        return FamilyFirstDraw.Compile("ActSelection", SelectionHash, group.Allowed.Length, rank => group.Allowed[rank]);
+        if (VariantUnavailableReason.Length != 0) return null;
+        Group? first = null;
+        foreach (var group in Groups)
+        {
+            if (first is null && !group.DeterministicFirst)
+            {
+                if (group.OverrideAllowed.HasValue) return null;
+                first = group;
+            }
+            else if (!(group.OverrideAllowed ?? (group.DeterministicFirst ? group.Allowed[0] :
+                group.Allowed.All(allowed => allowed)))) return null;
+        }
+        if (first is null || !first.Allowed.Contains(false)) return null;
+        return FamilyFirstDraw.Compile("ActSelection", SelectionHash, first.Allowed.Length, rank => first.Allowed[rank]);
     }
+
+    internal FamilyFirstDraw? CompileFirstDraw() => UnknownPrefixCount == 0 ? CompileSelection() : null;
+
+    internal VariantOpeningPlan ForCandidates(SearchCandidateSource source) =>
+        UnknownPrefixCount > 0 && source.Family == VariantOpeningFamily.Id && source.Supplies(CompileSelection())
+            ? new(Preparation, [], UnknownPrefixCount, UnknownJuzuAcquired, "", UnknownMonster) { SelectionSupplied = true }
+            : this;
 
     private VariantOpeningPlan(VariantOpeningPreparation preparation, Group[] groups, int unknown, bool juzu, string unavailable, bool monster)
     {
@@ -80,7 +100,7 @@ internal sealed class VariantOpeningPlan
     internal bool Matches(ulong root)
     {
         if (UnknownFirst && !InitialRoomsPlan.MatchesUnknownCategory(root, UnknownPrefixCount, UnknownJuzuAcquired, UnknownMonster)) return false;
-        if (CoversVariants)
+        if (Groups.Length > 0)
         {
             var selection = new Beta110FastRng(unchecked(root + SelectionHash));
             foreach (var group in Groups)

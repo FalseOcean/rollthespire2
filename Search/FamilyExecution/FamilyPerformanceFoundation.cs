@@ -17,18 +17,18 @@ public static class FamilyPhysicalImplementationRevisions
     public const string MerchantShopColorlessStableOrderedCompaction =
         "S.MerchantShopColorless.Gpu.v12.CanonicalIdentity.ConditionalPrefixReject.StableOrderedCompaction.HostPrefixScatter.Base34Carry8.ProcessedWorkgroup.ConsumeOnly.HistoricalNextInt" + GpuRngRotation.Revision;
     public const string MerchantShopColorless = MerchantShopColorlessAtomicAppendHostSort;
-    internal const string RelicEntryRevision = ".SharedRelicEntry.20261206.v1";
-    public const string Relic = "R.Relic.Gpu.v7.TrackedPositions.Base34Carry8.ProcessedWorkgroup.CompactFullDecode.HistoricalNextInt" + GpuRngRotation.Revision + RelicEntryRevision;
+    internal const string RelicEntryRevision = ".SharedRelicEntry.HistoricalNextInt.v3";
+    public const string Relic = "R.Relic.Gpu.v7.TrackedPositions.Base34Carry8.ProcessedWorkgroup.CompactFullDecode" + GpuRngRotation.Revision + RelicEntryRevision;
     public const string RelicFull = RelicFullGpuPlan.AlgorithmRevision;
 
     public const string MerchantShopColorlessAtomicDensePerformance =
-        "S.MerchantShopColorless.Atomic.DenseCarry8.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.20261015.v2" + GpuRngRotation.Revision;
+        "S.MerchantShopColorless.Atomic.DenseCarry8.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.HistoricalNextInt.v4" + GpuRngRotation.Revision;
     public const string MerchantShopColorlessStableDensePerformance =
-        "S.MerchantShopColorless.Stable.DenseCarry8.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.20261015.v2" + GpuRngRotation.Revision;
+        "S.MerchantShopColorless.Stable.DenseCarry8.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.HistoricalNextInt.v4" + GpuRngRotation.Revision;
     public const string MerchantShopColorlessCompactPerformance =
-        "S.MerchantShopColorless.Atomic.CompactAbi1FullDecode.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.20261015.v2" + GpuRngRotation.Revision;
+        "S.MerchantShopColorless.Atomic.CompactAbi1FullDecode.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.HistoricalNextInt.v4" + GpuRngRotation.Revision;
     internal const string MerchantShopColorlessPrivateCompactPerformance =
-        "S.MerchantShopColorless.Atomic.CompactAbi1.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.20261015.v2" +
+        "S.MerchantShopColorless.Atomic.CompactAbi1.CanonicalIdentity.ConditionalPrefixReject.CanonicalAbi1Ready.HistoricalNextInt.v4" +
         GpuRngRotation.Revision + MerchantShopColorlessGpuExecutor.PrivateCompactPrefixHashRevision;
     public const string RelicDensePerformance =
         "R.Relic.DenseCarry8.CanonicalAbi1Ready.20260904.v1" + GpuRngRotation.Revision + RelicEntryRevision;
@@ -71,6 +71,9 @@ public sealed record FamilyConditionPerformanceProjection
     public double Factor { get; }
     public string Evidence { get; }
     public bool UsesGpu { get; }
+    // The physical CPU scanner can test the second draw while it decodes
+    // a dense ordinal. Compact children and bespoke loops cannot.
+    internal bool ScansDenseRoots { get; init; }
 
     internal string FormatSummary() =>
         $"family={FamilyId};physicalImplementationRevision={PhysicalImplementationRevision};" +

@@ -88,31 +88,7 @@ internal static class NeowPartyGpuPlan
         meta[5] = (uint)a.PlayerSlotIndex; meta[6] = (uint)a.PlayersCount; meta[7] = (uint)a.Ascension;
         meta[8] = (uint)a.BonesEligibleRelicIds.Length; meta[9] = (uint)c.OtherCharacterPools.Length;
         meta[12] = plan.First; meta[13] = plan.Second;
-        // Adopt P9's immutable first-draw proof. A top-only acceptance skips
-        // positives, never the independent Bones/local continuation below it.
-        var topGate = NeowNumericCompilation.BuildCurseFirstDrawGateP9(a,
-            plan.TopAny, plan.TopAll, plan.TopBan, plan.Selected == 255 ? 0 : Beta110FastRelicCatalog.Bit(plan.Selected),
-            plan.RequireBones || plan.Bones, false, false);
-        meta[68] = topGate.AcceptedCurseOrdinalMask; meta[69] = topGate.RejectedCurseOrdinalMask;
-        // P2 tracks the two required identities instead of a complete Bones array.
-        // A proved pair also supplies both local continuation sources.
-        ulong requiredPair = plan.BonesAll;
-        if (plan.First != 255 && plan.Second != 255)
-            requiredPair |= Beta110FastRelicCatalog.Bit(plan.First) | Beta110FastRelicCatalog.Bit(plan.Second);
-        byte[] tracked = a.BonesEligibleRelicIds.Where(id => (requiredPair & Beta110FastRelicCatalog.Bit(id)) != 0).ToArray();
-        if (plan.Bones && System.Numerics.BitOperations.PopCount(requiredPair) == 2 && tracked.Length == 2)
-        {
-            meta[67] = 1;
-            meta[25] = (uint)Array.IndexOf(a.BonesEligibleRelicIds, tracked[0]);
-            meta[26] = (uint)Array.IndexOf(a.BonesEligibleRelicIds, tracked[1]);
-            meta[27] = tracked[0]; meta[28] = tracked[1];
-            int bonesOrdinal = Array.IndexOf(a.EligibleCurseRelicIds, Beta110FastRelicCatalog.NeowsBones);
-            // Tiny synthetic/unusual pools are dense at the pair checkpoint;
-            // use the full-capacity fused physical instead of predictable overflow.
-            if (!a.UsesChildShuffle && a.BonesEligibleRelicIds.Length >= 16 && bonesOrdinal >= 0 && topGate.AcceptedCurseOrdinalMask == (1u << bonesOrdinal) &&
-                (topGate.AcceptedCurseOrdinalMask | topGate.RejectedCurseOrdinalMask) == (1u << a.EligibleCurseRelicIds.Length) - 1u)
-                meta[66] = 1;
-        }
+        var targets = NeowFamilyGpuPlan.PackIdentities(plan, meta, out _);
         void U64(int at, ulong value) { meta[at] = (uint)value; meta[at + 1] = (uint)(value >> 32); }
         U64(31, XxHash64.Hash("NEOW"u8, 0)); U64(33, NeowPartyReplay.RewardsHash);
         U64(35, XxHash64.Hash("niche"u8, 0)); U64(37, XxHash64.Hash("transformations"u8, 0));
@@ -144,7 +120,7 @@ internal static class NeowPartyGpuPlan
             plan.Second != Beta110FastRelicCatalog.InvalidId && plan.Second != plan.First;
         ulong leafyGolden = Beta110FastRelicCatalog.Bit(Beta110FastRelicCatalog.LeafyPoultice) |
             Beta110FastRelicCatalog.Bit(Beta110FastRelicCatalog.GoldenPearl);
-        bool exactLeafyGoldenPair = plan.Bones && requiredPair == leafyGolden;
+        bool exactLeafyGoldenPair = targets?.Required == leafyGolden;
         bool routeSafe = !plan.Bones
             ? plan.Selected == Beta110FastRelicCatalog.LeafyPoultice
             : plan.LeafyBonesInitialTransformInvariant || fixedLeafyFirst || exactLeafyGoldenPair;

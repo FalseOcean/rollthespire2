@@ -1,3 +1,4 @@
+using RolltheSpire2.Search.FamilyExecution.TransformationCounts;
 using RolltheSpire2.Compatibility;
 using RolltheSpire2.Core.Effects.Snapshots;
 using RolltheSpire2.Core.Identity;
@@ -129,6 +130,38 @@ internal sealed partial class TransformationAncientNumericalPlan
         // Beta111 named streams add their name hash to the player root.
         ulong streamSeedOffset = Beta111Profile.Instance.DeriveNamedStreamSeed((ulong)authority.PlayerSlotIndex, "transformations");
         return new(streamSeedOffset, drawCount, candidateRules, counterCount, (int)minimumTargets, minimumRare, requiresRareRemainder, openingDraws);
+    }
+
+    internal Model? Counts()
+    {
+        int count = _counterCount + (_minimumRare > 0 ? 1 : 0);
+        if (count > CountProjection.Rows || _drawCount == 0) return null;
+        var rows = new Row[count];
+        if (_minimumRare > 0) rows[^1] = new(_minimumRare, int.MaxValue);
+        var rank = new ulong[_candidateRules.Length];
+        for (int i = 0; i < rank.Length; i++)
+        {
+            var rule = _candidateRules[i];
+            if (rule.Maximum == 0) { rank[i] = CountProjection.Blocked; continue; }
+            if (rule.Counter >= 0)
+            {
+                rows[rule.Counter] = new(rule.Minimum, rule.Maximum);
+                rank[i] = CountProjection.Unit(rule.Counter);
+            }
+            if (rule.Rare && _minimumRare > 0) rank[i] |= CountProjection.Unit(_counterCount);
+        }
+        return Model.Create(rows, [new Run(_streamSeedOffset, _openingDraws, _drawCount, rank)]);
+    }
+
+    internal (ulong Offset, int Count, Func<int, bool> Accept)? RequiredFirst()
+    {
+        if (_openingDraws != 0 || _drawCount == 0) return null;
+        bool allTargets = _minimumTargets == _drawCount, allRare = _minimumRare == _drawCount;
+        if (!allTargets && !allRare && !_requiresRareRemainder) return null;
+        return (_streamSeedOffset, _candidateRules.Length, i => {
+            var rule = _candidateRules[i];
+            return rule.Maximum > 0 && (!allTargets || rule.Minimum > 0) && (!allRare || rule.Rare);
+        });
     }
 
     internal TransformationCountPrefix? CompileRequiredDrawPrefix()

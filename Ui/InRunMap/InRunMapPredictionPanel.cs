@@ -64,6 +64,7 @@ internal sealed partial class InRunMapPredictionPanel : Control
     {
         RefreshLocalization();
         if (ReferenceEquals(_run, run)) return;
+        _feedbackEdits.Clear();
         ObserveInventory(null);
         CancelStroke(); _visuals.Clear();
         _drafts.Clear(); ResetInformation();

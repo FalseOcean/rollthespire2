@@ -1,0 +1,17 @@
+{
+  "developer:two-ironclads-stoke": {
+    "title": "Deux Soldats de Fer, Sombre étreinte, Attiser les flammes et Ignorer la douleur",
+    "description": "Découverte récente ! Sur cette graine, les deux Soldats de Fer peuvent transformer leurs cartes de départ au Bosquet des Morphiques et obtenir tous les deux Sombre étreinte et Ignorer la douleur.",
+    "instructions": "Deux Soldats de Fer en Ascension 10. Choisissez tous les deux le Cataplasme pour obtenir Attiser les flammes.\nLa première salle ? donne le Bosquet des Morphiques. Transformez des cartes de départ pour obtenir Sombre étreinte et Ignorer la douleur.\nLes deux joueurs peuvent prendre leurs récompenses dans l’ordre qu’ils veulent.\nGraine répertoriée pour la version 0.111.0 du jeu avec tout débloqué."
+  },
+  "developer:camp-on-wheels": {
+    "title": "Campement sur roues",
+    "description": "Je cherchais une graine offrant le plus de choix possible au feu de camp. J’ai même eu un Attrape-rêves en prime. Certains choix sont incompatibles, impossible donc d’en ajouter davantage. Probabilité estimée : 1 sur 37,58T.",
+    "instructions": "Le Soldat de Fer, Ascension 10. Choisissez « Grande capsule » chez Neow pour obtenir Pelle et Girya. Cherchez la Tente miniature dans la première boutique. Dans le Tas de déchets, choisissez « Fouiller au fond » pour obtenir Attrape-rêves.\nPrenez la Lanterne-citrouille chez Tezcatara à l’acte 2 et le Couperet à viande chez Tanx à l’acte 3.\nRépertoriée pour la 0.115.0 avec tout le contenu débloqué."
+  },
+  "developer:eight-big-bangs": {
+    "title": "Huit Big Bang",
+    "description": "À l’acte 2, la Boîte de Pandore de Darv donne 8 exemplaires de Big Bang. Probabilité estimée : environ 1 sur 59 000T.",
+    "instructions": "Le Régent, Ascension 10. Gardez vos cartes Frappe et Défense de départ. À l’acte 2, choisissez la Boîte de Pandore chez Darv pour obtenir 8 exemplaires de Big Bang.\nRépertoriée pour la 0.115.0 avec tout le contenu débloqué."
+  }
+}

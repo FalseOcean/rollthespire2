@@ -50,7 +50,7 @@ internal static class AppShellHost
         bool submenuOpen = mainMenu.SubmenuStack.SubmenusOpen;
         bool patchNotesOpen = mainMenu.PatchNotesScreen.IsOpen;
         var lobbyScreen = mainMenu.SubmenuStack.Peek();
-        if (lobbyScreen is not null && !LobbyUnlockReadout.IsSearchLobbyScreen(lobbyScreen)) lobbyScreen = null;
+        if (lobbyScreen is not null && !LobbyUnlockReadout.HasLauncher(lobbyScreen)) lobbyScreen = null;
         host.SetLauncherParent(lobbyScreen);
         bool mainMenuRootVisible = (!submenuOpen || lobbyScreen is not null) && !patchNotesOpen;
         string reason = lobbyScreen is not null ? "search-lobby" : submenuOpen
@@ -121,7 +121,7 @@ internal sealed partial class AppShellHostRoot : Control
         // StackModified can be delivered after this process turn. Read the native
         // top before working instead of granting a slice from cached visibility.
         var currentSubmenu = _mainMenu.SubmenuStack.Peek();
-        if (currentSubmenu is not null && !LobbyUnlockReadout.IsSearchLobbyScreen(currentSubmenu)) return;
+        if (currentSubmenu is not null && !LobbyUnlockReadout.HasLauncher(currentSubmenu)) return;
         try
         {
             _menuPreparation ??= new(_snapshot, _menuWorkspace!);
@@ -424,7 +424,7 @@ internal sealed partial class AppShellHostRoot : Control
         }
 
         NMainMenuSubmenuStack stack = _mainMenu.SubmenuStack;
-        if (stack.SubmenusOpen && !(stack.Peek() is { } lobby && LobbyUnlockReadout.IsSearchLobbyScreen(lobby)))
+        if (stack.SubmenusOpen && !(stack.Peek() is { } lobby && LobbyUnlockReadout.HasLauncher(lobby)))
         {
             AppShellHost.SyncMainMenuSurfaceVisibility(_mainMenu);
             return;
@@ -531,7 +531,7 @@ internal sealed partial class AppShellHostRoot : Control
             return;
         }
 
-        if (_entrySubmenu is not null && !LobbyUnlockReadout.IsSearchLobbyScreen(_entrySubmenu))
+        if (_entrySubmenu is not null && !LobbyUnlockReadout.HasLauncher(_entrySubmenu))
         {
             AppShellHost.SyncMainMenuSurfaceVisibility(_mainMenu);
             return;

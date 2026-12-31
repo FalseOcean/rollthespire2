@@ -9,7 +9,7 @@ namespace RolltheSpire2.Search.FamilyExecution;
 // In particular M and personal A options never reduce W's input population.
 internal static class PartyStageSurvival
 {
-    internal static FamilySurvivalProjection ProjectNeow(SearchModel request, IReadOnlyList<NeowReplayPlan> checkedPredicates)
+    internal static FamilySurvivalProjection ProjectNeow(SearchModel request, IReadOnlyList<NeowPartyPlayer> checkedPlayers)
     {
         const string family = "N.Neow";
         var source = request.CompiledSearch.NormalizedQuery;
@@ -30,41 +30,40 @@ internal static class PartyStageSurvival
             }
         }).ToArray();
         var offers = SearchQuery.Empty with { Players = players };
-        if (checkedPredicates.Count > 0 && TryProjectDirectLeafy(request, family, offers, checkedPredicates) is { } leafy)
-            return leafy;
+        // Charge each seat only for observations retained by the N replay.
+        // A different seat's Exact-only remainder does not erase this work.
+        bool enriched = false;
+        PlayerOfferQuery Project(PlayerOfferQuery player)
+        {
+            var parts = checkedPlayers.FirstOrDefault(p => p.Authority.PlayerSlotIndex == player.Slot)?.Predicates;
+            if (parts is not [var plan, ..] || plan.Filter.NeowRoute is not { } route) return player;
+            // All parts retain the same identity and order gates. Independent
+            // route/arrival unions do not establish one joint result witness.
+            var requirement = plan.Bones
+                ? source.Players.First(p => p.Slot == player.Slot).Conditions.OpeningRouteRelicRequirement : null;
+            var rows = plan.Filter.StructuredNeowEffects;
+            bool local = parts.Length == 1 && plan.SharedArrivals.Length == 0 && !plan.HasFinalCurseFastProjection &&
+                plan.StructuredConditions.Length != 0 && rows.Count == plan.StructuredConditions.Length;
+            if (!local && requirement is null) return player;
+            enriched = true;
+            return player with { Conditions = player.Conditions with
+            {
+                OpeningRoute = route, OpeningRouteRelicRequirement = requirement,
+                StructuredOpeningEffects = local ? rows : []
+            } };
+        }
+        var projected = offers with { Players = players.Select(Project).ToArray() };
+        if (enriched)
+        {
+            var estimate = FamilyAuxiliaryEvidence.Read<FamilySurvivalProjection?>(family, "RetainedNeowSurvival",
+                () => Estimate(request, family, projected), null, request.SnapshotFingerprint);
+            if (estimate?.SurvivalProbability is double survival)
+                return FamilySurvivalProjection.Resolved(family, survival, "PartyN.CheckedLocalPredicates;" + estimate.Evidence);
+        }
         var gate = Estimate(request, family, offers);
         return gate.SurvivalProbability is double p ? FamilySurvivalProjection.Resolved(family, p,
             "PartyN.OfferGateUpperEnvelope;ResultArrivalUnionsAndExactRemaindersNotPaid;" + gate.Evidence) :
             FamilySurvivalProjection.Unresolved(family, "PartyN.OfferProbabilityUnavailable;" + gate.Evidence);
-    }
-
-    private static FamilySurvivalProjection? TryProjectDirectLeafy(SearchModel request, string family,
-        SearchQuery offers, IReadOnlyList<NeowReplayPlan> predicates)
-    {
-        // Use each seat's retained source row and direct route. Distinct seats
-        // own separate Transformations streams. The party probability model
-        // applies its existing cross-player independence approximation.
-        var checkedRows = new Dictionary<int, (NeowRouteSearchCondition Route, NeowStructuredEffectSearchCondition Row)>();
-        foreach (var predicate in predicates)
-        {
-            if (predicate is not { Bones: false, Selected: Beta110FastRelicCatalog.LeafyPoultice,
-                EnabledDomains: Beta110FastDomain.LeafyPoulticeTransforms, SharedArrivals.Length: 0,
-                StructuredConditions: [{ Kind: Beta110FastStructuredConditionKind.LeafyPoulticeTransforms, TargetCount: 1 or 2 }],
-                Filter: { NeowRoute: { } route, StructuredNeowEffects: [var row] } } ||
-                !checkedRows.TryAdd(predicate.Authority.PlayerSlotIndex, (route, row))) return null;
-        }
-        var projected = offers with { Players = offers.Players.Select(player =>
-            checkedRows.TryGetValue(player.Slot, out var own) ? player with
-            {
-                Conditions = player.Conditions with { OpeningRoute = own.Route, StructuredOpeningEffects = [own.Row] }
-            } : player).ToArray() };
-        var estimate = FamilyAuxiliaryEvidence.Read<FamilySurvivalProjection?>(family, "DirectLeafySurvival",
-            () => Estimate(request, family, projected), null, request.SnapshotFingerprint);
-        if (estimate?.SurvivalProbability is not double survival) return null;
-        string evidence = predicates.Count == 1 && predicates[0].StructuredConditions[0].TargetCount == 2
-            ? "PartyN.DirectLeafyPair" : "PartyN.DirectLeafy";
-        return FamilySurvivalProjection.Resolved(family, survival,
-            $"{evidence};CheckedLeafySeats={checkedRows.Count};" + estimate.Evidence);
     }
 
     internal static FamilySurvivalProjection Project(SearchModel request, string familyId)

@@ -18,16 +18,14 @@ internal static class SearchResultBrowse
     }
 
     internal static SearchResultBrowse<T> FromRows<T>(T selected, PersistedSearchResult clicked,
-        IEnumerable<PersistedSearchResult> orderedRows)
+        IEnumerable<PersistedSearchResult> orderedRows,
+        Func<PersistedSearchResult, int, int, SearchResultFeedback>? source = null)
     {
-        var seeds = new List<string>();
-        int index = -1;
-        foreach (var row in orderedRows)
-        {
-            if (ReferenceEquals(row, clicked)) index = seeds.Count;
-            seeds.Add(row.Seed);
-        }
+        var rows = orderedRows.ToArray();
+        int index = Array.IndexOf(rows, clicked);
         // A stale button can still open its own result after the group has replaced that row.
-        return index < 0 ? new(selected, 0, [clicked.Seed]) : new(selected, index, seeds);
+        if (index < 0) { rows = [clicked]; index = 0; }
+        return new(selected, index, rows.Select(row => row.Seed).ToArray(),
+            source is null ? null : rows.Select((row, i) => source(row, i, rows.Length)).ToArray());
     }
 }

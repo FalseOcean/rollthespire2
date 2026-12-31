@@ -1,0 +1,25 @@
+{
+  "Id": "release",
+  "Title": "Catatan rilis",
+  "Blocks": [
+    {
+      "Type": "Heading",
+      "ReleaseVersion": "1.7.0",
+      "Text": "RT2 1.7.0 · Lebih banyak benih dan bahasa"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Selamat Tahun Baru! Semoga di permainan acak berikutnya kamu menemukan keajaiban yang selama ini kamu nantikan.",
+        "Kinerja pencarian benih ditingkatkan sehingga pencarian untuk transformasi kartu dan kombinasi filter tertentu kini jauh lebih cepat. Secara bawaan, RT2 mencari benih 12 karakter yang bisa dihasilkan game secara acak. Mode Pro juga menyediakan rentang yang diperluas.",
+        "Halaman pencarian kini menampilkan laju pencarian setara, jumlah setara benih yang dipindai, dan perkiraan waktu per hasil.",
+        "Antarmuka dan Ensiklopedia terbaru kini mendukung 16 bahasa dan bisa mengikuti bahasa game.",
+        "Dua tambahan dalam Pilihan pengembang: Perkemahan Berjalan dan Delapan Big Bang.",
+        "Buka benih di Analisis dari hasil atau riwayat pencarian. Jika hasilnya tidak sesuai dengan filter, kamu bisa langsung melaporkannya di sana.",
+        "Di mode Kelam, batas target Kotak Pandora yang terlalu rendah sudah diperbaiki. Pengaturan perjalanan kini tetap tersimpan saat benih ditambahkan ke favorit.",
+        "Sebelum perjalanan, dadu RT2 hanya muncul di menu utama dan lobi perjalanan kustom. Saat bermain, dadu tersembunyi selama peta terbuka.",
+        "Beberapa masalah pada pencarian benih, prediksi, dan tampilan antarmuka telah diperbaiki."
+      ]
+    }
+  ]
+}

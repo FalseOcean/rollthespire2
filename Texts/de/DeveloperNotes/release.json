@@ -1,0 +1,25 @@
+{
+  "Id": "release",
+  "Title": "Versionshinweise",
+  "Blocks": [
+    {
+      "Type": "Heading",
+      "ReleaseVersion": "1.7.0",
+      "Text": "RT2 1.7.0 · Mehr Seeds und Sprachen"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Frohes neues Jahr! Möge gleich dein nächster zufälliger Durchlauf das Wunder bringen, auf das du schon lange hoffst.",
+        "Die Seed-Suche wurde optimiert und ist bei bestimmten Kartenumwandlungen und Filterkombinationen deutlich schneller. Standardmäßig sucht RT2 nach 12-stelligen Seeds, die das Spiel zufällig erzeugen kann. Im Profi-Modus gibt es auch den erweiterten Bereich.",
+        "Die Suche zeigt jetzt die äquivalente Suchgeschwindigkeit, die äquivalente Anzahl geprüfter Seeds und die geschätzte Zeit pro Treffer an.",
+        "Die Oberfläche und die neueste Ausgabe der Enzyklopädie unterstützen jetzt 16 Sprachen und können der Spielsprache folgen.",
+        "Neue Entwicklertipps: „Lager auf Rädern“ und „Achtmal Urknall“.",
+        "Öffne einen Seed aus den Suchergebnissen oder dem Verlauf in der Analyse. Dort kannst du direkt melden, wenn er nicht zu deinen Filtern passt.",
+        "Zwei Fehler in „Grauen“ wurden behoben. Bei der Büchse der Pandora ließen sich zu wenige Ziele wählen, und beim Speichern als Favorit gingen die Einstellungen des Durchlaufs verloren.",
+        "Vor dem Durchlauf erscheint der RT2-Würfel nur im Hauptmenü und in Lobbys des Spezialmodus. Im Durchlauf blendet er sich aus, solange die Karte geöffnet ist.",
+        "Mehrere Probleme bei der Seed-Suche, bei Vorhersagen und bei der Darstellung der Benutzeroberfläche wurden behoben."
+      ]
+    }
+  ]
+}

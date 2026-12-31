@@ -1,0 +1,25 @@
+{
+  "Id": "release",
+  "Title": "Notas de actualización",
+  "Blocks": [
+    {
+      "Type": "Heading",
+      "ReleaseVersion": "1.7.0",
+      "Text": "RT2 1.7.0 · Más semillas e idiomas"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "¡Feliz Año Nuevo! Que tu próxima partida al azar te traiga ese milagro que tanto esperabas.",
+        "Mejoramos el rendimiento de la búsqueda de semillas, que ahora es mucho más rápida para ciertas transformaciones de cartas y combinaciones de filtros. Por defecto, RT2 busca semillas de 12 caracteres que el juego puede generar al azar. El modo Pro también ofrece el rango ampliado.",
+        "La búsqueda ahora muestra la velocidad equivalente, la cantidad equivalente de semillas revisadas y el tiempo estimado por resultado.",
+        "La interfaz y la edición más reciente de la enciclopedia ya están disponibles en 16 idiomas y pueden usar el idioma del juego.",
+        "Dos nuevas recomendaciones del desarrollador: «Campamento sobre ruedas» y «Ocho copias de Big Bang».",
+        "Abre una semilla en Análisis desde los resultados o el historial de búsqueda. Si no cumple tus filtros, puedes reportarlo ahí mismo.",
+        "En el modo Terror se corrigieron dos errores. La Caja de Pandora permitía seleccionar muy pocas cartas y, al guardar una semilla en favoritos, se perdía la configuración de la partida.",
+        "Antes de empezar una partida, el dado de RT2 solo aparece en el menú principal y en las salas del modo personalizado. Durante la partida se oculta mientras el mapa está abierto.",
+        "Corregimos varios problemas con la búsqueda de semillas, las predicciones y la visualización de la interfaz."
+      ]
+    }
+  ]
+}

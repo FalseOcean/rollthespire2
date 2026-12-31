@@ -26,7 +26,8 @@ internal static class BonesCapsuleAllocation
         // Ordinary Rfull deliberately cannot model the K-first continuation.
         // The coupled body below supplies those two same-route arrivals itself;
         // standalone R being CPU-only is therefore not an availability failure.
-        return TryCreate(request, registered, "local", true, out unit, replay);
+        return TryCreate(request, registered, "local", true, out unit,
+            replay ?? NeowReplayPlan.Compile(request, false).ForCandidates(preferences.Source));
     }
 
     internal static bool TrySelect(PreparedSearch request,
@@ -35,7 +36,8 @@ internal static class BonesCapsuleAllocation
         selected = null;
         string mode = System.Environment.GetEnvironmentVariable("RT2_BONES_CAPSULE_BOUNDARY") ?? "";
         if (mode is "" or "ordinary" or "default") return false;
-        if (!TryCreate(request.Model, registered, mode, false, out var unit)) return false;
+        if (!TryCreate(request.Model, registered, mode, false, out var unit,
+            NeowReplayPlan.Compile(request.Model, false).ForCandidates(request.CandidateSource))) return false;
         selected = FamilyPlanner.InOrder([unit!, ..registered.Where(f => f.FamilyId is not ("N.Neow" or "R.Relic"))])
             with { SelectionPolicyId = "BonesCapsuleBoundary.Explicit.20260909.v1",
                 RankingAuthority = FamilyPlannerRankingAuthority.UnpricedPhysicalTrial,
@@ -44,12 +46,11 @@ internal static class BonesCapsuleAllocation
     }
 
     private static bool TryCreate(SearchModel request,
-        IReadOnlyList<FilterBodyDescription> registered, string mode, bool defaultSelection, out FilterBodyDescription? unit, NeowReplayPlan? replay = null)
+        IReadOnlyList<FilterBodyDescription> registered, string mode, bool defaultSelection, out FilterBodyDescription? unit, NeowReplayPlan n)
     {
         unit = null;
         if (mode is not ("private" or "verify" or "mask" or "local" or "recompute" or "verify-mask" or "verify-local" or "verify-recompute"))
             throw new InvalidOperationException("BonesBoundary.UnknownMode");
-        var n = replay ?? NeowReplayPlan.Compile(request, false);
         var effects = request.Evaluation.StructuredNeowEffects.Where(c => !c.IsEmpty).ToArray();
         var capsule = effects.FirstOrDefault(c => c.SourceRelicKey == BaseGameModelKeys.Relics.LargeCapsule);
         var leafy = effects.FirstOrDefault(c => c.SourceRelicKey == BaseGameModelKeys.Relics.LeafyPoultice);
@@ -266,8 +267,9 @@ internal sealed class BonesCapsuleBoundaryGpu : IDisposable
         var actual=output.EnumerateLogicalOrdinals().ToHashSet();
         if(!actual.IsSubsetOf(old)) throw new InvalidDataException("BonesK.NotSubsetOfIndependent");
         foreach(var ordinal in ordinaryN.EnumerateLogicalOrdinals()) {
-            string seed=Beta110SeedCodec.FormatOrdinal(input.Batch.BatchBase+ordinal);
-            ulong root=Beta111Profile.Instance.ComputeRootSeed(seed);
+            ulong root=input.Batch.Root(Beta111Profile.Instance,ordinal);
+            string seed=input.Batch.CandidateSource == SearchCandidateSource.Text
+                ? Beta110SeedCodec.FormatOrdinal(input.Batch.GlobalCandidate(ordinal)) : $"root-hash:{root:x16}";
             if(_cpu.Matches(root)!=old.Contains(ordinal)) throw new InvalidDataException("BonesBoundary.CpuMismatch");
             if(_nReplay is null) { if(actual.Contains(ordinal)!=old.Contains(ordinal)) throw new InvalidDataException("BonesBoundary.FullPopulationMismatch"); continue; }
             var observation=NeowFamilyReplay.Observe(root,_nReplay);
@@ -283,7 +285,9 @@ internal sealed class BonesCapsuleBoundaryGpu : IDisposable
             if(actual.Contains(ordinal)!=expected) throw new InvalidDataException("BonesK.SameRouteCpuMismatch");
             if(!same) _sameFailure++;
             if(!old.Contains(ordinal)) continue;
-            if(!TrustedRootHashInput.TryBindCanonicalSeed(Beta111Profile.Instance,root,seed,out var bound,out var issue)) throw new InvalidDataException(issue);
+            var bound = TrustedRootHashInput.RootOnly(root);
+            if(input.Batch.CandidateSource == SearchCandidateSource.Text &&
+                !TrustedRootHashInput.TryBindCanonicalSeed(Beta111Profile.Instance,root,seed,out bound,out var issue)) throw new InvalidDataException(issue);
             var exact=(_diagnostics ?? throw new InvalidOperationException("BonesBoundary.VerifyServiceMissing")).Verify(bound);
             if(!same) {
                 if(exact.Disposition==SearchDisposition.NoMatch) _removed++; else _unsafe++;
@@ -305,8 +309,9 @@ internal sealed class BonesCapsuleBoundaryGpu : IDisposable
         var actual=output.EnumerateLogicalOrdinals().ToHashSet();
         foreach(var ordinal in input.EnumerateLogicalOrdinals()) {
             token.ThrowIfCancellationRequested();
-            string seed=Beta110SeedCodec.FormatOrdinal(input.Batch.BatchBase+ordinal);
-            ulong root=Beta111Profile.Instance.ComputeRootSeed(seed);
+            ulong root=input.Batch.Root(Beta111Profile.Instance,ordinal);
+            string seed=input.Batch.CandidateSource == SearchCandidateSource.Text
+                ? Beta110SeedCodec.FormatOrdinal(input.Batch.GlobalCandidate(ordinal)) : $"root-hash:{root:x16}";
             var observation=NeowFamilyReplay.Observe(root,_nReplay!);
             bool same=false;
             if(observation.IdentityPass) {
@@ -320,7 +325,9 @@ internal sealed class BonesCapsuleBoundaryGpu : IDisposable
             // Check removals from the complete identity domain, including roots
             // the legacy N predicate incorrectly discarded. No W/WP waiver.
             if(!observation.IdentityPass || same) continue;
-            if(!TrustedRootHashInput.TryBindCanonicalSeed(Beta111Profile.Instance,root,seed,out var bound,out var issue)) throw new InvalidDataException(issue);
+            var bound = TrustedRootHashInput.RootOnly(root);
+            if(input.Batch.CandidateSource == SearchCandidateSource.Text &&
+                !TrustedRootHashInput.TryBindCanonicalSeed(Beta111Profile.Instance,root,seed,out bound,out var issue)) throw new InvalidDataException(issue);
             var exact=(_diagnostics ?? throw new InvalidOperationException("BonesBoundary.VerifyServiceMissing")).Verify(bound);
             if(exact.Disposition!=SearchDisposition.NoMatch)
                 throw new InvalidDataException("BonesK.RemovedExactNotNoMatch:"+seed+":"+exact.Disposition);
@@ -329,14 +336,14 @@ internal sealed class BonesCapsuleBoundaryGpu : IDisposable
     }
     private void CheckLifecycle(SearchBatch batch)
     {
-        var tail=FamilyCandidateSet.Dense(new SearchBatch(batch.BatchBase+16777200,67));
+        var tail=FamilyCandidateSet.Dense(new SearchBatch(batch.BatchBase+16777200,67,batch.CandidateSource));
         Execute(tail,CancellationToken.None,out _);
-        Execute(FamilyCandidateSet.Dense(new SearchBatch(batch.BatchBase,0)),CancellationToken.None,out _);
+        Execute(FamilyCandidateSet.Dense(new SearchBatch(batch.BatchBase,0,batch.CandidateSource)),CancellationToken.None,out _);
         using var cancelled=new CancellationTokenSource(); cancelled.Cancel();
         try { Execute(tail,cancelled.Token,out _); throw new InvalidDataException("BonesBoundary.CancelIgnored"); } catch(OperationCanceledException) {}
         Execute(tail,CancellationToken.None,out _);
         try {
-            if(_mode=="local") _n.Execute(FamilyCandidateSet.Dense(new SearchBatch(batch.BatchBase,NeowFamilyGpuExecutor.Capacity+1)),CancellationToken.None,out _);
+            if(_mode=="local") _n.Execute(FamilyCandidateSet.Dense(new SearchBatch(batch.BatchBase,NeowFamilyGpuExecutor.Capacity+1,batch.CandidateSource)),CancellationToken.None,out _);
             else if(_r is not null) _r.ExecutePrivate(batch,batch.BatchCandidateCount+1,CancellationToken.None,out _);
             else _recompute!.ExecutePrivate(batch,batch.BatchCandidateCount+1,CancellationToken.None,out _);
             throw new InvalidDataException("BonesBoundary.BoundsIgnored");

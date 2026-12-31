@@ -1,0 +1,17 @@
+{
+  "developer:two-ironclads-stoke": {
+    "title": "İki Demirkaplı: Karanlık Kucaklama, Ateşi Körükle ve Acıya Kayıtsız",
+    "description": "Yeni keşif! Bu Seed'de iki Demirkaplı da Şekillenen Koruluğu'nda başlangıç kartlarını dönüştürüp aynı iki kartı alabiliyor: Karanlık Kucaklama ve Acıya Kayıtsız.",
+    "instructions": "İki Demirkaplı, Yükseliş 10. İki oyuncu da Yapraklı Merhem'i seçip Ateşi Körükle alır.\nİlk soru işaretinde Şekillenen Koruluğu çıkar. Karanlık Kucaklama ve Acıya Kayıtsız almak için başlangıç kartlarını dönüştür.\nBu Seed'de hangi oyuncunun önce aldığı fark etmez.\nOyun sürümü 0.111.0 ve tüm kilitler açıkken kaydedildi."
+  },
+  "developer:camp-on-wheels": {
+    "title": "Tekerlekli Kamp",
+    "description": "Kamp ateşinde olabildiğince çok seçenek sunan bir Seed aradım. Yanında bir de Rüya Kapanı geldi. Bazı seçenekler birbiriyle bağdaşmadığından daha fazlasını eklemek mümkün değil. Tahmini nadirlik 37,58T.",
+    "instructions": "Demirkaplı, Yükseliş 10. Neow’dan İri Kapsül seçerek Kürek ve Girya al. İlk dükkânda Minyatür Çadır ara. Çöp Yığını etkinliğinde “İçine Dal” seçeneğiyle Rüya Kapanı al.\n2. Sahnede Tezcatara’dan Balkabağı Mumu, 3. Sahnede Tanx’tan Satır al.\n0.115.0 sürümünde tüm kilitler açıkken kaydedildi."
+  },
+  "developer:eight-big-bangs": {
+    "title": "Sekiz Büyük Patlama",
+    "description": "2. Sahnede Darv’ın sunduğu Pandora'nın Kutusu 8 Büyük Patlama kartı verir. Tahmini nadirlik yaklaşık 59 000T.",
+    "instructions": "Naip, Yükseliş 10. Başlangıçtaki Saldırı ve Savunma kartlarını koru. 2. Sahnede Darv’dan Pandora'nın Kutusu alarak 8 Büyük Patlama kartı elde et.\n0.115.0 sürümünde tüm kilitler açıkken kaydedildi."
+  }
+}

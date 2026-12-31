@@ -16,6 +16,22 @@ internal sealed partial class AnalysisRequestBar
     };
     private Button _previousSearchSeed = null!;
     private Button _nextSearchSeed = null!;
+    private Button _reportMismatch = null!;
+    internal event Action? MismatchRequested;
+
+    private Control BuildMismatchEntry(WorkspacePalette palette)
+    {
+        _reportMismatch = palette.Button("");
+        _reportMismatch.Name = "ReportSearchMismatch";
+        _reportMismatch.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        _reportMismatch.CustomMinimumSize = new(0, 36);
+        _reportMismatch.AddThemeFontSizeOverride("font_size", 16);
+        _reportMismatch.Visible = false;
+        _reportMismatch.Pressed += () => MismatchRequested?.Invoke();
+        return _reportMismatch;
+    }
+
+    internal void ShowMismatchEntry(bool visible) => _reportMismatch.Visible = visible;
     private (int Index, int Count, Action<int> OpenIndex)? _searchResults;
 
     private Control BuildResultNavigation(WorkspacePalette palette)

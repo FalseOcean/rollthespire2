@@ -38,6 +38,8 @@ internal sealed record FamilyExecutionPlan(
     IReadOnlyList<string> DecisionEvidence,
     IReadOnlyList<string> MissingEvidence)
 {
+    // A pure CPU pipeline consumes compact ordinals directly. Only device
+    // work has a submission or readback to save by skipping the suffix.
     internal bool AllowSmallCandidateExact { get; init; }
     internal bool AllConditionsUnfiltered { get; init; }
     internal bool FinalValidationSkipped { get; init; }
@@ -146,7 +148,7 @@ internal static class FamilyPlanner
         var selected = BuildPlan(BuildCandidates(ordered, costs), FamilyPlannerRankingAuthority.FixedExecutionOrder,
             ["ManualFamilyOrder;NoAutomaticReordering;WholeCoverageUnits;MissingCostDoesNotBlockExecution",
                 "EffectiveManualFamilyOrder=" + string.Join('>', reconciled)], resolveInputReferences: true, costs: costs);
-        return selected with { SelectionPolicyId = "FamilyPlanner.ManualOrder.20261027.v1", AllowSmallCandidateExact = true,
+        return selected with { SelectionPolicyId = "FamilyPlanner.ManualOrder.20261027.v1", AllowSmallCandidateExact = selected.Stages.Any(s => s.Family.UsesGpu),
             EstimatedTerminalSurvival = selected.Stages.All(stage => stage.Survival.HasValue)
                 ? selected.Stages.Aggregate(1d, (fraction, stage) => fraction * stage.Survival!.Value) : null };
     }
@@ -174,7 +176,7 @@ internal static class FamilyPlanner
     // alternative. This is one greedy walk, not complete-allocation enumeration.
     internal static FamilyExecutionPlan PlanSimple(IReadOnlyList<FilterBodyDescription> registeredFamilies,
         IReadOnlyList<FilterBodyDescription>? fusedUnits = null, bool includeCpuAlternatives = false,
-        FilterBodyDescription? denseEntry = null)
+        FilterBodyDescription? denseEntry = null, SearchCandidateSource? source = null)
     {
         ArgumentNullException.ThrowIfNull(registeredFamilies);
         var costSnapshot = FamilyAuxiliaryEvidence.Read<GpuCostSnapshot?>(nameof(FamilyPlanner), "CostSnapshot", GpuCostCalibration.Capture, null);
@@ -210,7 +212,7 @@ internal static class FamilyPlanner
             if (!entry.Coverage.All(required.Contains))
                 throw new InvalidOperationException("SimplePlanning.DenseEntryCoverageMismatch");
             ordered.Add(entry);
-            inputFraction = ReadSurvival(entry.Family, passed).SurvivalProbability ?? double.NaN;
+            inputFraction = Conditional(entry, ReadSurvival(entry.Family, passed).SurvivalProbability) ?? double.NaN;
             passed.UnionWith(entry.Coverage);
             remaining.ExceptWith(entry.Coverage);
         }
@@ -218,15 +220,25 @@ internal static class FamilyPlanner
             "NoPermutationOrCpuGpuCombinationEnumeration;NoTargetKRootHorizonOrExactTailPriceRequired",
             "CpuAlternativesRequirePricedRegisteredBodyInSameInputRole;UnknownNotInfinity",
             "UnresolvedSurvivalScoreLowerBound=QuotedCostPerInput;MissingPriceKeepsRegistrationOrder" };
+        // Pricing is conditional on the chosen enumeration. BuildPlan reads
+        // unconditional projections again for diagnostics and the ETA model.
+        double? Conditional(Candidate c, double? survival) =>
+            source?.Conditional(c.Coverage, survival, passed,
+                source.ScansPairAt(ordered.Count == 0 ? c.DenseCondition : ordered[0].DenseCondition)) ?? survival;
+        if (source is { Kind: not SearchCandidateKind.Text })
+            decisions.Add(FormattableString.Invariant($"CandidateSource={source.Identity};density={source.Density:R};relativeCost={source.RelativeCost:R}"));
         while (remaining.Count > 0)
         {
             bool compact = ordered.Count > 0;
-            double? HardwareCost(Candidate c) => compact ? c.CompactPerInputMs : c.DensePerInputMs;
+            // A paired CPU entry already pays for generating its mapped
+            // input. Compare it with other bodies on the same population.
+            double? HardwareCost(Candidate c) => compact ? c.CompactPerInputMs :
+                source?.EntryTime(c.Family, c.DenseCondition, c.DensePerInputMs) ?? c.DensePerInputMs;
             double? HardwareScore(Candidate c) => GreedyUnitOrder.Score(HardwareCost(c), c.Survival);
             Candidate[] resolved = candidates.Where(candidate => candidate.Coverage.All(remaining.Contains))
                 .Select(candidate =>
                 {
-                    double? survival = ReadSurvival(candidate.Family, passed).SurvivalProbability;
+                    double? survival = Conditional(candidate, ReadSurvival(candidate.Family, passed).SurvivalProbability);
                     var expected = ReadExpectedCost(candidate.Family, passed);
                     candidate = candidate with { Survival = survival,
                         Rejection = survival.HasValue ? 1d - survival.Value : null,
@@ -277,7 +289,7 @@ internal static class FamilyPlanner
             "CoupledDenseOnlyEntry=" + denseEntry.ResolveConditionPerformance(false).PhysicalImplementationRevision +
             ";IndependentRemainderUsesGreedyRule;NoCompletePlanComparison");
         var result = BuildPlan(ordered.ToArray(), FamilyPlannerRankingAuthority.GreedyUnitEliminationCost, decisions);
-        return result with { AllowSmallCandidateExact = true,
+        return result with { AllowSmallCandidateExact = result.Stages.Any(s => s.Family.UsesGpu),
             EstimatedTerminalSurvival = result.Stages.All(stage => stage.Survival.HasValue)
                 ? result.Stages.Aggregate(1d, (fraction, stage) => fraction * stage.Survival!.Value) : null };
     }

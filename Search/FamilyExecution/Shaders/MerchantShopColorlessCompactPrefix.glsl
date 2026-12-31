@@ -3,6 +3,10 @@ uint prefix_hash_cache_value(uint index) { return prefix_buffer.words[index]; }
 /*__RT2_SEED_PREFIX_TABLE__*/
 
 bool load_compact_root(uint logical_ordinal, out uint64_t root) {
+#ifdef RT2_MAPPED_SOURCE
+    root = rt2_root(make_u64(batch_meta.values[0],batch_meta.values[1]) + uint64_t(logical_ordinal));
+    return true;
+#endif
     uint row, suffix, tail4;
     uint64_t prefix;
     if (!prefix_hash_cache_initialize(logical_ordinal, row, suffix, tail4, prefix)) {

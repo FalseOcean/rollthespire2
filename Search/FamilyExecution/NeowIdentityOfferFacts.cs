@@ -1,3 +1,4 @@
+using System.Numerics;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Core.Neow;
 
@@ -41,6 +42,29 @@ internal sealed class NeowIdentityOfferFacts
     internal ReadOnlySpan<byte> AdmittedFixedCandidates => _admittedFixed;
     internal static NeowIdentityOfferFacts For(int playersCount, bool allUnlocked, bool scrollAllowed) =>
         Profiles[(playersCount > 1 ? 4 : 0) | (allUnlocked ? 1 : 0) | (scrollAllowed ? 2 : 0)];
+
+    // Necessary for the mutually exclusive opening slot, independent of
+    // whether subsequent Bones or local replay is profitable on this device.
+    internal static (ulong Pool, ulong Allowed, ulong Selected)? FirstDraw(NeowReplayPlan p)
+    {
+        if (!p.AuditedIdentityReplay || !p.Authority.IdentityAuthorityExact || p.Authority.EligibleCurseRelicIds.Length == 0) return null;
+        ulong curses = 0;
+        foreach (byte id in p.Authority.EligibleCurseRelicIds)
+        {
+            // Prove curse observations cannot also be supplied by a positive slot.
+            if (IsPositiveCandidate(id)) return null;
+            curses |= Beta110FastRelicCatalog.Bit(id);
+        }
+        ulong allowed = curses;
+        ulong selected = p.Selected == Beta110FastRelicCatalog.InvalidId ? 0 : Beta110FastRelicCatalog.Bit(p.Selected);
+        if ((selected & curses) != 0) allowed &= selected;
+        if (p.Bones || p.RequireBones) allowed &= Beta110FastRelicCatalog.Bit(Beta110FastRelicCatalog.NeowsBones);
+        ulong all = p.TopAll & curses;
+        if (all != 0) allowed &= BitOperations.PopCount(all) == 1 ? all : 0;
+        if (p.TopAny != 0 && (p.TopAny & ~curses) == 0) allowed &= p.TopAny;
+        allowed &= ~p.TopBan;
+        return (curses, allowed, selected);
+    }
 
     private NeowIdentityOfferFacts(ModernNeowIdentityPreparation preparation)
     {

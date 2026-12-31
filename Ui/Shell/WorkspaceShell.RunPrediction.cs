@@ -31,12 +31,20 @@ internal sealed partial class WorkspaceShell
             new ModelKey(p.Character.Id.Category, p.Character.Id.Entry), LobbyUnlockReadout.Copy(p.UnlockState.ToSerializable()),
             "CapturedRunSlot", AncientOptionConditionProfile.BroadDefault, SearchQuery.Empty, null)).ToArray();
         int selected = Math.Max(0, run.Players.ToList().FindIndex(p => p.NetId == localPlayer));
+        string baseMode = run.GameMode.ToString();
+        // Dread changes world generation even with the normal Neow menu.
+        CustomRunSearchConfig? config = baseMode == "Dread" ||
+            run.Modifiers.Any(m => Core.PredictorRuntime.OpeningCardAction.For(m.Id.Entry) != null)
+                ? new(baseMode == "Custom" ? "Standard" : baseMode,
+                    run.Modifiers.Select(LobbyUnlockReadout.SearchModifier).ToArray()) : null;
         // Preserve intentional opening selections only for this exact seed/roster/unlock context.
         // A prediction left open for another seed must never overwrite the live run's context.
         var previous = liveSelections?.Context ?? saved.Party;
         string previousSeed = liveSelections?.Seed ?? saved.PartySeed;
         if (mode == WorldGameMode.Multiplayer && previousSeed == run.Rng.StringSeed && previous is not null &&
             previous.Mode == mode && previous.GameVersion == version && previous.Profile == profile &&
+            previous.CustomRun?.BaseMode == config?.BaseMode &&
+            (config is null || previous.CustomRun!.Modifiers.SequenceEqual(config.Modifiers)) &&
             previous.Ascension == run.AscensionLevel && previous.Players.Count == players.Length &&
             previous.Players.Where((p, i) => p.Slot != i || p.Character != players[i].Character ||
                 System.Text.Json.JsonSerializer.Serialize(p.Unlocks) != System.Text.Json.JsonSerializer.Serialize(players[i].Unlocks)).Any() == false)
@@ -52,12 +60,6 @@ internal sealed partial class WorkspaceShell
             players[0] = players[0] with { AncientPremises = saved.AncientOptionConditions,
                 Selection = new(saved.PreferredOpeningChoiceSlotIndex >= 0 ? saved.PreferredOpeningChoiceSlotIndex : null,
                     saved.PreferredOpeningRouteId, false) };
-        string baseMode = run.GameMode.ToString();
-        return new(version, profile, mode, run.AscensionLevel, players, selected)
-        {
-            CustomRun = run.Modifiers.Any(m => Core.PredictorRuntime.OpeningCardAction.For(m.Id.Entry) != null) ? new(
-                baseMode == "Custom" ? "Standard" : baseMode,
-                run.Modifiers.Select(LobbyUnlockReadout.SearchModifier).ToArray()) : null
-        };
+        return new(version, profile, mode, run.AscensionLevel, players, selected) { CustomRun = config };
     }
 }

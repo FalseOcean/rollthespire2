@@ -10,11 +10,17 @@ layout(set=0,binding=3,std430) readonly buffer Input {uint v[];} input_ids;
 layout(set=0,binding=4,std430) buffer Header {uint v[];} header;
 layout(set=0,binding=5,std430) buffer Output {uint v[];} output_ids;
 layout(set=0,binding=6,std430) readonly buffer SeedPrefix {uint v[];} seed_prefix;
-/*__DONOR__*/
+/*__RNG__*/
+/*__SECOND_WORD__*/
+/*__E_PREDICATE__*/
 uint prefix_hash_cache_value(uint index) { return seed_prefix.v[index]; }
 /*__RT2_ORDINAL_PREFIX_LOOKUP__*/
 
 bool load_event_root(uint ordinal, out uint64_t root) {
+#ifdef RT2_MAPPED_SOURCE
+    root = rt2_root(make_u64(batch.v[0],batch.v[1])+uint64_t(ordinal));
+    return true;
+#endif
     if (batch.v[7] == 0u) {
         root = root_hash_for_ordinal(make_u64(batch.v[0], batch.v[1]) + uint64_t(ordinal));
         return true;
@@ -39,9 +45,13 @@ void main(){
  if(gl_LocalInvocationIndex==0u)atomicAdd(header.v[4],min(64u,batch.v[3]-i));
  uint ordinal=batch.v[4]==0u?batch.v[6]+i:input_ids.v[i];
  if(ordinal>=batch.v[2]){atomicOr(header.v[3],1u);return;}
+#ifdef RT2_MATCH_ORDINAL
+ bool matched = rt2_match_ordinal(make_u64(batch.v[0],batch.v[1]) + uint64_t(ordinal));
+#else
  uint64_t root;
- if(!load_event_root(ordinal,root))return;
- if(evaluate_event_results(root)){
+ bool matched = load_event_root(ordinal,root) && event_candidate(root);
+#endif
+ if(matched){
   uint p=atomicAdd(header.v[2],1u);
   if(p>=batch.v[5]){atomicOr(header.v[3],2u);return;}output_ids.v[p]=ordinal;
  }

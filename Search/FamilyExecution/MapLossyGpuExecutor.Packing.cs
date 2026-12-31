@@ -104,17 +104,18 @@ internal sealed partial class MapLossyGpuExecutor
         void Fill(int begin, int end)
         {
             var words = MemoryMarshal.Cast<byte, ulong>(bytes.AsSpan());
-            var denseSeed = compact.IsEmpty
-                ? CpuPackedSeed12.FromOrdinal(batch.GlobalCandidate((ulong)(first + begin))) : default;
+            bool mapped = batch.CandidateSource != SearchCandidateSource.Text;
+            var roots = !mapped && begin < end ? new CpuSeedRoots(batch.GlobalCandidate(
+                compact.IsEmpty ? (ulong)(first + begin) : compact.Span[first + begin])) : default;
             for (int i = begin; i < end; i++)
             {
                 token.ThrowIfCancellationRequested();
                 // Batch-local ABI1 ordinals identify true visible candidates; they
                 // are never substituted for root hashes or compacted RNG identities.
-                if (compact.IsEmpty && i > begin && !denseSeed.Advance())
-                    throw new InvalidDataException("MapLossy.DenseSeedExhausted");
-                ulong root = compact.IsEmpty ? denseSeed.Hash() :
-                    CpuPackedSeed12.FromOrdinal(batch.GlobalCandidate(compact.Span[first + i])).Hash();
+                if (!mapped && compact.IsEmpty && i > begin) roots.Advance();
+                ulong root = mapped ? batch.CandidateSource.RootAt(batch.GlobalCandidate(
+                    compact.IsEmpty ? (ulong)(first + i) : compact.Span[first + i])) : compact.IsEmpty ? roots.Hash() :
+                    roots.HashAt(batch.GlobalCandidate(compact.Span[first + i]));
                 for (int a = 0; a < acts.Length; a++)
                 {
                     var context = contexts[a]; var rng = new BoundedMapRng(unchecked(root + offsets[a]));

@@ -171,6 +171,30 @@ internal sealed partial class ScopedTransformationGeneralPlan
         return null;
     }
 
+    internal IEnumerable<(ulong Offset, int Count, Func<int, bool> Accept)> RequiredFirst()
+    {
+        // Count all contributing draws across streams. A row that fills
+        // them constrains each contributing first draw, never a skipped prefix.
+        foreach (var row in _requirements)
+        {
+            bool Includes(Block b) => b.Source is { } key && row.Sources.Contains(key);
+            int total = _streams.SelectMany(s => s.Blocks).Where(Includes).Sum(b => b.Count);
+            if (total == 0) continue;
+            bool allTargets = row.TargetMultiset.Count == total, allRare = row.MinimumRareCount == total;
+            bool restRare = row.Predicate == TransformationAggregatePredicate.ContainsMultisetAndRemainingRare;
+            if (!allTargets && !allRare && !restRare) continue;
+            foreach (var stream in _streams)
+            {
+                if (stream.PrefixRange != 0 || stream.Blocks.Count == 0 || !Includes(stream.Blocks[0])) continue;
+                var pool = stream.Blocks[0].Pool;
+                yield return (stream.Offset, pool.Length, i => {
+                    bool target = row.TargetMultiset.Contains(pool[i].Key), rare = pool[i].Rare != false;
+                    return (!allTargets || target) && (!allRare || rare) && (!restRare || target || rare);
+                });
+            }
+        }
+    }
+
     internal bool Matches(ulong root)
     {
         if (_condition.TrialNondescript &&

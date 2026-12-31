@@ -51,19 +51,11 @@ internal sealed class EventResultFamilyGpuExecutor : IDisposable
             for (int i = 0; i < plan.Buffers.Length; i++)
                 buffers[i + 1] = Data(i == 1 && precheck is not null ? [..plan.Buffers[i], ..precheck.Words] : plan.Buffers[i]);
 
-            string source = plan.ShaderSource();
-            if (precheck is not null)
-            {
-                if (!_denseTiles || !_privateOutput) throw new InvalidOperationException("E.TransformPrefixRequiresDensePrivate");
-                string gate = precheck.Shader(plan.Buffers[1].Length, "colorful_pool_buffer.ids");
-                source = GpuIntegerNumerics.ReplaceUnique(source, "bool evaluate_event_results(uint64_t root) {",
-                    gate + "\nbool event_pair_matches(uint64_t root) {", "ET");
-                const string lookup = "uint prefix_hash_cache_value(uint index) {";
-                source = GpuIntegerNumerics.ReplaceUnique(source, lookup,
-                    "bool evaluate_event_results(uint64_t root) { return event_pair_matches(root) && may_supply_prefix(root); }\n" + lookup, "ET");
-            }
+            string source = plan.ShaderSource(precheck, FamilyGpuComputeUtility.Source);
+            if (precheck is not null && (!_denseTiles || !_privateOutput))
+                throw new InvalidOperationException("E.TransformPrefixRequiresDensePrivate");
             if (_denseTiles)
-                source = GpuSeedOrdinalPrefix.WithDenseTiles(source, "void main(){", "evaluate_event_results(root)", "E");
+                source = GpuSeedOrdinalPrefix.WithDenseTiles(source, "void main(){", "event_candidate(root)", "E");
             if (Capacity > plan.Capacity) source = GpuRootWindow.Shader2D(source);
             if (_privateInput)
             {

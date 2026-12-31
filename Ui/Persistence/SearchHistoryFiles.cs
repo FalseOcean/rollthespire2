@@ -73,7 +73,7 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
 
     private static bool SharedField(string name) => name is "Unlocks" or "SoloLobbyUnlocks" or "Query" or "Conditions" or
         "Draft" or "ResultDraft" or "Context" or "ResultContext" or "SupportScope" or "QueryFingerprint" or
-        "SemanticFingerprint" or "EnvironmentSignature";
+        "SemanticFingerprint" or "EnvironmentSignature" or "SearchSubmission";
 
     internal void Save(QueryHistoryEntry history, SearchRecordRun? run, int slot)
     {
@@ -116,7 +116,7 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
         }
         // The serializer already produced validated UTF-8. Preserve every byte
         // outside shared fields and pack each field's children before its parent.
-        ReadOnlyMemory<byte> Pack(ReadOnlyMemory<byte> source)
+        ReadOnlyMemory<byte> Pack(ReadOnlyMemory<byte> source, bool submissionPacked = false)
         {
             var reader = new Utf8JsonReader(source.Span);
             ArrayBufferWriter<byte>? output = null;
@@ -124,6 +124,7 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
             while (reader.Read())
             {
                 if (reader.TokenType != JsonTokenType.PropertyName || !SharedField(reader.GetString()!)) continue;
+                if (submissionPacked && reader.ValueTextEquals("SearchSubmission"u8)) continue;
                 if (!reader.Read()) throw new InvalidDataException("IncompleteSearchField");
                 if (reader.TokenType == JsonTokenType.Null) continue;
                 int start = checked((int)reader.TokenStartIndex);
@@ -146,6 +147,7 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
         var root = JsonNode.Parse(Pack(document).Span)!.AsObject();
         PublishValues();
         var rows = root["History"]!["Results"]!.AsArray();
+        var submissions = new Dictionary<JsonElement, (JsonElement Reference, string[] Objects)>();
         foreach (var result in history.Results)
         {
             if (_receipts.TryGetValue(result, out var receipt) && receipt.HistoryId == history.Id &&
@@ -156,7 +158,23 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
                 continue;
             }
             receiptObjects = new(StringComparer.Ordinal);
-            string key = Store(Pack(JsonSerializer.SerializeToUtf8Bytes(result, json)).Span);
+            // One immutable request can be much larger than the result itself.
+            // Pack it once per batch in this commit, retaining the complete
+            // dependency set on *each* row even if the first row is removed.
+            var stored = result;
+            if (result.Delivery is { SearchSubmission: { ValueKind: JsonValueKind.Object } request } delivery)
+            {
+                if (!submissions.TryGetValue(request, out var submission))
+                {
+                    string id = Store(Pack(JsonSerializer.SerializeToUtf8Bytes(request, json)).Span);
+                    var reference = JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["$searchValue"] = id });
+                    submissions.Add(request, submission = (reference, [.. receiptObjects]));
+                }
+                else receiptObjects.UnionWith(submission.Objects);
+                stored = result.WithoutDelivery();
+                stored.Delivery = delivery with { SearchSubmission = submission.Reference };
+            }
+            string key = Store(Pack(JsonSerializer.SerializeToUtf8Bytes(stored, json), !ReferenceEquals(stored, result)).Span);
             rows.Add(new JsonObject { ["$searchValue"] = key });
             _receipts.AddOrUpdate(result, new(history.Id, result.SourceAssociation, key, [.. receiptObjects]));
             receiptObjects = null;
@@ -194,9 +212,10 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
                 packed.Add(key, entry.Value);
             }
         }
-        // Expand a shared value once per file. The final deserializer still
-        // creates independent instances for each result that references it.
+        // Mutable editor values still get independent instances per row.
+        // The immutable delivery request can be shared by the entire batch.
         var cache = new Dictionary<string, ReadOnlyMemory<byte>>(StringComparer.Ordinal);
+        var submissions = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var reading = new HashSet<string>(StringComparer.Ordinal);
         var names = new Stack<HashSet<string>>();
         JsonElement history = root.GetProperty("History");
@@ -209,7 +228,8 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
             return bytes.WrittenMemory;
         }
 
-        void Expand(Utf8JsonWriter writer, JsonElement node, bool referenceField = false, bool resultRows = false)
+        void Expand(Utf8JsonWriter writer, JsonElement node, bool referenceField = false, bool resultRows = false,
+            bool submission = false)
         {
             if (node.ValueKind == JsonValueKind.Object)
             {
@@ -226,6 +246,13 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
                         cache[key] = value = Encode(source);
                     }
                     reading.Remove(key);
+                    if (submission)
+                    {
+                        if (!submissions.ContainsKey(key))
+                            submissions.Add(key, JsonSerializer.Deserialize<JsonElement>(value.Span));
+                        writer.WriteStringValue(key);
+                        return;
+                    }
                     writer.WriteRawValue(value.Span, skipInputValidation: true);
                     return;
                 }
@@ -238,7 +265,8 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
                     if (!seen.Add(name)) throw new InvalidDataException("DuplicateSearchProperty");
                     if (name == "Objects" && node.Equals(root)) continue;
                     writer.WritePropertyName(name);
-                    Expand(writer, property.Value, SharedField(name), name == "Results" && node.Equals(history));
+                    Expand(writer, property.Value, SharedField(name), name == "Results" && node.Equals(history),
+                        name == nameof(SearchRowReceipt.SearchSubmission) && node.TryGetProperty("RowId"u8, out _));
                 }
                 writer.WriteEndObject();
                 seen.Clear();
@@ -256,6 +284,17 @@ internal sealed class SearchHistoryFiles(string stateDirectory, JsonSerializerOp
         var file = JsonSerializer.Deserialize<SearchHistoryFile>(Encode(root).Span, json) ??
             throw new InvalidDataException("UnreadableSearchRecord");
         if (file.History?.Id != id) throw new InvalidDataException("SearchRecordIdentityMismatch");
+        if (submissions.Count > 0)
+        {
+            void Bind(PersistedSearchResult? row)
+            {
+                if (row?.Delivery is { SearchSubmission: { ValueKind: JsonValueKind.String } token } delivery &&
+                    submissions.TryGetValue(token.GetString()!, out var request))
+                    row.Delivery = delivery with { SearchSubmission = request };
+            }
+            foreach (var row in file.History.Results) Bind(row);
+            foreach (var pending in file.History.ManualValidationCandidates) Bind(pending.Original);
+        }
         _locations[id] = locations;
         return file;
     }

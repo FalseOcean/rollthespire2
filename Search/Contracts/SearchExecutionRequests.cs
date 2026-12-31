@@ -5,6 +5,8 @@ using RolltheSpire2.Search.Semantics;
 
 namespace RolltheSpire2.Search.Contracts;
 
+public enum SearchSeedRange { Natural, Extended }
+
 public sealed record SearchRunOptions(
     string StartSeed,
     long ScanCount,
@@ -15,7 +17,20 @@ public sealed record SearchRunOptions(
     IReadOnlyList<string>? ManualFamilyOrder = null,
     MapLossyOptions? MapLossy = null,
     int GpuRootBatchSize = 0,
-    bool UseCompatibleSeedHash = false);
+    bool UseCompatibleSeedHash = false,
+    SearchSeedRange SeedRange = SearchSeedRange.Natural,
+    bool AllowMappedCandidates = false,
+    ulong? MappedStartOrdinal = null,
+    bool ShowBlockedSeeds = false)
+{
+    // A hint for pricing new scans only. Saved work binds its actual
+    // source, independently of the device available on resume.
+    internal bool CpuOnly { get; init; }
+
+    // Bind an explicit ordinal or an outstanding receipt to its original enumeration.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? MappedSourceIdentity { get; init; }
+}
 
 public static class GpuRootBatchSizes
 {
@@ -54,6 +69,20 @@ public sealed record PreparedSearch(
     long ResolvedScanCount,
     string SnapshotFingerprint)
 {
+    internal FamilyExecution.SearchCandidateSource CandidateSource { get; init; } = FamilyExecution.SearchCandidateSource.Text;
+    internal ulong MappedStartOrdinal { get; init; }
+    internal bool IsMapped => CandidateSource.Kind != FamilyExecution.SearchCandidateKind.Text;
+    internal bool ShowBlockedSeeds => RunOptions.SeedRange == SearchSeedRange.Extended && RunOptions.ShowBlockedSeeds;
+    internal bool ExtendedDelivery => RunOptions.SeedRange == SearchSeedRange.Extended && (IsMapped || ShowBlockedSeeds);
+    // Display in ordinary text trials with the same expected number of deliverable results.
+    // A text scan already uses that unit. Never scale the actual cursor or the ETA input.
+    internal double EquivalentScanFactor => !IsMapped ? 1d :
+        FamilyExecution.SearchCandidateSource.DeliveryCoverage(CandidateSource.Kind, ExtendedDelivery) /
+        FamilyExecution.SearchCandidateSource.DeliveryCoverage(FamilyExecution.SearchCandidateKind.Text, ExtendedDelivery) /
+        CandidateSource.Density;
+    internal string SourceIdentity => IsMapped || RunOptions.SeedRange == SearchSeedRange.Extended
+        ? RunOptions.SeedRange + (ShowBlockedSeeds ? ":all:" : ":clean:") + CandidateSource.Identity : "";
+    internal ulong OrdinalLimit => IsMapped ? CandidateSource.Count : FamilyExecution.Beta110SeedCodec.SpaceSize;
     public long ScanCount => ResolvedScanCount;
     public int TargetMatchCount => RunOptions.TargetMatchCount;
     public int WorkerCount => RunOptions.WorkerCount;
@@ -64,6 +93,9 @@ public sealed record PreparedSearch(
 internal sealed record FilterExecutionPreferences(int WorkerCount, bool SkipExactValidation,
     MapLossyOptions MapLossy, int GpuRootBatchSize = 0, bool UseCompatibleSeedHash = false)
 {
+    internal FamilyExecution.SearchCandidateSource Source { get; init; } = FamilyExecution.SearchCandidateSource.Text;
+    internal static FilterExecutionPreferences From(PreparedSearch plan) =>
+        From(plan.RunOptions) with { Source = plan.CandidateSource };
     internal static FilterExecutionPreferences From(SearchRunOptions options) =>
         new(options.WorkerCount, options.SkipExactValidation, options.MapLossy ?? MapLossyOptions.Default,
             GpuRootBatchSizes.Normalize(options.GpuRootBatchSize), options.UseCompatibleSeedHash);

@@ -138,6 +138,9 @@ void main() {
     uint ordinal = batch.v[4] == 0u ? batch.v[6] + i : input_ids.v[i];
     if (ordinal >= batch.v[2]) { atomicOr(header.v[3], 1u); return; }
     uint64_t root;
+#ifdef RT2_MAPPED_SOURCE
+    root = rt2_root(make_u64(batch.v[0], batch.v[1]) + uint64_t(ordinal));
+#else
     if (batch.v[7] != 0u) {
         uint row, suffix, tail;
         uint64_t prefix;
@@ -152,6 +155,7 @@ void main() {
     } else {
         root = root_hash_for_ordinal(make_u64(batch.v[0], batch.v[1]) + uint64_t(ordinal));
     }
+#endif
     if (matches(root)) {
         uint slot = atomicAdd(header.v[2], 1u);
         if (slot >= batch.v[5]) { atomicOr(header.v[3], 2u); return; }

@@ -153,8 +153,8 @@ internal sealed partial class SearchWorkspace
         var origin = operation.SourceContinuation;
         string originSemantic = origin?.SemanticFingerprint ?? plan.Model.CompiledSearch.SemanticFingerprint;
         string originSnapshot = origin?.SnapshotFingerprint ?? plan.SnapshotFingerprint;
-        if (!VisibleSeedCandidateCodec.TryParseOrdinal(RuntimeProfileRegistry.Select(plan.Model.Detection), original.Seed,
-            out var originalOrdinal, out _, out var seedIssue)) throw new InvalidOperationException("ManualValidationSeedIdentity:" + seedIssue);
+        if (!SearchResultProjection.TryManualOrdinal(RuntimeProfileRegistry.Select(plan.Model.Detection), original.Seed,
+            out var originalOrdinal)) throw new InvalidOperationException("ManualValidationSeedIdentity");
         var continuation = history.ManualValidationCandidates.FirstOrDefault(recovery => recovery.Original.Seed == original.Seed &&
             recovery.Continuation.SemanticFingerprint == originSemantic && recovery.Continuation.SnapshotFingerprint == originSnapshot)?.Continuation
             ?? origin ?? new(plan.Model.CompiledSearch.SemanticFingerprint, plan.SnapshotFingerprint, originalOrdinal, [], [])
@@ -167,10 +167,8 @@ internal sealed partial class SearchWorkspace
         }
         catch (Exception exception)
         {
-            if (!VisibleSeedCandidateCodec.TryParseOrdinal(RuntimeProfileRegistry.Select(plan.Model.Detection), original.Seed,
-                out var ordinal, out _, out var issue))
-                throw new InvalidOperationException("ManualValidationSeedIdentity:" + issue, exception);
-            var previous = continuation.PendingCandidates.FirstOrDefault(candidate => candidate.Ordinal == ordinal);
+            ulong ordinal = originalOrdinal;
+            var previous = continuation.PendingCandidates.FirstOrDefault(candidate => candidate.Ordinal == ordinal && candidate.Seed == original.Seed);
             string detail = $"attemptQuery={plan.Model.CompiledSearch.SemanticFingerprint}; attemptSnapshot={plan.SnapshotFingerprint}; " +
                 $"attemptContinuation={SearchContinuationIdentity.For(plan)}; " +
                 $"originQuery={originSemantic}; originSnapshot={originSnapshot}\n" + exception;
@@ -200,6 +198,7 @@ internal sealed partial class SearchWorkspace
             original.Context ?? history.Context,
             exception => RecordPresentationFailure(exception, "ManualValidationResultContext", original.Seed));
         updated.SearchStartedAtUtc = original.SearchStartedAtUtc;
+        updated.Delivery = SearchRowReceipt.ManuallyChecked(original, candidate);
         updated.SourceAssociation = AssociationFor(history, updated);
         if (operation.SourceContinuation is { } pendingSource)
         {

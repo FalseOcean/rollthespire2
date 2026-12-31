@@ -9,7 +9,8 @@ namespace RolltheSpire2.Ui.Pages.Search;
 
 internal sealed partial class QueryWorkbenchFrame
 {
-    private sealed record ResultCheckRow(string Seed, string Key, WorkbenchSearchDraft Draft, Label Label, string OriginalReward, bool OriginallyConfirmed);
+    private sealed record ResultCheckRow(string Seed, string Key, WorkbenchSearchDraft Draft, Label Label, string OriginalReward,
+        bool OriginallyConfirmed, PersistedSearchResult Row);
     private readonly SavedSeedLobbyWatch _resultCheckLobby = new();
     private List<ResultCheckRow> _visibleChecks = [];
     private SearchEnvironmentSignature? _checkedEnvironment;

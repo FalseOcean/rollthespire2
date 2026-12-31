@@ -59,6 +59,7 @@ internal sealed partial class SearchWorkspace
     private SearchWorkspace(bool initializeSearchCursor, string stateDirectory, bool importing = false)
     {
         _directory = stateDirectory;
+        Feedback = new(_directory, SearchFeedbackAttempt.Json);
         SearchInputs = new(_directory, "search");
         AnalysisInputs = new(_directory, "analysis");
         _json = new JsonSerializerOptions
@@ -219,13 +220,16 @@ internal sealed partial class SearchWorkspace
         if (ActiveHistory is { } record) record.Progress = progress;
     }
 
-    public void AppendResult(SearchCandidate candidate, string queryFingerprint, QueryHistoryEntry? targetHistory = null, SearchResultBatch? targetBatch = null)
+    public void AppendResult(SearchCandidate candidate, string queryFingerprint, QueryHistoryEntry? targetHistory = null,
+        SearchResultBatch? targetBatch = null, SearchFeedbackAttempt? attempt = null)
     {
         ArgumentNullException.ThrowIfNull(candidate);
         var result = SearchResultProjection.FromCandidate(candidate, queryFingerprint ?? string.Empty,
             targetBatch is not null ? targetBatch.Context : _workspace.ResultContext,
             exception => RecordPresentationFailure(exception, "ResultContext", candidate.Seed));
         result.SearchStartedAtUtc = (targetBatch ?? _resultBatch)?.Start?.StartedAtUtc ?? _workspace.ResultsStartedAtUtc;
+        if ((targetBatch ?? _resultBatch)?.Start is { } origin)
+            result.Delivery = SearchRowReceipt.Delivered(origin, attempt, candidate);
         RecordHistoryResult(result, targetHistory, targetBatch);
         RecordLiveResult(candidate, targetBatch);
     }
@@ -346,7 +350,7 @@ internal sealed partial class SearchWorkspace
     public void FlushWorkspace() => FlushSearchCheckpoint(background: false);
     private static SearchCursorDocument CopyCursor(SearchCursorDocument cursor) => new()
     { Initialized = cursor.Initialized, PersistentOrigin = cursor.PersistentOrigin,
-        NextCursor = cursor.NextCursor, WrapCount = cursor.WrapCount,
+        NextCursor = cursor.NextCursor, WrapCount = cursor.WrapCount, MappedCursors = new(cursor.MappedCursors ?? new()),
         PendingOriginChangeId = cursor.PendingOriginChangeId, GameVersionIdentity = cursor.GameVersionIdentity,
         RngRuleIdentity = cursor.RngRuleIdentity, CheckpointId = cursor.CheckpointId };
 

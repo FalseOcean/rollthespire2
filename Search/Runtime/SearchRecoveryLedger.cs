@@ -19,6 +19,7 @@ internal sealed class SearchRecoveryLedger
     private readonly SortedDictionary<ulong, SearchPendingCandidate> _pending = [];
     private readonly HashSet<ulong> _acknowledged = [];
     private readonly HashSet<ulong> _awaitingDelivery = [];
+    private readonly Dictionary<string, ulong> _mappedDeliveries = new(StringComparer.Ordinal);
     private readonly HashSet<ulong> _deliveryRecovery = [];
     private readonly HashSet<ulong> _handledOnResume = [];
     private ulong _safeNextOrdinal;
@@ -40,15 +41,15 @@ internal sealed class SearchRecoveryLedger
         _profile = profile;
         _measurePayload = measurePayload ?? (candidate => JsonSerializer.SerializeToUtf8Bytes(candidate).LongLength);
         _continuationFingerprint = SearchContinuationIdentity.For(plan);
-        VisibleSeedCandidateCodec.TryParseOrdinal(profile, plan.CanonicalStartSeed, out _scanStart, out _, out _);
+        if (plan.IsMapped) _scanStart = plan.MappedStartOrdinal;
+        else VisibleSeedCandidateCodec.TryParseOrdinal(profile, plan.CanonicalStartSeed, out _scanStart, out _, out _);
         if (continuation is null) return;
         if (!SearchContinuationIdentity.Matches(continuation, plan, _continuationFingerprint))
             throw new ArgumentException("SearchContinuationIdentityMismatch", nameof(continuation));
         foreach (var pending in continuation.PendingCandidates)
         {
             if (!SearchContinuationIdentity.MatchesPending(pending, continuation, _continuationFingerprint) ||
-                !VisibleSeedCandidateCodec.TryParseOrdinal(profile, pending.Seed, out var ordinal, out _, out _) ||
-                ordinal != pending.Ordinal)
+                !ValidPending(pending))
                 throw new ArgumentException("SearchPendingCandidateIdentityMismatch", nameof(continuation));
             StorePending(pending.ContinuationFingerprint.Length > 0 ? pending :
                 pending with { ContinuationFingerprint = _continuationFingerprint });
@@ -56,13 +57,24 @@ internal sealed class SearchRecoveryLedger
         _acknowledged.UnionWith(continuation.PublishedOrdinals);
         _modeledNonHitSampleReceived = continuation.ModeledNonHitSampleReceived;
         if (continuation.UnreceivedOrdinals is not { } unreceived) return;
-        ulong spaceSize = VisibleSeedCandidateCodec.SpaceSize(profile);
+        ulong spaceSize = plan.IsMapped ? plan.OrdinalLimit : VisibleSeedCandidateCodec.SpaceSize(profile);
         foreach (ulong ordinal in unreceived)
         {
             if (ordinal >= spaceSize)
                 throw new ArgumentException("SearchUnreceivedOrdinalInvalid", nameof(continuation));
             if (!_acknowledged.Contains(ordinal)) _deliveryRecovery.Add(ordinal);
         }
+    }
+
+    private bool ValidPending(SearchPendingCandidate pending)
+    {
+        if (!_plan.IsMapped)
+            return VisibleSeedCandidateCodec.TryParseOrdinal(_profile, pending.Seed, out var ordinal, out _, out _) &&
+                   ordinal == pending.Ordinal;
+        if (pending.Ordinal >= _plan.OrdinalLimit) return false;
+        ulong root = _plan.CandidateSource.RootAt(pending.Ordinal);
+        return pending.Seed == $"root-hash:{root:x16}" ||
+            pending.Seed.Length is >= 12 and <= 14 && _profile.ComputeRootSeed(pending.Seed) == root;
     }
 
     internal int PendingCount { get { lock (_gate) return _pending.Count; } }
@@ -144,6 +156,7 @@ internal sealed class SearchRecoveryLedger
                 _pendingSnapshot,
                 Array.AsReadOnly(_acknowledged.Where(o => o >= frontier).Order().ToArray()))
             {
+                CandidateSourceIdentity = _plan.SourceIdentity,
                 ContinuationFingerprint = _continuationFingerprint,
                 ModeledNonHitSampleReceived = _modeledNonHitSampleReceived,
                 UnreceivedOrdinals = Array.AsReadOnly(_deliveryRecovery.Concat(_awaitingDelivery).Distinct().Order().ToArray())
@@ -151,7 +164,7 @@ internal sealed class SearchRecoveryLedger
         }
     }
 
-    internal bool BeginDelivery(ulong ordinal, bool modeledNonHitSample = false)
+    internal bool BeginDelivery(ulong ordinal, bool modeledNonHitSample = false, string? spelling = null)
     {
         lock (_gate)
         {
@@ -160,6 +173,7 @@ internal sealed class SearchRecoveryLedger
                 if (_modeledNonHitSampleReceived || _modeledNonHitSampleInDelivery is not null) return false;
                 _modeledNonHitSampleInDelivery = ordinal;
             }
+            if (_plan.IsMapped && spelling is not null) _mappedDeliveries.Add(spelling, ordinal);
             if (_awaitingDelivery.Add(ordinal)) { _continuationSnapshot = null; PulseReceiptChange(); }
             return true;
         }
@@ -170,16 +184,23 @@ internal sealed class SearchRecoveryLedger
         lock (_gate)
         {
             if (_modeledNonHitSampleInDelivery == ordinal) _modeledNonHitSampleInDelivery = null;
+            if (_plan.IsMapped && _mappedDeliveries.FirstOrDefault(pair => pair.Value == ordinal).Key is { } spelling)
+                _mappedDeliveries.Remove(spelling);
             if (_awaitingDelivery.Remove(ordinal)) { _continuationSnapshot = null; PulseReceiptChange(); }
         }
     }
 
     internal void AcknowledgeCandidate(string seed)
     {
-        if (!VisibleSeedCandidateCodec.TryParseOrdinal(_profile, seed, out var ordinal, out _, out var issue))
-            throw new ArgumentException("SearchDeliverySeedInvalid:" + issue, nameof(seed));
         lock (_gate)
         {
+            ulong ordinal;
+            if (_plan.IsMapped)
+            {
+                if (!_mappedDeliveries.Remove(seed, out ordinal)) return;
+            }
+            else if (!VisibleSeedCandidateCodec.TryParseOrdinal(_profile, seed, out ordinal, out _, out var issue))
+                throw new ArgumentException("SearchDeliverySeedInvalid:" + issue, nameof(seed));
             if (!_awaitingDelivery.Remove(ordinal)) return;
             if (_modeledNonHitSampleInDelivery == ordinal)
             {
@@ -210,6 +231,11 @@ internal sealed class SearchRecoveryLedger
     internal ulong[] UnreceivedRecoveries()
     {
         lock (_gate) return _deliveryRecovery.Order().ToArray();
+    }
+
+    internal bool IsUnreceived(ulong ordinal)
+    {
+        lock (_gate) return _deliveryRecovery.Contains(ordinal);
     }
 
     internal bool ShouldRecoverDelivery(ulong ordinal)

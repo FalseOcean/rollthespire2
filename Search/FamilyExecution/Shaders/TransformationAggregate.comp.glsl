@@ -156,7 +156,11 @@ void main(){
   uint i=first+lane;
   uint ordinal=ordinal_at(i);
   if(ordinal>=batch.v[2]){atomicOr(header.v[3],1u);return;}
-  uint64_t root=batch.v[4]==0u?xxhash64_seed12_packed(seed8,tail):root_hash_for_ordinal(base+uint64_t(ordinal));
+#ifdef RT2_MAPPED_SOURCE
+  uint64_t root=rt2_root(base+uint64_t(ordinal));
+#else
+  uint64_t root=batch.v[4]==0u?root_hash_for_seed12_packed(seed8,tail):root_hash_for_ordinal(base+uint64_t(ordinal));
+#endif
   if(aggregate(root)){
    uint p=atomicAdd(header.v[2],1u);if(p>=batch.v[5]){atomicOr(header.v[3],2u);return;}output_ids.v[p]=ordinal;
   }

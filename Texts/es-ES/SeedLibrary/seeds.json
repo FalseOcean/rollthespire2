@@ -1,0 +1,17 @@
+{
+  "developer:two-ironclads-stoke": {
+    "title": "Dos Blindados con Abrazo oscuro, Avivar y No hay dolor",
+    "description": "Un hallazgo reciente. En esta semilla, ambos Blindados pueden transformar cartas iniciales en Bosque Mórfico y obtener las mismas cartas, Abrazo oscuro y No hay dolor.",
+    "instructions": "Dos Blindados, Ascensión 10. Ambos eligen Cataplasma para conseguir Avivar.\nLa primera interrogación lleva a Bosque Mórfico. Transformad cartas iniciales para obtener Abrazo oscuro y No hay dolor.\nNo hace falta seguir un orden concreto de recogida entre los dos jugadores.\nRegistrada para la versión 0.111.0 con todo desbloqueado."
+  },
+  "developer:camp-on-wheels": {
+    "title": "Campamento rodante",
+    "description": "Busqué una semilla con el mayor número posible de opciones en la hoguera y me llevé un Atrapasueños de regalo. Algunas opciones son incompatibles, así que no se pueden añadir más. Probabilidad estimada: 1 entre 37,58T.",
+    "instructions": "El Blindado, ascensión 10. Elige Cápsula grande con Neow para obtener Pala y Girya. Busca Minitienda de campaña en la primera tienda. En Montón de basura, elige «Zambullirse» para conseguir Atrapasueños.\nEn el acto 2, elige Vela de calabaza con Tezcatara y en el acto 3, Cuchillo de carnicero con Tanx.\nRegistrada para la versión 0.115.0 con todo desbloqueado."
+  },
+  "developer:eight-big-bangs": {
+    "title": "Ocho copias de Gran Explosión",
+    "description": "La Caja de Pandora de Darv en el acto 2 da 8 copias de Gran Explosión. Probabilidad estimada: alrededor de 1 entre 59 000T.",
+    "instructions": "El Regente, Ascensión 10. Conserva las cartas iniciales de Golpe y Defender. Elige la Caja de Pandora de Darv en el acto 2 para obtener 8 copias de Gran Explosión.\nRegistrada para la versión 0.115.0 con todo desbloqueado."
+  }
+}

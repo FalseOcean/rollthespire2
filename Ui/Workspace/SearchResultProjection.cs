@@ -1,4 +1,6 @@
 using RolltheSpire2.Bootstrap;
+using RolltheSpire2.Compatibility;
+using RolltheSpire2.Search.FamilyExecution;
 using RolltheSpire2.Core.Identity;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Search.Runtime;
@@ -10,6 +12,25 @@ namespace RolltheSpire2.Ui.Workspace;
 
 internal static class SearchResultProjection
 {
+    // A manual check evaluates the original text directly. Its plan needs a
+    // valid enumeration anchor, but the single-seed receipt is keyed by text.
+    internal static bool TryManualOrdinal(IRuntimeProfile profile, string seed, out ulong ordinal)
+    {
+        if (profile.ProfileId == RuntimeProfileId.Beta111 && seed.Length is 13 or 14 &&
+            ProfileSeedRules.TryCanonicalize(seed, seed.Length, out string canonical, out _) && canonical == seed)
+        {
+            ordinal = profile.ComputeRootSeed(seed);
+            return true;
+        }
+        return VisibleSeedCandidateCodec.TryParseOrdinal(profile, seed, out ordinal, out _, out _);
+    }
+
+    internal static SearchRunOptions ManualOptions(IRuntimeProfile profile, string seed)
+    {
+        if (!TryManualOrdinal(profile, seed, out _)) throw new InvalidOperationException("ManualValidationSeedIdentity");
+        return new(seed.Length > 12 ? ProfileSeedGenerator.CreateProbeSeed(profile) : seed, 1, 1, 1);
+    }
+
     internal static PersistedSearchResult FromCandidate(SearchCandidate candidate, string queryFingerprint,
         SeedLibraryContext? context, Action<Exception> reportContextFailure)
     {
@@ -180,7 +201,7 @@ internal static class SearchResultProjection
         var compiled = bound.Compile(runtime, out _);
         if (!SearchWorkspace.ProvesManualValidationSource(history, result, compiled))
             throw new InvalidOperationException("ManualValidationOriginalAuthorityMismatch");
-        var execution = SearchPreparationCompiler.Compile(compiled, new(result.Seed, 1, 1, 1, SkipExactValidation: false));
+        var execution = SearchPreparationCompiler.Compile(compiled, ManualOptions(runtime.Profile, result.Seed));
         return execution.Success && execution.Plan is { } plan ? plan : throw new InvalidOperationException(execution.Issue);
     }
 }

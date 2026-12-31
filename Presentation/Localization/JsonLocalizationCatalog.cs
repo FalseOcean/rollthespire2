@@ -60,9 +60,9 @@ internal static class JsonLocalizationCatalog
         {
             return new Dictionary<string, T>(StringComparer.Ordinal);
         }
-        string resourceName = $"RolltheSpire2.Texts.{normalizedLanguage}.{category}.{name}.json";
+        string resourceName = UiLanguages.ResourcePrefix(normalizedLanguage) + $"{category}.{name}.json";
 
-        IReadOnlyDictionary<string, T> embedded = LoadStream<T>(assembly.GetManifestResourceStream(resourceName));
+        IReadOnlyDictionary<string, T> embedded = LoadStream<T>(UiLanguages.OpenText(resourceName));
         if (embedded.Count > 0)
         {
             isEmbedded = true;

@@ -23,8 +23,8 @@ internal static partial class WorldFamily
                 WindowCapacity = CpuFilterExecution.Capacity, CpuWorkers = workers,
                 PlayersCount = model.Authority.PlayersCount, InputIdentity = model.SnapshotFingerprint,
                 PerformanceProjection = compact => CpuFilterExecution.Describe(Id, revision, workers,
-                    CpuFilterExecution.Capacity, true, false, compact),
-                CreateExecution = (self, _) => new CpuFilterExecution(self, profile, root => true, numericalRoots: true)
+                    CpuFilterExecution.Capacity, profile.ProfileId, compact),
+                CreateExecution = (self, _) => new CpuFilterExecution(self, profile, root => true)
             };
         }
     }

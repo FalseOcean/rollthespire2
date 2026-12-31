@@ -109,7 +109,7 @@ internal sealed partial class WorkspaceShell : Control
             _currentPrediction.Pressed += () => SelectTask(Workspace.CurrentPrediction);
             _encyclopedia.Pressed += () => SelectTask(Workspace.Encyclopedia);
             _notes.Pressed += () => SelectTask(Workspace.Notes);
-            _feedback.Pressed += () => SelectTask(Workspace.Feedback);
+            _feedback.Pressed += OpenGeneralFeedback;
             _settings.Pressed += OpenSettings;
             InitializeLibraryNavigation();
             RefreshLanguage();
@@ -136,7 +136,7 @@ internal sealed partial class WorkspaceShell : Control
         _encyclopedia.Pressed += () => SelectTask(Workspace.Encyclopedia);
         _status.Pressed += () => SelectTask(Workspace.Status);
         _notes.Pressed += () => SelectTask(Workspace.Notes);
-        _feedback.Pressed += () => SelectTask(Workspace.Feedback);
+        _feedback.Pressed += OpenGeneralFeedback;
         _settings.Pressed += OpenSettings;
         _close.Pressed += () => TopLevelCloseRequested?.Invoke();
         _references.AttachOverlay(this);

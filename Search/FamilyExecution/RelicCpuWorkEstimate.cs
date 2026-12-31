@@ -11,30 +11,26 @@ internal sealed record RelicCpuWorkEstimate(double ParentSteps, double ChildInit
     internal bool SingleShopPosition { get; init; }
 
     internal static RelicCpuWorkEstimate Describe(RelicFamilyPlan plan, int ordinaryBuckets,
-        int? shop, FamilyExpectedFilteringCostProjection? expected, double firstRawRejectProbability = 0,
-        RelicShopPosition? shopPosition = null)
+        RelicShopCpuPlan? shopPlan, FamilyExpectedFilteringCostProjection? expected)
     {
         var pool = plan.Pool;
-        uint mask = plan.RequiredPrefixMask();
-        int shopDrawCount = plan.CompileOrderedShopDraws()?.Length ?? 0;
-        bool directShop = shopDrawCount > 0;
-        if (mask != 0 || directShop)
+        int? shop = shopPlan?.Bucket;
+        double firstRawRejectProbability = shopPlan?.FirstRawRejectProbability ?? 0;
+        var shopPosition = shopPlan?.TargetPosition;
+        bool directShop = shopPosition?.OrderedDraws is not null;
+        double? shopFirst = shopPosition?.Survival;
+        double shopDraws = shopPosition?.ExpectedDraws ?? 0;
+        uint mask = shopPosition?.Prefix?.Mask ?? plan.RequiredPrefixMask();
+        if (mask != 0)
         {
-            int bucket = plan.LastRequiredBucket, length = pool.BucketLengths[bucket];
-            int limit = directShop ? Math.Min(length - 1, shopDrawCount) : length - plan.Predicates[0].RangeValue;
-            double draws = RelicWorkEstimate.PrefixDraws(length, limit, System.Numerics.BitOperations.PopCount(mask), directShop, 1);
-            return new(bucket + 1, 1, directShop ? 0 : draws, 0, 0, directShop ? draws : 0,
-                directShop ? draws : 0, 0, !directShop, directShop, false)
-                { MaskDraws = directShop ? 0 : draws, DirectShop = directShop };
-        }
-        if (shopPosition?.Prefix is { } prefix)
-        {
-            double visit = shopPosition.Survival;
-            double draws = RelicWorkEstimate.PrefixDraws(prefix.Length, prefix.Length - prefix.Depth,
-                System.Numerics.BitOperations.PopCount(prefix.Mask), false, 1, visit);
-            return new(shopPosition.Bucket + 1 + visit * (prefix.Bucket + 1), 1 + visit, draws, 0,
-                0, shopPosition.ExpectedDraws, shopPosition.ExpectedDraws, 0, true, true, false)
-                { MaskDraws = draws, SingleShopPosition = true };
+            int bucket = ordinaryBuckets - 1, length = pool.BucketLengths[bucket];
+            double visit = shopFirst ?? 1;
+            double draws = RelicWorkEstimate.PrefixDraws(length, length - plan.Predicates[0].RangeValue,
+                System.Numerics.BitOperations.PopCount(mask), false, 1, visit);
+            int shopSteps = shop.HasValue ? shop.Value + 1 : 0;
+            return new(shopSteps + visit * (bucket + 1), (shop.HasValue ? 1 : 0) + visit,
+                draws, 0, 0, shopDraws, shopDraws, 0, true, shop.HasValue, false)
+                { MaskDraws = draws, SingleShopPosition = shopPosition is not null && !directShop, DirectShop = directShop };
         }
         bool restarts = shop is { } index && ordinaryBuckets > index;
         // The existing reach projection uses source bucket order. When the
@@ -42,9 +38,9 @@ internal sealed record RelicCpuWorkEstimate(double ParentSteps, double ChildInit
         double[] reach = expected is { IsResolved: true } && !restarts
             ? expected.Segments.Where(s => s.Operation == FamilyAnalyticalOperation.BucketProgression)
                 .Select(s => s.ReachProbability).ToArray() : [];
-        double Reach(int bucket) => shopPosition?.Survival ?? (bucket < reach.Length ? reach[bucket] : 1);
+        double Reach(int bucket) => shopFirst ?? (bucket < reach.Length ? reach[bucket] : 1);
         double parent = 0, forks = 0, active = 0, updates = 0, probes = 0;
-        double shopEntries = 0, shopDraws = 0, firstRawChecks = 0;
+        double shopEntries = 0, firstRawChecks = 0;
         double Skip(int bucket) => pool.UsesChildShuffle ? 1 : Math.Max(0, pool.BucketLengths[bucket] - 1);
         for (int bucket = 0; bucket < ordinaryBuckets; bucket++)
         {
@@ -66,7 +62,6 @@ internal sealed record RelicCpuWorkEstimate(double ParentSteps, double ChildInit
         {
             parent += shopPosition.Bucket + 1;
             forks++;
-            shopDraws = shopPosition.ExpectedDraws;
             probes += shopDraws;
         }
         else if (shop is { } shopBucket)
@@ -128,7 +123,7 @@ internal sealed record RelicCpuWorkEstimate(double ParentSteps, double ChildInit
             }
         }
         return new(parent, forks, active, updates, shopEntries, shopDraws, probes, firstRawChecks, ordinaryBuckets != 0,
-            shop.HasValue, plan.AlwaysReject) { SingleShopPosition = shopPosition is not null };
+            shop.HasValue, plan.AlwaysReject) { SingleShopPosition = shopPosition is not null && !directShop, DirectShop = directShop };
     }
 
     internal FamilyPhysicalQuote? Quote(FamilyPhysicalQuoteRequest geometry, int workers)

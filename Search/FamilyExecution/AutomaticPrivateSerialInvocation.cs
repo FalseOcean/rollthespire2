@@ -29,7 +29,7 @@ internal static partial class AutomaticPrivateSerialInvocation
             throw new InvalidOperationException("AutomaticPrivateSerial.ExplicitCompleteOrderRequired");
         var ordered = parts[1].Select(c => registered.Single(f => f.FamilyId[0] == c)).ToArray();
         selected = FamilyPlanner.InOrder(parts[0] == "ordinary" ? ordered :
-            [Prepare(request.Model, FilterExecutionPreferences.From(request.RunOptions), ordered, parts[0] == "verify")]) with {
+            [Prepare(request.Model, FilterExecutionPreferences.From(request), ordered, parts[0] == "verify")]) with {
             PlanId = "AutomaticPrivateSerial." + mode, SelectionPolicyId = "AutomaticPrivateSerial.ExplicitUnpriced.20260910.v1",
             RankingAuthority = FamilyPlannerRankingAuthority.UnpricedPhysicalTrial, ExpectedFamilyPipelineMsPerRoot = null,
             DecisionEvidence = ["ExplicitWholeFamilyControl;NoSameRunRepricing"], MissingEvidence = ["ExplicitControlNotAutomaticPrice"]
@@ -40,7 +40,7 @@ internal static partial class AutomaticPrivateSerialInvocation
     internal static FilterBodyDescription Prepare(SearchModel model, FilterExecutionPreferences preferences,
         IReadOnlyList<FilterBodyDescription> orderedFamilies, bool verify = false, bool enableSmallCandidateExact = false,
         IReadOnlyList<FamilyExecutionPlanStage>? estimationStages = null, IReadOnlyList<string>? followingCoverage = null,
-        NeowEventFirstDrawGate.OrderedFusion? preparedSharedRoot = null, bool useQuotedEntry = false,
+        NeowSharedDraws.OrderedFusion? preparedSharedRoot = null,
         bool longTransformSearch = false)
     {
         var families = orderedFamilies.ToArray();
@@ -52,58 +52,29 @@ internal static partial class AutomaticPrivateSerialInvocation
         bool smallExact = enableSmallCandidateExact && !verify && !preferences.SkipExactValidation;
         var following = followingCoverage?.ToArray() ?? [];
         string revision = "AutomaticPrivateSerial." + order + ".CanonicalAbi1Ready.20260910.v1" + GpuRngRotation.Revision;
-        FilterBodyDescription[] dispatches = families;
+        var dispatches = WithSharedDraws(model, preferences.Source, families, preparedSharedRoot, out var suffix, estimationStages is null);
         var estimates = estimationStages?.ToArray() ?? [];
-        // The logical order is final. Only one N can occur in this segment.
-        int neowIndex = Array.FindIndex(families, family => family.FamilyId == "N.Neow");
-        if (neowIndex >= 0 && neowIndex + 1 < families.Length &&
-            (useQuotedEntry ? preparedSharedRoot :
-                NeowEventFirstDrawGate.TryFuseOrdered(model, families[neowIndex..], preparedSharedRoot, neowIndex > 0)) is { } fusion)
+        if (suffix.Length != 0)
         {
-            var sharedRoot = fusion.Body;
-            int end = neowIndex + fusion.FamilyCount;
-            dispatches = [..families[..neowIndex], sharedRoot, ..families[end..]];
-            revision += fusion.RevisionSuffix;
+            revision += suffix;
             if (estimates.Length != 0)
                 estimates = FamilyAuxiliaryEvidence.Read<FamilyExecutionPlanStage[]>(nameof(AutomaticPrivateSerialInvocation),
                     "SharedRootEstimation", () => FamilyPlanner.InOrder(dispatches).Stages.ToArray(),
                     [], model.SnapshotFingerprint);
-            string role = neowIndex == 0 ? "denseBody" : "compactBody";
-            RuntimeLog.TryBackgroundInfo($"sharedRootNeow{fusion.EventGroup}=true;logicalOrder={order};{role}={sharedRoot.PhysicalRevision};coverage={string.Join(',', sharedRoot.Coverage)};independentEventStream=true");
+            RuntimeLog.TryBackgroundInfo($"sharedRootFirstDraw=true;logicalOrder={order};actual={string.Join('>', dispatches.Select(f => f.FamilyId))};revision={suffix}");
         }
-        int transformIndex = Array.FindIndex(dispatches, family => family.TransformPrefixSource is not null);
-        if (transformIndex > 0 && transformIndex + 1 < dispatches.Length &&
+        // A later T+draw dispatch still owns all of T. Inspect the original
+        // adjacent obligations so its independent prefix can run upstream.
+        if (ReferenceEquals(families[0], dispatches[0]) && families[1].TransformSource?.RequiredDrawPrefix is { } proof &&
+            FamilyFirstDraw.CanShareRoot(families[0], families[1]) &&
             FamilyAuxiliaryEvidence.Read<FilterBodyDescription?>(nameof(AutomaticPrivateSerialInvocation),
-                "CompactTransformEvent", () => TransformationAggregateFamily.TryCombineEvent(
-                    dispatches[transformIndex], dispatches[transformIndex + 1]), null, model.SnapshotFingerprint) is { } together)
-        {
-            dispatches = [.. dispatches[..transformIndex], together, .. dispatches[(transformIndex + 2)..]];
-            revision += "." + together.PhysicalRevision;
-            if (estimates.Length != 0)
-                estimates = FamilyAuxiliaryEvidence.Read<FamilyExecutionPlanStage[]>(nameof(AutomaticPrivateSerialInvocation),
-                    "SharedTransformEstimation", () => FamilyPlanner.InOrder(dispatches).Stages.ToArray(),
-                    [], model.SnapshotFingerprint);
-            RuntimeLog.TryBackgroundInfo($"sharedRootTransformationEvent=true;logicalOrder={order};revision={together.PhysicalRevision}");
-        }
-        if (transformIndex == 1 &&
-            FamilyAuxiliaryEvidence.Read<FilterBodyDescription?>(nameof(AutomaticPrivateSerialInvocation),
-                "EventTransformPrefix", () => EventResultFamily.TryPrecheckTransform(dispatches[0], dispatches[1]),
+                "TransformPrefix", () => EventResultFamily.TryPrecheckTransform(families[0], proof) ??
+                    (verify || longTransformSearch ? NeowTransformPrefix.Prepare(families[0], proof) : null),
                 null, model.SnapshotFingerprint) is { } precheck)
         {
-            // Keep logical order and the complete E/T estimates. The prefix
-            // can reduce actual T work, but never covers T on its own.
             dispatches = [precheck, .. dispatches[1..]];
             revision += "." + precheck.PhysicalRevision;
-            RuntimeLog.TryBackgroundInfo($"sharedEventTransformPrefix=true;logicalOrder={order};revision={precheck.PhysicalRevision}");
-        }
-        if (transformIndex == 1 && (verify || longTransformSearch) &&
-            FamilyAuxiliaryEvidence.Read<FilterBodyDescription?>(nameof(AutomaticPrivateSerialInvocation),
-                "NeowTransformPrefix", () => NeowTransformPrefix.Prepare(dispatches[0], dispatches[1]),
-                null, model.SnapshotFingerprint) is { } pooled)
-        {
-            dispatches = [pooled, .. dispatches[1..]];
-            revision += "." + pooled.PhysicalRevision;
-            RuntimeLog.TryBackgroundInfo($"sharedNeowTransformPrefix=true;logicalOrder={order};draws={pooled.PrecheckedDraws!.Draws};revision={pooled.PhysicalRevision}");
+            RuntimeLog.TryBackgroundInfo($"sharedTransformPrefix=true;logicalOrder={order};draws={precheck.PrecheckedDraws!.Draws};revision={precheck.PhysicalRevision}");
         }
         int maximumWindow = verify ? PrivateOrdinalBuffer.Capacity : GpuRootWindow.MaximumFor(dispatches);
         int requestedWindow = preferences.GpuRootBatchSize > PrivateOrdinalBuffer.Capacity
@@ -130,6 +101,33 @@ internal static partial class AutomaticPrivateSerialInvocation
             PerformanceProjection = _ => new(id, revision, "AutomaticPrivateSerial.Neutral", 1, "WholeFamilyOrdinalComposition", true),
             CreateExecution = (body, services) => new Runtime(body, dispatches, verify, smallExact, following, services)
         };
+    }
+
+    // Pricing and binding must agree about the work that remains. In
+    // particular, moving a draw to N may displace a compact T/draw call.
+    internal static FilterBodyDescription[] WithSharedDraws(SearchModel model, SearchCandidateSource source,
+        FilterBodyDescription[] families, NeowSharedDraws.OrderedFusion? selected, out string revision, bool trial = false)
+    {
+        revision = "";
+        int n = Array.FindIndex(families, family => family.FamilyId == "N.Neow");
+        if (n >= 0 && n + 1 < families.Length &&
+            (selected ?? (trial ? FamilyAuxiliaryEvidence.Read<NeowSharedDraws.OrderedFusion?>(nameof(AutomaticPrivateSerialInvocation),
+                "OrderedFirstDraw", () => NeowSharedDraws.ForTrial(model, families[n..], n != 0),
+                null, model.SnapshotFingerprint) : null)) is { } entry)
+        {
+            families = [..families[..n], entry.Body, ..families[(n + entry.Body.Coverage.Count)..]];
+            revision = entry.RevisionSuffix;
+        }
+        int t = Array.FindIndex(families, family => family.TransformSource is not null);
+        if (t > 0 && t + 1 < families.Length &&
+            FamilyAuxiliaryEvidence.Read<FilterBodyDescription?>(nameof(AutomaticPrivateSerialInvocation),
+                "CompactTransformDraw", () => TransformationAggregateFamily.TryCombineDraw(
+                    source, families[t], families[t + 1]), null, model.SnapshotFingerprint) is { } together)
+        {
+            families = [..families[..t], together, ..families[(t + 2)..]];
+            revision += "." + together.PhysicalRevision;
+        }
+        return families;
     }
 
     private sealed partial class Runtime : IFilterExecution, IDenseFamilyBatchGrouping
@@ -199,11 +197,13 @@ internal static partial class AutomaticPrivateSerialInvocation
                         {
                             // Only the intermediate comparison uses this gate.
                             // Keep expected untouched for the independent full T.
-                            ulong start = expected.Batch.BatchBase;
+                            var referenceBatch = expected.Batch;
                             stageOutput = stageOutput.Where(ordinal =>
                             {
                                 token.ThrowIfCancellationRequested();
-                                return prefix.MayMatch(new CpuDenseSeedRoots(checked(start + ordinal)).Hash());
+                                return prefix.MayMatch(referenceBatch.CandidateSource == SearchCandidateSource.Text
+                                    ? new CpuSeedRoots(referenceBatch.GlobalCandidate(ordinal)).Hash()
+                                    : referenceBatch.CandidateSource.RootAt(referenceBatch.GlobalCandidate(ordinal)));
                             });
                         }
                         if (!stageOutput.SequenceEqual(run.Snapshots[i].EnumerateLogicalOrdinals()))

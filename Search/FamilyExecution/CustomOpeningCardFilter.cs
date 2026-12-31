@@ -60,15 +60,14 @@ internal sealed partial class CustomOpeningCardFilter
         int workers = Math.Clamp(preferences.WorkerCount, 1, 32);
         const int cpuWindow = 65536;
         string cpuRevision = Id + ".Cpu.Rewards.v1";
-        bool numericalRoots = profile.ProfileId == RuntimeProfileId.Beta111;
         var cpus = Enumerable.Range(1, workers).Select(n => new FilterBodyDescription(preparation, cpuRevision, profile.ProfileId)
         {
             CpuWorkers = n, WindowCapacity = cpuWindow, PlayersCount = players.Count,
             InputIdentity = model.SnapshotFingerprint, SmallTailCpuMatcher = filter.Matches,
-            PerformanceProjection = compact => CpuFilterExecution.Describe(Id, cpuRevision, n, cpuWindow, numericalRoots, false, compact),
+            PerformanceProjection = compact => CpuFilterExecution.Describe(Id, cpuRevision, n, cpuWindow, profile.ProfileId, compact),
             Cost = new() { Quote = (_, geometry, _) => FamilyCoarsePricing.Cpu(Id, "OpeningDraws",
                 filter._estimatedCpuNs, n, geometry, "VisibleRoot;OrderedRewardsAndDistinctRoundBudget;P1OpeningSearch.20261213") },
-            CreateExecution = (body, _) => new CpuFilterExecution(body, profile, filter.Matches, numericalRoots)
+            CreateExecution = (body, _) => new CpuFilterExecution(body, profile, filter.Matches)
         }).ToArray();
         if (!preferGpu) return cpus[^1] with { CpuAlternatives = cpus };
         uint[][] buffers = [filter._targets.ToArray(), filter._cardLookup.ToArray()];
@@ -289,8 +288,9 @@ internal sealed partial class CustomOpeningCardFilter
         return Math.Clamp(mass[minimum], 0, 1);
     }
 
-    private string ShaderSource() => InitialRoomsGpuNumericalSource.Adapt(
-        PublicOrdinalGpuExecutor.ShaderSource("CustomOpeningCards.glsl", countByWorkgroup: true)
+    private string ShaderSource() => GpuIntegerNumerics.BindRootDraws(
+        PublicOrdinalGpuExecutor.ShaderBody("CustomOpeningCards.glsl", countByWorkgroup: true)
             .Replace("__TARGET_CAPACITY__", _maxTargets.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
-            .Replace("/*__OPENING_ACTIONS__*/", _program.ToString(), StringComparison.Ordinal));
+            .Replace("/*__OPENING_ACTIONS__*/", _program.ToString(), StringComparison.Ordinal),
+        GpuNumericalVariant.IntegerRne, "CustomOpeningCards", unitFloat: true);
 }

@@ -15,5 +15,7 @@ internal static class SearchEstimationPreparation
         queryProbability ?? JointSelectivityEstimator.EstimateQuery(SearchSelectivityInput.From(request.Model)),
         FamilyExactTimingDomains.Resolve(request.Model),FamilyExactTimingDomains.ImplementationRevision(request.Model),
         request.ScanCount,request.TargetMatchCount,request.WorkerCount,request.RunOptions.SkipExactValidation,
-        FamilyExecutionCoordinator.ResolveExecutionWindowSize(request,selected.OrderedFamilies),request.SnapshotFingerprint);
+        FamilyExecutionCoordinator.ResolveExecutionWindowSize(request,selected.OrderedFamilies),request.SnapshotFingerprint,
+        request.CandidateSource, SearchCandidateSource.DeliveryCoverage(request.CandidateSource.Kind, request.ExtendedDelivery))
+        { EquivalentScanFactor = request.EquivalentScanFactor };
 }

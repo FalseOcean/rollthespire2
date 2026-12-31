@@ -154,6 +154,7 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
                 action.AddThemeStyleboxOverride(state, style);
             }
         }
+        column.AddChild(BuildMismatchEntry(palette));
         Move(_characterLabel, column);
         _railKeys = keys.ToArray(); _railCharacter = new OptionButton { Name = "PredictorCharacter", CustomMinimumSize = new Vector2(0, 40), FitToLongestItem = false };
         CharacterDropdownVisuals.Apply(_railCharacter);
@@ -295,6 +296,7 @@ internal sealed partial class AnalysisRequestBar : PanelContainer
         _randomSeed.Text = uiText.Get(Ui1TextKey.RandomSeed);
         _previousSearchSeed.AccessibilityName = uiText.Get("predictor.search_seed.previous");
         _nextSearchSeed.AccessibilityName = uiText.Get("predictor.search_seed.next");
+        _reportMismatch.Text = uiText.Get("predictor.search_seed.report_mismatch");
         _characterLabel.Text = uiText.Get(Ui1TextKey.Character);
         _ascensionLabel.Text = uiText.Get(Ui1TextKey.Ascension);
         _unlockLabel.Text = uiText.Get(Ui1TextKey.UnlockContext);

@@ -28,8 +28,6 @@ internal static class NeowFamilyReplay
     }
     internal static NeowReplayObservation Observe(ulong root, NeowReplayPlan plan) => plan.Authority.PlayersCount == 1
         ? NeowSingleplayerReplay.Observe(root, plan) : NeowPartyReplay.Observe(root, plan);
-    internal static byte ObserveCurse(ulong root, NeowReplayPlan plan, out Beta110FastRng rng) => plan.Authority.PlayersCount == 1
-        ? NeowSingleplayerReplay.ObserveCurse(root, plan, out rng) : NeowPartyReplay.ObserveCurse(root, plan, out rng);
     internal static bool Matches(ulong root, NeowReplayPlan plan) => plan.Authority.PlayersCount == 1
         ? NeowSingleplayerReplay.Matches(root, plan) : NeowPartyReplay.Matches(root, plan);
     internal static IEnumerable<(byte First, byte Second)> Routes(NeowReplayPlan plan, NeowReplayObservation observation) => plan.Authority.PlayersCount == 1

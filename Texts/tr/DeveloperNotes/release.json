@@ -1,0 +1,25 @@
+{
+  "Id": "release",
+  "Title": "Sürüm notları",
+  "Blocks": [
+    {
+      "Type": "Heading",
+      "ReleaseVersion": "1.7.0",
+      "Text": "RT2 1.7.0 · Daha fazla Seed ve dil"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Mutlu yıllar! Umarım yeni yılda rastgele başladığın ilk oyunda beklediğin mucizeyle karşılaşırsın.",
+        "Seed arama performansı iyileştirildi. Bazı kart dönüşümlerinde ve filtre kombinasyonlarında arama artık çok daha hızlı. RT2 varsayılan olarak oyunun rastgele üretebildiği 12 karakterli Seed’leri arar. Uzman modunda genişletilmiş aralığı da seçebilirsin.",
+        "Arama ekranı artık eşdeğer arama hızını, taranan eşdeğer Seed sayısını ve sonuç başına tahmini süreyi gösteriyor.",
+        "Arayüz ve yeni ansiklopedi artık 16 dili destekliyor ve oyun dilini izleyebiliyor.",
+        "Geliştirici önerilerine “Tekerlekli Kamp” ve “Sekiz Büyük Patlama” eklendi.",
+        "Arama sonuçlarından veya geçmişinden bir Seed’i Analiz ekranında açtığında sonuç filtrelerine uymuyorsa sorunu doğrudan oradan bildirebilirsin.",
+        "Dehşet modunda Pandora'nın Kutusu için seçilebilen hedef sayısı gereğinden düşüktü. Ayrıca favorilere eklerken oyun ayarları kayboluyordu. İki sorun da düzeltildi.",
+        "Oyun başlamadan önce RT2 zarı yalnızca ana menüde ve Özel Oyun lobilerinde görünür. Oyun sırasında harita açıkken gizlenir.",
+        "Seed arama, tahminler ve arayüz görünümüyle ilgili çeşitli sorunlar giderildi."
+      ]
+    }
+  ]
+}

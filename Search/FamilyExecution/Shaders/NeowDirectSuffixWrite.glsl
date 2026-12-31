@@ -8,8 +8,8 @@
                     output_ordinals.values[dst+2u] = uint(root >> 32u);
                 } else atomicExchange(header.values[3u], 1u);
             } else {
-#ifdef N_TRANSFORM_COUNT_PREFIX
-                if (may_supply_prefix(root))
+#ifdef N_DENSE_FOLLOW_UP
+                if (N_DENSE_FOLLOW_UP(root))
 #endif
                     append_ordinal(ordinal);
             }

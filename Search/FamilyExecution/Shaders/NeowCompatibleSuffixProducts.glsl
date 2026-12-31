@@ -16,20 +16,24 @@ void main() {
     uint count = batch.values[3u];
     if (first >= count) return;
     if (first == 0u) header.values[4u] = count;
+#ifndef RT2_MAPPED_SOURCE
     uint position = prefix_hash_cache_value(0u) + first;
     uint row = position / PREFIX_HASH_BLOCK_SIZE;
     uint suffix = position - row * PREFIX_HASH_BLOCK_SIZE;
     if (row >= prefix_hash_cache_value(1u)) { atomicExchange(header.values[3u], 1u); return; }
     uint64_t prefix = rotated_prefix(row);
+#endif
     for (uint lane = 0u; lane < 8u; lane++) {
         uint ordinal = first + lane * 64u;
 __RT2_SUFFIX_CANDIDATE__
         if (lane == 7u || ordinal + 64u >= count) break;
+#ifndef RT2_MAPPED_SOURCE
         suffix += 64u;
         if (suffix >= PREFIX_HASH_BLOCK_SIZE) {
             suffix -= PREFIX_HASH_BLOCK_SIZE;
             if (++row >= prefix_hash_cache_value(1u)) { atomicExchange(header.values[3u], 1u); return; }
             prefix = rotated_prefix(row);
         }
+#endif
     }
 }

@@ -15,6 +15,33 @@ internal sealed record PartyChildCostDescription(double? WorkUnits = null, bool 
 // inputs can be shared by planning, Exact and other prediction consumers.
 internal sealed record PreparedFilter(string FamilyId)
 {
+    internal static PreparedFilter Together(string id, params FilterBodyDescription[] parts)
+    {
+        FamilySurvivalProjection Resolve(IReadOnlySet<string> passed)
+        {
+            var seen = new HashSet<string>(passed, StringComparer.Ordinal);
+            double rate = 1;
+            foreach (var part in parts)
+            {
+                if (part.ResolveSurvival(seen).SurvivalProbability is not double p)
+                    return FamilySurvivalProjection.Unresolved(id, "MissingComponentSurvival");
+                rate *= p;
+                seen.UnionWith(part.Coverage);
+            }
+            return FamilySurvivalProjection.Resolved(id, rate, "SequentialComponentEstimate");
+        }
+        bool conditional = parts.Any(part => part.HasConditionalProjections);
+        return new(id)
+        {
+            Coverage = parts.SelectMany(part => part.Coverage).ToArray(),
+            Obligations = parts.SelectMany(part => part.Preparation.EffectiveObligations).ToArray(),
+            Remainders = parts.SelectMany(part => part.Preparation.QualifiedRemainders).ToArray(),
+            Issues = parts.SelectMany(part => part.Preparation.Issues).ToArray(),
+            Survival = Resolve(new HashSet<string>()),
+            HasConditionalProjections = conditional, SurvivalResolver = conditional ? Resolve : null
+        };
+    }
+
     internal IReadOnlyList<string> Coverage { get; init; } = [FamilyId];
     internal IReadOnlyList<FilterObligation> Obligations { get; init; } = [];
     // Explicit declarations can be narrower than physical Coverage (V and
@@ -88,8 +115,9 @@ internal sealed record FilterBodyDescription(PreparedFilter Preparation, string 
     internal Func<Godot.RenderingDevice, PrivateOrdinalBuffer?, PrivateOrdinalBuffer?, FamilyPrivateGpuExecution>? BindPrivate { get; init; }
     internal Func<Godot.RenderingDevice, PrivateOrdinalBuffer?, PrivateOrdinalBuffer?, IPrivateGpuScratchLease, FamilyPrivateGpuExecution>? BindPrivateShared { get; init; }
     internal FamilyFirstDraw? FirstDraw { get; init; }
-    internal NeowEventFirstDrawGate.PreparedSource? NeowFirstDrawSource { get; init; }
-    internal TransformationAggregateGpuPlan? TransformPrefixSource { get; init; }
+    internal NeowSharedDraws.PreparedSource? NeowFirstDrawSource { get; init; }
+    internal ModernCapsuleRelicPlan? CapsuleSource { get; init; }
+    internal TransformationAggregateGpuPlan? TransformSource { get; init; }
     internal EventResultFamilyPlan? EventTransformSource { get; init; }
     internal TransformationCountPrefix? PrecheckedDraws { get; init; }
     internal bool SupportsDenseBatchGrouping { get; init; }

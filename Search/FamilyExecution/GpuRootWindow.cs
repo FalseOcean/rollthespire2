@@ -56,7 +56,7 @@ internal static class GpuRootWindow
             {
                 token.ThrowIfCancellationRequested();
                 int count = Math.Min(PrivateOrdinalBuffer.Capacity, length - offset);
-                var batch = new SearchBatch(checked(input.Batch.BatchBase + (ulong)offset), count);
+                var batch = new SearchBatch(checked(input.Batch.BatchBase + (ulong)offset), count, input.Batch.CandidateSource);
                 FamilyCandidateSet local;
                 if (input.IsDense) local = FamilyCandidateSet.Dense(batch);
                 else

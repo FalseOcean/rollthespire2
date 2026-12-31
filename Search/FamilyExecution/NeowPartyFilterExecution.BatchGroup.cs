@@ -132,7 +132,7 @@ internal sealed partial class NeowPartyFilterExecution
                 var accepted = result.ExportAbi1().ToArray();
                 foreach (ulong ordinal in input.EnumerateLogicalOrdinals().Take(256))
                 {
-                    ulong root = Beta111Profile.Instance.ComputeRootSeed(VisibleSeedCandidateCodec.FormatOrdinal(Beta111Profile.Instance, input.Batch.GlobalCandidate(ordinal)));
+                    ulong root = input.Batch.Root(Beta111Profile.Instance, ordinal);
                     bool expected = _gpuStages.All(stage => NeowPartyReplay.Matches(root, stage.Replay));
                     if (expected != (Array.BinarySearch(accepted, ordinal) >= 0)) throw new InvalidDataException("PartyN.PrivateReferenceParity");
                 }

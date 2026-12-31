@@ -16,7 +16,7 @@ internal static class EwPhysicalExperiment
         if (mode is not ("ordinary-ew" or "ordinary-we" or "private-ordinal" or "verify-ordinal" or "ordinary-ecw" or "private-ecw" or "verify-ecw")) throw new InvalidOperationException("EW.UnknownMode.RootRetentionParked:" + mode);
         bool ecw = mode.EndsWith("-ecw",StringComparison.Ordinal);
         var model = request.Model;
-        var preferences = FilterExecutionPreferences.From(request.RunOptions);
+        var preferences = FilterExecutionPreferences.From(request);
         var eventBody = registered.SingleOrDefault(f => f.FamilyId == "E.EventResult");
         var worldBody = registered.SingleOrDefault(f => f.FamilyId == "W.World");
         var combatBody = registered.SingleOrDefault(f => f.FamilyId == "C.CombatReward");

@@ -104,6 +104,7 @@ internal sealed partial class QueryWorkbenchFrame
                         var candidate = exact.ToCandidate(plan, canonical, contextWarnings);
                         result = SearchResultProjection.FromCandidate(candidate, compiled.SemanticFingerprint, context,
                             exception => Report(exception, "HistoryResultContextWitness", seed));
+                        result.RecheckEvaluation = candidate.Evaluation;
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException cancelled ||
                         !cancel.IsCancellationRequested || cancelled.CancellationToken != cancel)

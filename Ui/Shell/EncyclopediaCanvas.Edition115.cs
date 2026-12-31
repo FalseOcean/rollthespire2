@@ -1,3 +1,5 @@
+using RolltheSpire2.Presentation.Localization;
+
 namespace RolltheSpire2.Ui.Shell;
 
 internal sealed partial class EncyclopediaCanvas
@@ -88,29 +90,21 @@ internal sealed partial class EncyclopediaCanvas
             }).ToArray();
         }
 
-        // Search both authored languages even if the UI is displaying a fallback.
-        // Keep the text cache independent of Godot objects and of the installed mods.
-        private static readonly Lazy<Dictionary<string, string>> Text = new(() =>
+        // Preserve bilingual body search and include the active translation.
+        // The canvas caches the rendered text until its language changes.
+        public static string Markdown(ArticleDefinition entry, string language)
         {
-            var result = new Dictionary<string, string>();
-            var assembly = typeof(EncyclopediaCanvas).Assembly;
-            foreach (var entry in Entries)
+            var lines = new List<string>();
+            foreach (string code in new[] { language, "zh", "en" }.Distinct())
             {
-                var lines = new List<string>();
-                foreach (var language in new[] { "zh", "en" })
-                {
-                    using var stream = assembly.GetManifestResourceStream(
-                        $"RolltheSpire2.Texts.{language}.Encyclopedia.v115.{entry.ResourceStem}.md");
-                    if (stream is null) continue;
-                    using var reader = new StreamReader(stream);
-                    lines.Add(reader.ReadToEnd());
-                }
-                result[entry.Id] = string.Join('\n', lines);
+                using var stream = UiLanguages.OpenText(
+                    UiLanguages.ResourcePrefix(code) + $"Encyclopedia.v115.{entry.ResourceStem}.md");
+                if (stream is null) continue;
+                using var reader = new StreamReader(stream);
+                lines.Add(reader.ReadToEnd());
             }
-            return result;
-        });
-
-        public static string Markdown(string id) => Text.Value[id];
+            return string.Join('\n', lines);
+        }
     }
 
     private bool Read115 => (_edition == Edition.Auto ? _detectedEdition : _edition) == Edition.Beta115;
@@ -141,7 +135,7 @@ internal sealed partial class EncyclopediaCanvas
             if (titles.Contains(article.Id)) continue;
             // Use the same names as the reader, including the game's current language.
             if (!_searchableText115.TryGetValue(article.Id, out string? text))
-                _searchableText115[article.Id] = text = InlinePlainText(Book115.Markdown(article.Id));
+                _searchableText115[article.Id] = text = InlinePlainText(Book115.Markdown(article, _language));
             if (text.Contains(query, StringComparison.OrdinalIgnoreCase)) yield return article;
         }
     }

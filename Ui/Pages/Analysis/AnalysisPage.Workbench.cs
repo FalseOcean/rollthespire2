@@ -101,6 +101,7 @@ internal sealed partial class AnalysisPage
             button.Pressed += () =>
             {
                 if (_wbPage == page) return;
+                ObserveAction("ViewSection", new { Before = PageKeys[_wbPage], After = PageKeys[page] });
                 _wbPage = page;
                 OpenReport();
             };
@@ -1124,6 +1125,10 @@ internal sealed partial class AnalysisPage
         var routeBrowser = new HBoxContainer { Name = "MapRouteBrowser", Visible = false };
         controls.AddChild(routeBrowser);
         controls.AddChild(Teaching("hint.analysis.map"));
+        // Let translations use one or two extra lines above the fixed map. Only
+        // the controls can scroll when route details need more than this.
+        controls.MinimumSizeChanged += () =>
+            controlsScroll.CustomMinimumSize = new(0, Math.Min(208, MathF.Ceiling(controls.GetCombinedMinimumSize().Y)));
         var actModel = ObservePreview("MapAppearance:" + actKey.Serialized,
             () => ModelDb.GetById<ActModel>(new ModelId(actKey.Category, actKey.Entry)));
         if (actModel is null && seen is null)
@@ -1182,9 +1187,11 @@ internal sealed partial class AnalysisPage
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         catch (Exception ex)
         {
+            FeedbackAction?.Invoke("OverviewMap", request.RequestId.Serialized,
+                new { request.OriginalSeed, Act = act, Error = ex.ToString() }, true);
             RolltheSpire2.Infrastructure.Diagnostics.RuntimeIssueLedger.Current.Record(ex,
                 "PredictionOverviewMapFailed", nameof(AnalysisPage), "OverviewMap", "issues.capture_failed",
-                correlationId: $"seed={request.OriginalSeed};act={act}");
+                correlationId: $"request={request.RequestId.Serialized};seed={request.OriginalSeed};act={act}");
             if (!cancellation.IsCancellationRequested && IsInstanceValid(surface) && surface.IsInsideTree())
             {
                 mapStats.GetParent().AddChild(WLabel(Text("ui1.map.unavailable")));
@@ -1312,6 +1319,11 @@ internal sealed partial class AnalysisPage
             var route = currentMap
                 ? allRoutes.MatchFrom(stroke, walkedCoords, travel.WingedBootsUsesLeft, travel.Flight)
                 : allRoutes.MatchFrom(stroke, walkedCoords);
+            ObserveAction("DrawMapRoute", new
+            {
+                Act = act, Stroke = stroke, WasCurrentMap = currentMap, Walked = walkedCoords,
+                travel.WingedBootsUsesLeft, travel.Flight, Matched = route.Length > 0, Route = route
+            });
             if (route.Length == 0) { PresentRoute(); return; }
             ChangeRoute(() =>
             {
@@ -1325,10 +1337,14 @@ internal sealed partial class AnalysisPage
         undoRoute.Pressed += () =>
         {
             if (!_overviewRouteUndo.TryGetValue(act, out var undo)) return;
+            var before = _overviewRoutes.GetValueOrDefault(act);
             if (undo.Route is null) _overviewRoutes.Remove(act);
             else _overviewRoutes[act] = undo.Route;
             SelectMetric(undo.Metric);
-            if (StoreDrawnRoute(act, undo.Unavailable)) _overviewRouteUndo.Remove(act);
+            bool saved = StoreDrawnRoute(act, undo.Unavailable);
+            if (saved) _overviewRouteUndo.Remove(act);
+            ObserveAction("UndoMapRoute", new { Act = act, Before = before?.Coordinates,
+                After = undo.Route?.Coordinates, Saved = saved });
             PresentRoute();
         };
         foreach (var (type, textKey) in new[]

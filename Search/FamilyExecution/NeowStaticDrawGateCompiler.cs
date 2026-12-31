@@ -7,8 +7,8 @@ using System.Globalization;
 
 namespace RolltheSpire2.Search.FamilyExecution;
 
-// Query-fixed rank intervals for the historical integer map and the game's
-// binary64 bounded draw. Both use the same 53-bit RNG mantissa.
+// MegaRandom.NextInner uses binary64 for every supported game version.
+// The integer ceiling can miss the first mantissa of a rank (18 of 80).
 internal static class NeowStaticDrawGateCompiler
 {
     internal const ulong MantissaSpace = 1UL << 53;
@@ -30,14 +30,6 @@ internal static class NeowStaticDrawGateCompiler
                 i.UpperExclusive == MantissaSpace ? $"({value} >= {U64(i.LowerInclusive)})" :
                 $"({value} >= {U64(i.LowerInclusive)} && {value} < {U64(i.UpperExclusive)})"));
         }
-    }
-
-    // ceil(rank * 2^53 / bound). UInt128 also makes large legal pool lengths
-    // safe; doing rank * MantissaSpace in UInt64 would silently overflow.
-    internal static ulong Boundary(int rank, int bound)
-    {
-        if (bound <= 0 || rank < 0 || rank > bound) throw new ArgumentOutOfRangeException(nameof(rank));
-        return checked((ulong)((((UInt128)(uint)rank << 53) + (uint)bound - 1u) / (uint)bound));
     }
 
     internal static ulong Binary64Boundary(int rank, int bound)
@@ -65,7 +57,7 @@ internal static class NeowStaticDrawGateCompiler
     }
 
     internal static bool TryCompileRanks(int bound, Func<int, bool> accepted,
-        int maximumIntervals, out Gate? gate, bool binary64 = false)
+        int maximumIntervals, out Gate? gate)
     {
         ArgumentNullException.ThrowIfNull(accepted);
         gate = null;
@@ -79,9 +71,7 @@ internal static class NeowStaticDrawGateCompiler
             if (first >= 0 && (!match || rank == bound - 1))
             {
                 int end = match ? rank + 1 : rank;
-                intervals.Add(binary64
-                    ? new(Binary64Boundary(first, bound), Binary64Boundary(end, bound))
-                    : new(Boundary(first, bound), Boundary(end, bound)));
+                intervals.Add(new(Binary64Boundary(first, bound), Binary64Boundary(end, bound)));
                 if (intervals.Count > maximumIntervals) return false;
                 first = -1;
             }

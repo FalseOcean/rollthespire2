@@ -24,6 +24,16 @@ internal static class NeowPrefixHashCache
     private const ulong Prime3 = 1609587929392839161UL, Prime4 = 9650029242287828579UL;
     private const ulong Prime5 = 2870177450012600261UL;
 
+    // Mapped kernels need only the dispatch geometry. The suffix offset
+    // includes the true batch base, even beyond the text namespace.
+    internal static uint[] BuildTable(SearchBatch batch, int count, int capacity)
+    {
+        if (batch.CandidateSource == SearchCandidateSource.Text) return BuildTable(batch.BatchBase, count, capacity);
+        if (count < 0 || count > capacity) throw new ArgumentOutOfRangeException(nameof(count));
+        uint suffix = (uint)(batch.BatchBase % BlockSize);
+        return [suffix, (suffix + (uint)count + BlockSize - 1u) / BlockSize, 0, 0];
+    }
+
     // binding13 uint ABI: [initial suffix ordinal, row count, reserved0, reserved0],
     // then rows [prefix hash lo, hi, first8 ASCII lo, hi]. A row's prefix hash is
     // the complete hash state immediately before the tail4 * Prime1 XOR.

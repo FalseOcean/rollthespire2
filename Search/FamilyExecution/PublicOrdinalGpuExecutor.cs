@@ -74,16 +74,13 @@ internal sealed class PublicOrdinalGpuExecutor : IDisposable
         }
     }
     // Both kernels bind the same dense/sparse input, result header and ordered-ordinal output.
-    internal static string ShaderSource(string predicateResource, bool countByWorkgroup = false)
+    internal static string ShaderBody(string predicateResource, bool countByWorkgroup = false)
     {
-        string donor = FamilyGpuComputeUtility.LoadEmbeddedShader("Beta111GpuEventResult.comp.glsl");
-        string rng = donor[donor.IndexOf("uint64_t s0;", StringComparison.Ordinal)..donor.IndexOf("bool evaluate_event_results", StringComparison.Ordinal)];
         string predicate = FamilyGpuComputeUtility.LoadEmbeddedShader(predicateResource);
         string processed = countByWorkgroup
             ? "if(gl_LocalInvocationID.x==0u)atomicAdd(header.v[4],min(64u,batch.v[3]-i));"
             : "atomicAdd(header.v[4],1u);";
         return FamilyGpuComputeUtility.LoadEmbeddedShader("PublicOrdinalFamily.comp.glsl")
-            .Replace("/*__RNG_HASH__*/", rng, StringComparison.Ordinal)
             .Replace("/*__FAMILY_PREDICATE__*/", predicate, StringComparison.Ordinal)
             .Replace("/*__COUNT_PROCESSED__*/", processed, StringComparison.Ordinal);
     }

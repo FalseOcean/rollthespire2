@@ -235,7 +235,7 @@ internal sealed class DirectCapsuleGpu : IDisposable
             // Existing independent CPU reference, both positive witnesses and a bounded dense prefix.
             var actual=output.EnumerateLogicalOrdinals().ToHashSet();
             foreach(var ordinal in input.EnumerateLogicalOrdinals().Take(2048).Concat(actual.Take(256)).Distinct()) {
-                ulong root=Beta111Profile.Instance.ComputeRootSeed(Beta110SeedCodec.FormatOrdinal(input.Batch.BatchBase+ordinal));
+                ulong root=input.Batch.Root(Beta111Profile.Instance, ordinal);
                 bool truth=NeowFamilyReplay.Matches(root,_replay)&&_composite.Reference.Matches(root);
                 if(truth!=actual.Contains(ordinal))throw new InvalidDataException("DirectCapsule.CpuPopulationMismatch");
             }
@@ -248,9 +248,9 @@ internal sealed class DirectCapsuleGpu : IDisposable
     private static void Equal(FamilyCandidateSet expected,FamilyCandidateSet actual,string why){if(!expected.EnumerateLogicalOrdinals().SequenceEqual(actual.EnumerateLogicalOrdinals()))throw new InvalidDataException("DirectCapsule."+why);}
     private void CheckLifecycle(SearchBatch batch)
     {
-        var tail=FamilyCandidateSet.Dense(new SearchBatch(batch.BatchBase+16777200,67));
+        var tail=FamilyCandidateSet.Dense(new SearchBatch(batch.BatchBase+16777200,67,batch.CandidateSource));
         Execute(tail,CancellationToken.None,out _);
-        Execute(FamilyCandidateSet.Dense(new SearchBatch(batch.BatchBase,0)),CancellationToken.None,out _);
+        Execute(FamilyCandidateSet.Dense(new SearchBatch(batch.BatchBase,0,batch.CandidateSource)),CancellationToken.None,out _);
         using var cancelled=new CancellationTokenSource();cancelled.Cancel();
         try{Execute(tail,cancelled.Token,out _);throw new InvalidDataException("DirectCapsule.CancelIgnored");}catch(OperationCanceledException){}
         Execute(tail,CancellationToken.None,out _);

@@ -1,0 +1,25 @@
+{
+  "Id": "release",
+  "Title": "Notas de atualização",
+  "Blocks": [
+    {
+      "Type": "Heading",
+      "ReleaseVersion": "1.7.0",
+      "Text": "RT2 1.7.0 · Mais sementes e idiomas"
+    },
+    {
+      "Type": "BulletList",
+      "Items": [
+        "Feliz Ano Novo! Que a sua próxima partida aleatória traga aquele milagre que você tanto esperava!",
+        "Melhoramos o desempenho da busca de sementes, que agora está muito mais rápida para certas transformações de cartas e combinações de filtros. Por padrão, o RT2 busca sementes de 12 caracteres que o jogo pode gerar aleatoriamente. O modo Pro também oferece o intervalo estendido.",
+        "A tela de busca agora mostra a velocidade equivalente, o número equivalente de sementes verificadas e o tempo estimado por resultado.",
+        "A interface e a nova edição da enciclopédia agora estão disponíveis em 16 idiomas e podem acompanhar o idioma do jogo.",
+        "Duas novas escolhas do desenvolvedor: “Acampamento sobre rodas” e “Oito cópias de Big Bang”.",
+        "Abra uma semente na tela de Análise pelos resultados ou pelo histórico de busca. Se o resultado não atender aos filtros, você pode informar o problema ali mesmo.",
+        "No modo Pesadelo, corrigimos o limite baixo de alvos da Caixa de Pandora e a perda das configurações da partida ao salvar nos favoritos.",
+        "Antes da partida, o dado do RT2 aparece só no menu principal e nas salas personalizadas. Durante a partida, ele fica oculto enquanto o mapa está aberto.",
+        "Corrigimos vários problemas na busca de sementes, nas previsões e na exibição da interface."
+      ]
+    }
+  ]
+}

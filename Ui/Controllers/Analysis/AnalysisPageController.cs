@@ -40,6 +40,8 @@ internal sealed partial class AnalysisPageController
     {
         string id = request.RequestId.Serialized;
         LastAttemptedRequestId = id;
+        _recentRequests.Enqueue((id, _feedbackAttempt ?? id, _attemptSource?.Row.Delivery?.RowId));
+        if (_recentRequests.Count > 32) _recentRequests.Dequeue();
         try
         {
             var parameters = new { RequestId = id, Seed = request.OriginalSeed, request.Character,
@@ -48,8 +50,18 @@ internal sealed partial class AnalysisPageController
                 request.EnableComplexBonesDeckInteractions, request.CombatRewardProjectionRequest,
                 request.TrustedRootHashInput, request.NeowEffectRoots,
                 request.PartyOpeningChoices, PartySelections = partySelections, CustomRun = _page.OpeningConfiguration };
-            var input = new FeedbackPredictionInputs("SeedAnalysis", id, parameters,
-                request.Authority, party, environment ?? _page.OrdinaryData?.RuntimeAuthority ?? RuntimeAuthorityEnvironment.Current.Authority);
+            _persistence.Feedback.Write("Analysis", _feedbackAttempt ?? id, "InputsCaptured", new
+            {
+                RequestId = id, request.OriginalSeed, request.Character, request.Ascension,
+                request.PlayerSlotIndex, request.PlayersCount, request.AncientOptionConditions,
+                _page.EnvironmentMode, request.Authority.UnlockSnapshotFingerprint, request.Authority.CatalogFingerprint,
+                request.Authority.WorldSnapshotFingerprint, request.Authority.EffectSnapshotFingerprint,
+                request.PartyOpeningChoices, PartySelections = partySelections, _page.OpeningConfiguration
+            }, id, rowId: _page.FeedbackSource?.Row.Delivery?.RowId);
+            var data = _page.OrdinaryData;
+            var catalog = environment ?? data?.RuntimeAuthority ?? RuntimeAuthorityEnvironment.Current.Authority;
+            var input = new FeedbackPredictionInputs("SeedAnalysis", id, parameters, request.Authority, party, catalog,
+                ReferenceEquals(data?.RuntimeAuthority, catalog) ? data?.GameAssemblySha256 : null);
             _persistence.AnalysisInputs.Record(id, input.Encode);
             _lastFeedbackInputs = input;
             _feedbackPartySelections = partySelections;
@@ -70,6 +82,7 @@ internal sealed partial class AnalysisPageController
         _diagnosticSink = diagnosticSink ?? throw new ArgumentNullException(nameof(diagnosticSink));
         _persistence = persistence ?? throw new ArgumentNullException(nameof(persistence));
         _page.HintPreferences = _persistence;
+        _page.FeedbackAction = ObservePageAction;
         _page.HasPartyPickup = HasPartyPickup;
         _setGlobalStatus = setGlobalStatus;
         InitializeEnvironment(initialEnvironment ?? persistence.SearchEnvironment);
@@ -109,9 +122,15 @@ internal sealed partial class AnalysisPageController
         int? preferredOpeningChoiceSlotIndex,
         string preferredRewardRouteGroupId)
     {
-        if (_page.LastRequest is { } revised && _lastFeedbackInputs is { } prior &&
+        if (!_insideAnalysis && _page.LastRequest is { } revised && _lastFeedbackInputs is { } prior &&
             revised.RequestId.Serialized != prior.CorrelationId && ReferenceEquals(revised.Authority, prior.Authority))
+        {
+            BeginAnalysis(draft, "ReviseAncientPremises");
             RecordInputs(revised, prior.Party, _feedbackPartySelections, prior.Environment);
+            EndAnalysis();
+        }
+        ObserveSelection(new(draft, _page.EnvironmentMode, preferredOpeningRouteId,
+            preferredOpeningChoiceSlotIndex, preferredRewardRouteGroupId));
         if (_partyDraft is not null && !_bindingPartyDocument)
         {
             _partySelections[draft.PlayerSlotIndex] = (preferredOpeningChoiceSlotIndex, preferredOpeningRouteId);
@@ -146,7 +165,7 @@ internal sealed partial class AnalysisPageController
 
     public void AnalyzeCurrentDraft() => Analyze(_page.CurrentDraft);
 
-    private void Analyze(AnalysisRequestDraft draft)
+    private void AnalyzeSubmitted(AnalysisRequestDraft draft)
     {
         _libraryPredictionIssue = "";
         DetachLiveRunPredictionWhenInputsChange(draft);
@@ -276,6 +295,7 @@ internal sealed partial class AnalysisPageController
         }
         catch (Exception ex)
         {
+            _analysisError = ex.ToString();
             _libraryPredictionIssue = ex.Message;
             _page.ShowUnhandledError();
             _setGlobalStatus(GlobalStatusKind.Error, _page.Text(Ui1TextKey.AnalysisFailed), draft.RawSeed.Trim());

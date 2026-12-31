@@ -1,0 +1,7 @@
+# {{relic:NEW_LEAF}} – welche Karten sich transformieren lassen und welche RT2 voraussetzt
+
+Mit {{relic-icon:NEW_LEAF}} kannst du im Spiel weit mehr als deine Startkarten transformieren. Nimmst du bei {{relic-icon:NEOWS_BONES}} zuerst die Karten des anderen Relikts und dann Neues Blatt, hast du mehr Auswahl. Du kannst eine neu erhaltene Karte deines Charakters nehmen, die Karte eines anderen Charakters aus {{relic-icon:KALEIDOSCOPE}}, eine farblose Karte aus {{relic-icon:LEAD_PAPERWEIGHT}} oder auch die durch {{relic-icon:NEOWS_TORMENT}} erhaltene Karte {{card:NEOWS_FURY}}.
+
+Selbst bei {{relic-icon:HEFTY_TABLET}} geht das mit {{card:INJURY}}. Verletzung ist ein Fluch und ergibt bei der Transformation einen anderen Fluch. Vielleicht ist das ein recht einfacher Weg, um mit einem bestimmten Fluch zu starten. Nimm zuerst die Klobige Tafel und transformiere dann Verletzung mit „Neues Blatt“. Gesucht wäre ein Seed, bei dem daraus dein Wunschfluch wird.
+
+Um alle diese Spielweisen in die Suche aufzunehmen, müsste ich euch auch eingeben lassen, welche Karte ihr jeweils transformieren wollt. Damit die Berechnung vorerst einfach bleibt und ihr weniger eingeben müsst, **geht der Filter für Neues Blatt weiter von Startkarten einschließlich der charakterspezifischen Startkarten aus. Eine freie Eingabe der Ausgangskarte gibt es vorerst nicht.** Die Beispiele oben zeigen, was im Spiel geht. Diese Ziele deckt der aktuelle Filter noch nicht ab. Zur Reihenfolge bei Neows Würfeln siehe [[neow-offer]], zum direkten Filtern ihres Fluchs [[neow-bones-curse]].

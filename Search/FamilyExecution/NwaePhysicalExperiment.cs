@@ -25,7 +25,7 @@ internal static class NwaePhysicalExperiment
             !order.ToHashSet().SetEquals(registered.Select(f => f.FamilyId[0])))
             throw new InvalidOperationException("NWAE.IncompleteCoverage");
         var model = request.Model;
-        var preferences = FilterExecutionPreferences.From(request.RunOptions);
+        var preferences = FilterExecutionPreferences.From(request);
         var nBody = registered.SingleOrDefault(f => f.FamilyId == "N.Neow");
         var aBody = registered.SingleOrDefault(f => f.FamilyId == "A.AncientOption");
         var eBody = registered.SingleOrDefault(f => f.FamilyId == "E.EventResult");
@@ -35,7 +35,7 @@ internal static class NwaePhysicalExperiment
         AncientOptionPreparation? a = null;
         EventResultPreparation? e = null;
         if (wBody?.UsesGpu != true || nBody is not null && (!nBody.UsesGpu ||
-            !NeowFamilyGpuPlan.TryCreate(neowReplay = NeowReplayPlan.Compile(model, false), out n, out _) || n is null) ||
+            !NeowFamilyGpuPlan.TryCreate(neowReplay = NeowReplayPlan.Compile(model, false).ForCandidates(preferences.Source), out n, out _) || n is null) ||
             aBody is not null && (!aBody.UsesGpu || !AncientOptionFamily.TryPrepare(model, preferences, out a) || !a!.Plan.GpuSupported) ||
             eBody is not null && (!eBody.UsesGpu || !EventResultFamily.TryPrepare(model, preferences, out e) || !e!.Plan.GpuSupported))
             throw new InvalidOperationException("NWAE.RequiresSupportedGpuFamilies");

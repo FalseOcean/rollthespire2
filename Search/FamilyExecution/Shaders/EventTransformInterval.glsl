@@ -16,7 +16,11 @@ uint64_t event_output_mantissa(uint64_t state1) {
     return (rotl64(state1 * uint64_t(5u), 7u) * uint64_t(9u)) >> 11u;
 }
 
+#ifdef E_KNOWN_FIRST
+bool evaluate_event_results(uint64_t root, uint64_t output_word, uint64_t first_state) {
+#else
 bool evaluate_event_results(uint64_t root) {
+#endif
     // Packed transform kinds: 4 contains one card in two draws, 5 requires
     // both requested cards, 6 tests a single draw.
     const uint kind = E_TRANSFORM_KIND;
@@ -34,14 +38,20 @@ bool evaluate_event_results(uint64_t root) {
 #else
     const uint64_t step = (uint64_t(0x9e3779b9u) << 32u) | uint64_t(0x7f4a7c15u);
     // xoshiro256** emits from s1. The second draw uses s1 ^ s0 ^ s2.
+#ifdef E_KNOWN_FIRST
+    uint first = event_target_mask(output_word >> 11u, kind);
+#else
     uint64_t cursor = seed + step;
     uint64_t first_state = splitmix_next(cursor);
     uint first = event_target_mask(event_output_mantissa(first_state), kind);
+#endif
 #endif
     if (kind == 6u || (kind == 4u && first != 0u)) return first != 0u;
     if (kind == 5u && first == 0u) return false;
 #if E_TRANSFORM_PREFIX != 0
     uint second = event_target_mask(next_u64() >> 11u, kind);
+#elif defined(E_KNOWN_FIRST)
+    uint second = event_target_mask(rt2_second_word(seed, first_state) >> 11u, kind);
 #else
     uint64_t state0 = splitmix_next(seed);
     uint64_t state2 = splitmix_next(cursor);

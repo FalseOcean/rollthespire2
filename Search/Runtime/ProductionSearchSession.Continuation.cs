@@ -9,6 +9,7 @@ public sealed partial class ProductionSearchSession
     {
         var snapshot = _recovery.CaptureContinuation();
         if (snapshot is null) return null;
+        if (_plan.IsMapped) return snapshot;
         if (!VisibleSeedCandidateCodec.TryParseOrdinal(_profile, _plan.CanonicalStartSeed, out ulong start, out _, out _))
             return snapshot;
         return snapshot with { MapSearch = CaptureMapSearch(start, snapshot.NextOrdinal) };
@@ -48,7 +49,7 @@ public sealed partial class ProductionSearchSession
         {
             token.ThrowIfCancellationRequested();
             if (Volatile.Read(ref _targetReached) != 0) break;
-            if (await EvaluateCandidateAsync(new SearchBatch(candidate.Ordinal, 1), 0, token, retrying: true).ConfigureAwait(false))
+            if (await EvaluateCandidateAsync(new SearchBatch(candidate.Ordinal, 1, _plan.CandidateSource), 0, token, retrying: true).ConfigureAwait(false))
                 _recovery.CompletePendingRetry(candidate.Ordinal);
         }
     }
@@ -64,12 +65,12 @@ public sealed partial class ProductionSearchSession
             bool handled;
             try
             {
-                handled = await EvaluateCandidateAsync(new SearchBatch(ordinal, 1), 0, token,
+                handled = await EvaluateCandidateAsync(new SearchBatch(ordinal, 1, _plan.CandidateSource), 0, token,
                     retrying: true).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OperationCanceledException || !token.IsCancellationRequested)
             {
-                RetainFailedCandidate(ordinal, VisibleSeedCandidateCodec.FormatOrdinal(_profile, ordinal), exception);
+                RetainFailedCandidate(ordinal, _plan.IsMapped ? $"root-hash:{_plan.CandidateSource.RootAt(ordinal):x16}" : VisibleSeedCandidateCodec.FormatOrdinal(_profile, ordinal), exception);
                 handled = true;
             }
             if (!handled) continue;

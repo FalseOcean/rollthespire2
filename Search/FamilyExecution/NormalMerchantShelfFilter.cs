@@ -76,7 +76,7 @@ internal static class NormalMerchantShelfFilter
         string revision = model.Authority.PlayersCount > 1 ? id + ".Cpu.PartyShopBagTail.v1" : id + ".Cpu.ShopBagTail.v1";
         if (!replay.CoversAll) preparation = preparation with { Remainders = [id + ":ProductionExactOnly"] };
         FamilyConditionPerformanceProjection Condition(bool compact) =>
-            CpuFilterExecution.Describe(id, revision, workers, 65536, true, false, compact);
+            CpuFilterExecution.Describe(id, revision, workers, 65536, profile.ProfileId, compact);
         var costs = FamilyAuxiliaryEvidence.Read<CpuCostSnapshot?>(id, "CpuCostSnapshot", CpuCostCalibration.Capture, null, identity);
         FamilyPhysicalQuote? Raw(FamilyPhysicalQuoteRequest geometry) => replay.Quote(geometry, workers);
         return new(preparation, revision, profile.ProfileId)
@@ -88,7 +88,7 @@ internal static class NormalMerchantShelfFilter
                 ? costs?.Local(raw, body.ResolveConditionPerformance(geometry.CompactInput).PhysicalImplementationRevision,
                     workers, geometry.CompactInput) ?? raw : null },
             SmallTailCpuMatcher = replay.Matches,
-            CreateExecution = (selected, _) => new CpuFilterExecution(selected, profile, replay.Matches, true)
+            CreateExecution = (selected, _) => new CpuFilterExecution(selected, profile, replay.Matches)
         };
     }
 

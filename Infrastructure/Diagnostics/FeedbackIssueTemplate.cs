@@ -12,6 +12,25 @@ internal static class FeedbackIssueTemplate
     // Keep query strings bounded. Long reports remain available verbatim through copy / ZIP.
     internal const int MaxPrefillUrlLength = 7500;
 
+    // Only fixed localization strings can enter an external URL. In particular
+    // never use an attachment's Markdown, including a recovered legacy ZIP.
+    internal static string PublicUrl(string language)
+    {
+        var text = JsonUiTextProvider.CreateUi13(language);
+        return PrefillUrl(new(text.Get("feedback.previous.title"), text.Get("feedback.submit.describe"))) ?? NewIssueUrl;
+    }
+
+    // Legacy Markdown can explicitly ask players to post the entire ZIP in public.
+    // Reuse only the validated export identity. The archive itself stays intact.
+    internal static string RecoveredSummary(string language, RecoveredFeedbackBundle previous)
+    {
+        var text = JsonUiTextProvider.CreateUi13(language);
+        var localTime = previous.ExportedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss",
+            System.Globalization.CultureInfo.InvariantCulture);
+        return string.Join("\n", text.Format("feedback.previous.selected", localTime),
+            Path.GetFileName(previous.Path), "", text.Get("feedback.submit.describe"), text.Get("feedback.submit.attach"));
+    }
+
     internal static FeedbackIssueText Create(string language, string environmentJson, string? editorJson,
         string bundleName, int rt2Logs, int godotLogs, int warnings, string? latestSearchSeed)
     {

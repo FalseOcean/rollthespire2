@@ -291,7 +291,6 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
             string performanceSuffix = request.PerformanceSuffix;
             if (privateInput is not null) performanceSuffix += PrivateCompactPrefixHashRevision;
             uint[] plan = request.Plan, targets = request.Targets;
-            string identityDefines = request.IdentityDefines;
             uint planTag = StableTag(
                 request.InputIdentity + "|" + (stableEnabled
                     ? FamilyPhysicalImplementationRevisions.MerchantShopColorlessStableOrderedCompaction
@@ -310,9 +309,7 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
             Rid outputOrdinals = privateOutput?.Buffer ?? Add(FamilyGpuComputeUtility.AllocateStorageBuffer(
                 rd, publicOutputCapacity * 2 * sizeof(uint)));
 
-            string source = FamilyGpuComputeUtility.LoadFamilyShaderWithVisibleSeedRootHash(ShaderSuffix);
-            source = ConfigureEarlyRejection(source, request.EarlyRejection);
-            if (identityDefines.Length != 0) source = source.Insert("#version 450".Length, identityDefines);
+            string source = ShaderSource(request);
             Rid compactPrefixHashTable = default;
             // The private compact path already carries root-window-relative ordinals.
             // Reconstruct the same roots from a small per-window xxHash prefix table.
@@ -460,7 +457,7 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
         FamilyGpuComputeUtility.UpdateBytes(_rd, _outputHeader, _headerResetBytes, "SFamilyOutputHeader");
         if (_compactPrefixHashTable.IsValid)
         {
-            uint[] words = NeowPrefixHashCache.BuildTable(input.Batch.BatchBase, input.Batch.BatchCandidateCount, _rootCapacity);
+            uint[] words = NeowPrefixHashCache.BuildTable(input.Batch, input.Batch.BatchCandidateCount, _rootCapacity);
             FamilyGpuComputeUtility.UpdateBytes(_rd, _compactPrefixHashTable, FamilyGpuComputeUtility.ToBytes(words), "S.CompactPrefixHash");
         }
         if (!input.IsDense && _privateInput is null)
@@ -810,8 +807,13 @@ internal sealed partial class MerchantShopColorlessGpuExecutor : IDisposable
         return earliestFailure < lastObservation;
     }
 
-    internal static string ConfigureEarlyRejection(string source, ExactSearchEvaluationProjection evaluation, int playersCount) =>
-        ConfigureEarlyRejection(source, HasEarlyRejectionOpportunity(evaluation, playersCount));
+    internal static string ShaderSource(MerchantShopColorlessGpuPreparation request)
+    {
+        string source = GpuIntegerNumerics.BindHistoricalRootDraws(
+            FamilyGpuComputeUtility.LoadEmbeddedShader(ShaderSuffix), "MerchantShopColorless");
+        source = ConfigureEarlyRejection(source, request.EarlyRejection);
+        return request.IdentityDefines.Length == 0 ? source : source.Insert("#version 450".Length, request.IdentityDefines);
+    }
 
     private static string ConfigureEarlyRejection(string source, bool enabled)
     {

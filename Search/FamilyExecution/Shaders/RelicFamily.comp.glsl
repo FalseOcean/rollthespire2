@@ -31,41 +31,8 @@ layout(set = 0, binding = 11, std430) readonly restrict buffer ShopPredicates { 
 layout(set = 0, binding = 12, std430) readonly restrict buffer ShopTargets { uint values[]; } shop_targets;
 /*__RT2_RFULL_BINDING__*/
 
-uint64_t s0;
-uint64_t s1;
-uint64_t s2;
-uint64_t s3;
+/*__RNG__*/
 
-/*__RT2_XOSHIRO_ROTATE45__*/
-uint64_t make_u64(uint low, uint high) { return uint64_t(low) | (uint64_t(high) << 32u); }
-uint64_t rotl64(uint64_t value, uint amount) { return (value << amount) | (value >> (64u - amount)); }
-uint64_t splitmix_next(inout uint64_t state) {
-    state += make_u64(0x7f4a7c15u, 0x9e3779b9u);
-    uint64_t value = state;
-    value = (value ^ (value >> 30u)) * make_u64(0x1ce4e5b9u, 0xbf58476du);
-    value = (value ^ (value >> 27u)) * make_u64(0x133111ebu, 0x94d049bbu);
-    return value ^ (value >> 31u);
-}
-void rng_initialize(uint64_t seed) {
-    uint64_t state = seed;
-    s0 = splitmix_next(state); s1 = splitmix_next(state); s2 = splitmix_next(state); s3 = splitmix_next(state);
-}
-uint64_t next_u64() {
-    uint64_t result = rotl64(s1 * uint64_t(5u), 7u) * uint64_t(9u);
-    uint64_t temporary = s1 << 17u;
-    s2 ^= s0; s3 ^= s1; s1 ^= s2; s0 ^= s3; s2 ^= temporary; s3 = rt2_rotate_left45_split32(s3);
-    return result;
-}
-uint next_int(uint bound) {
-    // Owner-approved Family Fast primitive: floor((NextUInt64 >> 11) * bound / 2^53).
-    // Production Exact remains responsible for the game's binary64 round-to-nearest behavior.
-    uint64_t mantissa = next_u64() >> 11u;
-    uint mantissa_low = uint(mantissa);
-    uint mantissa_high = uint(mantissa >> 32u);
-    uint64_t low_product = uint64_t(mantissa_low) * uint64_t(bound);
-    uint64_t upper_limb = uint64_t(mantissa_high) * uint64_t(bound) + (low_product >> 32u);
-    return uint(upper_limb >> 21u);
-}
 void consume_shuffle(uint length) {
 #ifdef RT2_R_CHILD_SHUFFLE
     next_u64();
@@ -75,8 +42,6 @@ void consume_shuffle(uint length) {
 }
 
 /*__RT2_RFULL_FUNCTIONS__*/
-
-/*__RT2_VISIBLE_SEED_ROOT_HASH__*/
 
 uint lane_from_kind(uint kind) { return kind >= 1u && kind <= 4u ? kind - 1u : 0xffffffffu; }
 bool position_matches(uint position, uint range_mode, uint range_value) {
@@ -207,7 +172,7 @@ void process_candidate_with_root(uint logical, uint64_t root) {
     uint shop_bucket = plan_meta.values[28u];
 #ifdef RT2_R_SHOP_AND_PREFIX
     // Both observations fork once in the original parent bucket order.
-    uint ordinary_bucket = plan_meta.values[32u];
+    uint ordinary_bucket = plan_meta.values[30u];
     uint first = min(shop_bucket, ordinary_bucket), last = max(shop_bucket, ordinary_bucket);
     for (uint i = 0u; i < first; i++) next_u64();
     uint64_t first_child = next_u64();
@@ -220,7 +185,14 @@ void process_candidate_with_root(uint logical, uint64_t root) {
     uint64_t shop_child = next_u64();
 #endif
     rng_initialize(shop_child);
-    uint length = plan_meta.values[29u], position = plan_meta.values[30u], slots = plan_meta.values[31u];
+    uint length = plan_meta.values[29u];
+#ifdef RT2_R_ORDERED_SHOP_DRAWS
+    for (uint draw = 0u; draw < plan_meta.values[32u]; draw++, length--) {
+        uint selected = length > 1u ? next_int(length) : 0u;
+        if (selected != plan_meta.values[33u + draw]) return;
+    }
+#else
+    uint position = plan_meta.values[32u], slots = plan_meta.values[33u];
     for (;;) {
         uint selected = length > 1u ? next_int(length) : 0u;
         if (selected == position) {
@@ -231,29 +203,22 @@ void process_candidate_with_root(uint logical, uint64_t root) {
         if (slots == 0u) return;
         if (--length == position) position = selected;
     }
+#endif
 #ifdef RT2_R_SHOP_AND_PREFIX
     rng_initialize(ordinary_child);
-    if (!keeps_required_prefix(ordinary_bucket, plan_meta.values[33u])) return;
+    if (!keeps_required_prefix(ordinary_bucket, plan_meta.values[31u])) return;
 #elif !defined(RT2_R_ONLY_SHOP)
     rng_initialize(root + make_u64(0xda243e80u, 0x1a8a7b60u));
 #endif
 #endif
 #if defined(RT2_R_SHOP_AND_PREFIX) || (defined(RT2_R_SHOP_POSITION) && defined(RT2_R_ONLY_SHOP))
     // Both prepared rank checks, or the sole shop check, are complete.
-#elif defined(RT2_R_REQUIRED_PREFIX) || defined(RT2_R_ORDERED_SHOP_DRAWS)
+#elif defined(RT2_R_REQUIRED_PREFIX)
     uint bucket = plan_meta.values[1u];
     for (uint i = 0u; i < bucket; i++) next_u64();
     uint64_t child = next_u64();
     rng_initialize(child);
-#ifdef RT2_R_ORDERED_SHOP_DRAWS
-    uint length = bucket_meta.values[bucket].y;
-    for (uint draw = 0u; draw < plan_meta.values[28u]; draw++, length--) {
-        uint selected = length > 1u ? next_int(length) : 0u;
-        if (selected != plan_meta.values[29u + draw]) return;
-    }
-#else
     if (!keeps_required_prefix(bucket, plan_meta.values[28u])) return;
-#endif
 #elif defined(RT2_R_CAPSULE_SHOP_FIRST)
     // Earlier raw buckets each fork one child. Every entry in this Shop bucket
     // can be sold, so the very first frozen tail is the requested shop draw.
@@ -423,7 +388,11 @@ void main() {
             if (logical == batch_meta.values[2u]) continue;
             encode_seed12_packed(start + uint64_t(logical), seed_first8, seed_tail4);
         }
+#ifdef RT2_MAPPED_SOURCE
+        process_candidate_with_root(logical, rt2_root(start + uint64_t(logical)));
+#else
         process_candidate_with_root(logical, root_hash_for_seed12_packed(seed_first8, seed_tail4));
+#endif
         if (dense && offset + 1u < SEEDS_PER_INVOCATION) advance_seed12_packed(seed_first8, seed_tail4);
     }
 }

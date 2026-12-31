@@ -105,11 +105,11 @@ internal static class MerchantPotionFilter
             InputIdentity = model.SnapshotFingerprint, PlayersCount = authority.PlayersCount,
             CpuWorkers = workers, WindowCapacity = 65536, CpuChunkCapacity = CpuFilterExecution.Capacity,
             MaximumEntryRootWindowSize = Math.Min(16384, workers * 1024),
-            PerformanceProjection = compact => CpuFilterExecution.Describe(id, revision, workers, 65536, true, false, compact),
+            PerformanceProjection = compact => CpuFilterExecution.Describe(id, revision, workers, 65536, authority.ProfileId, compact),
             Cost = new() { Quote = (_, geometry, _) => FamilyCoarsePricing.Cpu(id, "ThreeBottles",
                 120 * visits, workers, geometry, $"Visits={visits};Stock={stock.Count};UpperVisitCount") },
             SmallTailCpuMatcher = Matches,
-            CreateExecution = (body, _) => new CpuFilterExecution(body, Beta111Profile.Instance, Matches, true)
+            CreateExecution = (body, _) => new CpuFilterExecution(body, Beta111Profile.Instance, Matches)
         };
     }
 }

@@ -115,7 +115,9 @@ internal static class FeedbackInputUiChecks
             foreach (string name in new[] { "search", "analysis" })
             {
                 string path = "prediction-inputs/" + name + ".json";
-                string stored = File.ReadAllText(Path.Combine(OS.GetUserDataDir(), "RolltheSpire2", "state", "feedback-inputs", name + ".json"));
+                string id = name == "search" ? start.BatchId : viewed.RequestId.Serialized;
+                string? stored = new FeedbackInputFile(Path.Combine(OS.GetUserDataDir(), "RolltheSpire2", "state"), name)
+                    .ForExport(id).Read().Json;
                 Require(stored == Read(path), "ZIP round trip for " + name);
                 Require(manifest.RootElement.GetProperty("PredictionInputs").GetProperty(path).GetProperty("Status").GetString()
                     is "observed" or "partial", "manifest for " + name);

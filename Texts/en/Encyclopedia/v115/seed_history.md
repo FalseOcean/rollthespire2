@@ -13,7 +13,7 @@ But once you actually start building a seed finder, things turn out to be a litt
 
 ## How large is a seed?
 
-STS2 currently generates seeds with **12 characters** by default. RT2 uses the same standard format for its current search.
+STS2 generates seeds with **12 characters** by default. Natural seeds in RT2 follow the same rules.
 
 Each position has **34 canonical characters** to choose from. To avoid confusing characters such as:
 
@@ -23,7 +23,7 @@ the game uppercases input, replaces `O` with `0` and `I` with `1`, and trims whi
 
 However, **the default generation format is not the entire set of accepted inputs**. The game's custom seed entry also accepts text of different lengths; it does not require exactly these 12 characters.
 
-If we consider only the standard format used by default generation and RT2's current search, the text space contains:
+Counting just those 12 characters gives us
 
 > **34¹² ≈ 2.386 × 10¹⁸**
 
@@ -63,7 +63,11 @@ In other words:
 
 This does not mean that every kind of text accepted by custom seed entry is also restricted to that 12.94%. But the sizes alone establish that many roots have no corresponding standard 12-character seed.
 
-RT2 currently searches **standard seed text that players can actually enter and share**, rather than the abstract set of all 64-bit numbers. A search ordinal first becomes text, which is then hashed. It does not directly specify the game's internal root value.
+RT2 can start with seed text and calculate the root value. It can also find a root that fits your conditions and then look for text you can enter in the game.
+
+Say I want New Leaf from Neow to give me Stoke. I could try every seed. I could also start with runs where the first transform already gives me Stoke, then check whether Neow offers New Leaf and whether the rest of my conditions hold.
+
+For natural seeds, RT2 still needs a 12-character spelling the game can generate at random. In Pro mode, [[searching|extended seeds]] allow longer spellings, opening up runs that would otherwise be out of reach.
 
 Different strings can still produce the same Hash. With the same version, configuration, and relevant actions, they can therefore start at the same random starting point and reproduce the same relevant results. See [[why-predictable]] for more about random state and actions.
 

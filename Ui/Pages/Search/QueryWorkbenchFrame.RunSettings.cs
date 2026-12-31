@@ -1,5 +1,4 @@
 using Godot;
-using RolltheSpire2.Compatibility;
 using RolltheSpire2.Search.Contracts;
 using RolltheSpire2.Ui.Tooltips;
 
@@ -8,164 +7,72 @@ namespace RolltheSpire2.Ui.Pages.Search;
 internal sealed partial class QueryWorkbenchFrame
 {
     private Button? _sidebarSettingsEntry;
-    private CheckButton? _searchFrameRateToggle;
     private VBoxContainer? _idleSearchSettings;
+    private OptionButton? _seedRange;
 
-    private Action BuildRunSettings(VBoxContainer panel)
+    private static void FitSettingOptions(OptionButton selector, float width, bool canGrow = false)
     {
-        _searchFrameRateToggle = new CheckButton { Name = "RunLowerFrameRate", Text = _text.Get("settings.search_fps.title"),
-            AutowrapMode = TextServer.AutowrapMode.WordSmart };
-        var persistent = new CheckButton { Name = "SettingsPersistentSearch",
-            Text = _text.Get("settings.persistent_search.short"), AutowrapMode = TextServer.AutowrapMode.WordSmart };
-        persistent.Toggled += enabled =>
+        var font = selector.GetThemeFont("font");
+        float available = width - selector.GetThemeStylebox("normal").GetMinimumSize().X
+            - selector.GetThemeIcon("arrow").GetWidth() - selector.GetThemeConstant("h_separation");
+        int original = selector.GetThemeFontSize("font_size"), size = original;
+        for (int i = 0; i < selector.ItemCount; i++)
         {
-            _persistence.SetPersistentSearch(enabled);
-            RolltheSpire2.Ui.Shell.InRunPredictionLauncher.ApplyPreference(GetTree(),
-                enabled || _persistence.Preferences.ShowInRunPredictionEntry);
-        };
-        persistent.SetPressedNoSignal(_persistence.Preferences.PersistentSearch);
-        panel.AddChild(persistent);
-        panel.AddChild(_searchFrameRateToggle);
-        _searchFrameRateToggle.Toggled += _persistence.SetLowerSearchFrameRate;
-        var settings = new VBoxContainer();
-        settings.AddThemeConstantOverride("separation", 10);
-        panel.AddChild(settings);
-        _idleSearchSettings = settings;
-        var controls = new HBoxContainer { Name = "SearchSettingsFields" }; controls.AddThemeConstantOverride("separation", 12); settings.AddChild(controls);
-        VBoxContainer Field(Container parent, string title)
-        {
-            var column = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-            column.AddThemeConstantOverride("separation", 5);
-            parent.AddChild(column);
-            column.AddChild(_p.Label(title, 15, true));
-            return column;
+            string text = selector.GetItemText(i);
+            while (size > 14 && font.GetStringSize(text, fontSize: size).X > available) size--;
         }
-        Button ActionButton(string key)
+        if (size != original) selector.AddThemeFontSizeOverride("font_size", size);
+        if (canGrow && size == 14)
         {
-            var button = _p.CompactButton(_text.Get(key), 34, 16);
-            button.ClipText = false;
-            button.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
-            button.TooltipText = "";
-            button.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-            button.AddThemeColorOverride("font_disabled_color", _p.Color(_p.Secondary));
-            return button;
+            float longest = Enumerable.Range(0, selector.ItemCount)
+                .Max(i => font.GetStringSize(selector.GetItemText(i), fontSize: size).X);
+            if (longest > available)
+                selector.CustomMinimumSize = new(MathF.Ceiling(width + longest - available), selector.CustomMinimumSize.Y);
         }
+    }
+
+    private void BuildSearchFields(VBoxContainer settings)
+    {
+        var fields = new VBoxContainer { Name = "SearchSettingsFields" };
+        fields.AddThemeConstantOverride("separation", 10);
+        settings.AddChild(fields);
+        _idleSearchSettings = fields;
         bool candidatesOnly = _persistence.Preferences.SkipExactValidation;
-        var target = Field(controls, _text.Get(candidatesOnly ? "workflow.candidate_target" : "workflow.confirmed_target"));
-        _targetCount = new SpinBox { MinValue = 1, MaxValue = 1000, Value = _target,
-            SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new(0, 38) };
+        var row = new HBoxContainer();
+        row.AddThemeConstantOverride("separation", 8);
+        fields.AddChild(row);
+        var caption = _p.Label(_text.Get(candidatesOnly ? "workflow.candidate_target" : "workflow.confirmed_target"), 16, true);
+        caption.AutowrapMode = TextServer.AutowrapMode.WordSmart;
+        caption.VerticalAlignment = VerticalAlignment.Center;
+        caption.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        row.AddChild(caption);
+        _targetCount = new SpinBox { Name = "RunTargetCount", MinValue = 1, MaxValue = 1000, Value = _persistence.EffectiveSearchTarget,
+            CustomMinimumSize = new(106, 38), SizeFlagsVertical = SizeFlags.ShrinkCenter };
         _targetCount.AddThemeFontSizeOverride("font_size", 17);
         string targetHint = _text.Get(candidatesOnly ? "workflow.candidate_target_hint" : "workflow.result_target_hint");
         UiTooltip.Set(_targetCount, targetHint);
         UiTooltip.Set(_targetCount.GetLineEdit(), targetHint);
-        _targetCount.ValueChanged += v => { _target = (int)v; _analysisKey = ""; }; target.AddChild(_targetCount);
-        var plan = Field(controls, _text.Get("workflow.compute_mode")); plan.SizeFlagsStretchRatio = 1.4f;
-        _planSelector = ContextOptions(0, 0, 144); _planSelector.Reparent(plan, false);
-        _planSelector.SizeFlagsHorizontal = SizeFlags.ExpandFill; _planSelector.CustomMinimumSize = new(0, 38);
-        _planSelector.AddItem(_text.Get("workflow.plan.auto")); _planSelector.AddItem(_text.Get("workflow.plan.cpu"));
-        _planSelector.Select(_persistence.Preferences.SearchMode == "CPU" ? 1 : 0);
+        _targetCount.ValueChanged += v => { _persistence.SetProfessionalSearchTarget((int)v); _checkEditedPreview = true; };
+        row.AddChild(_targetCount);
 
-        var tuning = new VBoxContainer { Name = "SearchTuning", Visible = Professional };
-        tuning.AddThemeConstantOverride("separation", 10);
-        settings.AddChild(tuning);
-        BuildExecutionOrder(tuning);
-
-        tuning.AddChild(new HSeparator { Modulate = new Color(1, 1, 1, 0.35f) });
-        var gpu = Field(tuning, _text.Get("settings.gpu_root_batch.title"));
-        var batch = ContextOptions(0, 0, 144);
-        batch.Reparent(gpu, false);
-        batch.Name = "RunGpuBatch";
-        batch.CustomMinimumSize = new(0, 36);
-        foreach (int size in GpuRootBatchSizes.Supported)
-            batch.AddItem(_text.Get(size == 0 ? "workflow.plan.auto" : $"settings.gpu_root_batch.limit_{size}"), size);
-        batch.ItemSelected += index =>
+        var range = ContextOptions(0, 0, 144);
+        _seedRange = range;
+        range.Reparent(fields, false);
+        range.Name = "RunSeedRange";
+        range.AccessibilityName = _text.Get("settings.seed_range.title");
+        range.CustomMinimumSize = new(0, 38);
+        range.AddItem(_text.Get("settings.seed_range.natural"), (int)SearchSeedRange.Natural);
+        range.AddItem(_text.Get("settings.seed_range.extended"), (int)SearchSeedRange.Extended);
+        range.Select(range.GetItemIndex((int)_persistence.Preferences.SeedRange));
+        range.ItemSelected += index =>
         {
-            _persistence.SetGpuRootBatchSize(batch.GetItemId((int)index));
-            _analysisKey = "";
+            _persistence.SetSeedRange((SearchSeedRange)range.GetItemId((int)index));
+            _checkEditedPreview = true;
         };
-        _planSelector.ItemSelected += index =>
-        {
-            _persistence.SetWorkbenchSearchMode(index == 1 ? "CPU" : "Auto");
-            gpu.Visible = index != 1;
-            _analysisKey = "";
-        };
-
-        var workerField = Field(tuning, _text.Get("settings.workers.title"));
-        var workers = new HBoxContainer();
-        workers.AddThemeConstantOverride("separation", 8);
-        workerField.AddChild(workers);
-        var budget = new SpinBox { Name = "RunWorkerBudget", MinValue = 1, MaxValue = 64, Step = 1,
-            SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        workers.AddChild(budget);
-        var automatic = ActionButton("workflow.plan.auto");
-        automatic.ToggleMode = true;
-        automatic.Name = "RunWorkerAuto";
-        workers.AddChild(automatic);
-        void UpdateBudget(int? value)
-        {
-            _persistence.SetSearchWorkerBudget(value);
-            budget.SetValueNoSignal(_persistence.SearchWorkers);
-            automatic.SetPressedNoSignal(value is null);
-            _analysisKey = "";
-        }
-        budget.ValueChanged += value => UpdateBudget((int)value);
-        automatic.Pressed += () => UpdateBudget(null);
-
-        tuning.AddChild(new HSeparator { Modulate = new Color(1, 1, 1, 0.35f) });
-        var origin = Field(tuning, _text.Get("settings.origin.title"));
-        var seed = new LineEdit { Name = "RunOrigin", MaxLength = Beta110Profile.Instance.SeedLength,
-            PlaceholderText = "000000000000" };
-        seed.CustomMinimumSize = new(0, 36);
-        origin.AddChild(seed);
-        var actions = new HBoxContainer();
-        actions.AddThemeConstantOverride("separation", 8);
-        origin.AddChild(actions);
-        var apply = ActionButton("settings.origin.apply");
-        var random = ActionButton("settings.origin.random");
-        apply.Name = "RunOriginApply";
-        random.Name = "RunOriginRandom";
-        actions.AddChild(apply);
-        actions.AddChild(random);
-        var status = _p.Label("", 14, true);
-        status.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        origin.AddChild(status);
-        void ShowOrigin()
-        {
-            seed.Text = _persistence.Cursor.Initialized ? _persistence.CurrentNextCursorSeed : "";
-            status.Text = _persistence.Cursor.Initialized
-                ? _text.Format("workflow.next_search_seed", _persistence.CurrentNextCursorSeed)
-                : _text.Get("settings.origin.unset");
-            apply.Disabled = true;
-        }
-        void ApplyOrigin()
-        {
-            if (apply.Disabled || HasActiveSearch) return;
-            if (_persistence.TrySetPersistentOrigin(seed.Text, out _, out _)) ShowOrigin();
-            else status.Text = _text.Get("settings.origin.invalid");
-        }
-        apply.Pressed += ApplyOrigin;
-        seed.TextSubmitted += _ => ApplyOrigin();
-        seed.TextChanged += value =>
-        {
-            bool valid = Beta110Profile.Instance.TryCanonicalizeSeed(value, out _, out _);
-            apply.Disabled = !valid;
-            status.Text = _text.Get(valid ? "settings.origin.pending" : "settings.origin.invalid");
-        };
-        random.Pressed += () =>
-        {
-            if (HasActiveSearch) return;
-            _persistence.RandomizePersistentOrigin();
-            ShowOrigin();
-        };
-        return () =>
-        {
-            gpu.Visible = _persistence.Preferences.SearchMode != "CPU";
-            persistent.SetPressedNoSignal(_persistence.Preferences.PersistentSearch);
-            _searchFrameRateToggle.SetPressedNoSignal(_persistence.Preferences.LowerSearchFrameRate);
-            batch.Select(batch.GetItemIndex(_persistence.Preferences.GpuRootBatchSize));
-            budget.SetValueNoSignal(_persistence.SearchWorkers);
-            automatic.SetPressedNoSignal(_persistence.Preferences.SearchWorkerBudget is null);
-            ShowOrigin();
-        };
+        // A collapsed drawer starts at zero width. Reserve its padding and
+        // scrollbar instead of shrinking text to that initial measurement.
+        void FitRange() => FitSettingOptions(range, RightRailWidth - 2 * ColumnInset - 44);
+        if (fields.IsNodeReady()) FitRange();
+        else fields.Ready += FitRange;
     }
 }

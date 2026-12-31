@@ -5,7 +5,7 @@ namespace RolltheSpire2.Search.FamilyExecution;
 internal static class NeowSingleplayerReplay
 {
     internal static readonly ulong RewardsHash = XxHash64.Hash("rewards"u8, 0);
-    private static readonly ulong EventHash = XxHash64.Hash("NEOW"u8, 0);
+    internal static readonly ulong EventHash = XxHash64.Hash("NEOW"u8, 0);
     private static readonly ulong NicheHash = XxHash64.Hash("niche"u8, 0);
     private static readonly ulong TransformationsHash = XxHash64.Hash("transformations"u8, 0);
     private static readonly ulong PotionHash = XxHash64.Hash("combat_potion_generation"u8, 0);

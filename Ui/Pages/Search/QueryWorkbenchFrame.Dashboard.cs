@@ -11,7 +11,7 @@ internal sealed partial class QueryWorkbenchFrame
     private sealed record FamilyEntry(string Id,string Title,double? Probability,string Speed,string Detail,string Source = "",bool JointlyAttributed = false,
         string ProbabilityNote = "", CompiledSearch? MapThresholdSource = null, bool ExecutionOnly = false, string StageNote = "", ConditionLine[]? Lines = null);
     private readonly List<FamilyEntry> _familyEntries=[];
-    private VBoxContainer? _conditionReadings, _familyRows, _estimateContent, _executionReadings;
+    private VBoxContainer? _conditionSummary, _conditionReadings, _familyRows, _estimateContent, _executionReadings;
     private Control? _estimateStatistics;
     private GridContainer? _liveReadings;
     private Label? _liveReadingsHeading;
@@ -36,7 +36,7 @@ internal sealed partial class QueryWorkbenchFrame
         bool partial = total is null && known.HasValue;
         int conditions = _familyEntries.Count(x => !x.ExecutionOnly);
         MainPanelTheme.SetColor(_combinedEstimate, "font_color", partial ? "D99783" : _p.Active);
-        _combinedEstimate.Visible = partial || total.HasValue && (conditions > 1 ||
+        _combinedEstimate.Visible = partial || total.HasValue && (conditions > 1 || conditions == 1 && _sidebarSettingsEntry?.ButtonPressed == true ||
             conditions == 1 && !_familyEntries.Any(x => !x.ExecutionOnly && x.Probability == total));
         _combinedEstimate.Text = (total ?? known) is { } value
             ? _text.Format(partial ? "workflow.combined_partial" : "workflow.combined", Rarity(value, _language))
@@ -46,7 +46,7 @@ internal sealed partial class QueryWorkbenchFrame
     private readonly Label?[] _expectationValues = new Label?[2];
     private Label? _expectationNote, _familyHeading;
     private string _expectationContext = "";
-    private (double? Time, double? Probability, double? Rate, double? Known, string Note, bool Empty)? _shownEstimate;
+    private (double? Time, double? Probability, double? Rate, double? Known, string Note, bool Empty, double? Delivery, bool Unverified)? _shownEstimate;
 
     private void BuildSearchSidebar()
     {
@@ -54,21 +54,8 @@ internal sealed partial class QueryWorkbenchFrame
             previous.ButtonPressed && !_persistence.Runtime.Receiving;
         var sidebar = new VBoxContainer { Name = "SearchInformationRail", Position = new(RightRailLeft + ColumnInset, 0),
             Size = new(RightRailWidth - ColumnInset * 2, CanvasHeight) };
-        sidebar.AddThemeConstantOverride("separation", 14);
+        sidebar.AddThemeConstantOverride("separation", 11);
         AddChild(sidebar);
-        var settingsEntry = _p.CompactButton(_text.Get("layout.settings"), 38, 17);
-        settingsEntry.Alignment = HorizontalAlignment.Left;
-        settingsEntry.TooltipText = "";
-        var arrow = _p.Label("▾", 16, true);
-        arrow.MouseFilter = MouseFilterEnum.Ignore;
-        arrow.HorizontalAlignment = HorizontalAlignment.Right;
-        arrow.VerticalAlignment = VerticalAlignment.Center;
-        settingsEntry.AddChild(arrow);
-        arrow.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        arrow.OffsetRight = -12;
-        settingsEntry.Name = "OpenSearchSettings";
-        settingsEntry.ToggleMode = true;
-        sidebar.AddChild(settingsEntry);
         if (OrdinarySearchUnavailable)
         {
             var unavailable = _p.Label(_text.Get("query.environment.ordinary_data_unavailable"), 15, true);
@@ -83,20 +70,9 @@ internal sealed partial class QueryWorkbenchFrame
         environment.CustomMinimumSize = new(0, 38);
         Components.SeedSearchEnvironmentControls.Bind(environment, _persistence, _text);
 
-        var settingsScroll = new ScrollContainer { Name = "SearchOptionsScroll", Visible = false, FollowFocus = true,
-            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
-        sidebar.AddChild(settingsScroll);
-        var card = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ShrinkBegin };
-        var style = _p.Box(_p.Surface, _p.Line, 1);
-        style.BorderColor = new Color(style.BorderColor, 0.5f);
-        style.ContentMarginLeft = style.ContentMarginRight = 12;
-        style.ContentMarginTop = style.ContentMarginBottom = 10;
-        card.AddThemeStyleboxOverride("panel", style);
-        AddScrollContent(settingsScroll, card);
-        var settings = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
-        settings.AddThemeConstantOverride("separation", 10);
-        card.AddChild(settings);
-        var showSettings = BuildRunSettings(settings);
+        _idleSearchSettings = null;
+        _targetCount = null;
+        _seedRange = null;
         _start = _p.Button(_text.Get("query.action.start"), primary: true); _start.CustomMinimumSize = new(0, 46);
         _start.Name = "StartSearch";
         _start.Disabled = OrdinarySearchUnavailable;
@@ -117,26 +93,8 @@ internal sealed partial class QueryWorkbenchFrame
         var scroll = new ScrollContainer { Name = "SearchInformationScroll", SizeFlagsVertical = SizeFlags.ExpandFill,
             HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         sidebar.AddChild(scroll);
-        void FitSettings()
-        {
-            if (!settingsScroll.Visible) return;
-            float available = sidebar.Size.Y;
-            foreach (var child in sidebar.GetChildren().OfType<Control>())
-                if (child.Visible && child != settingsScroll)
-                    available -= child.GetCombinedMinimumSize().Y + sidebar.GetThemeConstant("separation");
-            settingsScroll.CustomMinimumSize = new(0, Math.Clamp(card.GetCombinedMinimumSize().Y, 0, Math.Max(0, available)));
-        }
-        card.MinimumSizeChanged += FitSettings;
-        sidebar.Resized += FitSettings;
-        settingsEntry.Toggled += open =>
-        {
-            arrow.Text = open ? "▴" : "▾";
-            settingsScroll.Visible = open;
-            scroll.Visible = !open;
-            if (open) { showSettings(); FitSettings(); }
-        };
-        _sidebarSettingsEntry = settingsEntry;
-        if (settingsWereOpen) settingsEntry.ButtonPressed = true;
+        _sidebarSettingsEntry = null;
+        _executionOrderMode = null;
         var sidebarContent = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
         sidebarContent.AddThemeConstantOverride("separation", 16); AddScrollContent(scroll, sidebarContent);
         _conditionReadings = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -144,12 +102,17 @@ internal sealed partial class QueryWorkbenchFrame
         sidebarContent.AddChild(_conditionReadings);
         _familyHeading = _p.Label(_text.Get("workflow.current_conditions"), 18, heading: true);
         var conditionsHeader = new HBoxContainer { Name = "CurrentConditionsHeader" };
-        _conditionReadings.AddChild(conditionsHeader);
+        _conditionSummary = new VBoxContainer { Name = "ConditionSummary" };
+        _conditionSummary.AddThemeConstantOverride("separation", 10);
+        _conditionSummary.AddChild(conditionsHeader);
         _familyHeading.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        _familyHeading.AutowrapMode = TextServer.AutowrapMode.WordSmart;
         _familyHeading.VerticalAlignment = VerticalAlignment.Center;
         conditionsHeader.AddChild(_familyHeading);
         _clearConditions = new ClearConditionsButton("ClearAllConditions", ClearAllConditions, UndoClearConditions)
         {
+            // Keep the scope of a destructive action readable in every language.
+            ClipText = false, TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming,
             CustomMinimumSize = new(96, ConditionActionsHeight)
         };
         conditionsHeader.AddChild(_clearConditions);
@@ -160,7 +123,7 @@ internal sealed partial class QueryWorkbenchFrame
         _combinedEstimate.Name = "CombinedProbability";
         _combinedEstimate.HorizontalAlignment = HorizontalAlignment.Left;
         _combinedEstimate.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-        _conditionReadings.AddChild(_combinedEstimate);
+
         _conditionReadings.AddChild(_familyRows);
         sidebarContent.AddChild(new RolltheSpire2.Ui.Components.GpuInitializationPanel(_language, () => HasActiveSearch, compact: true));
         var content = new VBoxContainer { Name = "SearchEstimateContent", Visible = Professional, SizeFlagsHorizontal = SizeFlags.ExpandFill };
@@ -172,8 +135,11 @@ internal sealed partial class QueryWorkbenchFrame
         statistics.AddThemeStyleboxOverride("panel", statisticsStyle); sidebar.AddChild(statistics);
         sidebar.MoveChild(statistics, scroll.GetIndex());
         _estimateStatistics = statistics;
-        statistics.Visible = !_showResults && !settingsEntry.ButtonPressed;
-        settingsEntry.Toggled += open => statistics.Visible = !open && !_showResults;
+        statistics.Visible = !_showResults;
+        _conditionSummary.AddChild(_combinedEstimate);
+        sidebar.AddChild(_conditionSummary);
+        sidebar.MoveChild(_conditionSummary, scroll.GetIndex());
+        if (Professional) BuildAdvancedSearch(sidebar, settingsWereOpen);
         var secondaryValues = new HBoxContainer(); secondaryValues.AddThemeConstantOverride("separation", 12);
         string[] keys = ["workflow.expected_speed", "workflow.eta"];
         for (int i = 0; i < keys.Length; i++)
@@ -204,6 +170,67 @@ internal sealed partial class QueryWorkbenchFrame
         UpdateResultNavigation();
     }
 
+    private void BuildAdvancedSearch(VBoxContainer sidebar, bool open)
+    {
+        var settingsEntry = _p.CompactButton(_text.Get("layout.settings"), 38, 17);
+        settingsEntry.Alignment = HorizontalAlignment.Left;
+        settingsEntry.TooltipText = "";
+        var arrow = _p.Label("▾", 16, true);
+        arrow.MouseFilter = MouseFilterEnum.Ignore;
+        arrow.HorizontalAlignment = HorizontalAlignment.Right;
+        arrow.VerticalAlignment = VerticalAlignment.Center;
+        settingsEntry.AddChild(arrow);
+        arrow.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
+        arrow.OffsetRight = -12;
+        settingsEntry.Name = "OpenSearchSettings";
+        settingsEntry.ToggleMode = true;
+        sidebar.AddChild(settingsEntry);
+        sidebar.MoveChild(settingsEntry, 0);
+        var settingsScroll = new ScrollContainer { Name = "SearchOptionsScroll", Visible = false, FollowFocus = true,
+            HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        sidebar.AddChild(settingsScroll);
+        sidebar.MoveChild(settingsScroll, 1);
+        var card = new PanelContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ShrinkBegin };
+        var style = _p.Box(_p.Surface, _p.Line, 1);
+        style.BorderColor = new Color(style.BorderColor, 0.5f);
+        style.ContentMarginLeft = style.ContentMarginRight = 12;
+        style.ContentMarginTop = style.ContentMarginBottom = 10;
+        card.AddThemeStyleboxOverride("panel", style);
+        AddScrollContent(settingsScroll, card);
+        var settings = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        settings.AddThemeConstantOverride("separation", 10);
+        card.AddChild(settings);
+        BuildSearchFields(settings);
+        BuildExecutionOrder(settings);
+        var order = _executionOrderMode!;
+        void FitOrderMode() => FitSettingOptions(order, order.CustomMinimumSize.X, canGrow: true);
+        if (settings.IsNodeReady()) FitOrderMode();
+        else settings.Ready += FitOrderMode;
+        // The order and the condition list can both grow. Keep their scroll
+        // areas separate, with the estimate and the summary always in view.
+        void FitSettings()
+        {
+            if (!settingsScroll.Visible) return;
+            float free = sidebar.Size.Y;
+            foreach (var child in sidebar.GetChildren().OfType<Control>())
+                if (child.Visible && child != settingsScroll)
+                    free -= child.GetCombinedMinimumSize().Y + sidebar.GetThemeConstant("separation");
+            settingsScroll.CustomMinimumSize = new(0, Math.Min(card.GetCombinedMinimumSize().Y, Math.Max(0, free * 0.72f)));
+        }
+        card.MinimumSizeChanged += FitSettings;
+        sidebar.MinimumSizeChanged += FitSettings;
+        sidebar.Resized += FitSettings;
+        _sidebarSettingsEntry = settingsEntry;
+        settingsEntry.Toggled += expanded =>
+        {
+            arrow.Text = expanded ? "▴" : "▾";
+            settingsScroll.Visible = expanded;
+            if (expanded) { RenderExecutionOrder(); FitSettings(); }
+            UpdateCombinedEstimate();
+        };
+        if (open) settingsEntry.ButtonPressed = true;
+    }
+
     private string OverallRarity(double? probability, double? known)
     {
         if (probability.HasValue) return Rarity(probability, _language);
@@ -213,13 +240,19 @@ internal sealed partial class QueryWorkbenchFrame
 
     private void PresentExpectations(double? time, double? probability, double? rate, double? known = null)
     {
-        if (_showResults ? _persistence.ResultBatch?.Start?.Plan.RunOptions.SkipExactValidation == true : _persistence.Preferences.SkipExactValidation)
-        { time = null; rate = null; }
+        bool candidates = _showResults ? _persistence.ResultBatch?.Start?.Plan.RunOptions.SkipExactValidation == true :
+            _persistence.Preferences.SkipExactValidation;
+        // A late preview must not replace a running or completed batch's measured rate.
+        if (_showResults && _currentScanningSpeed is > 0) { rate = _currentScanningSpeed; time = null; }
+        if (candidates) { time = null; rate = null; }
         bool empty = !_showResults && !_familyEntries.Any(entry => !entry.ExecutionOnly);
-        var next = (time, probability, rate, known, _expectationContext, empty);
+        var eta = _showResults ? _runEta : _previewEta;
+        double? delivery = DeliveryProbability(eta, probability);
+        double? displayRate = rate * (eta?.EquivalentScanFactor ?? 1d);
+        bool unverified = candidates || (_showResults && _lastProgress?.UnverifiedCandidateCount > 0);
+        var next = (time, probability, displayRate, known, _expectationContext, empty, delivery, unverified);
         if (_shownEstimate == next) return;
-        string[] values = empty ? ["—", "—"] : [Rate(rate), AverageText(time, probability, rate,
-            _persistence.Preferences.SkipExactValidation, false)];
+        string[] values = empty ? ["—", "—"] : [Rate(displayRate), AverageText(time, delivery, rate, candidates, unverified)];
         for (int i = 0; i < values.Length; i++)
             if (_expectationValues[i] is { } label) label.Text = values[i];
         if (_expectationNote is not null)

@@ -16,7 +16,15 @@ internal sealed record SearchEtaInput(
     int WorkerCount,
     bool SkipExactValidation,
     int ExecutionWindowSize,
-    string CorrelationId);
+    string CorrelationId,
+    SearchCandidateSource Source,
+    double DeliveryCoverage)
+{
+    // The first draw is necessary for this query. Condition once on its
+    // construction, then allow for roots without an eligible game seed.
+    internal double DeliveryProbabilityFactor => DeliveryCoverage / Source.Density;
+    internal double EquivalentScanFactor { get; init; } = 1d;
+}
 
 internal enum FamilySearchEtaStatus
 {
@@ -62,6 +70,10 @@ internal sealed record FamilySearchEtaProjectionV1(
     IReadOnlyList<string> MissingEvidence)
 {
     internal string ExactTimingImplementationRevision { get; init; } = "";
+    internal double? NaturalQueryProbability { get; init; }
+    internal double DeliveryProbabilityFactor { get; init; } = 1d;
+    internal double EquivalentScanFactor { get; init; } = 1d;
+    internal double DeliveryCoverage { get; init; } = 1d;
     // Carry confidence from the same frozen query that supplied the probability.
     // Display metadata only. Cost and ordering do not depend on it.
     internal bool HasReliableQueryProbability { get; init; }
@@ -80,6 +92,7 @@ internal sealed record FamilySearchEtaProjectionV1(
                 $"referenceCps={Maybe(stage.ReferenceCandidatesPerSecond)},source={stage.EvidenceSource}," +
                 $"steadyMs={Maybe(stage.SteadyStateMs)},costEvidence={San(stage.CostEvidence)}]"));
         return $"familySearchEta=true;status={Status};acceptedResultProbability={Maybe(AcceptedResultProbability)};" +
+               $"naturalQueryProbability={Maybe(NaturalQueryProbability)};deliveryCoverage={F(DeliveryCoverage)};deliveryProbabilityFactor={F(DeliveryProbabilityFactor)};" +
                $"acceptedResultProbabilityEvidence={San(AcceptedResultProbabilityEvidence)};" +
                $"selectedPlan={San(Plan.PlanId)};selectionPolicy={San(Plan.SelectionPolicyId)};" +
                $"targetCount={TargetCount};scanCount={ScanCount};" +
@@ -140,11 +153,16 @@ internal static class FamilySearchEtaProjectorV1
             () => ProjectCore(request, plan, livePerformanceByPhysicalRevision, liveExactMsPerAttempt) with
             {
                 ExactTimingImplementationRevision = request.ExactTimingImplementationRevision,
+                NaturalQueryProbability = request.QueryProbability.Probability,
+                DeliveryProbabilityFactor = request.DeliveryProbabilityFactor,
+                EquivalentScanFactor = request.EquivalentScanFactor,
+                DeliveryCoverage = request.DeliveryCoverage,
                 HasReliableQueryProbability = IsReliableQueryProbability(request.QueryProbability)
             },
             Build(FamilySearchEtaStatus.Unavailable, null, "EtaProjectionFailed", plan,
                 Math.Max(1, request.TargetMatchCount), request.ScanCount,
-                null, null, null, null, null, null, null, null, null, null, null, [], ["EtaProjectionFailed"]),
+                null, null, null, null, null, null, null, null, null, null, null, [], ["EtaProjectionFailed"])
+                with { EquivalentScanFactor = request.EquivalentScanFactor },
             request.CorrelationId);
     }
 
@@ -189,6 +207,10 @@ internal static class FamilySearchEtaProjectorV1
                 null, null, null, null, null, null, scan.SearchMs, null, null,
                 null, null, [], missing);
         }
+
+        // A joint estimate can overshoot the first-draw bound slightly.
+        // Keep the estimate for natural rarity separate from delivery per attempt.
+        probability = Math.Min(request.DeliveryCoverage, probability * request.DeliveryProbabilityFactor);
 
         // A percentile may exceed Int64 even when the mean fits. The bounded
         // target still has a valid price in either case.
@@ -276,6 +298,17 @@ internal static class FamilySearchEtaProjectorV1
             ? selectedStages.Select(stage => stage.Family).ToArray() : [];
         var survivalByStage = selectedStages.Select(stage =>
             stage.Survival ?? (selectedStages.Count == 1 ? plan.EstimatedTerminalSurvival : null)).ToArray();
+        if (request.Source.Kind == SearchCandidateKind.FirstDraw)
+        {
+            var passed = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < selectedStages.Count; i++)
+            {
+                var coverage = selectedStages[i].Coverage;
+                survivalByStage[i] = request.Source.Conditional(coverage, survivalByStage[i], passed,
+                    request.Source.ScansPairAt(selectedStages[0].ConditionPerformance));
+                passed.UnionWith(coverage);
+            }
+        }
         // E tests a necessary subset of T. Charge the reduced input to T,
         // preserving the old joint terminal probability exactly in the model.
         double? prefixRate = null;
@@ -360,6 +393,15 @@ internal static class FamilySearchEtaProjectorV1
                     total.Source = price?.Source ?? FamilyPerformanceEvidenceSource.Reference;
                     costEvidence = price?.Evidence ??
                         "SelectedUnitComputationUnavailable;NoBodyWorkerOrDeviceSubstitution;NoCompleteCallSubstitution";
+                    // Physical quotes were collected under the text enumerator.
+                    // Never multiply a live reading by the source cost again.
+                    if (index == 0 && request.Source.Kind == SearchCandidateKind.FirstDraw && total.Source != FamilyPerformanceEvidenceSource.Live)
+                    {
+                        time = request.Source.EntryTime(stage.Family, stage.ConditionPerformance, time, population);
+                        costEvidence += request.Source.ScansPairAt(stage.ConditionPerformance)
+                            ? $";InverseWithSecondDraw;ReplayFraction={request.Source.Pair!.Rate:R}"
+                            : $";CandidateSourceRelativeCost={request.Source.EntryFactor(stage.Family):G17}";
+                    }
                 }
                 if (!time.HasValue || !double.IsFinite(time.Value) || time.Value < 0)
                 {

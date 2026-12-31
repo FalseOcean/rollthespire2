@@ -170,7 +170,11 @@ void c_dense_carry8(){
             if(first+offset>=batch_meta.values[3])break;
             if(ordinal+offset>=batch_meta.values[2]||plan_meta.values[1]!=header.values[5]||batch_meta.values[7]<1u||batch_meta.values[7]>2u){
                 atomicOr(header.values[3],2u);
+#ifdef RT2_MAPPED_SOURCE
+            }else if(c_keep_root(rt2_root(cr_make_u64(batch_meta.values[0],batch_meta.values[1])+uint64_t(ordinal+offset))))keep_mask|=1u<<offset;
+#else
             }else if(c_keep_root(root_hash_for_seed12_packed(first8,tail4)))keep_mask|=1u<<offset;
+#endif
             if(offset+1u<8u)advance_seed12_packed(first8,tail4);
         }
     }
@@ -212,7 +216,11 @@ void main(){
         if(ordinal>=batch_meta.values[2]||plan_meta.values[1]!=header.values[5]||batch_meta.values[7]<1u||batch_meta.values[7]>2u){
             atomicOr(header.values[3],2u);
         }else{
+#ifdef RT2_MAPPED_SOURCE
+            uint64_t root=rt2_root(cr_make_u64(batch_meta.values[0],batch_meta.values[1])+uint64_t(ordinal));
+#else
             uint64_t root=cr_hash_seed12(cr_make_u64(batch_meta.values[0],batch_meta.values[1])+uint64_t(ordinal));
+#endif
             keep=c_keep_root(root);
         }
     }

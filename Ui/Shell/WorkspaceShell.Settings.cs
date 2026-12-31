@@ -55,12 +55,16 @@ internal sealed partial class WorkspaceShell
         var scroll = new ScrollContainer { Name = "SettingsScroll", SizeFlagsVertical = SizeFlags.ExpandFill,
             HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         body.AddChild(scroll);
-        var columns = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        var groups = new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+        groups.AddThemeConstantOverride("separation", 16);
+        WorkspacePalette.AddScrollContent(scroll, groups);
+        var columns = new HBoxContainer();
         columns.AddThemeConstantOverride("separation", 16);
-        WorkspacePalette.AddScrollContent(scroll, columns);
+        groups.AddChild(columns);
         var general = SettingsColumn(columns, "settings.group.general");
         var features = SettingsColumn(columns, "settings.in_run");
         BuildInterfaceSettings(general);
+        BuildSearchPreferences(SettingsColumn(groups, "layout.settings"));
         BuildOperationPredictionSettings(features);
         _mapPrediction = Toggle(features, "SettingsMapPrediction", "settings.map.title", "settings.map.summary",
             enabled => _persistence!.SetMapPredictionEnabled(enabled));
@@ -116,7 +120,7 @@ internal sealed partial class WorkspaceShell
         return row;
     }
 
-    private CheckButton Toggle(VBoxContainer column, string name, string title, string detail, Action<bool> change)
+    private CheckButton Toggle(VBoxContainer column, string name, string title, string? detail, Action<bool> change)
     {
         var button = new CheckButton { Name = name, SizeFlagsVertical = SizeFlags.ShrinkCenter, CustomMinimumSize = new(64, 44) };
         var rest = _palette.Box(_palette.Canvas, _palette.Line, 1);
@@ -147,6 +151,18 @@ internal sealed partial class WorkspaceShell
         for (int i = 0; i <= UiLanguages.All.Count; i++) _language.AddItem("");
         _language.SizeFlagsHorizontal = SizeFlags.ShrinkBegin;
         StyleSettingChoice(_language);
+        var popup = _language.GetPopup();
+        popup.MaxSize = new Vector2I(640, 360);
+        popup.VisibilityChanged += async () =>
+        {
+            if (!popup.Visible) return;
+            // OptionButton resets MinSize to all rows when opening on Godot 4.5.
+            // MaxSize alone cannot constrain it. Keep native keyboard/scroll handling.
+            popup.MinSize = Vector2I.Zero;
+            popup.Size = new Vector2I(Math.Max((int)_language.Size.X, popup.Size.X), Math.Min(360, popup.Size.Y));
+            await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+            if (GodotObject.IsInstanceValid(popup) && popup.Visible) popup.ScrollToItem(_language.Selected);
+        };
         language.AddChild(_language);
         _language.ItemSelected += index =>
         {
@@ -292,6 +308,7 @@ internal sealed partial class WorkspaceShell
             }
         }
         foreach (var (button, key) in _settingToggleNames) button.AccessibilityName = text.Get(key);
+        LocalizeSearchPreferences(text);
         RefreshSettings();
     }
 
@@ -301,6 +318,7 @@ internal sealed partial class WorkspaceShell
         _settingsSaveNotice!.Visible = store.PreferencesSaveFailed;
         store.SyncFeaturePreferences();
         var preferences = store.Preferences;
+        RefreshSearchPreferences();
         RefreshOperationTiers(text);
         _showHints.SetPressedNoSignal(!preferences.HideWorkbenchHints);
         _restoreHints.Visible = preferences.DismissedWorkbenchHints is { Count: > 0 };

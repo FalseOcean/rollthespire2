@@ -33,7 +33,8 @@ internal sealed record WorkbenchProbabilityPreview(
 
     internal static WorkbenchProbabilityPreview Compute(CompiledSearch compiled, int target, int workers, bool cpuOnly,
         IReadOnlyList<string>? manualFamilyOrder = null, MapLossyOptions? mapLossy = null, int gpuRootBatchSize = 0, bool useCompatibleSeedHash = false,
-        (PreparedSearch Request, FamilySearchEtaProjectionV1 Eta)? run = null)
+        (PreparedSearch Request, FamilySearchEtaProjectionV1 Eta)? run = null,
+        SearchSeedRange seedRange = SearchSeedRange.Natural, bool allowMappedCandidates = false, bool showBlockedSeeds = false)
     {
         var input = SearchSelectivityInput.From(compiled);
         var joint = JointSelectivityEstimator.EstimateQuery(input);
@@ -55,7 +56,9 @@ internal sealed record WorkbenchProbabilityPreview(
         {
             var execution = run is { } frozen ? SearchPreparationResult.Accepted(frozen.Request) : SearchPreparationCompiler.Compile(compiled,
                 new("000000000000", long.MaxValue, target, workers, ManualFamilyOrder: manualFamilyOrder, MapLossy: mapLossy,
-                    GpuRootBatchSize: gpuRootBatchSize, UseCompatibleSeedHash: useCompatibleSeedHash));
+                    GpuRootBatchSize: gpuRootBatchSize, UseCompatibleSeedHash: useCompatibleSeedHash,
+                    SeedRange: seedRange, AllowMappedCandidates: allowMappedCandidates, ShowBlockedSeeds: showBlockedSeeds)
+                { CpuOnly = cpuOnly });
             if (execution.Success && execution.Plan is { } request)
             {
                 bool? gpu = cpuOnly ? false : null;
@@ -209,7 +212,8 @@ internal sealed class WorkbenchProbabilityPreviewQueue
 {
     internal sealed record Request(string Key, CompiledSearch Compiled, int Target, int Workers, bool CpuOnly,
         IReadOnlyList<string>? ManualFamilyOrder = null, MapLossyOptions? MapLossy = null, int GpuRootBatchSize = 0, bool UseCompatibleSeedHash = false,
-        (PreparedSearch Request, FamilySearchEtaProjectionV1 Eta)? Run = null);
+        (PreparedSearch Request, FamilySearchEtaProjectionV1 Eta)? Run = null,
+        SearchSeedRange SeedRange = SearchSeedRange.Natural, bool AllowMappedCandidates = false, bool ShowBlockedSeeds = false);
     internal sealed record Completion(Request Request, WorkbenchProbabilityPreview? Preview, Exception? Error, double Milliseconds);
     private readonly Func<Request, WorkbenchProbabilityPreview> _compute;
     private Request? _latest;
@@ -217,7 +221,8 @@ internal sealed class WorkbenchProbabilityPreviewQueue
 
     internal WorkbenchProbabilityPreviewQueue(Func<Request, WorkbenchProbabilityPreview>? compute = null) =>
         _compute = compute ?? (r => WorkbenchProbabilityPreview.Compute(r.Compiled, r.Target, r.Workers, r.CpuOnly,
-            r.ManualFamilyOrder, r.MapLossy, r.GpuRootBatchSize, r.UseCompatibleSeedHash, r.Run));
+            r.ManualFamilyOrder, r.MapLossy, r.GpuRootBatchSize, r.UseCompatibleSeedHash, r.Run,
+            r.SeedRange, r.AllowMappedCandidates, r.ShowBlockedSeeds));
 
     internal void Submit(Request request)
     {
